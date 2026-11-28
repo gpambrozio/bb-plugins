@@ -10,6 +10,8 @@ function facts(overrides: Partial<DecisionFacts> = {}): DecisionFacts {
   return {
     fork: null,
     explicit: null,
+    spawnCommand: false,
+    toggle: false,
     spawned: false,
     spawnedRule: "project-default",
     parentRecord: null,
@@ -44,6 +46,25 @@ describe("decide", () => {
   it("lets an unknown model through, for Claude Code to decide", () => {
     expect(decide(facts({ explicit: true, model: null }))).toMatchObject({ codeMode: "on" });
     expect(decide(facts({ explicit: true, model: "opus" }))).toMatchObject({ codeMode: "on" });
+  });
+
+  it("turns it on from bb code-mode spawn, whatever the spawned-threads setting says", () => {
+    expect(decide(facts({ spawnCommand: true, spawned: true, spawnedRule: "off" }))).toEqual({ kind: "record", codeMode: "on", reason: "started with bb code-mode spawn" });
+  });
+
+  it("refuses bb code-mode spawn where Send in Code Mode is refused, pointing at bb thread spawn", () => {
+    for (const decision of [decide(facts({ spawnCommand: true, hostAllowed: false })), decide(facts({ spawnCommand: true, model: "claude-opus-5" }))]) {
+      expect(decision.kind).toBe("reject");
+      expect(decision.kind === "reject" && decision.message).toContain("or start the thread with bb thread spawn");
+    }
+  });
+
+  it("follows the toolbar toggle for a thread a person starts, not for one an agent starts", () => {
+    expect(decide(facts({ toggle: true }))).toMatchObject({ codeMode: "on", reason: "the toolbar's Code Mode toggle" });
+    expect(decide(facts({ toggle: true, spawned: true }))).toMatchObject({ codeMode: "off" });
+    expect(decide(facts({ toggle: true, explicit: false }))).toMatchObject({ codeMode: "off", reason: "sent without Code Mode" });
+    expect(decide(facts({ toggle: true, hostAllowed: false }))).toMatchObject({ codeMode: "off" });
+    expect(decide(facts({ toggle: true, model: "claude-sonnet-5" }))).toMatchObject({ codeMode: "off" });
   });
 
   it("follows the project's default for a thread a person starts", () => {
@@ -95,9 +116,16 @@ describe("requireWrapper", () => {
     expect(decision.kind === "reject" && decision.message).toContain("Code Mode's wrapper isn't ready on MacMini: This machine's bb has no Node");
   });
 
-  it("leaves a default-on thread off there instead", async () => {
+  it("refuses bb code-mode spawn there too", async () => {
+    const spawned = facts({ spawnCommand: true, spawned: true });
+    const decision = await requireWrapper(decide(spawned), spawned, notReady);
+    expect(decision.kind === "reject" && decision.message).toContain("Code Mode's wrapper isn't ready on MacMini");
+  });
+
+  it("leaves a default-on thread off there instead, the toolbar toggle's included", async () => {
     const decision = await requireWrapper(decide(facts({ projectDefault: true })), facts({ projectDefault: true }), notReady);
     expect(decision).toMatchObject({ kind: "record", codeMode: "off" });
+    expect(await requireWrapper(decide(facts({ toggle: true })), facts({ toggle: true }), notReady)).toMatchObject({ kind: "record", codeMode: "off" });
   });
 
   it("asks nothing for an off decision or a fork, and keeps a ready one", async () => {

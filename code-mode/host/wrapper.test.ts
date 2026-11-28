@@ -133,7 +133,16 @@ describe("the real claude lookup", () => {
     const local = executable(join(home, ".local", "bin", "claude"));
     expect(wrapper.realClaude({ PATH: join(root, "bin") }, home, [])).toBe(local);
     expect(wrapper.realClaude({ PATH: join(root, "bin") }, home, [local])).toBe(onPath);
-    expect(wrapper.realClaude({ PATH: "" }, home, [local])).toBeNull();
+    expect(wrapper.realClaude({ PATH: "" }, home, [local], [])).toBeNull();
+  });
+
+  it("then tries ~/.claude/local and Homebrew, for a PATH without them", () => {
+    const home = join(root, "home");
+    const brew = executable(join(root, "opt", "homebrew", "bin", "claude"));
+    expect(wrapper.realClaude({ PATH: "" }, home, [], [join(home, ".claude", "local", "claude"), brew])).toBe(brew);
+    const old = executable(join(home, ".claude", "local", "claude"));
+    expect(wrapper.realClaude({ PATH: "" }, home, [], [old, brew])).toBe(old);
+    expect(wrapper.knownClaudePaths(home)).toEqual([old, "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]);
   });
 });
 
@@ -195,8 +204,8 @@ describe("the launcher", () => {
     const log = readFileSync(join(root, "host-data", "wrapper.log"), "utf8").trim().split("\n");
     expect(log).toHaveLength(1);
     const entry = JSON.parse(log[0]!);
-    expect(entry).toMatchObject({ thread: "thr_log", decision: "on", reason: "new session", session: null });
-    expect(Object.keys(entry).sort()).toEqual(["at", "decision", "pid", "reason", "session", "thread"]);
+    expect(entry).toMatchObject({ thread: "thr_log", decision: "on", reason: "new session", session: null, model: null });
+    expect(Object.keys(entry).sort()).toEqual(["at", "decision", "model", "pid", "reason", "session", "thread"]);
     expect(log[0]).not.toContain("prompt text");
     expect(log[0]).not.toContain("token-value");
   });
@@ -211,8 +220,35 @@ describe("the launcher", () => {
     expect(run(launcher, [...SDK, "--settings", "{}"], {}).args).toEqual([...SDK, "--settings", "{}"]);
   });
 
-  it("fails with a message when there is no real claude", async () => {
+  it("logs the model bb asked for, and never one that isn't a plain id", async () => {
     const launcher = await installed();
+    fakeClaude(join(root, "home", ".local", "bin", "claude"));
+    run(launcher, [...SDK, "--model", "claude-haiku-5-5"], {});
+    run(launcher, [...SDK, "--model", "not a model id; rm -rf"], {});
+    const entries = readFileSync(join(root, "host-data", "wrapper.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(entries.map((entry) => entry.model)).toEqual(["claude-haiku-5-5", null]);
+  });
+
+  it("finds claude in ~/.claude/local or Homebrew when the daemon's Node is gone and PATH lacks it", async () => {
+    const dataDir = join(root, "broken");
+    mkdirSync(dataDir, { recursive: true });
+    const launcher = join(dataDir, LAUNCHER_NAME);
+    const brew = join(root, "opt", "homebrew", "bin", "claude");
+    writeFileSync(launcher, launcherScript({ node: join(root, "no-such-node"), script: join(dataDir, SCRIPT_NAME), knownClaudePaths: ['"$HOME/.claude/local/claude"', shellQuote(brew)] }));
+    chmodSync(launcher, 0o755);
+    fakeClaude(brew);
+    const result = spawnSync(launcher, [...SDK, "--settings", "{}"], { env: { PATH: "/usr/bin:/bin", HOME: join(root, "home") }, encoding: "utf8" });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).args).toEqual([...SDK, "--settings", "{}"]);
+  });
+
+  it("fails with a message when there is no real claude", async () => {
+    // Without the daemon's Node, so only the launcher's own search runs, over places this test owns.
+    const dataDir = join(root, "empty");
+    mkdirSync(dataDir, { recursive: true });
+    const launcher = join(dataDir, LAUNCHER_NAME);
+    writeFileSync(launcher, launcherScript({ node: join(root, "no-such-node"), script: join(dataDir, SCRIPT_NAME), knownClaudePaths: [shellQuote(join(root, "nowhere", "claude"))] }));
+    chmodSync(launcher, 0o755);
     const result = spawnSync(launcher, SDK, { env: { PATH: "/usr/bin:/bin", HOME: join(root, "home") }, encoding: "utf8" });
     expect(result.status).toBe(127);
     expect(result.stderr).toContain("no real claude found");

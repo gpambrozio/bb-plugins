@@ -4,7 +4,7 @@
 //   agent, a model without Code Mode, or a machine where Code Mode is off or its wrapper isn't ready.
 //   The project's default does not matter: the row is the thread's own choice.
 // - "Send without Code Mode" starts it without, and is offered only when the thread would otherwise
-//   start in Code Mode by default (its project and its machine are on).
+//   start in Code Mode by default (its project, or the toolbar's toggle, and its machine are on).
 //
 // bb draws every registered row and lets a row be greyed out but not hidden, with a label and a
 // description fixed at registration, so the row that doesn't apply is greyed out, and the reason is
@@ -46,11 +46,16 @@ export function sendInBlocked(selection: ComposerSelection | null, facts: Compos
   return null;
 }
 
-/** Whether a plain send would start this thread in Code Mode by its project's default. */
+/** Whether this thread's project starts its new threads in Code Mode. */
+export function projectStartsInCodeMode(selection: ComposerSelection | null, scope: PluginComposerScope, facts: ComposerFactsState): boolean {
+  const projectId = selection?.projectId ?? (scope.kind === "new-thread" ? scope.projectId : null);
+  return facts.config !== null && projectId != null && projectDefault(facts.config, facts.projectNames[projectId]);
+}
+
+/** Whether a plain send would start this thread in Code Mode: by its project's default or the toolbar's toggle. */
 export function startsInCodeModeByDefault(selection: ComposerSelection | null, scope: PluginComposerScope, facts: ComposerFactsState): boolean {
   if (facts.config === null || sendInBlocked(selection, facts) !== null) return false;
-  const projectId = selection?.projectId ?? (scope.kind === "new-thread" ? scope.projectId : null);
-  if (!projectId || !projectDefault(facts.config, facts.projectNames[projectId])) return false;
+  if (facts.toggle !== true && !projectStartsInCodeMode(selection, scope, facts)) return false;
   const hostId = selectedHostId(selection);
   return hostId === null || hostAllowed(facts.config, hostId);
 }
@@ -78,7 +83,7 @@ export const sendWithoutCodeMode: ComposerSendMenuItem = {
   label: "Send without Code Mode",
   icon: CODE_MODE_ICON,
   description:
-    "Start this thread with the ordinary tools, though its project starts new threads in Code Mode; the thread keeps that choice for good. Offered only when the thread would otherwise start in Code Mode.",
+    "Start this thread with the ordinary tools, though its project or the toolbar's Code Mode toggle starts new threads in Code Mode; the thread keeps that choice for good. Offered only when the thread would otherwise start in Code Mode.",
   disabled: (composer) => !startsInCodeModeByDefault(composer.selection, composer.scope, composerFacts()),
   run: ({ composer }) => submit(composer, SEND_WITHOUT_DATA),
 };

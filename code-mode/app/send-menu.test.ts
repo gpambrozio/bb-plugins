@@ -12,6 +12,7 @@ const WORK_LAPTOP = "host_work_laptop";
 function facts(overrides: Partial<ComposerFactsState> = {}): ComposerFactsState {
   return {
     config: { projectNames: { "Acme Web": true }, hosts: { [MINI]: true } },
+    toggle: false,
     statuses: { [MINI]: { ok: true, message: "Wrapper ready" } },
     hostNames: { [MINI]: "MacMini", [WORK_LAPTOP]: "Work Laptop" },
     projectNames: { proj_acme: "Acme Web", proj_ios: "iOS-Doximity" },
@@ -75,6 +76,12 @@ describe("Send without Code Mode", () => {
     expect(startsInCodeModeByDefault(onMachine(MINI, { projectId: "proj_ios" }), NEW_THREAD, facts())).toBe(false);
     expect(startsInCodeModeByDefault(onMachine(WORK_LAPTOP, { projectId: "proj_acme" }), NEW_THREAD, facts())).toBe(false);
     expect(startsInCodeModeByDefault(onMachine(MINI, { projectId: "proj_acme", model: "claude-opus-5" }), NEW_THREAD, facts())).toBe(false);
+  });
+
+  it("is offered when the toolbar's toggle is on, in a project that is off", () => {
+    expect(startsInCodeModeByDefault(onMachine(MINI, { projectId: "proj_ios" }), NEW_THREAD, facts({ toggle: true }))).toBe(true);
+    expect(startsInCodeModeByDefault(onMachine(WORK_LAPTOP, { projectId: "proj_ios" }), NEW_THREAD, facts({ toggle: true }))).toBe(false);
+    expect(startsInCodeModeByDefault(onMachine(MINI, { projectId: "proj_ios", model: "claude-opus-5" }), NEW_THREAD, facts({ toggle: true }))).toBe(false);
   });
 
   it("reads the project from the composer's scope when the picker has none", () => {

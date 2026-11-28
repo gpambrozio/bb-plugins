@@ -18,6 +18,7 @@ import type { SpawnedRule } from "../shared/settings";
 import type { ConfigStore } from "./config-store";
 import { decide, modelGuard, requireWrapper, type DecisionFacts } from "./decide";
 import type { Records } from "./records";
+import type { ToggleStore } from "./toggle-store";
 import type { Wrappers } from "./wrappers";
 
 export const CLAUDE_CODE = "claude-code";
@@ -42,6 +43,7 @@ export interface PolicyDeps {
   records: Records;
   config: ConfigStore;
   spawnedRule(): Promise<SpawnedRule>;
+  toggle: Pick<ToggleStore, "get">;
   getThread(threadId: string): Promise<ThreadFacts | null>;
   wrappers: Wrappers;
   log: { info(message: string): void; warn(message: string): void; error(message: string): void };
@@ -80,6 +82,8 @@ export function createPolicy(deps: PolicyDeps) {
     thread: Pick<ThreadFacts, "originKind" | "sourceThreadId" | "parentThreadId" | "originPluginId">;
     projectName: string | null;
     explicit: boolean | null;
+    spawnCommand: boolean;
+    toggle: boolean;
     starter: string | null;
     spawned: boolean;
     hostId: string | null;
@@ -94,6 +98,8 @@ export function createPolicy(deps: PolicyDeps) {
     return {
       fork: source ? { sourceRecord: await records.get(source) } : null,
       explicit: args.explicit,
+      spawnCommand: args.spawnCommand,
+      toggle: args.toggle,
       spawned: args.spawned,
       spawnedRule: rule,
       parentRecord,
@@ -120,10 +126,16 @@ export function createPolicy(deps: PolicyDeps) {
     const starter = ctx.parentThreadId ?? ctx.thread.parentThreadId ?? sender;
     const spawned = starter !== null || ctx.senderThreadId === "mixed" || ctx.thread.originPluginId !== null || ctx.initiator === "agent";
     const hostId = ctx.host?.id ?? null;
+    // `bb code-mode spawn` stamps this plugin as the thread's origin; nothing else does.
+    const spawnCommand = ctx.thread.originPluginId === deps.pluginId || ctx.originPluginId === deps.pluginId;
+    // The toolbar toggle is for the threads a person starts from the app's composer.
+    const fromApp = !spawned && ctx.origin === "app";
     const known = await facts({
       thread: ctx.thread,
       projectName: ctx.project.name,
       explicit: submissionChoice(ctx.experimental_submission, deps.pluginId),
+      spawnCommand,
+      toggle: fromApp && (await deps.toggle.get()),
       starter,
       spawned,
       hostId,
