@@ -9,11 +9,17 @@
 // wrapper isn't ready) it shows off, faded and disabled, and its tooltip says why (app/toggle-view.ts):
 // the thread starts without Code Mode whatever the choice says, so it must not look, or be turned, on.
 //
+// The tooltip is bb's own (components/ui/tooltip.tsx, vendored from bb's @bb registry), shown on hover
+// and on keyboard focus in every state. A native `title` did not show in the owner's bb app (#138), and
+// the button is aria-disabled rather than disabled, so a blocked one still gets hover and focus.
+//
 // Adapted from bb-plugin-claude-code-mode's toolbar button (app.tsx, MIT, © 2026 JonniK,
 // https://github.com/jonnik-bb-plugins/bb-plugin-claude-code-mode): the Code icon, filled when on, and a
 // tooltip with the reason.
 import { experimental_Icon as Icon, experimental_useRpcQuery, useComposer, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { useEffect, useState } from "react";
+
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { rpcContract, type RpcContract } from "../shared/contract";
 import { CODE_MODE_ICON, TOGGLE_NAME, toggleView, type ToggleFacts } from "./toggle-view";
@@ -75,22 +81,28 @@ export function ToggleButton({ facts }: { facts: ToggleFacts & { refetchChoices(
   };
 
   return (
-    <button
-      type="button"
-      title={view.tooltip}
-      aria-label={TOGGLE_NAME}
-      aria-pressed={view.pressed}
-      // aria-disabled rather than disabled, so the tooltip with the reason still shows.
-      aria-disabled={!view.applies}
-      aria-busy={saving}
-      onClick={() => void flip()}
-      className={[
-        "inline-flex h-8 items-center justify-center rounded-md px-2 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-        view.pressed ? "bg-primary text-primary-foreground" : "text-muted-foreground",
-        view.applies ? (view.pressed ? "" : "hover:bg-state-hover") : "cursor-default opacity-50",
-      ].join(" ")}
-    >
-      <Icon name={CODE_MODE_ICON} className="size-4" aria-hidden />
-    </button>
+    <TooltipProvider delayDuration={300}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label={TOGGLE_NAME}
+            aria-pressed={view.pressed}
+            // aria-disabled rather than disabled, so the tooltip with the reason still shows.
+            aria-disabled={!view.applies}
+            aria-busy={saving}
+            onClick={() => void flip()}
+            className={[
+              "inline-flex h-8 items-center justify-center rounded-md px-2 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              view.pressed ? "bg-primary text-primary-foreground" : "text-muted-foreground",
+              view.applies ? (view.pressed ? "" : "hover:bg-state-hover") : "cursor-default opacity-50",
+            ].join(" ")}
+          >
+            <Icon name={CODE_MODE_ICON} className="size-4" aria-hidden />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent>{view.tooltip}</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   );
 }

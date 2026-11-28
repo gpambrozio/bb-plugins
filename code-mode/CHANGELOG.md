@@ -12,7 +12,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A `</>` button in the New thread composer's toolbar**, filled when the next thread you start there
   will run in Code Mode. It starts from the project's default; a click flips it for that project and
   remembers your choice, without changing the project's default, so threads agents and plugins start
-  keep following that. Its tooltip says where its state comes from and what a click does. Where Code
+  keep following that. Its tooltip, shown on hover and on keyboard focus in every state, says where its state comes from and what a click does. Where Code
   Mode can't run (another agent, a model without Code Mode, a machine where Code Mode is off or not
   ready), it shows off and can't be clicked, and its tooltip says why. It is shown on phones too.
 - **A Code Mode pill** above the composer of a thread that runs in Code Mode, always in view.

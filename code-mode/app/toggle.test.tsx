@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ToggleButton } from "./toggle";
@@ -118,10 +118,37 @@ describe("the toggle button", () => {
     expect(button.getAttribute("aria-pressed")).toBe("false");
     expect(button.getAttribute("aria-disabled")).toBe("true");
     expect(button.className).toContain("opacity-50");
-    expect(button.getAttribute("title")).toBe("Off for this thread: Code Mode is off on Work Laptop.");
     await act(async () => {
       fireEvent.click(button);
     });
     expect(call).not.toHaveBeenCalled();
+  });
+});
+
+describe("the button's tooltip", () => {
+  const states: [string, Partial<ToggleFacts>, unknown, string][] = [
+    ["on by default", {}, composerOn(MINI), "On: SurfTracker's default. Click to start your threads here without Code Mode."],
+    ["off by default", {}, composerOn(MINI, { projectId: "proj_ios" }), "Off: ios-app's default. Click to start your threads here in Code Mode."],
+    ["the owner's choice, on", { choices: { projectNames: { "ios-app": true }, allProjects: false } }, composerOn(MINI, { projectId: "proj_ios" }), "On: your choice for ios-app. Click to start your threads here without Code Mode."],
+    ["the owner's choice, off", { choices: { projectNames: { SurfTracker: false }, allProjects: false } }, composerOn(MINI), "Off: your choice for SurfTracker. Click to start your threads here in Code Mode."],
+    ["can't apply", {}, composerOn(WORK_LAPTOP), "Off for this thread: Code Mode is off on Work Laptop."],
+  ];
+
+  it.each(states)("shows on keyboard focus: %s (regression: no tooltip on hover in the app)", async (_name, overrides, picked, text) => {
+    selection = picked;
+    render(<ToggleButton facts={{ ...facts(overrides), refetchChoices: refetch }} />);
+    const button = screen.getByRole("button", { name: TOGGLE_NAME });
+    expect(button.hasAttribute("title")).toBe(false);
+    fireEvent.keyDown(document.body, { key: "Tab" });
+    act(() => button.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toBe(text);
+  });
+
+  it.each(states)("shows on hover: %s", async (_name, overrides, picked, text) => {
+    selection = picked;
+    render(<ToggleButton facts={{ ...facts(overrides), refetchChoices: refetch }} />);
+    const button = screen.getByRole("button", { name: TOGGLE_NAME });
+    fireEvent.pointerMove(button, { pointerType: "mouse" });
+    await waitFor(() => expect(screen.getByRole("tooltip").textContent).toBe(text), { timeout: 2000 });
   });
 });

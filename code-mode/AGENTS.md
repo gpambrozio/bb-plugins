@@ -105,7 +105,9 @@ no restart. Read the repository's `AGENTS.md` first.
   thread a person starts from the app (`origin: "app"`, not spawned). Where it can't apply (another
   agent, a model without Code Mode, a machine that is off or not ready) it shows **off, faded and
   disabled** (`aria-disabled`, so the tooltip with the reason still shows), and the thread starts
-  without Code Mode; the send is not refused. It is always shown, with no setting to hide it.
+  without Code Mode; the send is not refused. The tooltip is bb's own (`components/ui/tooltip.tsx`, the
+  `@bb` registry copy project-actions vendors), on hover and keyboard focus: a native `title` did not
+  show in the owner's bb app at all (#138), so don't go back to it. It is always shown, with no setting to hide it.
 - **`bb code-mode spawn` is an explicit choice.** Before spawning it checks the model and, where it can
   name the machine (`--environment`, `--new-environment`), the machine switch and the wrapper's
   readiness. With the project's default environment the dispatch hook refuses instead: bb 0.50.1 then
