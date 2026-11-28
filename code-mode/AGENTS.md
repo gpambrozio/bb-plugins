@@ -111,7 +111,10 @@ no restart. Read the repository's `AGENTS.md` first.
   Enter, but not bb's Send button or Send-options menu (checked live, bb 0.50.1), so the hold also swallows
   pointer, click, key and submit events aimed at the composer's form, in the capture phase, until the
   save and the refresh end, fail, or the button unmounts. On the server `toggle.get` waits for pending
-  writes, so the dispatch hook never reads a choice older than a click that reached it first.
+  writes, so the dispatch hook never reads a choice older than a click that reached it first. The
+  choices a successful `toggle.set` answers with are shown at once and stand until the query brings
+  different data, so a refresh that fails after a confirmed save never puts the old choice back; only a
+  failed `toggle.set` does (review pass 2).
 - **The toggle follows a renamed project**: it re-reads project names on `project:changed`, so display,
   click and dispatch use the same, current name. `toggle.set` refuses plugin callers
   (`experimental_caller.kind === "plugin"`): the choice is the owner's own. The tooltip is bb's own (`components/ui/tooltip.tsx`, the

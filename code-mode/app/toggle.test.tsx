@@ -84,6 +84,7 @@ describe("the toggle's look and tooltip", () => {
 const call = vi.fn(async (_method: string, _input: unknown): Promise<unknown> => ({}));
 const setInputLock = vi.fn();
 const refetch = vi.fn(async () => undefined);
+const confirmChoices = vi.fn();
 let selection: unknown = null;
 
 vi.mock("@get-bb/plugin-sdk/app", () => ({
@@ -98,13 +99,14 @@ afterEach(() => {
   call.mockImplementation(async () => ({}));
   refetch.mockClear();
   setInputLock.mockClear();
+  confirmChoices.mockClear();
   selection = null;
 });
 
 describe("the toggle button", () => {
   it("flips the owner's choice for the selected project, not the project's switch", async () => {
     selection = composerOn(MINI);
-    render(<ToggleButton facts={{ ...facts(), refetchChoices: refetch }} />);
+    render(<ToggleButton facts={{ ...facts(), refetchChoices: refetch, confirmChoices }} />);
     const button = screen.getByRole("button", { name: TOGGLE_NAME });
     expect(button.getAttribute("aria-pressed")).toBe("true");
     await act(async () => {
@@ -116,7 +118,7 @@ describe("the toggle button", () => {
 
   it("is disabled where it can't apply, and a click does nothing", async () => {
     selection = composerOn(WORK_LAPTOP);
-    render(<ToggleButton facts={{ ...facts(), refetchChoices: refetch }} />);
+    render(<ToggleButton facts={{ ...facts(), refetchChoices: refetch, confirmChoices }} />);
     const button = screen.getByRole("button", { name: TOGGLE_NAME });
     expect(button.getAttribute("aria-pressed")).toBe("false");
     expect(button.getAttribute("aria-disabled")).toBe("true");
@@ -139,7 +141,7 @@ describe("the button's tooltip", () => {
 
   it.each(states)("shows on keyboard focus: %s (regression: no tooltip on hover in the app)", async (_name, overrides, picked, text) => {
     selection = picked;
-    render(<ToggleButton facts={{ ...facts(overrides), refetchChoices: refetch }} />);
+    render(<ToggleButton facts={{ ...facts(overrides), refetchChoices: refetch, confirmChoices }} />);
     const button = screen.getByRole("button", { name: TOGGLE_NAME });
     expect(button.hasAttribute("title")).toBe(false);
     fireEvent.keyDown(document.body, { key: "Tab" });
@@ -149,7 +151,7 @@ describe("the button's tooltip", () => {
 
   it.each(states)("shows on hover: %s", async (_name, overrides, picked, text) => {
     selection = picked;
-    render(<ToggleButton facts={{ ...facts(overrides), refetchChoices: refetch }} />);
+    render(<ToggleButton facts={{ ...facts(overrides), refetchChoices: refetch, confirmChoices }} />);
     const button = screen.getByRole("button", { name: TOGGLE_NAME });
     fireEvent.pointerMove(button, { pointerType: "mouse" });
     await waitFor(() => expect(screen.getByRole("tooltip").textContent).toBe(text), { timeout: 2000 });
@@ -192,7 +194,7 @@ describe("a send during a toggle save (review pass 1, finding 1)", () => {
     call.mockImplementation(() => save.promise);
     const onSend = vi.fn();
     const onKey = vi.fn();
-    render(<Composer onSend={onSend} onKey={onKey} facts={{ ...facts(overrides), refetchChoices: refetch }} />);
+    render(<Composer onSend={onSend} onKey={onKey} facts={{ ...facts(overrides), refetchChoices: refetch, confirmChoices }} />);
     const button = screen.getByRole("button", { name: TOGGLE_NAME });
     expect(button.getAttribute("aria-pressed")).toBe(String(before));
     // Click, and send at once, by the button and by a key.
@@ -219,7 +221,7 @@ describe("a send during a toggle save (review pass 1, finding 1)", () => {
     const save = deferred();
     call.mockImplementation(() => save.promise);
     const onSend = vi.fn();
-    render(<Composer onSend={onSend} onKey={() => undefined} facts={{ ...facts(), refetchChoices: refetch }} />);
+    render(<Composer onSend={onSend} onKey={() => undefined} facts={{ ...facts(), refetchChoices: refetch, confirmChoices }} />);
     const button = screen.getByRole("button", { name: TOGGLE_NAME });
     fireEvent.click(button);
     await act(async () => {
@@ -236,7 +238,7 @@ describe("a send during a toggle save (review pass 1, finding 1)", () => {
     call.mockImplementation(() => new Promise(() => undefined));
     const outside = vi.fn();
     document.addEventListener("click", outside);
-    const { unmount } = render(<Composer onSend={() => undefined} onKey={() => undefined} facts={{ ...facts(), refetchChoices: refetch }} />);
+    const { unmount } = render(<Composer onSend={() => undefined} onKey={() => undefined} facts={{ ...facts(), refetchChoices: refetch, confirmChoices }} />);
     fireEvent.click(screen.getByRole("button", { name: TOGGLE_NAME }));
     const submit = screen.getByRole("button", { name: "Submit (Enter)" });
     unmount();

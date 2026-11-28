@@ -21,11 +21,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
+import type { Choices } from "../shared/choices";
 import { rpcContract, type RpcContract } from "../shared/contract";
 import { CODE_MODE_ICON, TOGGLE_NAME, toggleView, type ToggleFacts } from "./toggle-view";
 
+/** The toggle's facts, plus how a click reports what it saved. */
+export interface ToggleFactsHandle extends ToggleFacts {
+  /** The choices a successful save answered with: shown until a refresh brings newer ones. */
+  confirmChoices(choices: Choices): void;
+  refetchChoices(): Promise<unknown>;
+}
+
 /** Everything the toggle reads: the switches, the owner's choices, the machines' wrapper statuses, and names. */
-export function useToggleFacts(): ToggleFacts & { refetchChoices(): Promise<unknown> } {
+export function useToggleFacts(): ToggleFactsHandle {
   const sdk = useSdk();
   const config = experimental_useRpcQuery({ contract: rpcContract, method: "config.get", input: {} });
   const statuses = experimental_useRpcQuery({ contract: rpcContract, method: "hosts.status", input: {} });
@@ -51,11 +59,17 @@ export function useToggleFacts(): ToggleFacts & { refetchChoices(): Promise<unkn
       live = false;
     };
   }, [sdk, namesVersion]);
+  // A save's answer is what the server committed. It stands until the query brings different data, so a
+  // refresh that fails after a successful save never puts the old choice back (review pass 2).
+  const [confirmed, setConfirmed] = useState<{ choices: Choices; over: unknown } | null>(null);
+  const current = confirmed !== null && confirmed.over === choices.data ? confirmed.choices : (choices.data ?? null);
+  const confirmChoices = useCallback((saved: Choices) => setConfirmed({ choices: saved, over: choices.data }), [choices.data]);
   return {
     config: config.data ?? null,
-    choices: choices.data ?? null,
+    choices: current,
     statuses: statuses.data ?? {},
     ...names,
+    confirmChoices,
     refetchChoices: () => choices.refetch(),
   };
 }
@@ -65,7 +79,7 @@ export function CodeModeToggle() {
 }
 
 /** The button itself, for what the facts say. */
-export function ToggleButton({ facts }: { facts: ToggleFacts & { refetchChoices(): Promise<unknown> } }) {
+export function ToggleButton({ facts }: { facts: ToggleFactsHandle }) {
   const composer = useComposer();
   const rpc = useRpc<RpcContract>();
   /** The choice being saved, drawn at once; null when nothing is being saved. */
@@ -84,10 +98,20 @@ export function ToggleButton({ facts }: { facts: ToggleFacts & { refetchChoices(
     hold(true);
     setSaving(next);
     try {
-      await rpc.call("toggle.set", { projectName: computed.projectName, on: next });
-      await facts.refetchChoices();
-    } catch {
-      // It stays as it was; the toggle shows the stored choice again.
+      let saved: Choices;
+      try {
+        saved = await rpc.call("toggle.set", { projectName: computed.projectName, on: next });
+      } catch {
+        // Not saved: the toggle shows the stored choice again.
+        return;
+      }
+      // Saved: show what the server committed, whatever the refresh does.
+      facts.confirmChoices(saved);
+      try {
+        await facts.refetchChoices();
+      } catch {
+        // The confirmed choice stays on show; a later refresh brings the rest.
+      }
     } finally {
       hold(false);
       setSaving(null);
