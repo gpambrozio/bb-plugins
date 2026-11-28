@@ -37,6 +37,29 @@ describe("the toggle store", () => {
     expect(reads.filter((key) => key === CHOICES_KEY)).toHaveLength(1);
   });
 
+  it.each([true, false])("answers a read made while a write to %s is pending with that write (review pass 1, finding 1)", async (on) => {
+    const values = new Map<string, unknown>([[CHOICES_KEY, { projectNames: { SurfTracker: !on } }]]);
+    let finishWrite!: () => void;
+    const kv = {
+      get: async <T,>(key: string) => values.get(key) as T | undefined,
+      set: (key: string, value: unknown) =>
+        new Promise<void>((resolve) => {
+          finishWrite = () => {
+            values.set(key, value);
+            resolve();
+          };
+        }),
+    };
+    const store = createToggleStore({ kv, changed: () => undefined, log });
+    expect((await store.get()).projectNames.SurfTracker).toBe(!on);
+    const writing = store.set("SurfTracker", on);
+    const read = store.get();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    finishWrite();
+    expect((await read).projectNames.SurfTracker).toBe(on);
+    await writing;
+  });
+
   it("reads the pre-release switch for every project as allProjects, and leaves it in place", async () => {
     const { kv, values } = memoryKv({ [LEGACY_TOGGLE_KEY]: true });
     const store = createToggleStore({ kv, changed: () => undefined, log });

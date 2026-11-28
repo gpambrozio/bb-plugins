@@ -329,6 +329,10 @@ What a port only learns by running it:
   bb keeps the executable a thread attached with until the thread stops, and contributes nothing when the
   resolver throws or takes over five seconds: answer from memory, and never change a thread's answer
   (`code-mode/AGENTS.md`).
+- **`useComposer().setInputLock(true)` does not stop a send.** It makes the editor read-only, which stops
+  typing and Enter, but bb's Send button and Send-options menu still submit (bb 0.50.1, checked live). To
+  hold a send, also swallow the composer form's pointer, click, key and submit events in the capture phase
+  (`code-mode/app/toggle.tsx`, `useComposerHold`).
 - **A Send-menu row can tag one send for a dispatch hook.** `composer.submit({ experimental_data })` from
   an `app.composer.customize` `sendMenu` row reaches `message.dispatch` as `experimental_submission`
   (`{ pluginId, data }`), on that send's first dispatch attempt only: a queued re-attempt carries none,

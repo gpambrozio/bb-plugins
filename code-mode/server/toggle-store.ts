@@ -33,7 +33,8 @@ export function createToggleStore(deps: ToggleStoreDeps) {
     return choicesSchema.parse({ projectNames: parsed?.success ? parsed.data.projectNames : {}, allProjects: legacy === true });
   }
 
-  function get(): Promise<Choices> {
+  /** The cached choices, loading them once; does not wait for writes (the writes themselves use it). */
+  function read(): Promise<Choices> {
     if (cached) return Promise.resolve(cached);
     loading ??= load()
       .then((choices) => (cached = choices))
@@ -43,10 +44,19 @@ export function createToggleStore(deps: ToggleStoreDeps) {
     return loading;
   }
 
+  /**
+   * The choices, after every write already asked for has landed: the dispatch hook reads this, and a send
+   * that reaches it while a click's write is still pending must see that click (review pass 1, finding 1).
+   */
+  async function get(): Promise<Choices> {
+    await writes;
+    return read();
+  }
+
   /** Remembers the owner's choice for one project name. */
   function set(projectName: string, on: boolean): Promise<Choices> {
     const next = writes.then(async () => {
-      const current = await get();
+      const current = await read();
       const updated: Choices = { ...current, projectNames: { ...current.projectNames, [projectName]: on } };
       await deps.kv.set(CHOICES_KEY, { projectNames: updated.projectNames });
       cached = updated;

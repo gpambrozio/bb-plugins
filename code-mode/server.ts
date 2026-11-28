@@ -108,7 +108,11 @@ export default async function plugin(bb: BbPluginApi) {
     },
     "config.get": () => config.get(),
     "toggle.get": () => toggle.get(),
-    "toggle.set": ({ projectName, on }) => toggle.set(projectName, on),
+    // The owner's own choice: only the app (a client) may change it, never another plugin.
+    "toggle.set": ({ projectName, on }, ctx) => {
+      if (ctx?.experimental_caller?.kind === "plugin") throw new Error("Only the Code Mode button in the app can change your Code Mode choice for a project.");
+      return toggle.set(projectName, on);
+    },
     "config.setProjectName": ({ name, on }) => config.setProjectNames([name], on),
     "config.setHost": async ({ hostId, on }) => {
       const updated = await config.setHosts([hostId], on);

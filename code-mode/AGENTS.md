@@ -105,7 +105,16 @@ no restart. Read the repository's `AGENTS.md` first.
   thread a person starts from the app (`origin: "app"`, not spawned). Where it can't apply (another
   agent, a model without Code Mode, a machine that is off or not ready) it shows **off, faded and
   disabled** (`aria-disabled`, so the tooltip with the reason still shows), and the thread starts
-  without Code Mode; the send is not refused. The tooltip is bb's own (`components/ui/tooltip.tsx`, the
+  without Code Mode; the send is not refused.
+- **A toggle click and a send can't cross** (review pass 1). While a click is being saved the button
+  shows the choice being saved and holds the composer (`useComposerHold`): `setInputLock` stops typing and
+  Enter, but not bb's Send button or Send-options menu (checked live, bb 0.50.1), so the hold also swallows
+  pointer, click, key and submit events aimed at the composer's form, in the capture phase, until the
+  save and the refresh end, fail, or the button unmounts. On the server `toggle.get` waits for pending
+  writes, so the dispatch hook never reads a choice older than a click that reached it first.
+- **The toggle follows a renamed project**: it re-reads project names on `project:changed`, so display,
+  click and dispatch use the same, current name. `toggle.set` refuses plugin callers
+  (`experimental_caller.kind === "plugin"`): the choice is the owner's own. The tooltip is bb's own (`components/ui/tooltip.tsx`, the
   `@bb` registry copy project-actions vendors), on hover and keyboard focus: a native `title` did not
   show in the owner's bb app at all (#138), so don't go back to it. It is always shown, with no setting to hide it.
 - **`bb code-mode spawn` is an explicit choice.** Before spawning it checks the model and, where it can

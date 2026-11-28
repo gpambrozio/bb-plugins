@@ -81,20 +81,23 @@ describe("the toggle's look and tooltip", () => {
   });
 });
 
-const call = vi.fn(async (_method: string, _input: unknown) => ({}));
+const call = vi.fn(async (_method: string, _input: unknown): Promise<unknown> => ({}));
+const setInputLock = vi.fn();
 const refetch = vi.fn(async () => undefined);
 let selection: unknown = null;
 
 vi.mock("@get-bb/plugin-sdk/app", () => ({
   experimental_Icon: (props: { name: string }) => <i data-icon={props.name} />,
-  useComposer: () => ({ selection, scope: { kind: "new-thread", projectId: null } }),
+  useComposer: () => ({ selection, scope: { kind: "new-thread", projectId: null }, setInputLock }),
   useRpc: () => ({ call }),
 }));
 
 afterEach(() => {
   cleanup();
-  call.mockClear();
+  call.mockReset();
+  call.mockImplementation(async () => ({}));
   refetch.mockClear();
+  setInputLock.mockClear();
   selection = null;
 });
 
@@ -150,5 +153,99 @@ describe("the button's tooltip", () => {
     const button = screen.getByRole("button", { name: TOGGLE_NAME });
     fireEvent.pointerMove(button, { pointerType: "mouse" });
     await waitFor(() => expect(screen.getByRole("tooltip").textContent).toBe(text), { timeout: 2000 });
+  });
+});
+
+/** A composer form around the button, with a send button and a text box, as bb's is. */
+function Composer({ onSend, onKey, facts: given }: { onSend(): void; onKey(): void; facts: Parameters<typeof ToggleButton>[0]["facts"] }) {
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSend();
+      }}
+    >
+      <textarea aria-label="Draft" onKeyDown={onKey} />
+      <ToggleButton facts={given} />
+      <button type="submit">Submit (Enter)</button>
+    </form>
+  );
+}
+
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<unknown>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("a send during a toggle save (review pass 1, finding 1)", () => {
+  it.each([
+    ["on to off", {}, true],
+    ["off to on", { choices: { projectNames: { SurfTracker: false }, allProjects: false } }, false],
+  ] as const)("is held until the save and the refresh end: %s", async (_name, overrides, before) => {
+    selection = composerOn(MINI);
+    const save = deferred();
+    call.mockImplementation(() => save.promise);
+    const onSend = vi.fn();
+    const onKey = vi.fn();
+    render(<Composer onSend={onSend} onKey={onKey} facts={{ ...facts(overrides), refetchChoices: refetch }} />);
+    const button = screen.getByRole("button", { name: TOGGLE_NAME });
+    expect(button.getAttribute("aria-pressed")).toBe(String(before));
+    // Click, and send at once, by the button and by a key.
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole("button", { name: "Submit (Enter)" }));
+    fireEvent.keyDown(screen.getByLabelText("Draft"), { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onKey).not.toHaveBeenCalled();
+    expect(setInputLock).toHaveBeenLastCalledWith(true);
+    // The button already shows the choice being saved.
+    expect(button.getAttribute("aria-pressed")).toBe(String(!before));
+    expect(call).toHaveBeenCalledWith("toggle.set", { projectName: "SurfTracker", on: !before });
+    await act(async () => {
+      save.resolve(undefined);
+    });
+    expect(refetch).toHaveBeenCalled();
+    expect(setInputLock).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByRole("button", { name: "Submit (Enter)" }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("is released, and the button shows the stored choice again, when the save fails", async () => {
+    selection = composerOn(MINI);
+    const save = deferred();
+    call.mockImplementation(() => save.promise);
+    const onSend = vi.fn();
+    render(<Composer onSend={onSend} onKey={() => undefined} facts={{ ...facts(), refetchChoices: refetch }} />);
+    const button = screen.getByRole("button", { name: TOGGLE_NAME });
+    fireEvent.click(button);
+    await act(async () => {
+      save.reject(new Error("offline"));
+    });
+    expect(setInputLock).toHaveBeenLastCalledWith(false);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Submit (Enter)" }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("is released when the button unmounts mid-save", async () => {
+    selection = composerOn(MINI);
+    call.mockImplementation(() => new Promise(() => undefined));
+    const outside = vi.fn();
+    document.addEventListener("click", outside);
+    const { unmount } = render(<Composer onSend={() => undefined} onKey={() => undefined} facts={{ ...facts(), refetchChoices: refetch }} />);
+    fireEvent.click(screen.getByRole("button", { name: TOGGLE_NAME }));
+    const submit = screen.getByRole("button", { name: "Submit (Enter)" });
+    unmount();
+    expect(setInputLock).toHaveBeenLastCalledWith(false);
+    // No capture listener is left behind to swallow clicks elsewhere.
+    document.body.appendChild(submit);
+    fireEvent.click(submit);
+    expect(outside).toHaveBeenCalled();
+    document.removeEventListener("click", outside);
+    submit.remove();
   });
 });

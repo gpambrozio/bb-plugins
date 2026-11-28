@@ -542,6 +542,39 @@ describe("the toolbar toggle", () => {
     for (const id of ["thr_child", "thr_plugin", "thr_cli"]) expect(t.metadata.get(id)?.codeMode).toMatchObject({ codeMode: "on", reason: "the project's default" });
   });
 
+  it.each([true, false])("records a send that comes right behind a click to %s as that click (review pass 1, finding 1)", async (on) => {
+    const t = await setup();
+    await t.turnOnHost();
+    if (!on) await t.harness.behavior.callRpc("config.setProjectName", { name: PROJECT_NAME, on: true });
+    t.thread("thr_race");
+    const click = choose(t, on);
+    const decision = await t.send("thr_race", fromApp);
+    await click;
+    expect(decision).toEqual({ action: "proceed" });
+    expect(t.metadata.get("thr_race")?.codeMode).toMatchObject({ codeMode: on ? "on" : "off" });
+  });
+
+  it("follows a project's new name: the dispatch reads the choice for the name the project has now", async () => {
+    const t = await setup();
+    await t.turnOnHost();
+    await choose(t, true);
+    t.thread("thr_renamed");
+    await t.send("thr_renamed", { ...fromApp, project: { name: "Renamed App" } });
+    expect(t.metadata.get("thr_renamed")?.codeMode).toMatchObject({ codeMode: "off", reason: "the project's default is off" });
+  });
+
+  it("refuses a change from another plugin, and takes one from the app (review pass 1, finding 3)", async () => {
+    const t = await setup();
+    await expect(
+      t.harness.behavior.callRpc("toggle.set", { projectName: PROJECT_NAME, on: true }, { experimental_caller: { kind: "plugin", pluginId: "unrelated-plugin" } }),
+    ).rejects.toThrow("Only the Code Mode button in the app");
+    expect(await t.harness.behavior.callRpc("toggle.get", {})).toEqual({ projectNames: {}, allProjects: false });
+    expect(await t.harness.behavior.callRpc("toggle.set", { projectName: PROJECT_NAME, on: true }, { experimental_caller: { kind: "client" } })).toEqual({
+      projectNames: { [PROJECT_NAME]: true },
+      allProjects: false,
+    });
+  });
+
   it("reads the pre-release switch for every project as on wherever the owner hasn't chosen", async () => {
     const t = await setup({ storedKv: { newThreadsToggle: true } });
     await t.turnOnHost();

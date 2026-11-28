@@ -17,7 +17,7 @@
 // https://github.com/jonnik-bb-plugins/bb-plugin-claude-code-mode): the Code icon, filled when on, and a
 // tooltip with the reason.
 import { experimental_Icon as Icon, experimental_useRpcQuery, useComposer, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -31,6 +31,10 @@ export function useToggleFacts(): ToggleFacts & { refetchChoices(): Promise<unkn
   const statuses = experimental_useRpcQuery({ contract: rpcContract, method: "hosts.status", input: {} });
   const choices = experimental_useRpcQuery({ contract: rpcContract, method: "toggle.get", input: {} });
   const [names, setNames] = useState<{ hostNames: Record<string, string>; projectNames: Record<string, string> }>({ hostNames: {}, projectNames: {} });
+  const [namesVersion, setNamesVersion] = useState(0);
+  // A project renamed while the composer is open: read the names again, so the button shows, and a click
+  // writes, the name the dispatch hook will use (review pass 1, finding 2).
+  useEffect(() => sdk.subscribe({ event: "project:changed", callback: () => setNamesVersion((version) => version + 1) }), [sdk]);
   useEffect(() => {
     let live = true;
     void Promise.all([sdk.hosts.list(), sdk.projects.list({ includePersonal: true })])
@@ -46,7 +50,7 @@ export function useToggleFacts(): ToggleFacts & { refetchChoices(): Promise<unkn
     return () => {
       live = false;
     };
-  }, [sdk]);
+  }, [sdk, namesVersion]);
   return {
     config: config.data ?? null,
     choices: choices.data ?? null,
@@ -64,19 +68,29 @@ export function CodeModeToggle() {
 export function ToggleButton({ facts }: { facts: ToggleFacts & { refetchChoices(): Promise<unknown> } }) {
   const composer = useComposer();
   const rpc = useRpc<RpcContract>();
-  const [saving, setSaving] = useState(false);
-  const view = toggleView(facts, composer.selection, composer.scope);
+  /** The choice being saved, drawn at once; null when nothing is being saved. */
+  const [saving, setSaving] = useState<boolean | null>(null);
+  const computed = toggleView(facts, composer.selection, composer.scope);
+  const view = saving === null ? computed : { ...computed, pressed: saving, tooltip: `Saving: ${saving ? "on" : "off"} for ${computed.projectName ?? "this project"}…` };
+
+  // While a click is being saved, the composer can't send: a send then could reach the server before
+  // the choice does and start the thread opposite to what the button shows (review pass 1, finding 1).
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const hold = useComposerHold(composer, buttonRef);
 
   const flip = async () => {
-    if (!view.applies || view.projectName === null || saving) return;
-    setSaving(true);
+    if (!computed.applies || computed.projectName === null || saving !== null) return;
+    const next = !computed.pressed;
+    hold(true);
+    setSaving(next);
     try {
-      await rpc.call("toggle.set", { projectName: view.projectName, on: !view.pressed });
+      await rpc.call("toggle.set", { projectName: computed.projectName, on: next });
       await facts.refetchChoices();
     } catch {
-      // It stays as it was; the toggle shows the stored choice.
+      // It stays as it was; the toggle shows the stored choice again.
     } finally {
-      setSaving(false);
+      hold(false);
+      setSaving(null);
     }
   };
 
@@ -85,12 +99,13 @@ export function ToggleButton({ facts }: { facts: ToggleFacts & { refetchChoices(
       <Tooltip>
         <TooltipTrigger asChild>
           <button
+            ref={buttonRef}
             type="button"
             aria-label={TOGGLE_NAME}
             aria-pressed={view.pressed}
             // aria-disabled rather than disabled, so the tooltip with the reason still shows.
             aria-disabled={!view.applies}
-            aria-busy={saving}
+            aria-busy={saving !== null}
             onClick={() => void flip()}
             className={[
               "inline-flex h-8 items-center justify-center rounded-md px-2 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -105,4 +120,42 @@ export function ToggleButton({ facts }: { facts: ToggleFacts & { refetchChoices(
       </Tooltip>
     </TooltipProvider>
   );
+}
+
+/**
+ * Holds the composer while a click is being saved. Its input lock (`setInputLock`) makes the editor read-only,
+ * which stops Enter, but not bb's Send button or Send-options menu (checked live, bb 0.50.1), so the hold
+ * also swallows, in the capture phase, every pointer, click, key and submit event aimed at the composer's
+ * form other than at this button. `hold(true)` takes effect at once, before React re-renders, so a send in
+ * the same tick as the click is held too; the hold is released when the save ends, either way, and on
+ * unmount.
+ */
+export function useComposerHold(composer: { setInputLock(locked: boolean): void }, button: { current: HTMLElement | null }): (held: boolean) => void {
+  const composerRef = useRef(composer);
+  composerRef.current = composer;
+  const release = useRef<(() => void) | null>(null);
+  const hold = useCallback(
+    (held: boolean) => {
+      release.current?.();
+      release.current = null;
+      composerRef.current.setInputLock(held);
+      if (!held) return;
+      const form = button.current?.closest("form") ?? null;
+      const swallow = (event: Event) => {
+        const target = event.target instanceof Node ? event.target : null;
+        if (form === null || target === null || !form.contains(target) || button.current?.contains(target)) return;
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      const types = ["pointerdown", "mousedown", "click", "keydown", "submit"] as const;
+      for (const type of types) document.addEventListener(type, swallow, true);
+      release.current = () => {
+        for (const type of types) document.removeEventListener(type, swallow, true);
+        composerRef.current.setInputLock(false);
+      };
+    },
+    [button],
+  );
+  useEffect(() => () => hold(false), [hold]);
+  return hold;
 }
