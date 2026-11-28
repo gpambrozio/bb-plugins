@@ -2,7 +2,7 @@
 //
 // It runs as a service, not from the plugin's factory: bb refuses host calls while a plugin loads
 // ("host plugin calls are unavailable during factory registration"), and a check made there failed on
-// every machine and was kept as that machine's status, so the Send menu greyed out both of its rows on
+// every machine and was kept as that machine's status, so the Send menu (0.1.0) greyed out both of its rows on
 // a machine that was on. A service starts once loading is done.
 //
 // It checks every machine that is on when it starts (a launcher naming an old Node is rewritten after

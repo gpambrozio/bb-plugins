@@ -1,10 +1,10 @@
-// Shot list for the Code Mode plugin: "Send in Code Mode" in the new-thread composer's Send menu, and
-// the plugin's settings page (two projects with one name share a row), light and dark. Run with `npm run shots -- code-mode` in tools/shots; it
+// Shot list for the Code Mode plugin: the New thread toolbar's </> button, on by the project's default,
+// and the plugin's settings page (two projects with one name share a row), light and dark. Run with `npm run shots -- code-mode` in tools/shots; it
 // writes into code-mode/docs/screenshots/.
 //
 // The screenshot dev bb's Claude Code is a stub that never runs a session, so nothing here is sent: the
-// draft stays a draft. The images of a Code Mode thread (its row badge and thread-menu line) and the
-// demo GIF come from a live run instead (see AGENTS.md).
+// draft stays a draft. The images of a Code Mode thread (its pill, row badge and thread-menu line) and
+// the demo GIFs come from a live run instead (see AGENTS.md).
 
 const PLUGIN = "code-mode";
 const PROJECT_NAME = "Acme Web";
@@ -21,8 +21,8 @@ export async function seed({ bb, seed }) {
   seed.rpc(PLUGIN, "config.setProjectName", { name: PROJECT_NAME, on: true });
 }
 
-/** From a fresh page to the Send menu open over the new-thread composer, on Claude Code. */
-async function openSendMenu(page, { pause = 0, typing = 0 } = {}) {
+/** From a fresh page to the new-thread composer on Claude Code, with a draft typed. */
+async function openComposer(page, { pause = 0, typing = 0 } = {}) {
   const project = page.getByRole("button", { name: /^Project:/ });
   await project.waitFor();
   if (!(await project.innerText()).includes(PROJECT_NAME)) {
@@ -43,19 +43,16 @@ async function openSendMenu(page, { pause = 0, typing = 0 } = {}) {
   await box.click();
   await page.keyboard.type("Refactor the pricing page's data loading into one module", { delay: typing });
   await page.waitForTimeout(400 + pause);
-  await page.getByRole("button", { name: "Send options" }).click();
-  const row = page.getByRole("menuitem", { name: "Send in Code Mode" });
-  await row.waitFor();
-  await row.hover();
-  await page.waitForTimeout(400 + pause);
-  return { row };
 }
 
 export async function shoot({ shots, VARIANTS }) {
   for (const variant of [VARIANTS.desktopLight, VARIANTS.desktopDark]) {
     const page = await shots.page(variant);
-    const { row } = await openSendMenu(page);
-    await shots.still(page, `send-menu-${variant.colorScheme}.png`, { around: [page.locator("form").first(), row.locator("xpath=ancestor::*[@role='menu'][1]")] });
+    await openComposer(page);
+    const toggle = page.getByRole("button", { name: "Code Mode for your threads in this project", pressed: true });
+    await toggle.waitFor();
+    await page.waitForTimeout(400);
+    await shots.still(page, `toolbar-toggle-${variant.colorScheme}.png`, { around: [page.locator("form").first()] });
     await shots.closePage(page);
   }
 

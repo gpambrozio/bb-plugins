@@ -240,6 +240,10 @@ What a port only learns by running it:
   most 16 KiB, and the multi-line `--stdin` that `bb guide plugins` describes is not in 0.44's CLI. For
   arbitrary text, send it base64-encoded through `--<name>-stdin` and decode it with a size cap
   (`firstmate-crew`'s `tell --message-base64`), rather than having the server read a file by path.
+- **A dispatch hook's refusal fails the spawn.** When a `message.dispatch` hook rejects a spawned thread's
+  first message, `bb.sdk.threads.spawn` rejects with "HTTP 409: <the hook's message>" and bb keeps no
+  thread (bb 0.50.1), so a plugin command that spawns can pass the hook's reason straight on
+  (`code-mode/server/spawn-command.ts`).
 - **A thread spawn into a host workspace needs a `hostId`.** The SDK type marks it optional, bb 0.44
   answers `hostId is required unless workspace.type is personal`. Take the server's own machine from
   `bb.sdk.system.config().primaryHostId`, or the host of the project's checkout.
@@ -325,10 +329,14 @@ What a port only learns by running it:
   bb keeps the executable a thread attached with until the thread stops, and contributes nothing when the
   resolver throws or takes over five seconds: answer from memory, and never change a thread's answer
   (`code-mode/AGENTS.md`).
+- **`useComposer().setInputLock(true)` does not stop a send.** It makes the editor read-only, which stops
+  typing and Enter, but bb's Send button and Send-options menu still submit (bb 0.50.1, checked live). To
+  hold a send, also swallow the composer form's pointer, click, key and submit events in the capture phase
+  (`code-mode/app/toggle.tsx`, `useComposerHold`).
 - **A Send-menu row can tag one send for a dispatch hook.** `composer.submit({ experimental_data })` from
   an `app.composer.customize` `sendMenu` row reaches `message.dispatch` as `experimental_submission`
   (`{ pluginId, data }`), on that send's first dispatch attempt only: a queued re-attempt carries none,
-  and "Send now" on a queued message skips every hook (`code-mode/server/policy.ts`).
+  and "Send now" on a queued message skips every hook (code-mode 0.1.0's Send-menu rows used it).
 
 **Settings are writable from the server** (`experimental_set`), unlike Paseo, where only the
 client could write a settings document. That erases the Paseo split between "settings document"

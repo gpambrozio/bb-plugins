@@ -22,7 +22,8 @@
 //   line 4  "." (so the launcher can tell a whole plan from a cut-off one)
 // Anything this script cannot parse is passed to the real claude unchanged and logged. It never logs
 // arguments or environment values (prompts and tokens live there), only its decision, the bb thread
-// id, the session id and the reason, one JSON line per launch in wrapper.log beside this file.
+// id, the session id, the model id and the reason, one JSON line per launch in wrapper.log beside this
+// file.
 //
 // Plain Node with no dependencies: the plugin's tests import it, and the launcher runs it with the
 // host daemon's own Node, so it must not need anything that machine might lack.
@@ -124,15 +125,31 @@ function realpathOr(path) {
   }
 }
 
-/** The native installer's symlink, which `claude update` repoints; then PATH. Never this wrapper. */
-export function realClaude(env, home, selves) {
+/** Where claude is often installed outside PATH: the old local installer, then Homebrew. */
+export function knownClaudePaths(home) {
+  return [join(home, ".claude", "local", "claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"];
+}
+
+/**
+ * The native installer's symlink, which `claude update` repoints; then PATH; then the places claude is
+ * often installed outside PATH (the host daemon's PATH may lack Homebrew). Never this wrapper. The
+ * extra places come from bb-plugin-claude-code-mode's wrapper (MIT, © 2026 JonniK).
+ */
+export function realClaude(env, home, selves, known = knownClaudePaths(home)) {
   const own = new Set(selves.filter(Boolean).map(realpathOr));
   const candidates = [env.BB_CODE_MODE_REAL_CLAUDE, join(home, ".local", "bin", "claude")];
   for (const dir of (env.PATH ?? "").split(delimiter)) if (dir) candidates.push(join(dir, "claude"));
+  candidates.push(...known);
   for (const candidate of candidates) {
     if (candidate && isExecutable(candidate) && !own.has(realpathOr(candidate))) return candidate;
   }
   return null;
+}
+
+/** The model bb asked for (`--model`), or null; a plain id, so it is safe to log. */
+export function launchModel(args) {
+  const model = optionValue(args, "--model")?.value ?? null;
+  return model !== null && /^[A-Za-z0-9._:\[\]-]{1,128}$/.test(model) ? model : null;
 }
 
 export function planText(claude, plan) {
@@ -164,6 +181,7 @@ export function main(args, env, home, selfPath) {
     pid: process.pid,
     thread: env.BB_THREAD_ID ?? null,
     session: result.session,
+    model: launchModel(args),
     decision: result.decision,
     reason: result.reason,
   });

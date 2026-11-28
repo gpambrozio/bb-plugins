@@ -189,7 +189,7 @@ export function SettingsSection() {
           onNone={() => void save(() => rpc.call("config.setProjectNames", { names: (projectList ?? []).map((row) => row.key), on: false }))}
         />
         <p className="text-xs text-muted-foreground">
-          A new Claude Code thread starts in Code Mode when its project is on here and its machine is on above, with a model that supports it. Projects with the same name share a switch, and a project added later with that name follows it. In any project, Send in Code Mode in the Send menu starts one thread that way.
+          A new Claude Code thread starts in Code Mode when its project is on here and its machine is on above, with a model that supports it. Projects with the same name share a switch, and a project added later with that name follows it. In any project, the {"</>"} button in the New thread toolbar sets your own choice for the threads you start there, without changing this switch.
         </p>
         {projects.error && <p className="text-xs text-destructive">Could not list the projects: {projects.error}</p>}
         {projectList?.map((row, index) => (
