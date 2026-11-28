@@ -1,6 +1,5 @@
-// Shot list for the Code Mode plugin: the New thread toolbar's </> toggle, "Send in Code Mode" in the
-// new-thread composer's Send menu, and the plugin's settings page (two projects with one name share a
-// row), light and dark. Run with `npm run shots -- code-mode` in tools/shots; it
+// Shot list for the Code Mode plugin: the New thread toolbar's </> button, on by the project's default,
+// and the plugin's settings page (two projects with one name share a row), light and dark. Run with `npm run shots -- code-mode` in tools/shots; it
 // writes into code-mode/docs/screenshots/.
 //
 // The screenshot dev bb's Claude Code is a stub that never runs a session, so nothing here is sent: the
@@ -20,7 +19,6 @@ export async function seed({ bb, seed }) {
   const [machine] = bb.cliJson(["machine", "list", "--json"]);
   seed.rpc(PLUGIN, "config.setHost", { hostId: machine.id, on: true });
   seed.rpc(PLUGIN, "config.setProjectName", { name: PROJECT_NAME, on: true });
-  seed.rpc(PLUGIN, "toggle.set", { on: true });
 }
 
 /** From a fresh page to the new-thread composer on Claude Code, with a draft typed. */
@@ -47,32 +45,14 @@ async function openComposer(page, { pause = 0, typing = 0 } = {}) {
   await page.waitForTimeout(400 + pause);
 }
 
-/** From a fresh page to the Send menu open over the new-thread composer, on Claude Code. */
-async function openSendMenu(page, options = {}) {
-  await openComposer(page, options);
-  await page.getByRole("button", { name: "Send options" }).click();
-  const row = page.getByRole("menuitem", { name: "Send in Code Mode" });
-  await row.waitFor();
-  await row.hover();
-  await page.waitForTimeout(400 + (options.pause ?? 0));
-  return { row };
-}
-
 export async function shoot({ shots, VARIANTS }) {
   for (const variant of [VARIANTS.desktopLight, VARIANTS.desktopDark]) {
     const page = await shots.page(variant);
     await openComposer(page);
-    const toggle = page.getByRole("button", { name: "Code Mode for new threads", pressed: true });
+    const toggle = page.getByRole("button", { name: "Code Mode for your threads in this project", pressed: true });
     await toggle.waitFor();
     await page.waitForTimeout(400);
     await shots.still(page, `toolbar-toggle-${variant.colorScheme}.png`, { around: [page.locator("form").first()] });
-    await shots.closePage(page);
-  }
-
-  for (const variant of [VARIANTS.desktopLight, VARIANTS.desktopDark]) {
-    const page = await shots.page(variant);
-    const { row } = await openSendMenu(page);
-    await shots.still(page, `send-menu-${variant.colorScheme}.png`, { around: [page.locator("form").first(), row.locator("xpath=ancestor::*[@role='menu'][1]")] });
     await shots.closePage(page);
   }
 

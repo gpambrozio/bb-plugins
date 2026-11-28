@@ -2,7 +2,7 @@
 //
 // The thread is spawned with this plugin as its origin, which the dispatch hook takes as an explicit
 // "Code Mode, please" (server/decide.ts), so the record, the machine opt-in, the wrapper check and the
-// model guard are the ones Send in Code Mode gets. The command checks what it can before spawning, so
+// model guard are the ones every Code Mode thread gets. The command checks what it can before spawning, so
 // a thread that could not run in Code Mode is never made: the model, and the machine where it knows
 // it (an existing environment, or a new one on a named machine, the calling thread's or the bb
 // server's). With the project's default environment the machine is only known once bb places the

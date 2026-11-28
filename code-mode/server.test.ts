@@ -17,7 +17,7 @@ const PROJECT_NAME = "Acme Web";
 
 type Thread = ReturnType<typeof makeThreadResponse>;
 
-async function setup(options: { settings?: Record<string, string>; hostReady?: boolean | (() => boolean); storedConfig?: unknown } = {}) {
+async function setup(options: { settings?: Record<string, string>; hostReady?: boolean | (() => boolean); storedConfig?: unknown; storedKv?: Record<string, unknown> } = {}) {
   const threads = new Map<string, Thread>();
   const metadata = new Map<string, Record<string, unknown>>();
   const turns = new Set<string>();
@@ -101,6 +101,7 @@ async function setup(options: { settings?: Record<string, string>; hostReady?: b
     },
   });
   if (options.storedConfig !== undefined) await bb.storage.kv.set("config", options.storedConfig);
+  for (const [key, value] of Object.entries(options.storedKv ?? {})) await bb.storage.kv.set(key, value);
   await plugin(bb);
   // Anything the factory left running finishes here, still counted as loading.
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -130,7 +131,8 @@ async function setup(options: { settings?: Record<string, string>; hostReady?: b
     return hook(context);
   }
 
-  const codeModeSend = { experimental_submission: { pluginId: PLUGIN_ID, data: { codeMode: true } } };
+  /** A first message that asks for Code Mode itself, as `bb code-mode spawn`'s threads do. */
+  const codeModeSend = { originPluginId: PLUGIN_ID, thread: { originPluginId: PLUGIN_ID } };
 
   const resolve = (threadId: string | null, hostId = HOST) => harness.behavior.resolveProviderEnv("claude-code", { threadId, projectId: PROJECT, hostId });
 
@@ -149,13 +151,13 @@ async function setup(options: { settings?: Record<string, string>; hostReady?: b
 
 const WRAPPER_ENTRY = [{ name: "BB_CLAUDE_CODE_EXECUTABLE", value: LAUNCHER, reason: "Code Mode was chosen for this thread" }];
 
-describe("Send in Code Mode", () => {
-  it("puts the thread in Code Mode for good: every start, resume and turn gets the wrapper", async () => {
+describe("a thread that asks for Code Mode", () => {
+  it("is in Code Mode for good: every start, resume and turn gets the wrapper", async () => {
     const t = await setup();
     await t.turnOnHost();
     t.thread("thr_cm");
     expect(await t.send("thr_cm", t.codeModeSend)).toEqual({ action: "proceed" });
-    expect(t.metadata.get("thr_cm")?.codeMode).toMatchObject({ codeMode: "on", reason: "chosen in the Send menu" });
+    expect(t.metadata.get("thr_cm")?.codeMode).toMatchObject({ codeMode: "on", reason: "started with bb code-mode spawn" });
     expect(await t.resolve("thr_cm")).toEqual(WRAPPER_ENTRY);
     t.started("thr_cm");
     expect(await t.send("thr_cm")).toEqual({ action: "proceed" });
@@ -190,23 +192,6 @@ describe("Send in Code Mode", () => {
     expect(t.metadata.has("thr_x")).toBe(false);
   });
 
-  it("records Send without Code Mode in a project that starts in Code Mode", async () => {
-    const t = await setup();
-    await t.turnOnHost();
-    await t.harness.behavior.callRpc("config.setProjectName", { name: PROJECT_NAME, on: true });
-    t.thread("thr_out");
-    expect(await t.send("thr_out", { experimental_submission: { pluginId: PLUGIN_ID, data: { codeMode: false } } })).toEqual({ action: "proceed" });
-    expect(t.metadata.get("thr_out")?.codeMode).toMatchObject({ codeMode: "off", reason: "sent without Code Mode" });
-    expect(await t.resolve("thr_out")).toEqual([]);
-  });
-
-  it("only counts this plugin's own submission data", async () => {
-    const t = await setup();
-    await t.turnOnHost();
-    t.thread("thr_other");
-    await t.send("thr_other", { experimental_submission: { pluginId: "someone-else", data: { codeMode: true } } });
-    expect(await t.resolve("thr_other")).toEqual([]);
-  });
 });
 
 describe("the model guard", () => {
@@ -222,7 +207,7 @@ describe("the model guard", () => {
     expect(await t.send("thr_cm", { requestedExecution: { model: "claude-sonnet-5-5" } })).toEqual({ action: "proceed" });
   });
 
-  it("refuses Send in Code Mode on a model without Code Mode", async () => {
+  it("refuses a thread that asks for Code Mode on a model without it", async () => {
     const t = await setup();
     await t.turnOnHost();
     t.thread("thr_old");
@@ -505,68 +490,89 @@ describe("the app's reads", () => {
 
 describe("the toolbar toggle", () => {
   const fromApp = { origin: "app" } as const;
+  const choose = (t: Awaited<ReturnType<typeof setup>>, on: boolean, projectName = PROJECT_NAME) => t.harness.behavior.callRpc("toggle.set", { projectName, on });
 
-  it("starts the threads a person sends from the app in Code Mode, and leaves the project switches alone", async () => {
+  it("follows the project's default until the owner clicks it there", async () => {
     const t = await setup();
     await t.turnOnHost();
-    expect(await t.harness.behavior.callRpc("toggle.set", { on: true })).toEqual({ on: true });
-    expect(await t.harness.behavior.callRpc("toggle.get", {})).toEqual({ on: true });
+    await t.harness.behavior.callRpc("config.setProjectName", { name: PROJECT_NAME, on: true });
+    expect(await t.harness.behavior.callRpc("toggle.get", {})).toEqual({ projectNames: {}, allProjects: false });
+    t.thread("thr_default");
+    await t.send("thr_default", fromApp);
+    expect(t.metadata.get("thr_default")?.codeMode).toMatchObject({ codeMode: "on", reason: "the project's default" });
+  });
+
+  it("starts the owner's app threads in Code Mode in a project whose default is off, and leaves the switches alone", async () => {
+    const t = await setup();
+    await t.turnOnHost();
+    expect(await choose(t, true)).toEqual({ projectNames: { [PROJECT_NAME]: true }, allProjects: false });
     t.thread("thr_toggle");
     expect(await t.send("thr_toggle", fromApp)).toEqual({ action: "proceed" });
-    expect(t.metadata.get("thr_toggle")?.codeMode).toMatchObject({ codeMode: "on", reason: "the toolbar's Code Mode toggle" });
+    expect(t.metadata.get("thr_toggle")?.codeMode).toMatchObject({ codeMode: "on", reason: "your toolbar choice for this project" });
     expect(await t.resolve("thr_toggle")).toEqual(WRAPPER_ENTRY);
     expect(await t.harness.behavior.callRpc("config.get", {})).toEqual({ projectNames: {}, hosts: { [HOST]: true } });
+    // Only that project: another one keeps its default.
+    t.thread("thr_billing", { projectId: "proj_billing" });
+    await t.send("thr_billing", fromApp);
+    expect(t.metadata.get("thr_billing")?.codeMode).toMatchObject({ codeMode: "off" });
   });
 
-  it("is off until it is turned on, and turns off again", async () => {
+  it("turned off in a project whose default is on, starts the owner's app threads without Code Mode", async () => {
     const t = await setup();
     await t.turnOnHost();
-    expect(await t.harness.behavior.callRpc("toggle.get", {})).toEqual({ on: false });
-    await t.harness.behavior.callRpc("toggle.set", { on: true });
-    await t.harness.behavior.callRpc("toggle.set", { on: false });
-    t.thread("thr_plain");
-    await t.send("thr_plain", fromApp);
-    expect(t.metadata.get("thr_plain")?.codeMode).toMatchObject({ codeMode: "off" });
+    await t.harness.behavior.callRpc("config.setProjectName", { name: PROJECT_NAME, on: true });
+    await choose(t, false);
+    t.thread("thr_out");
+    await t.send("thr_out", fromApp);
+    expect(t.metadata.get("thr_out")?.codeMode).toMatchObject({ codeMode: "off", reason: "your toolbar choice for this project is off" });
+    expect(await t.resolve("thr_out")).toEqual([]);
   });
 
-  it("is not for threads agents, plugins or the command line start", async () => {
+  it("is not for threads agents, plugins or the command line start: they keep the project's default", async () => {
     const t = await setup();
     await t.turnOnHost();
-    await t.harness.behavior.callRpc("toggle.set", { on: true });
+    await t.harness.behavior.callRpc("config.setProjectName", { name: PROJECT_NAME, on: true });
+    await choose(t, false);
     t.thread("thr_child");
     await t.send("thr_child", { origin: "app", initiator: "agent", senderThreadId: "thr_parent" });
     t.thread("thr_plugin", { originPluginId: "github-board" });
     await t.send("thr_plugin", { origin: "plugin" });
     t.thread("thr_cli");
     await t.send("thr_cli", { origin: "cli" });
-    for (const id of ["thr_child", "thr_plugin", "thr_cli"]) expect(t.metadata.get(id)?.codeMode).toMatchObject({ codeMode: "off" });
+    for (const id of ["thr_child", "thr_plugin", "thr_cli"]) expect(t.metadata.get(id)?.codeMode).toMatchObject({ codeMode: "on", reason: "the project's default" });
   });
 
-  it("leaves the thread off, without refusing the send, on a machine that is off or not ready", async () => {
+  it("reads the pre-release switch for every project as on wherever the owner hasn't chosen", async () => {
+    const t = await setup({ storedKv: { newThreadsToggle: true } });
+    await t.turnOnHost();
+    await choose(t, false, "Billing API");
+    t.thread("thr_earlier");
+    await t.send("thr_earlier", fromApp);
+    expect(t.metadata.get("thr_earlier")?.codeMode).toMatchObject({ codeMode: "on", reason: "your earlier toolbar choice for every project" });
+    t.thread("thr_billing", { projectId: "proj_billing" });
+    await t.send("thr_billing", fromApp);
+    expect(t.metadata.get("thr_billing")?.codeMode).toMatchObject({ codeMode: "off" });
+  });
+
+  it("leaves the thread off, without refusing the send, on a machine that is off or not ready, or a model without Code Mode", async () => {
     const off = await setup();
-    await off.harness.behavior.callRpc("toggle.set", { on: true });
+    await choose(off, true);
     off.thread("thr_x");
     expect(await off.send("thr_x", { ...fromApp, host: { id: OTHER_HOST, name: "Work Laptop" } })).toEqual({ action: "proceed" });
     expect(off.metadata.get("thr_x")?.codeMode).toMatchObject({ codeMode: "off" });
+    off.thread("thr_old");
+    expect(await off.send("thr_old", { ...fromApp, requestedExecution: { model: "claude-opus-5" } })).toEqual({ action: "proceed" });
+    expect(off.metadata.get("thr_old")?.codeMode).toMatchObject({ codeMode: "off" });
+    // Nothing is handed to bb for such a thread (regression check for a start that failed there).
+    expect(await off.resolve("thr_x", OTHER_HOST)).toEqual([]);
+    expect(off.hostCalls).not.toContain(OTHER_HOST);
 
     const notReady = await setup({ hostReady: false });
     await notReady.turnOnHost();
-    await notReady.harness.behavior.callRpc("toggle.set", { on: true });
+    await choose(notReady, true);
     notReady.thread("thr_y");
     expect(await notReady.send("thr_y", fromApp)).toEqual({ action: "proceed" });
     expect(notReady.metadata.get("thr_y")?.codeMode).toMatchObject({ codeMode: "off", reason: expect.stringContaining("wrapper isn't ready") });
-  });
-
-  it("gives way to Send without Code Mode and to a model without Code Mode", async () => {
-    const t = await setup();
-    await t.turnOnHost();
-    await t.harness.behavior.callRpc("toggle.set", { on: true });
-    t.thread("thr_out");
-    await t.send("thr_out", { ...fromApp, experimental_submission: { pluginId: PLUGIN_ID, data: { codeMode: false } } });
-    expect(t.metadata.get("thr_out")?.codeMode).toMatchObject({ codeMode: "off", reason: "sent without Code Mode" });
-    t.thread("thr_old");
-    expect(await t.send("thr_old", { ...fromApp, requestedExecution: { model: "claude-opus-5" } })).toEqual({ action: "proceed" });
-    expect(t.metadata.get("thr_old")?.codeMode).toMatchObject({ codeMode: "off" });
   });
 });
 

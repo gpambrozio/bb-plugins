@@ -41,9 +41,10 @@ Plain `bb thread spawn` follows the owner's "Threads that agents and plugins sta
 project's default, never, or the same as the thread that started it). Use `bb code-mode spawn` when the
 thread should be in Code Mode on purpose.
 
-In the app, a person uses the `</>` toggle in the New thread composer's toolbar (their new threads
-start in Code Mode), **Send in Code Mode** / **Send without Code Mode** in the Send menu, or a project's
-default on the settings page.
+In the app, a person uses the `</>` button in the New thread composer's toolbar: filled when their next
+thread in the selected project runs in Code Mode. It starts from the project's default (Settings →
+Plugins → Code Mode), and a click sets their own choice for that project without changing the default,
+so it never affects threads agents start.
 
 ## Tell whether a thread runs in Code Mode
 

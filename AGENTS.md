@@ -332,7 +332,7 @@ What a port only learns by running it:
 - **A Send-menu row can tag one send for a dispatch hook.** `composer.submit({ experimental_data })` from
   an `app.composer.customize` `sendMenu` row reaches `message.dispatch` as `experimental_submission`
   (`{ pluginId, data }`), on that send's first dispatch attempt only: a queued re-attempt carries none,
-  and "Send now" on a queued message skips every hook (`code-mode/server/policy.ts`).
+  and "Send now" on a queued message skips every hook (code-mode 0.1.0's Send-menu rows used it).
 
 **Settings are writable from the server** (`experimental_set`), unlike Paseo, where only the
 client could write a settings document. That erases the Paseo split between "settings document"

@@ -12,6 +12,7 @@
 // thread without a record alone: it gets nothing, now and later (see decideAtStart).
 import type { ExperimentalPluginProviderEnvContext, ExperimentalPluginProviderEnvEntry, MessageDispatchHookContext, MessageDispatchHookDecision } from "@get-bb/plugin-sdk";
 
+import { toggleState } from "../shared/choices";
 import { hostAllowed, projectDefault } from "../shared/config";
 import type { CodeModeRecord } from "../shared/record";
 import type { SpawnedRule } from "../shared/settings";
@@ -51,15 +52,6 @@ export interface PolicyDeps {
 
 const PROCEED: MessageDispatchHookDecision = { action: "proceed" };
 
-/** What "Send in Code Mode" put on the send, or null when it put nothing. */
-export function submissionChoice(submission: MessageDispatchHookContext["experimental_submission"], pluginId: string): boolean | null {
-  if (submission?.pluginId !== pluginId) return null;
-  const data = submission.data;
-  if (data === null || typeof data !== "object" || Array.isArray(data)) return null;
-  const codeMode = (data as Record<string, unknown>).codeMode;
-  return typeof codeMode === "boolean" ? codeMode : null;
-}
-
 function forkSource(thread: Pick<ThreadFacts, "originKind" | "sourceThreadId">): string | null {
   return thread.originKind === "fork" && thread.sourceThreadId ? thread.sourceThreadId : null;
 }
@@ -81,9 +73,9 @@ export function createPolicy(deps: PolicyDeps) {
   async function facts(args: {
     thread: Pick<ThreadFacts, "originKind" | "sourceThreadId" | "parentThreadId" | "originPluginId">;
     projectName: string | null;
-    explicit: boolean | null;
     spawnCommand: boolean;
-    toggle: boolean;
+    /** A person started the thread from the app: the toolbar toggle decides. */
+    fromApp: boolean;
     starter: string | null;
     spawned: boolean;
     hostId: string | null;
@@ -93,13 +85,13 @@ export function createPolicy(deps: PolicyDeps) {
     const source = forkSource(args.thread);
     const config = await deps.config.get();
     const rule = await deps.spawnedRule();
+    const appToggle = args.fromApp ? toggleState(await deps.toggle.get(), config, args.projectName) : null;
     let parentRecord: CodeModeRecord | null = null;
     if (!source && args.spawned && rule === "parent" && args.starter) parentRecord = await records.get(args.starter);
     return {
       fork: source ? { sourceRecord: await records.get(source) } : null,
-      explicit: args.explicit,
       spawnCommand: args.spawnCommand,
-      toggle: args.toggle,
+      appToggle,
       spawned: args.spawned,
       spawnedRule: rule,
       parentRecord,
@@ -128,14 +120,12 @@ export function createPolicy(deps: PolicyDeps) {
     const hostId = ctx.host?.id ?? null;
     // `bb code-mode spawn` stamps this plugin as the thread's origin; nothing else does.
     const spawnCommand = ctx.thread.originPluginId === deps.pluginId || ctx.originPluginId === deps.pluginId;
-    // The toolbar toggle is for the threads a person starts from the app's composer.
-    const fromApp = !spawned && ctx.origin === "app";
     const known = await facts({
       thread: ctx.thread,
       projectName: ctx.project.name,
-      explicit: submissionChoice(ctx.experimental_submission, deps.pluginId),
       spawnCommand,
-      toggle: fromApp && (await deps.toggle.get()),
+      // The toolbar toggle is for the threads a person starts from the app's composer.
+      fromApp: !spawned && ctx.origin === "app",
       starter,
       spawned,
       hostId,

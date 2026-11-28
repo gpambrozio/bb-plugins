@@ -2,8 +2,7 @@ Code Mode lets you run the Claude Code threads you choose in Claude Code's exper
 
 ## How you use it
 
-- **The `</>` toggle** in the New thread composer's toolbar starts the threads you send from the app in Code Mode, until you turn it off. Where it can't apply, it is faded and its tooltip says why.
-- **Send in Code Mode** sits in the menu beside the Send button of a new thread. It sends the first message and starts the thread in Code Mode. Where a project starts new threads in Code Mode, **Send without Code Mode** starts one with the ordinary tools instead.
+- **The `</>` button** in the New thread composer's toolbar is filled when the next thread you start in that project will run in Code Mode. It starts from the project's default; a click flips it for that project and remembers your choice, without changing the default. Its tooltip says where its state comes from, and where Code Mode can't run it shows off, can't be clicked, and says why.
 - **Projects that start in Code Mode**, on the plugin's settings page, make every new Claude Code thread in a project start that way, on the machines you turn on. Projects are listed once per name, so the same repository on two machines is one switch, and Select all and Select none set a whole list at once.
 - **Threads that agents and plugins start** follow the project's default, never use Code Mode, or do what the thread that started them does, as you choose. Forks keep the choice of the thread they came from. Agents can also start a Code Mode thread on purpose with `bb code-mode spawn`, and get a skill that explains it.
 - A Code Mode thread shows a **Code Mode** pill above its composer, a **Code** badge on its row and a **Code Mode: on** line in its thread menu.
@@ -25,4 +24,4 @@ Claude Code takes Code Mode for the sessions bb runs only from its settings, whi
 - macOS and Linux machines only. Needs bb 0.50 or later.
 - Don't install it beside another plugin that runs Claude Code in Code Mode: only one can hand bb its Claude Code program.
 
-The toolbar toggle, the thread pill and the spawn command are adapted from Claude Code Mode by JonniK (MIT).
+The toolbar button, the thread pill and the spawn command are adapted from Claude Code Mode by JonniK (MIT).

@@ -9,7 +9,7 @@
 import { experimental_Icon as Icon, useComposer } from "@get-bb/plugin-sdk/app";
 import { useMemo } from "react";
 
-import { CODE_MODE_ICON } from "./send-menu";
+import { CODE_MODE_ICON } from "./toggle-view";
 import { useThreadStates } from "./thread-states";
 import { FIXED_TEXT } from "./thread-ui";
 

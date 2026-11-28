@@ -1,8 +1,8 @@
 // code-mode — the server entry. It answers bb's dispatch hook and Claude Code's environment resolver
 // (server/policy.ts), keeps each thread's sticky choice on the thread (server/records.ts), the owner's
 // per-project and per-machine switches in storage (server/config-store.ts), and asks each machine's
-// host entry to write the wrapper there (server/wrappers.ts). The New thread toolbar's toggle is one
-// stored answer (server/toggle-store.ts), and `bb code-mode spawn` starts a thread in Code Mode on
+// host entry to write the wrapper there (server/wrappers.ts). The New thread toolbar's toggle is the
+// owner's own choice per project (server/toggle-store.ts), and `bb code-mode spawn` starts a thread in Code Mode on
 // purpose (server/spawn-command.ts). The app reads all of it through shared/contract.ts.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
@@ -27,7 +27,7 @@ export default async function plugin(bb: BbPluginApi) {
       type: "select",
       label: "Threads that agents and plugins start",
       description:
-        "Whether a thread started by another thread (a crewmate, a subagent thread) or by a plugin starts in Code Mode. Threads you start follow the project's switch below, or Send in Code Mode.",
+        "Whether a thread started by another thread (a crewmate, a subagent thread) or by a plugin starts in Code Mode. Threads you start from the app follow the </> button in the New thread toolbar, which starts from the project's switch.",
       options: [...SPAWNED_OPTIONS],
       experimental_optionLabels: SPAWNED_LABELS,
       default: "project-default",
@@ -50,7 +50,7 @@ export default async function plugin(bb: BbPluginApi) {
     log: bb.log,
   });
 
-  const toggle = createToggleStore({ kv: bb.storage.kv, changed: () => bb.rpc.experimental_invalidate([TOGGLE_TAG]) });
+  const toggle = createToggleStore({ kv: bb.storage.kv, changed: () => bb.rpc.experimental_invalidate([TOGGLE_TAG]), log: bb.log });
 
   const records = createRecords({
     read: async (threadId) => bb.sdk.threads.getPluginMetadata({ threadId }),
@@ -107,8 +107,8 @@ export default async function plugin(bb: BbPluginApi) {
       return Object.fromEntries(keys.map((threadId) => [threadId, { state: found.get(threadId)?.codeMode ?? "none" }]));
     },
     "config.get": () => config.get(),
-    "toggle.get": async () => ({ on: await toggle.get() }),
-    "toggle.set": async ({ on }) => ({ on: await toggle.set(on) }),
+    "toggle.get": () => toggle.get(),
+    "toggle.set": ({ projectName, on }) => toggle.set(projectName, on),
     "config.setProjectName": ({ name, on }) => config.setProjectNames([name], on),
     "config.setHost": async ({ hostId, on }) => {
       const updated = await config.setHosts([hostId], on);

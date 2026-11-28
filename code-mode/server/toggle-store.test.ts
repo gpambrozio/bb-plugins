@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createToggleStore, TOGGLE_KEY } from "./toggle-store";
+import { CHOICES_KEY, createToggleStore, LEGACY_TOGGLE_KEY } from "./toggle-store";
 
 function memoryKv(initial: Record<string, unknown> = {}) {
   const values = new Map(Object.entries(initial));
@@ -17,34 +17,39 @@ function memoryKv(initial: Record<string, unknown> = {}) {
   return { kv, values, reads };
 }
 
+const log = { warn: () => undefined };
+
 describe("the toggle store", () => {
-  it("is off until it is turned on", async () => {
+  it("has no choices until the owner makes one", async () => {
     const { kv } = memoryKv();
-    expect(await createToggleStore({ kv, changed: () => undefined }).get()).toBe(false);
+    expect(await createToggleStore({ kv, changed: () => undefined, log }).get()).toEqual({ projectNames: {}, allProjects: false });
   });
 
-  it("keeps what was saved, and reads storage once", async () => {
-    const { kv, reads } = memoryKv({ [TOGGLE_KEY]: true });
-    const store = createToggleStore({ kv, changed: () => undefined });
-    expect(await store.get()).toBe(true);
-    expect(await store.get()).toBe(true);
-    expect(reads).toHaveLength(1);
-  });
-
-  it("saves a change, answers it from memory, and tells the app", async () => {
-    const { kv, values } = memoryKv();
+  it("remembers a choice per project name, answers from memory, and tells the app", async () => {
+    const { kv, values, reads } = memoryKv();
     const changed = vi.fn();
-    const store = createToggleStore({ kv, changed });
-    expect(await store.set(true)).toBe(true);
-    expect(values.get(TOGGLE_KEY)).toBe(true);
-    expect(changed).toHaveBeenCalledTimes(1);
-    expect(await store.get()).toBe(true);
-    await store.set(false);
-    expect(await store.get()).toBe(false);
+    const store = createToggleStore({ kv, changed, log });
+    await store.set("SurfTracker", false);
+    await store.set("Acme Web", true);
+    expect(values.get(CHOICES_KEY)).toEqual({ projectNames: { SurfTracker: false, "Acme Web": true } });
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(await store.get()).toEqual({ projectNames: { SurfTracker: false, "Acme Web": true }, allProjects: false });
+    expect(reads.filter((key) => key === CHOICES_KEY)).toHaveLength(1);
   });
 
-  it("reads anything but true as off", async () => {
-    const { kv } = memoryKv({ [TOGGLE_KEY]: "yes" });
-    expect(await createToggleStore({ kv, changed: () => undefined }).get()).toBe(false);
+  it("reads the pre-release switch for every project as allProjects, and leaves it in place", async () => {
+    const { kv, values } = memoryKv({ [LEGACY_TOGGLE_KEY]: true });
+    const store = createToggleStore({ kv, changed: () => undefined, log });
+    expect(await store.get()).toEqual({ projectNames: {}, allProjects: true });
+    await store.set("SurfTracker", false);
+    expect(await store.get()).toEqual({ projectNames: { SurfTracker: false }, allProjects: true });
+    expect(values.get(LEGACY_TOGGLE_KEY)).toBe(true);
+  });
+
+  it("starts over, with a warning, from choices it can't read", async () => {
+    const { kv } = memoryKv({ [CHOICES_KEY]: "nonsense", [LEGACY_TOGGLE_KEY]: "yes" });
+    const warn = vi.fn();
+    expect(await createToggleStore({ kv, changed: () => undefined, log: { warn } }).get()).toEqual({ projectNames: {}, allProjects: false });
+    expect(warn).toHaveBeenCalled();
   });
 });

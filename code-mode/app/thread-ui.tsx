@@ -7,7 +7,7 @@ import {
   type PluginThreadActionRegistration,
 } from "@get-bb/plugin-sdk/app";
 
-import { CLAUDE_CODE, CODE_MODE_ICON } from "./send-menu";
+import { CLAUDE_CODE, CODE_MODE_ICON } from "./toggle-view";
 import { useThreadStates, type ThreadStates } from "./thread-states";
 
 export const FIXED_TEXT = "Fixed for this thread";
