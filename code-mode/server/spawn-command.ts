@@ -6,7 +6,8 @@
 // a thread that could not run in Code Mode is never made: the model, and the machine where it knows
 // it (an existing environment, or a new one on a named machine, the calling thread's or the bb
 // server's). With the project's default environment the machine is only known once bb places the
-// thread, and the dispatch hook refuses the first message there instead.
+// thread: the dispatch hook refuses the first message there, and bb then fails the spawn and keeps no
+// thread (bb 0.50.1, checked live).
 //
 // Adapted from bb-plugin-claude-code-mode's `bb claude-code-mode spawn` (lib/spawn.ts, MIT, © 2026 JonniK,
 // https://github.com/jonnik-bb-plugins/bb-plugin-claude-code-mode): its options, and reading

@@ -19,8 +19,8 @@ bb code-mode spawn --model claude-opus-5-5 --prompt-file brief.md --parent-self
 ```
 
 - Prints the new thread's id (`--json` prints the thread).
-- `--model` is required: a plain model id that runs Code Mode (Opus 5.5, Sonnet 5.5, Fable 5.2 or
-  later, such as `claude-sonnet-5-5`). An alias such as `opus` is refused.
+- `--model` is required: a plain model id that runs Code Mode (Opus 5.5, Sonnet 5.5, Haiku 5.5,
+  Fable 5.2 or later, such as `claude-sonnet-5-5`). An alias such as `opus` is refused.
 - Exactly one of `--prompt <text>` or `--prompt-file <path>` (UTF-8, up to 256 KiB, read on the calling
   thread's machine; no stdin `-`).
 - `--project <id>` outside a bb thread; inside one, the calling thread's project.
@@ -33,9 +33,9 @@ bb code-mode spawn --model claude-opus-5-5 --prompt-file brief.md --parent-self
 It is refused, with the reason and nothing started, for a model that can't run Code Mode and on a
 machine where Code Mode is off or its wrapper isn't ready ("Code Mode is off on Work Laptop"). Only the
 owner turns machines on (Settings → Plugins → Code Mode → Machines); never try to work around a refusal.
-With the project's default environment the machine is known only once bb places the thread, so the
-refusal comes back as the first message failing; start it with `bb thread spawn` instead if Code Mode
-isn't needed.
+With the project's default environment the machine is known only once bb places the thread; the
+refusal comes back the same way and no thread is left behind. Start it with `bb thread spawn` instead if
+Code Mode isn't needed.
 
 Plain `bb thread spawn` follows the owner's "Threads that agents and plugins start" setting (the
 project's default, never, or the same as the thread that started it). Use `bb code-mode spawn` when the

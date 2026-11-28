@@ -5,6 +5,32 @@ Notable changes to `code-mode`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.0
+
+### Added
+
+- **A `</>` toggle in the New thread composer's toolbar**: turn it on and the threads you start from the
+  app start in Code Mode, until you turn it off. It sits beside the project defaults and never changes
+  them. It is always shown; where it can't apply (another agent, a model without Code Mode, a machine
+  where Code Mode is off or not ready) it is faded and its tooltip says why.
+- **A Code Mode pill** above the composer of a thread that runs in Code Mode, always in view.
+- **`bb code-mode spawn`**, so agents and scripts can start a Code Mode thread on purpose. It is refused,
+  with the reason and nothing started, for a model without Code Mode or a machine where Code Mode is off
+  or not ready.
+- **A skill for agents** on how to start a Code Mode thread, tell one, and recover one that fails to
+  resume.
+- **Haiku 5.5** can run Code Mode threads.
+
+### Changed
+
+- The wrapper also finds Claude Code installed in `~/.claude/local` or by Homebrew when bb's PATH lacks
+  it, and its log names the model of each launch.
+- **Send without Code Mode** is offered when the toolbar's toggle would start the thread in Code Mode,
+  as well as a project's default.
+
+The toggle, the pill, the spawn command, the skill and the wrapper's extra places to look are adapted
+from [Claude Code Mode](https://github.com/jonnik-bb-plugins/bb-plugin-claude-code-mode) by JonniK (MIT).
+
 ## 0.1.0
 
 ### Added

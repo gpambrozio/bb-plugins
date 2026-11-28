@@ -16,8 +16,18 @@ no restart. Read the repository's `AGENTS.md` first.
   path routes one thread through it (`server/policy.ts`, `resolveEnv`).
 - The `message.dispatch` hook records the choice on a thread's first message (`server/policy.ts`,
   `dispatchHook`; the rules are `server/decide.ts`), from `composer.submit({ experimental_data })`
-  ("Send in Code Mode", `app/send-menu.ts`), the project default, the spawned-threads setting, or the
-  fork source. The record is this plugin's thread metadata (`shared/record.ts`).
+  ("Send in Code Mode", `app/send-menu.ts`), `bb code-mode spawn` (the thread's `originPluginId` is
+  this plugin), the project default, the toolbar toggle, the spawned-threads setting, or the fork
+  source. The record is this plugin's thread metadata (`shared/record.ts`).
+- The app shows a record three ways from one keyed query (`app/thread-states.ts`, tag `thread:<id>`):
+  the pill above a thread's composer (a bare composer `banners` entry, `app/thread-pill.tsx`), the row
+  badge and the thread-menu line (`app/thread-ui.tsx`). Nothing polls: the record is written before the
+  first launch and the server invalidates the tag.
+- The New thread toolbar's `</>` toggle (`app/toggle.tsx`) is one boolean on the server
+  (`server/toggle-store.ts`, tag `toggle`), because a plain Enter send carries no plugin data: the hook
+  reads it. Parts of the toggle, the pill, `bb code-mode spawn` (`server/spawn-command.ts`), the skill
+  and the wrapper's extra `claude` paths are adapted from bb-plugin-claude-code-mode (MIT, © 2026
+  JonniK); keep the credit in those files and the README.
 - The host entry writes the wrapper into `<daemon data dir>/plugins/code-mode/host-data/` on each machine
   (`host/install.ts`): `bb-claude-code-mode`, a `/bin/sh` launcher, and `code-mode-wrapper.mjs`, run with
   the daemon's own Node (`process.execPath`; bb.app's is Electron's binary, hence
@@ -85,9 +95,28 @@ no restart. Read the repository's `AGENTS.md` first.
   memory (`server/config-store.ts`), settings through `onChange`.
 - **The model guard** refuses, on every message to a Code Mode thread, a model `shared/model.ts` knows
   can't run Code Mode; an id it can't parse (an alias) goes through, for Claude Code to decide.
-- **The wrapper never logs arguments or environment values**; prompts and tokens live there.
+- **The wrapper never logs arguments or environment values**; prompts and tokens live there. The one
+  exception is the model id, parsed out of `--model` and logged only when it is a plain id.
+- **The toolbar toggle is a default, not a choice.** It applies only to a thread a person starts from the
+  app (`origin: "app"`, not spawned), never changes the project switches, and where its machine is off or
+  not ready, or the model can't run Code Mode, it leaves the thread off rather than refusing the send.
+  Only an explicit choice (Send in Code Mode, `bb code-mode spawn`) refuses. It is always shown; there is
+  no setting to hide it (the owner's choice), and where it can't apply it is faded with the reason in its
+  tooltip, still clickable, since it is about the next threads too.
+- **`bb code-mode spawn` is an explicit choice.** Before spawning it checks the model and, where it can
+  name the machine (`--environment`, `--new-environment`), the machine switch and the wrapper's
+  readiness. With the project's default environment the dispatch hook refuses instead: bb 0.50.1 then
+  fails `threads.spawn` with "HTTP 409: <the hook's message>" and keeps no thread (checked live). It
+  never forces a thread onto the bb server's machine.
 
 ## What the live run showed (bb 0.50.1, Claude Code 2.1.332)
+
+- 0.2.0 (28 Nov 2026): **Haiku 5.5 runs Code Mode.** A thread started with `bb code-mode spawn --model
+  claude-haiku-5-5` had `repl-mode: true` and `REPL` calls; stopped and sent a follow-up, it resumed in a
+  new process in Code Mode with `REPL` calls again. The toggle started a thread from a plain Enter send,
+  and the pill showed on both. The composer toolbar, toggle included, was drawn at a 420 px-wide window
+  too, so the Send-menu rows are not the only way in on a narrow screen there (the other plugin's docs
+  say compact layouts hide it).
 
 - Thread sent with "Send in Code Mode": `repl-mode: true` in its transcript and `REPL` calls; an ordinary
   thread in the same project never touched the wrapper. Stop and a follow-up resumed in Code Mode; the

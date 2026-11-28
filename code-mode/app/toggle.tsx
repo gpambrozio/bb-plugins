@@ -6,8 +6,8 @@
 //
 // It is always shown. Where it can't apply to this thread (another agent, a model without Code Mode, a
 // machine where Code Mode is off or its wrapper isn't ready) it is drawn faded and its tooltip says why;
-// it can still be switched, since it is about the next threads too. Compact layouts hide the composer's
-// toolbar, so the Send-menu rows stay.
+// it can still be switched, since it is about the next threads too. The Send-menu rows stay: they make a
+// one-off choice either way, and they are the way in wherever a composer toolbar isn't drawn.
 //
 // Adapted from bb-plugin-claude-code-mode's toolbar button (app.tsx, MIT, © 2026 JonniK,
 // https://github.com/jonnik-bb-plugins/bb-plugin-claude-code-mode): the Code icon, filled when on, and a

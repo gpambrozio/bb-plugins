@@ -240,6 +240,10 @@ What a port only learns by running it:
   most 16 KiB, and the multi-line `--stdin` that `bb guide plugins` describes is not in 0.44's CLI. For
   arbitrary text, send it base64-encoded through `--<name>-stdin` and decode it with a size cap
   (`firstmate-crew`'s `tell --message-base64`), rather than having the server read a file by path.
+- **A dispatch hook's refusal fails the spawn.** When a `message.dispatch` hook rejects a spawned thread's
+  first message, `bb.sdk.threads.spawn` rejects with "HTTP 409: <the hook's message>" and bb keeps no
+  thread (bb 0.50.1), so a plugin command that spawns can pass the hook's reason straight on
+  (`code-mode/server/spawn-command.ts`).
 - **A thread spawn into a host workspace needs a `hostId`.** The SDK type marks it optional, bb 0.44
   answers `hostId is required unless workspace.type is personal`. Take the server's own machine from
   `bb.sdk.system.config().primaryHostId`, or the host of the project's checkout.
