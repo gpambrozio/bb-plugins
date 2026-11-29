@@ -28,6 +28,9 @@
   instructions instead of changing them: the Voice page shows what would change, and you apply it, tweak it
   first, or reject it. A pencil on the Voice entry in the sidebar says one is waiting. One waits at a time; a
   newer proposal replaces it and the page says so. An applied edit takes effect from the next voice session.
+- After ten quiet minutes the voice asks whether to keep listening, at the next pause, instead of stopping.
+  Say yes and it carries on for another ten minutes; say to stop, or say nothing for 25 seconds, and it stops
+  listening.
 - Say "mute" and the voice mutes your microphone, as the Mute button does, without ending the session; it
   tells you to tap Unmute to talk again, and the card says so too.
 - Runs on an OpenAI API key or on your ChatGPT subscription through the codex-realtime plugin.

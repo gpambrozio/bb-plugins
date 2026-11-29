@@ -16,7 +16,7 @@ the voice.
 | File | What it owns |
 | --- | --- |
 | `server.ts` | Wiring: settings, the app's RPCs (behind `server/rpc.ts`'s client-only gate), thread events → announcements, `onDispose`. |
-| `server/session.ts` | One live session (`VoiceSessions`, whose starts run one at a time so two Talks at once never leave an untracked call, and which a disposal mid-start reaches): the call, the sideband, the greeting at start, event dispatch, tools, announcements, renewal at the hour's cap, the pause and resume on the phone, the idle end, the app's heartbeat and the thread on its screen. |
+| `server/session.ts` | One live session (`VoiceSessions`, whose starts run one at a time so two Talks at once never leave an untracked call, and which a disposal mid-start reaches): the call, the sideband, the greeting at start, event dispatch, tools, announcements, renewal at the hour's cap, the pause and resume on the phone, the ten-minute check-in, the app's heartbeat and the thread on its screen. |
 | `server/tools.ts` | The tool list and `VoiceTools`, which runs each call: reads, sends, questions, approvals (two steps), links, `end_session`. |
 | `server/rich.ts`, `server/links.ts`, `app/links.ts` | A reply in full for the voice: bb's ```ui blocks parsed and flattened, links numbered for the session; what `open_link` may open; a link to this bb's own thread. |
 | `server/questions.ts` | bb's pending interactions as the voice reads and answers them: parse, read aloud, build answers. |
@@ -146,8 +146,16 @@ the voice.
   ends the session. Pause runs no hooks: the mobile app has none.
 - **"Mute" mutes, never ends.** `mute_microphone` publishes a `mute` signal; the window holding the call
   disables its microphone track as its Mute button does, and the voice says how to unmute (a tap: once muted,
-  nothing said is heard, so there is no unmute by voice). The card says so too. A muted session still ends
-  after ten quiet minutes.
+  nothing said is heard, so there is no unmute by voice). The card says so too. A muted session is still
+  asked at ten quiet minutes, and ends when nobody unmutes to answer.
+- **Ten quiet minutes ask; they do not end.** `checkingIn` (from the idle check) queues `CHECK_IN_NOW` as an
+  announcement, so it waits for a gap like any other (never over the user or the voice's reply). Real words
+  from the user afterwards (`answeredCheckIn`, on a transcript that is not noise) keep the session and drop a
+  check-in not yet asked; a stop is the model's `end_session`, as at any time; no words within
+  `CHECK_IN_WAIT_MS` (25 s, fixed: not a setting) of the question's audio ending end it with the old reason,
+  "quiet for ten minutes", which owners' hooks may match. A check-in still unasked after `CHECK_IN_STUCK_MS`
+  ends the session too, a pause drops it (the minutes start over on resume), and a renewal re-asks on the new
+  call.
 - **The window holding the call is the one the voice drives.** `open_thread` publishes an `open` signal with
   the session id; only the controller holding that session navigates. The window reports the thread on its
   screen at Talk, on every heartbeat and when it changes, for `current_thread`.

@@ -10,7 +10,11 @@
  * - **Renewal at the cap.** OpenAI ends a session at 60 minutes. At 57 the app is asked for a new offer, a
  *   second call is made with the same config, seeded with a recap, and the first call is hung up once the
  *   app's new leg connected.
- * - **The idle end.** Ten minutes with no speech, no response and no announcement end the session.
+ * - **The ten-minute check-in.** After ten minutes with no speech, no response and no announcement, the voice
+ *   asks whether to keep listening, as an announcement: at the next gap, never over you or over its own reply.
+ *   Your words after it (any real words: "yes", "go on") keep the session, and the ten minutes start over; a
+ *   stop or a no is the model's `end_session`, as at any time; no words within `CHECK_IN_WAIT_MS` of the
+ *   question ending, the session ends as the idle end did ("quiet for ten minutes").
  * - **Hang up from the server,** and treat a call that already ended as ended.
  * - **Paused, not ended, on the phone.** bb's mobile app is suspended when it leaves the screen, which cuts
  *   the microphone and the audio. A session started there (`pausable`) is paused instead: its call is hung
@@ -29,7 +33,7 @@ import type { BbPort, ThreadInfo } from "./bb-port";
 import { DebugLog, EMPTY_DEBUG_PAGE, type DebugPage } from "./debug-log";
 import { greetingItem } from "./greeting";
 import type { HookRunner, HookTarget, SessionHooks } from "./hooks";
-import { GREETING_NOW, RENEWAL_NOTE, RESUME_NOTE, RESUME_NOW, standingInstructions } from "./instructions";
+import { CHECK_IN_NOW, GREETING_NOW, RENEWAL_NOTE, RESUME_NOTE, RESUME_NOW, standingInstructions } from "./instructions";
 import { UtteranceLog, isNoise } from "./policy";
 import { errorText, type Clock, type Log, type RealtimeEvent, type RealtimePort, type Sideband } from "./ports";
 import { LinkList, parts, readableReply } from "./rich";
@@ -40,7 +44,12 @@ export const RENEW_AFTER_MS = 57 * 60_000;
 export const RENEW_GRACE_MS = 2 * 60_000;
 /** How long the app has, once the renewal's call is made, to say its new leg connected before the session ends. */
 export const RENEW_ACK_MS = 30_000;
+/** Quiet for this long, the voice asks whether to keep listening. */
 export const IDLE_END_MS = 10 * 60_000;
+/** How long the check-in waits for an answer, from the end of the question, before the session ends. */
+export const CHECK_IN_WAIT_MS = 25_000;
+/** A check-in still not asked after this long (no gap came, or the call changed) ends the session anyway. */
+export const CHECK_IN_STUCK_MS = 2 * 60_000;
 export const IDLE_CHECK_MS = 15_000;
 /** A session the app has not said it holds for this long ends (the app says so every `ALIVE_EVERY_MS`). */
 export const ALIVE_TIMEOUT_MS = 50_000;
@@ -247,6 +256,11 @@ export class VoiceSession {
   private retiring: Call | null = null;
   private ended = false;
   private lastActivity: number;
+  /**
+   * The ten-minute check-in under way: its announcement on `call`, when it was queued, and when the question
+   * finished (null until then). Real words from you clear it.
+   */
+  private checkIn: { id: string; call: Call; queuedAt: number; askedAt: number | null } | null = null;
   /** When the app last said it still holds the call: a closed tab or a suspended phone stops saying so. */
   private lastAlive: number;
   private readonly timers = new Set<unknown>();
@@ -438,6 +452,8 @@ export class VoiceSession {
     if (this.ended || !this.pausable) return false;
     if (this.pausedAt !== null && this.call === null) return true;
     this.pausedAt ??= this.clock.now();
+    // Back from the pause, the ten quiet minutes start over.
+    this.checkIn = null;
     if (this.renewTimer !== null) this.clock.clearTimeout(this.renewTimer);
     this.renewTimer = null;
     const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
@@ -645,6 +661,7 @@ export class VoiceSession {
           if (!isNoise(text)) {
             this.remember("user", text);
             this.touch();
+            this.answeredCheckIn();
           }
           this.heard(call, event.item_id, isNoise(text) ? "noise" : "words");
         }
@@ -674,6 +691,8 @@ export class VoiceSession {
         const announcement = typeof response?.metadata?.vp_announcement === "string" ? response.metadata.vp_announcement : null;
         if (announcement !== null && typeof response?.id === "string") call.announcements.set(response.id, announcement);
         const status = typeof response?.status === "string" ? response.status : "completed";
+        // The wait starts when the question has been said: here, or later when its audio ends.
+        if (this.checkIn !== null && announcement === this.checkIn.id && status === "completed") this.checkIn.askedAt ??= this.clock.now();
         if (call.pendingCreate && call.activeResponses === 0) {
           call.pendingCreate = false;
           call.announcer.responseDone(status, announcement, true);
@@ -691,12 +710,17 @@ export class VoiceSession {
         break;
       case "output_audio_buffer.stopped": {
         const responseId = typeof event.response_id === "string" ? event.response_id : call.lastResponseId;
-        call.announcer.audioEnded(false, responseId === null ? null : (call.announcements.get(responseId) ?? null));
+        const announcement = responseId === null ? null : (call.announcements.get(responseId) ?? null);
+        if (this.checkIn !== null && announcement === this.checkIn.id) this.checkIn.askedAt = this.clock.now();
+        call.announcer.audioEnded(false, announcement);
         break;
       }
       case "output_audio_buffer.cleared": {
         const responseId = typeof event.response_id === "string" ? event.response_id : call.lastResponseId;
-        call.announcer.audioEnded(true, responseId === null ? null : (call.announcements.get(responseId) ?? null));
+        const announcement = responseId === null ? null : (call.announcements.get(responseId) ?? null);
+        // Cut off before it was heard: the announcer says it again, and the wait starts after that.
+        if (this.checkIn !== null && announcement === this.checkIn.id) this.checkIn.askedAt = null;
+        call.announcer.audioEnded(true, announcement);
         break;
       }
       case "response.function_call_arguments.done":
@@ -822,10 +846,7 @@ export class VoiceSession {
       if (this.clock.now() - this.pausedAt >= PAUSE_END_MS) void this.end("bb was away for thirty minutes");
       return;
     }
-    if (this.clock.now() - this.lastActivity >= IDLE_END_MS) {
-      void this.end("quiet for ten minutes");
-      return;
-    }
+    if (this.checkingIn()) return;
     // OpenAI can keep a call whose page vanished for a long while; the app's heartbeat says it is gone.
     if (this.clock.now() - this.lastAlive >= ALIVE_TIMEOUT_MS) {
       // A phone suspended before it could say it left the screen: paused, as if it had.
@@ -840,6 +861,44 @@ export class VoiceSession {
       call.announcer.refused();
       call.announcer.pump();
     }
+  }
+
+  /**
+   * The ten-minute check-in, from the idle check: asks once ten quiet minutes have passed, and ends the session
+   * when nobody answered. Answers true when the session ended.
+   */
+  private checkingIn(): boolean {
+    const now = this.clock.now();
+    const checkIn = this.checkIn;
+    if (checkIn !== null && checkIn.call !== this.call) {
+      // The call changed (a renewal) before the question was answered: ask on the new one.
+      checkIn.call.announcer.cancel(checkIn.id);
+      this.checkIn = null;
+    } else if (checkIn !== null) {
+      const unanswered = checkIn.askedAt !== null && now - checkIn.askedAt >= CHECK_IN_WAIT_MS;
+      if (unanswered || now - checkIn.queuedAt >= CHECK_IN_STUCK_MS) {
+        this.debug.add("session", unanswered ? "No answer to the ten-minute check-in" : "The ten-minute check-in could not be asked");
+        void this.end("quiet for ten minutes");
+        return true;
+      }
+      return false;
+    }
+    const call = this.call;
+    if (call === null || now - this.lastActivity < IDLE_END_MS) return false;
+    const id = call.announcer.enqueue(CHECK_IN_NOW);
+    this.checkIn = { id, call, queuedAt: now, askedAt: null };
+    this.debug.add("session", `Ten quiet minutes: asking whether to keep listening (${id})`);
+    return false;
+  }
+
+  /** Your words: a check-in waiting or asked is answered, and the ten minutes start over (the touch did that). */
+  private answeredCheckIn(): void {
+    const checkIn = this.checkIn;
+    if (checkIn === null) return;
+    this.checkIn = null;
+    // Not yet asked: it is moot now.
+    checkIn.call.announcer.cancel(checkIn.id);
+    this.debug.add("session", "The user spoke: still listening, and the ten quiet minutes start over");
   }
 
   // --- Tools -----------------------------------------------------------------------------------------

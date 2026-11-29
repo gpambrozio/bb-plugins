@@ -117,6 +117,14 @@ export class Announcer {
     return this.queue.length;
   }
 
+  /** Drops announcement `id` if it is still waiting for a gap; answers whether it was. */
+  cancel(id: string): boolean {
+    const at = this.queue.findIndex((item) => item.id === id);
+    if (at < 0) return false;
+    this.queue.splice(at, 1);
+    return true;
+  }
+
   userSpeaking(value: boolean): void {
     this.speaking = value;
     this.pump();

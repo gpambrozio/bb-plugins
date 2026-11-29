@@ -84,8 +84,11 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin voice-
   or speaking, and what the voice last opened, with **Mute** (or **Unmute**) and **End**; the Voice page says the same with its own buttons,
   and its sidebar entry shows *Live*. Saying "goodbye" ends it too. When a session ends, the card says why,
   with **Talk** to start again.
-- A session ends by itself after ten quiet minutes, and is renewed without a break at OpenAI's one-hour
-  limit.
+- **After ten quiet minutes it asks whether to keep going.** At the next pause, never over you or over its
+  own reply, the voice says ten minutes have passed and asks whether to keep listening. Say yes (or anything
+  like it) and it keeps listening, with the ten minutes starting over; say to stop and it ends; say nothing
+  for 25 seconds and it ends as it would have before. "Goodbye" still ends a session at any time. A session
+  is renewed without a break at OpenAI's one-hour limit.
 - **On a phone, switching away pauses it.** bb's mobile app stops when it leaves the screen, so the session
   pauses rather than ends: the microphone and the call stop (no voice time is spent), and the card says
   *Paused*, with **Resume** and **End**. Come back to bb and it picks up by itself: the voice says it is back,
@@ -176,7 +179,7 @@ Delete the file, or make it not executable, and no hook runs there. There is non
   | Event | When |
   | --- | --- |
   | `listening-started` | A session starts, once OpenAI has taken the call. |
-  | `listening-stopped` | It ends, however it ends. `VOICE_PILOT_REASON` says why: "ended by you", "ended by voice", "quiet for ten minutes", "the app stopped answering"… |
+  | `listening-stopped` | It ends, however it ends. `VOICE_PILOT_REASON` says why: "ended by you", "ended by voice", "quiet for ten minutes" (no answer to the ten-minute check-in), "the app stopped answering"… |
   | `speaking-started` | The voice is about to speak: at the first sign of a spoken reply, usually a fraction of a second before the first word. The voice does not wait for the hook. |
   | `speaking-stopped` | The voice has finished and nothing more is on its way: replies back to back, a tool call between them included, share one pair. |
   | `talking-started` | You start talking. |

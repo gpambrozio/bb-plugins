@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { RULES, ownInstructions } from "./instructions";
 import { PromptEdits } from "./prompt-edits";
-import { ALIVE_TIMEOUT_MS, GOODBYE_MS, IDLE_CHECK_MS, PAUSE_END_MS, VoiceSessions, WORDS_WAIT_MS, type AnnounceLevel, type SessionSignal } from "./session";
+import { ALIVE_TIMEOUT_MS, CHECK_IN_WAIT_MS, GOODBYE_MS, IDLE_CHECK_MS, IDLE_END_MS, PAUSE_END_MS, VoiceSessions, WORDS_WAIT_MS, type AnnounceLevel, type SessionSignal } from "./session";
 import { FakeBb, FakeClock, FakeRealtime, quietLog, settle, thread, type FakeSideband } from "./testing/fakes";
 
 async function setup(options: { announce?: AnnounceLevel; instructions?: string } = {}) {
@@ -415,6 +415,119 @@ describe("turns", () => {
     await settle();
     expect(announced()).toHaveLength(1);
     expect(userResponses(sideband)).toHaveLength(0);
+  });
+});
+
+describe("the ten-minute check-in", () => {
+  /** A session whose greeting is over, and a way to let time pass with the app still holding the call. */
+  async function quietSession() {
+    const harness = await started();
+    await respond(harness.sideband);
+    const pass = async (ms: number) => {
+      for (let left = ms; left > 0; left -= IDLE_CHECK_MS) {
+        harness.sessions.alive(harness.sessionId);
+        await harness.clock.advance(Math.min(IDLE_CHECK_MS, left));
+      }
+    };
+    const checkIns = () =>
+      harness.sideband.ofType("response.create").filter((event) => String((event.response as { instructions?: unknown } | undefined)?.instructions ?? "").includes("ten minutes have passed"));
+    /** The check-in's response runs to its end and its audio plays out. */
+    const ask = async () => {
+      const id = (checkIns().at(-1)?.response as { metadata: { vp_announcement: string } }).metadata.vp_announcement;
+      const responseId = await respond(harness.sideband, { metadata: { vp_announcement: id } });
+      harness.sideband.emit({ type: "output_audio_buffer.started", response_id: responseId });
+      await harness.clock.advance(3_000);
+      harness.sideband.emit({ type: "output_audio_buffer.stopped", response_id: responseId });
+      await settle();
+    };
+    const ended = () => harness.signals.find((signal) => signal.type === "state" && signal.state === "ended");
+    return { ...harness, pass, checkIns, ask, ended };
+  }
+
+  it("asks whether to keep listening after ten quiet minutes, instead of ending", async () => {
+    const { pass, checkIns, ended } = await quietSession();
+    await pass(IDLE_END_MS - IDLE_CHECK_MS);
+    expect(checkIns()).toHaveLength(0);
+    await pass(IDLE_CHECK_MS);
+    expect(checkIns()).toHaveLength(1);
+    expect((checkIns()[0]?.response as { instructions: string }).instructions).toContain("call end_session");
+    expect(ended()).toBeUndefined();
+  });
+
+  it("keeps listening on a yes, and the ten minutes start over", async () => {
+    const { pass, checkIns, ask, ended, sideband } = await quietSession();
+    await pass(IDLE_END_MS);
+    await ask();
+    sideband.emit({ type: "input_audio_buffer.speech_started" });
+    sideband.emit({ type: "input_audio_buffer.speech_stopped" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_yes", transcript: "Yeah, keep going." });
+    await settle();
+    await respond(sideband);
+    await pass(CHECK_IN_WAIT_MS * 2);
+    expect(ended()).toBeUndefined();
+    await pass(IDLE_END_MS - CHECK_IN_WAIT_MS * 2 - IDLE_CHECK_MS * 2);
+    expect(checkIns()).toHaveLength(1);
+    await pass(IDLE_CHECK_MS * 3);
+    expect(checkIns()).toHaveLength(2);
+    expect(ended()).toBeUndefined();
+  });
+
+  it("ends on a stop, by the voice's end_session", async () => {
+    const { pass, ask, ended, sideband, clock, sessionId, realtime } = await quietSession();
+    await pass(IDLE_END_MS);
+    await ask();
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_stop", transcript: "No, stop listening." });
+    await settle();
+    await respond(sideband, { tool: { name: "end_session" } });
+    await clock.advance(GOODBYE_MS);
+    expect(ended()).toEqual({ sessionId, type: "state", state: "ended", reason: "ended by voice" });
+    expect(realtime.hungUp).toEqual(["rtc_1"]);
+  });
+
+  it("ends, as it did at ten quiet minutes, when nobody answers in time", async () => {
+    const { pass, ask, ended, sessionId, realtime, sideband } = await quietSession();
+    await pass(IDLE_END_MS);
+    await ask();
+    // A cough is no answer.
+    sideband.emit({ type: "input_audio_buffer.speech_started" });
+    sideband.emit({ type: "input_audio_buffer.speech_stopped" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_noise", transcript: "hmm" });
+    await settle();
+    await pass(CHECK_IN_WAIT_MS - IDLE_CHECK_MS);
+    expect(ended()).toBeUndefined();
+    await pass(IDLE_CHECK_MS * 2);
+    expect(ended()).toEqual({ sessionId, type: "state", state: "ended", reason: "quiet for ten minutes" });
+    expect(realtime.hungUp).toEqual(["rtc_1"]);
+  });
+
+  it("waits for the voice to finish speaking before it asks, and the wait starts once it has asked", async () => {
+    const { pass, checkIns, ask, ended, sideband } = await quietSession();
+    // A reply's audio still playing at the ten-minute mark.
+    const responseId = await respond(sideband);
+    sideband.emit({ type: "output_audio_buffer.started", response_id: responseId });
+    await pass(IDLE_END_MS);
+    expect(checkIns()).toHaveLength(0);
+    sideband.emit({ type: "output_audio_buffer.stopped", response_id: responseId });
+    await settle();
+    expect(checkIns()).toHaveLength(1);
+    // Not asked yet, so the wait has not started.
+    await pass(CHECK_IN_WAIT_MS + IDLE_CHECK_MS);
+    expect(ended()).toBeUndefined();
+    await ask();
+    await pass(CHECK_IN_WAIT_MS + IDLE_CHECK_MS);
+    expect(ended()).toMatchObject({ reason: "quiet for ten minutes" });
+  });
+
+  it("drops a check-in not yet asked when the user speaks first", async () => {
+    const { pass, checkIns, sideband } = await quietSession();
+    sideband.emit({ type: "output_audio_buffer.started" });
+    await pass(IDLE_END_MS);
+    sideband.emit({ type: "input_audio_buffer.speech_started" });
+    sideband.emit({ type: "input_audio_buffer.speech_stopped" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_1", transcript: "What's going on?" });
+    sideband.emit({ type: "output_audio_buffer.stopped" });
+    await settle();
+    expect(checkIns()).toHaveLength(0);
   });
 });
 
