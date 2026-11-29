@@ -112,6 +112,8 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin voice-
   about a million characters (around 1 MB of text) and 2,000 entries: past either, its oldest entries go,
   apart from the instructions it started with.
 
+  ![The log's session selector, listing the last five sessions](docs/screenshots/debug-sessions-list-light.png)
+
   ![The Voice page on a phone](docs/screenshots/voice-page-phone-light.png)
 
 Things to say:
