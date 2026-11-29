@@ -40,3 +40,6 @@
   disk since you opened it.
 - The Voice page shows the session's state and its log: what you said, what the voice said, what it did.
   The log's Settings button opens Voice Pilot's settings.
+- The log keeps your last five voice sessions, even after bb restarts or the plugin updates. Pick one from
+  the selector at the top of the log, listed by when it started, how long it ran and where; the running one
+  keeps filling. Keys, tokens and passwords are removed before anything is kept.

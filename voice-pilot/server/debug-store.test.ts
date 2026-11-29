@@ -1,0 +1,172 @@
+/**
+ * The kept debug logs: the last five sessions in the plugin's own database, read back after a reload, held to
+ * the per-session cap, and with nothing secret in them.
+ */
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { describe, expect, it } from "vitest";
+
+import { DEBUG_MAX_SESSION_CHARS, DEBUG_MAX_TEXT, DebugLog, type DebugEntry } from "./debug-log";
+import { DEBUG_KEEP_SESSIONS, DEBUG_MIGRATIONS, DebugStore } from "./debug-store";
+import { VoiceSessions } from "./session";
+import { FakeBb, FakeClock, FakeRealtime, quietLog, settle } from "./testing/fakes";
+
+function store(bb: BbPluginApi, warnings: string[] = []): DebugStore {
+  const db = bb.storage.database();
+  bb.storage.migrate(db, DEBUG_MIGRATIONS);
+  return new DebugStore(db, (message) => warnings.push(message));
+}
+
+/** The voice sessions as `server.ts` wires them, over the fake host's database. */
+function voiceSessions(bb: BbPluginApi, clock: FakeClock, realtime = new FakeRealtime()) {
+  const sessions = new VoiceSessions(
+    { realtime, bb: new FakeBb(), clock, log: quietLog(), publish: () => undefined },
+    async () => ({ model: "gpt-realtime-2.1", effort: "low", voice: "marin", eagerness: "auto" as const, instructions: "", announce: "talked-to" as const }),
+    store(bb),
+  );
+  bb.onDispose(() => sessions.dispose());
+  return { sessions, realtime };
+}
+
+/** Every entry of a page and the ones after it. */
+function allEntries(read: (afterSeq: number) => { entries: DebugEntry[]; more: boolean }): DebugEntry[] {
+  const all: DebugEntry[] = [];
+  for (let after = 0; ; ) {
+    const page = read(after);
+    all.push(...page.entries);
+    after = page.entries.at(-1)?.seq ?? after;
+    if (!page.more) return all;
+  }
+}
+
+describe("the kept debug logs", () => {
+  it("keep the last five sessions: a sixth drops the oldest, entries and all", () => {
+    const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
+    const kept = store(bb);
+    for (let i = 1; i <= DEBUG_KEEP_SESSIONS + 1; i += 1) {
+      const log = new DebugLog(`vp_${i}`, i * 1_000, () => i * 1_000 + 500, kept, "MacMini");
+      log.add("heard", "You said", `session ${i}`);
+      log.end();
+    }
+    const sessions = kept.sessions();
+    expect(sessions.map((session) => session.id)).toEqual(["vp_6", "vp_5", "vp_4", "vp_3", "vp_2"]);
+    expect(sessions[0]).toEqual({ id: "vp_6", startedAt: 6_000, lastAt: 6_500, endedAt: 6_500, place: "MacMini", entries: 1 });
+    expect(kept.page("vp_1", 0)).toBeNull();
+    const rows = bb.storage.database().prepare("SELECT COUNT(*) AS n FROM debug_entries WHERE session_id = 'vp_1'").get() as { n: number };
+    expect(rows.n).toBe(0);
+    expect(kept.page("vp_2", 0)?.entries).toEqual([{ seq: 1, at: 2_500, kind: "heard", title: "You said", text: "session 2" }]);
+  });
+
+  it("survive a reload of the plugin: the new copy lists the last session and reads it read-only", async () => {
+    const clock = new FakeClock();
+    const host = createFakePluginHost({ pluginId: "voice-pilot" });
+    const { sessions, realtime } = voiceSessions(host.bb, clock);
+    const { sessionId } = await sessions.start("v=0 offer", null, "thr_a", false, "MacMini");
+    realtime.last.open();
+    await settle();
+    realtime.last.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_1", transcript: "What is running?" });
+    await settle();
+    const before = allEntries((after) => sessions.debugPage(after, sessionId));
+
+    let reloaded: VoiceSessions | null = null;
+    await host.harness.lifecycle.reload((bb) => {
+      reloaded = voiceSessions(bb, clock).sessions;
+    });
+    const next = reloaded as unknown as VoiceSessions;
+    const listed = next.debugSessions();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({ id: sessionId, place: "MacMini", live: false, entries: before.length + 1 });
+    expect(listed[0]?.endedAt).not.toBeNull();
+    // With nothing picked, the latest is the kept one; it reads the same as before, ended by the reload.
+    const after = allEntries((seq) => next.debugPage(seq));
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after.at(-1)).toMatchObject({ kind: "session", title: "The session ended: the plugin stopped" });
+    expect(next.debugPage(0).live).toBe(false);
+    expect(after.some((entry) => "text" in entry && entry.text === "What is running?")).toBe(true);
+  });
+
+  it("list the running session first and live, and read an older one by its id", async () => {
+    const clock = new FakeClock();
+    const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
+    const { sessions, realtime } = voiceSessions(bb, clock);
+    const first = await sessions.start("v=0 offer", null, null, false, "a browser");
+    realtime.last.open();
+    await settle();
+    await clock.advance(5_000);
+    const second = await sessions.start("v=0 offer", null, null, false, "bb's phone app");
+    realtime.last.open();
+    await settle();
+    expect(sessions.debugSessions().map(({ id, live, place }) => ({ id, live, place }))).toEqual([
+      { id: second.sessionId, live: true, place: "bb's phone app" },
+      { id: first.sessionId, live: false, place: "a browser" },
+    ]);
+    expect(sessions.debugPage(0).sessionId).toBe(second.sessionId);
+    const older = sessions.debugPage(0, first.sessionId);
+    expect(older).toMatchObject({ sessionId: first.sessionId, live: false });
+    expect(older.entries.at(-1)?.title).toBe("The session ended: a new session took over");
+    expect(() => sessions.debugPage(0, "vp_gone")).toThrow(/no longer kept/u);
+  });
+
+  it("hold each session to its character cap, in memory and in the database alike, keeping the briefing", () => {
+    const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
+    const kept = store(bb);
+    const log = new DebugLog("vp_big", 0, () => 0, kept);
+    log.add("briefing", "Standing instructions", "Be brief.");
+    const count = Math.ceil((DEBUG_MAX_SESSION_CHARS * 2) / DEBUG_MAX_TEXT);
+    for (let i = 0; i < count; i += 1) log.add("context", `Reply ${i}`, "x".repeat(DEBUG_MAX_TEXT));
+    const memory = allEntries((after) => log.page(after));
+    const stored = allEntries((after) => kept.page("vp_big", after) ?? { entries: [], more: false });
+    expect(stored).toEqual(memory);
+    const chars = memory.reduce((sum, entry) => sum + entry.title.length + (entry.text?.length ?? 0), 0);
+    expect(chars).toBeLessThanOrEqual(DEBUG_MAX_SESSION_CHARS);
+    expect(chars).toBeGreaterThan(DEBUG_MAX_SESSION_CHARS - DEBUG_MAX_TEXT - 100);
+    expect(memory[0]).toMatchObject({ kind: "briefing", text: "Be brief." });
+    expect(memory.at(-1)?.title).toBe(`Reply ${count - 1}`);
+    expect(kept.page("vp_big", 0)?.dropped).toBe(log.page(0).dropped);
+    expect(log.page(0).dropped).toBeGreaterThan(count / 2 - 2);
+  });
+
+  it("keep the session going when the database refuses a write, and say so once", () => {
+    const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
+    const warnings: string[] = [];
+    const kept = store(bb, warnings);
+    const log = new DebugLog("vp_1", 0, () => 0, kept);
+    bb.storage.database().close();
+    log.add("heard", "You said", "one");
+    log.add("heard", "You said", "two");
+    log.end();
+    expect(log.page(0).entries.map((entry) => entry.text)).toEqual(["one", "two"]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^The debug log of voice session vp_1 is no longer saved: /u);
+  });
+
+  it("store nothing secret", () => {
+    const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
+    const kept = store(bb);
+    const log = new DebugLog("vp_1", 0, () => 0, kept);
+    const secrets = [
+      "sk-proj-ABCDEFGHIJKLMNOPQRSTUV",
+      "ghp_0123456789abcdefghijABCDEFGHIJ",
+      "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
+      "xoxb-1234567890-abcdefghij",
+      "AKIAIOSFODNN7EXAMPLE",
+      "AIzaSyA-0123456789abcdefghijklmnopqrstu",
+      "hunter2-password-value",
+      "q1w2e3r4-query-token",
+      "env-secret-value",
+    ];
+    log.add("tool-result", "Tool answer: read_reply", [
+      `The agent printed ${secrets[0]} and ${secrets[1]}, then ${secrets[2]}.`,
+      `Slack ${secrets[3]}, AWS ${secrets[4]}, Google ${secrets[5]}.`,
+      JSON.stringify({ openaiApiKey: secrets[0], password: secrets[6], question: "Which database?" }),
+      `https://example.com/callback?code=1&access_token=${secrets[7]}&page=2`,
+      `export OPENAI_API_KEY=${secrets[8]}`,
+    ].join("\n"));
+    const saved = JSON.stringify(bb.storage.database().prepare("SELECT * FROM debug_entries").all());
+    for (const secret of secrets) expect(saved).not.toContain(secret);
+    // What is not secret stays readable.
+    expect(saved).toContain("Which database?");
+    expect(saved).toContain("code=1");
+    expect(saved).toContain("page=2");
+  });
+});

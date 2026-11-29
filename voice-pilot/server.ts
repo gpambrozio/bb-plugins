@@ -10,7 +10,8 @@ import { z } from "zod";
 
 import { sdkBb } from "./server/bb-port";
 import { CONNECTIONS, CREDENTIAL_PLUGIN, callToken } from "./server/credentials";
-import { DebugPageSchema } from "./server/debug-log";
+import { DebugPageSchema, DebugSessionsSchema } from "./server/debug-log";
+import { DEBUG_MIGRATIONS, DebugStore } from "./server/debug-store";
 import { HOOK_CALL_TIMEOUT_MS, HOOK_EDIT_TIMEOUT_MS, HOOK_STATUS_TIMEOUT_MS, HookRunner, machineHookStatuses, readMachineHook, writeMachineHook } from "./server/hooks";
 import { DEFAULT_INSTRUCTIONS, ownInstructions } from "./server/instructions";
 import { openAiRealtime } from "./server/openai-port";
@@ -52,8 +53,13 @@ export const rpcContract = defineRpcContract({
   /** The thread on the screen of the window holding the call changed. */
   "session.focus": { input: z.object({ sessionId: z.string(), threadId: ThreadId }), output: z.null() },
   "session.current": { input: z.object({}), output: z.object({ sessionId: z.string().nullable() }) },
-  /** The debug view: the current session's log (or the last one's) after `afterSeq`. Local to this bb. */
-  "debug.log": { input: z.object({ afterSeq: z.number().int().min(0) }), output: DebugPageSchema },
+  /**
+   * The debug view: a session's log after `afterSeq`, of `sessionId` (one of the kept sessions) or of the
+   * latest. Local to this bb.
+   */
+  "debug.log": { input: z.object({ afterSeq: z.number().int().min(0), sessionId: z.string().max(100).optional() }), output: DebugPageSchema },
+  /** The sessions whose logs are kept (the last five), newest first, for the debug view's selector. */
+  "debug.sessions": { input: z.object({}), output: DebugSessionsSchema },
   /**
    * Whether each of bb's machines has a voice hook file, for the settings section; null for a machine that
    * did not answer. Never what is in it. Nothing sets a hook: the owner writes the file on the machine.
@@ -178,6 +184,10 @@ export default async function plugin(bb: BbPluginApi) {
     log: bb.log,
     changed: () => void bb.rpc.experimental_invalidate([PROMPT_EDIT_TAG]),
   });
+  // The last sessions' debug logs, kept in the plugin's own database on this machine across reloads.
+  const db = bb.storage.database();
+  bb.storage.migrate(db, DEBUG_MIGRATIONS);
+  const debugStore = new DebugStore(db, (message) => bb.log.warn(message));
   const sessions = new VoiceSessions(
     {
       realtime: openAiRealtime({ token: (signal) => callToken(credentials, signal), log: bb.log }),
@@ -199,6 +209,7 @@ export default async function plugin(bb: BbPluginApi) {
         announce: (ANNOUNCE.has(current.announce) ? current.announce : "talked-to") as AnnounceLevel,
       };
     },
+    debugStore,
   );
   bb.onDispose(() => sessions.dispose());
 

@@ -28,7 +28,7 @@ the voice.
 | `server/hooks.ts`, `host.ts`, `host/*`, `shared/hooks.ts`, `shared/host-contract.ts`, `app/machine.ts`, `app/hooks-section.tsx` | The voice hooks, unchanged from firstmate-voice but for the names (`VOICE_PILOT_HOOK`, `VOICE_PILOT_REASON`, `~/.config/voice-pilot/hook`). |
 | `shared/prompt-edit.ts`, `server/prompt-edits.ts`, `app/prompt-edit.tsx`, `app/prompt-edit-view.ts` | The voice's staged edit of its own instructions: the changes and the diff, the store, the RPCs (`promptHandlers`), the review card and the badge's pencil. |
 | `app/hook-file.ts`, `app/hook-editor.tsx`, `host/hook-file.ts` | The settings' **Open the script**, handed to the Voice page's file panel, and Voice Pilot's hook editor there: load and save on the hook's machine. |
-| `server/debug-log.ts`, `app/debug.tsx`, `app/debug-view.ts`, `app/open-settings.ts` | The session's log, its client-only RPC, the side-panel tab, the view the Voice page embeds, and its Settings button. |
+| `server/debug-log.ts`, `server/debug-store.ts`, `app/debug.tsx`, `app/debug-view.ts`, `app/open-settings.ts` | The session's log, the last five kept in the plugin's SQLite, its client-only RPCs, the side-panel tab with its session selector, the view the Voice page embeds, and its Settings button. |
 | `server/briefing/*` | briefing's server code from PR #127 at `da2a3d7`, without its CLI; `sdk-ports.ts` exports `toRow`, `chunks` and `ListRow` for `bb-port.ts`. |
 | `app.tsx`, `app/controller.ts`, `app/overlay.tsx`, `app/page.tsx`, `app/webrtc.ts`, `app/platform.ts` | The registrations; the per-window controller; the toast (an app overlay that holds the call); the Voice page; the WebRTC leg. |
 | `scripts/e2e-desktop.ts` | The live run (below). |
@@ -184,6 +184,14 @@ the voice.
 - **UI:** a Voice page in the sidebar (Talk, End, Mute, state, the log; a *Live* badge on its entry), Talk in
   every thread's header (bb folds a plugin's header actions into one split button, with the debug log in its
   menu), palette commands, the toast while live, and the debug tab in a thread's side panel.
+- **Kept debug logs:** each entry is written as it is added to `bb.storage.database()` (`debug-store.ts`,
+  append-only `DEBUG_MIGRATIONS`); a session's start deletes all but the newest `DEBUG_KEEP_SESSIONS` (5).
+  `DebugLog` enforces both caps (2,000 entries, `DEBUG_MAX_SESSION_CHARS` = 1,000,000 characters, briefings
+  kept) and drops the same seqs from the store, so a kept session reads as the live one did. A failed write
+  (bb closes the file at dispose) stops storing that session with one warning and never ends the call. The
+  live session reads from memory, every other from the store, so a reload's new copy shows the old copy's
+  session as soon as it has ended. Every text is `scrub`bed before memory or disk: keep `scrub` widening
+  rather than adding a second filter at the store.
 - **Settings button:** the debug view's *Settings* pushes bb's internal `/settings/plugins/voice-pilot` route
   (`app/open-settings.ts`, as `firstmate-crew` does). A moved route lands on bb's not-found page without
   failing, so the Voice hooks section, drawn only on that page, marks it shown on mount; when it has not

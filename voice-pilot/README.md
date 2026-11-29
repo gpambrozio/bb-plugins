@@ -100,12 +100,17 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin voice-
   check makes an answer start about a third of a second later than it otherwise would.
 - **The session's log** is the lower half of the Voice page, and a **Voice debug** tab in any thread's side
   panel (**Voice Pilot: debug log** in the palette, or **Voice debug log** in a thread's header menu):
-  everything since you last tapped Talk, each with its time, marked *Debug*. The instructions and session
+  everything in a voice session, each with its time, marked *Debug*. The instructions and session
   the call was made with, what was put in the voice's conversation, what you said and what the voice said,
   tool calls and their answers, each message sent and each question answered, announcements, hook runs and
   errors. *Hide turns* hides the speech and audio markers; *Copy* copies it all as text; *Settings* opens Voice
   Pilot's settings page (if a later bb moves that page, a note says it is under Settings → Plugins → Voice
-  Pilot). It shows the last session after one ends.
+  Pilot). The last five sessions are kept, through plugin reloads, bb restarts and updates; a sixth drops the
+  oldest. The selector in the log's header lists them by start time, length and the machine (or phone or
+  browser) that tapped Talk, and shows the latest; pick an older one to read it, and pick the top row to
+  follow the latest again. The running session, marked *Live*, keeps filling as it goes. Each session keeps
+  about a million characters (around 1 MB of text) and 2,000 entries: past either, its oldest entries go,
+  apart from the instructions it started with.
 
   ![The Voice page on a phone](docs/screenshots/voice-page-phone-light.png)
 
@@ -225,10 +230,12 @@ Audio goes from your device straight to OpenAI. Thread titles, project names, wh
 said (cut short, with links and ids removed), project descriptions and the questions you answer go to
 OpenAI under the connection you chose. A reply you ask it to read, and the reply of a finished turn it
 tells you about, go in full: its tables, its links, and the start of any code block in it. No diffs or
-files. What you say is kept in memory for the
-session, and is never written to a log or a file. The session's log holds it, with everything else, in the
-bb server's memory until you next tap Talk (or the plugin reloads); only bb's app and bb's command line on
-your own bb can read it (no other plugin), and anything shaped like a credential is removed from it.
+files. What you say never goes to the plugin's log. The session's log holds it, with everything else, in
+Voice Pilot's own database on the bb server's machine, for the last five sessions only (older ones are
+deleted as new ones start); only bb's app and bb's command line on your own bb can read it (no other plugin).
+Anything shaped like a credential is removed before it is kept: API keys and tokens (OpenAI, GitHub, Slack,
+AWS, Google), bearer headers and JWTs, and the values of fields, variables and web-address parameters named
+like a key, token, secret or password. Your OpenAI API key and the call's token never reach the log.
 [Herald](../herald) keeps speaking while a session is live; mute it from a hook if you hear both.
 
 ## Limitations

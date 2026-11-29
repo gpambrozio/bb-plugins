@@ -12,7 +12,7 @@ import { experimental_PluginRpcRefusal as PluginRpcRefusal, type ExperimentalPlu
 
 import type { rpcContract } from "../server";
 import type { HookFileRead, HookWrite, HookWriteResult } from "../shared/hooks";
-import { hookTarget, type MachineHookStatus } from "./hooks";
+import { hookTarget, type HookTarget, type MachineHookStatus } from "./hooks";
 import type { PromptEdits } from "./prompt-edits";
 import type { VoiceSessions } from "./session";
 
@@ -23,6 +23,14 @@ export function requireApp(caller: Caller): void {
   if (caller?.kind !== "client") {
     throw new PluginRpcRefusal({ code: "forbidden", message: "Voice Pilot sessions are opened from bb's app only, never by another plugin." });
   }
+}
+
+/** Where a session was started, for the debug view's list: the desktop app's machine, else the kind of client. */
+export function sessionPlace(client: "desktop" | "mobile" | "browser" | undefined, target: HookTarget): string | null {
+  if (target.hostId !== null) return target.name;
+  if (client === "mobile") return "bb's phone app";
+  if (client === "browser") return "a browser";
+  return null;
 }
 
 /** The voice hooks as the RPCs need them: bb's active machines, and whether each has a hook file. */
@@ -60,7 +68,7 @@ export function promptHandlers(prompts: Pick<PromptEdits, "read" | "apply" | "re
 }
 
 export function sessionHandlers(
-  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "alive" | "focus" | "current" | "debugPage">,
+  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "alive" | "focus" | "current" | "debugPage" | "debugSessions">,
   hooks: HooksRpcPort,
 ): Omit<ExperimentalPluginRpcHandlersWithContext<typeof rpcContract>, PromptMethods> {
   return {
@@ -69,7 +77,8 @@ export function sessionHandlers(
       // A machine list that cannot be read runs no hooks; the call goes on.
       const hosts = await hooks.hosts().catch(() => []);
       // Only bb's mobile app is suspended when it leaves the screen: its sessions pause there instead of ending.
-      return sessions.start(sdp, hookTarget(client, hostId, hosts), threadId ?? null, client === "mobile");
+      const target = hookTarget(client, hostId, hosts);
+      return sessions.start(sdp, target, threadId ?? null, client === "mobile", sessionPlace(client, target));
     },
     "session.renew": async ({ sessionId, sdp }, ctx) => {
       requireApp(ctx?.experimental_caller);
@@ -106,9 +115,13 @@ export function sessionHandlers(
       requireApp(ctx?.experimental_caller);
       return { sessionId: sessions.current()?.id ?? null };
     },
-    "debug.log": async ({ afterSeq }, ctx) => {
+    "debug.log": async ({ afterSeq, sessionId }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      return sessions.debugPage(afterSeq);
+      return sessions.debugPage(afterSeq, sessionId);
+    },
+    "debug.sessions": async (_input, ctx) => {
+      requireApp(ctx?.experimental_caller);
+      return { sessions: sessions.debugSessions() };
     },
     "hooks.status": async (_input, ctx) => {
       requireApp(ctx?.experimental_caller);

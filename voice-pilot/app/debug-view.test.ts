@@ -1,10 +1,26 @@
 import { describe, expect, it } from "vitest";
 
 import type { DebugEntry, DebugPage } from "../server/debug-log";
-import { DEBUG_OPEN_WAIT_MS, DEBUG_TAB, EMPTY_DEBUG, asText, isLong, makeDebugOpenRequest, mergePage, nextSeq, openDebugLog, sinceStart, visible } from "./debug-view";
+import {
+  DEBUG_OPEN_WAIT_MS,
+  DEBUG_TAB,
+  EMPTY_DEBUG,
+  asText,
+  isLong,
+  makeDebugOpenRequest,
+  mergePage,
+  nextSeq,
+  openDebugLog,
+  sessionLabel,
+  sessionLength,
+  shownSession,
+  sinceStart,
+  visible,
+  type DebugSessionItem,
+} from "./debug-view";
 
 const entry = (seq: number, overrides: Partial<DebugEntry> = {}): DebugEntry => ({ seq, at: 1_000 + seq * 100, kind: "heard", title: `Entry ${seq}`, ...overrides });
-const page = (sessionId: string | null, entries: DebugEntry[], more = false): DebugPage => ({ sessionId, startedAt: 1_000, entries, more, dropped: 0 });
+const page = (sessionId: string | null, entries: DebugEntry[], more = false, live = true): DebugPage => ({ sessionId, startedAt: 1_000, entries, more, dropped: 0, live });
 
 describe("the debug view's state", () => {
   it("takes a first session's page whole, then adds only what is new", () => {
@@ -32,9 +48,37 @@ describe("the debug view's state", () => {
     expect(isLong("x".repeat(700))).toBe(true);
     expect(isLong("a\n".repeat(20))).toBe(true);
     expect(sinceStart(2_500, 1_000)).toBe("+1.5 s");
-    const text = asText({ sessionId: "vp_1", startedAt: 1_000, entries, dropped: 0 });
-    expect(text.split("\n")[0]).toBe("Voice Pilot debug log, session vp_1");
+    const text = asText({ sessionId: "vp_1", startedAt: 1_000, entries, dropped: 0, live: false });
+    expect(text.split("\n")[0]).toMatch(/^Voice Pilot debug log, session vp_1, started [A-Z][a-z]{2} \d{1,2}, \d\d:\d\d$/u);
     expect(text).toMatch(/\] Heard: Entry 2\n {4}Hold it for now\.$/u);
+  });
+});
+
+describe("the session selector", () => {
+  const at = new Date(2026, 10, 29, 14, 2).getTime();
+  const item = (id: string, patch: Partial<DebugSessionItem> = {}): DebugSessionItem => ({ id, startedAt: at, lastAt: at + 40_000, endedAt: null, place: null, entries: 3, live: false, ...patch });
+
+  it("names each session by when it started, how long it ran and where", () => {
+    expect(sessionLabel(item("vp_1", { place: "MacMini", endedAt: at + 12 * 60_000 }))).toBe("Nov 29, 14:02 · 12 min · MacMini");
+    expect(sessionLabel(item("vp_2", { live: true }))).toBe("Live · Nov 29, 14:02 · 40 s");
+    expect(sessionLength({ startedAt: 0, lastAt: 65 * 60_000, endedAt: null })).toBe("1 h 5 min");
+    expect(sessionLength({ startedAt: 0, lastAt: 2 * 3_600_000, endedAt: null })).toBe("2 h");
+  });
+
+  it("shows the latest until the reader picks another, and falls back to the latest once that one is gone", () => {
+    const sessions = [item("vp_3"), item("vp_2"), item("vp_1")];
+    expect(shownSession([], null)).toBeNull();
+    expect(shownSession(sessions, null)).toBe("vp_3");
+    expect(shownSession(sessions, "vp_2")).toBe("vp_2");
+    expect(shownSession(sessions, "vp_0")).toBe("vp_3");
+  });
+
+  it("marks a session that ended, so its page reads as final", () => {
+    const { state } = mergePage(EMPTY_DEBUG, page("vp_1", [entry(1)], false, true));
+    expect(state.live).toBe(true);
+    const ended = mergePage(state, page("vp_1", [], false, false));
+    expect(ended.state.live).toBe(false);
+    expect(ended.state.entries).toHaveLength(1);
   });
 });
 

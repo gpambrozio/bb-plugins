@@ -1,7 +1,9 @@
 /**
- * The debug log: everything that happened with the voice agent since you last tapped Talk, read from
- * the server's debug log (`server/debug-log.ts`) through the app-only `debug.log` RPC, every 1.5 s while it
- * shows: what you said and what the voice said, tool calls and answers, questions answered, hooks. It is a tab
+ * The debug log: everything that happened with the voice agent in a session, read from the server's debug log
+ * (`server/debug-log.ts`) through the app-only `debug.log` RPC, every 1.5 s while it shows: what you said and
+ * what the voice said, tool calls and answers, questions answered, hooks. The header's selector picks one of
+ * the last five sessions (`debug.sessions`); it follows the latest until the reader picks an older one, which
+ * shows read-only, and the running session keeps growing as it goes. It is a tab
  * in a thread's side panel (`DEBUG_TAB`), so it stays open beside the chat, and the lower half of the Voice
  * page. It says plainly that it is a debug view. Nothing leaves this window but a Copy the owner taps.
  *
@@ -22,15 +24,38 @@ import {
 import { Button } from "@/components/ui/button";
 import type { rpcContract } from "../server";
 import type { DebugEntry } from "../server/debug-log";
+import { DEBUG_KEEP_SESSIONS } from "../shared/debug";
 import { SETTINGS_WHERE, openPluginSettings } from "./open-settings";
-import { EMPTY_DEBUG, KIND_LABELS, asText, clockTime, debugOpen, isLong, kindTone, mergePage, nextSeq, openDebugTab, sinceStart, visible, type DebugState } from "./debug-view";
+import {
+  EMPTY_DEBUG,
+  KIND_LABELS,
+  asText,
+  clockTime,
+  debugOpen,
+  isLong,
+  kindTone,
+  mergePage,
+  nextSeq,
+  openDebugTab,
+  sessionLabel,
+  shownSession,
+  sinceStart,
+  visible,
+  type DebugSessionItem,
+  type DebugState,
+} from "./debug-view";
 
 const POLL_MS = 1_500;
 
-/** Reads the log while `active`: new entries after the last seq, all pages of them, and a new session from its start. */
-function useDebugLog(active: boolean): { state: DebugState; failed: string | null } {
+/**
+ * Reads the kept sessions and the shown one's log while `active`: new entries after the last seq, all pages of
+ * them, and another session from its start. `picked` is the reader's choice, null to follow the latest. A
+ * session that has ended is read once to its end and not again.
+ */
+function useDebugLog(active: boolean, picked: string | null): { state: DebugState; sessions: DebugSessionItem[]; failed: string | null } {
   const rpc = useRpc<typeof rpcContract>();
   const [state, setState] = useState<DebugState>(EMPTY_DEBUG);
+  const [sessions, setSessions] = useState<DebugSessionItem[]>([]);
   const [failed, setFailed] = useState<string | null>(null);
   const current = useRef(EMPTY_DEBUG);
 
@@ -38,14 +63,22 @@ function useDebugLog(active: boolean): { state: DebugState; failed: string | nul
     if (!active) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let readToEnd: string | null = null;
     const read = async () => {
       try {
-        for (let pages = 0; pages < 50 && live; pages += 1) {
-          const page = await rpc.call("debug.log", { afterSeq: nextSeq(current.current) });
-          if (!live) return;
-          const merged = mergePage(current.current, page);
-          current.current = merged.state;
-          if (!merged.reread && !page.more) break;
+        const list = (await rpc.call("debug.sessions", {})).sessions;
+        if (!live) return;
+        setSessions(list);
+        const shown = shownSession(list, picked);
+        if (shown === null || shown !== readToEnd) {
+          for (let pages = 0; pages < 50 && live; pages += 1) {
+            const page = await rpc.call("debug.log", { afterSeq: nextSeq(current.current), ...(shown === null ? {} : { sessionId: shown }) });
+            if (!live) return;
+            const merged = mergePage(current.current, page);
+            current.current = merged.state;
+            if (!merged.reread && !page.more) break;
+          }
+          if (shown !== null && current.current.sessionId === shown && !current.current.live) readToEnd = shown;
         }
         setState(current.current);
         setFailed(null);
@@ -59,9 +92,9 @@ function useDebugLog(active: boolean): { state: DebugState; failed: string | nul
       live = false;
       if (timer !== null) clearTimeout(timer);
     };
-  }, [rpc, active]);
+  }, [rpc, active, picked]);
 
-  return { state, failed };
+  return { state, sessions, failed };
 }
 
 function Entry({ entry, startedAt }: { entry: DebugEntry; startedAt: number | null }) {
@@ -100,7 +133,9 @@ export function DebugTab() {
 /** The log itself, read every 1.5 s while `active`; the Voice page shows it under the session's controls. */
 export function DebugLogView({ active }: { active: boolean }) {
   const showing = active;
-  const { state, failed } = useDebugLog(showing);
+  const [picked, setPicked] = useState<string | null>(null);
+  const { state, sessions, failed } = useDebugLog(showing, picked);
+  const shownId = shownSession(sessions, picked) ?? state.sessionId;
   const [showTurns, setShowTurns] = useState(true);
   const [copied, setCopied] = useState(false);
   const scroller = useRef<HTMLDivElement | null>(null);
@@ -125,7 +160,25 @@ export function DebugLogView({ active }: { active: boolean }) {
         <div className="flex min-w-0 flex-1 basis-48 items-center gap-2">
           <Icon name="Bug" className="text-warning-text" />
           <span className="rounded border border-warning px-1.5 text-xs font-semibold uppercase tracking-wide text-warning-text">Debug</span>
-          <span className="min-w-0 truncate text-sm font-medium">Voice Pilot, this session</span>
+          <span className="shrink-0 text-sm font-medium">Voice Pilot</span>
+          {sessions.length > 0 && shownId !== null && (
+            <select
+              aria-label="Voice session"
+              className="h-7 min-w-0 flex-1 truncate rounded-md border border-border bg-background px-1.5 text-sm text-foreground"
+              value={shownId}
+              onChange={(event) => {
+                const id = event.currentTarget.value;
+                // The newest row follows the latest session, so a new Talk shows at once.
+                setPicked(id === sessions[0]?.id ? null : id);
+              }}
+            >
+              {sessions.map((session) => (
+                <option key={session.id} value={session.id}>
+                  {sessionLabel(session)}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <Button type="button" size="sm" variant="outline" aria-pressed={showTurns} onClick={() => setShowTurns(!showTurns)}>
@@ -143,8 +196,8 @@ export function DebugLogView({ active }: { active: boolean }) {
       </div>
       <div className="px-3 py-1.5 text-xs text-muted-foreground">
         {state.sessionId === null
-          ? "No voice session since Voice Pilot loaded. Tap Talk, and this fills as it goes."
-          : `Session ${state.sessionId} · ${state.entries.length} entries${state.dropped > 0 ? `, ${state.dropped} older dropped` : ""} · kept on this bb only, until listening starts again`}
+          ? "No voice session yet. Tap Talk, and this fills as it goes."
+          : `Session ${state.sessionId} · ${state.entries.length} entries${state.dropped > 0 ? `, ${state.dropped} older dropped` : ""}${state.live ? "" : " · ended, read-only"} · the last ${DEBUG_KEEP_SESSIONS} sessions are kept on this bb only`}
         {failed !== null && <span className="text-destructive"> · Could not read the log: {failed}</span>}
       </div>
       <div

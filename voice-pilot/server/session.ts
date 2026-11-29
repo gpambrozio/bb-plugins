@@ -24,13 +24,15 @@
  *   `PAUSE_END_MS` ends the session. A phone that went before it could say so (no heartbeat, or the call
  *   gone) is paused the same way.
  * - Transcripts live in memory for the session only, and never reach the plugin log. The debug log
- *   (`debug-log.ts`) keeps them, with everything else, in memory until the next Talk, for the app only.
+ *   (`debug-log.ts`) keeps them, with everything else, for the app only: in memory while the session runs,
+ *   and in the plugin's own database on this machine for the last five sessions (`debug-store.ts`).
  * - **The voice hooks** (`hooks.ts`) run the owner's hook file on their machine as listening, the voice's
  *   speech and your talking start and stop, from the same sideband events; nothing here waits for them.
  */
 import { Announcer, finishedAnnouncement, newsAnnouncement, newsItem, type ThreadNews } from "./announce";
 import type { BbPort, ThreadInfo } from "./bb-port";
 import { DebugLog, EMPTY_DEBUG_PAGE, type DebugPage } from "./debug-log";
+import type { DebugArchive, DebugSessionInfo } from "./debug-store";
 import { greetingItem } from "./greeting";
 import type { HookRunner, HookTarget, SessionHooks } from "./hooks";
 import { CHECK_IN_NOW, GREETING_NOW, RENEWAL_NOTE, RESUME_NOTE, RESUME_NOW, standingInstructions } from "./instructions";
@@ -508,6 +510,7 @@ export class VoiceSession {
     this.retiring = null;
     await Promise.all(calls.map((call) => this.hangup(call)));
     this.debug.add("session", `The session ended: ${reason}`);
+    this.debug.end();
     this.deps.log.info(`Voice session ${this.id} ended: ${reason}.`);
     this.deps.publish({ sessionId: this.id, type: "state", state: "ended", reason });
     this.onEnded(this);
@@ -962,25 +965,37 @@ export class VoiceSessions {
   constructor(
     private readonly deps: SessionDeps,
     private readonly config: () => Promise<SessionConfig>,
+    /** Where the last sessions' debug logs are kept across reloads; none keeps only this one's, in memory. */
+    private readonly archive: DebugArchive | null = null,
   ) {}
 
   current(): VoiceSession | null {
     return this.live;
   }
 
-  /** `hooks` is where this session's voice hooks run: the machine of the window that tapped Talk, or none. */
+  /**
+   * `hooks` is where this session's voice hooks run: the machine of the window that tapped Talk, or none.
+   * `place` names that window's machine or kind of client, for the debug view's list of sessions.
+   */
   async start(
     sdp: string,
     hooks: HookTarget | null = null,
     threadId: string | null = null,
     pausable = false,
+    place: string | null = null,
   ): Promise<{ sessionId: string; answerSdp: string }> {
-    const run = this.starting.then(() => this.startNow(sdp, hooks, threadId, pausable));
+    const run = this.starting.then(() => this.startNow(sdp, hooks, threadId, pausable, place));
     this.starting = run.catch(() => undefined);
     return run;
   }
 
-  private async startNow(sdp: string, hooks: HookTarget | null, threadId: string | null, pausable: boolean): Promise<{ sessionId: string; answerSdp: string }> {
+  private async startNow(
+    sdp: string,
+    hooks: HookTarget | null,
+    threadId: string | null,
+    pausable: boolean,
+    place: string | null,
+  ): Promise<{ sessionId: string; answerSdp: string }> {
     this.refuseDisposed();
     await this.live?.end("a new session took over");
     this.refuseDisposed();
@@ -989,7 +1004,7 @@ export class VoiceSessions {
     this.counter += 1;
     const id = `vp_${this.deps.clock.now().toString(36)}_${this.counter}`;
     const clock = this.deps.clock;
-    this.debug = new DebugLog(id, clock.now(), () => clock.now());
+    this.debug = new DebugLog(id, clock.now(), () => clock.now(), this.archive, place);
     const session = new VoiceSession(
       id,
       this.deps,
@@ -1048,9 +1063,25 @@ export class VoiceSessions {
     void this.live?.news(news, threadId, interactionId, reply);
   }
 
-  /** The debug log's entries after `afterSeq`: the current session's, or the last one's. */
-  debugPage(afterSeq: number): DebugPage {
-    return this.debug?.page(afterSeq) ?? EMPTY_DEBUG_PAGE;
+  /**
+   * The debug log's entries after `afterSeq`: of `sessionId` when given (this server's session from memory, a
+   * kept one from the archive), else of the latest session, this server's or the archive's newest.
+   */
+  debugPage(afterSeq: number, sessionId?: string): DebugPage {
+    if (this.debug !== null && (sessionId === undefined || sessionId === this.debug.sessionId)) return this.debug.page(afterSeq);
+    const wanted = sessionId ?? this.archive?.sessions()[0]?.id;
+    if (wanted === undefined) return EMPTY_DEBUG_PAGE;
+    const page = this.archive?.page(wanted, afterSeq);
+    if (page === undefined || page === null) throw new Error(`The debug log of voice session ${wanted} is no longer kept.`);
+    return page;
+  }
+
+  /** The kept sessions, newest first, with this server's live one marked. */
+  debugSessions(): (DebugSessionInfo & { live: boolean })[] {
+    const current = this.debug;
+    const kept = (this.archive?.sessions() ?? []).filter((session) => session.id !== current?.sessionId).map((session) => ({ ...session, live: false }));
+    // This server's session reads from memory: it is listed even when the archive's write failed.
+    return current === null ? kept : [current.info(), ...kept].sort((one, other) => other.startedAt - one.startedAt);
   }
 
   /** The app's heartbeat, with the thread on its screen; answers whether its session is still the live one. */

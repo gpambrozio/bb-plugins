@@ -10,8 +10,8 @@ const PLUGIN = { experimental_caller: { kind: "plugin", pluginId: "not-allowed" 
 function setup() {
   const calls: string[] = [];
   const sessions = {
-    start: async (sdp: string, target: unknown, threadId: string | null, pausable: boolean) => {
-      calls.push(`start ${sdp} ${JSON.stringify(target)} ${threadId}${pausable ? " pausable" : ""}`);
+    start: async (sdp: string, target: unknown, threadId: string | null, pausable: boolean, place: string | null) => {
+      calls.push(`start ${sdp} ${JSON.stringify(target)} ${threadId}${pausable ? " pausable" : ""}${place === null ? "" : ` at ${place}`}`);
       return { sessionId: "vp_1", answerSdp: "answer" };
     },
     renewed: async () => void calls.push("renewed"),
@@ -37,9 +37,13 @@ function setup() {
       calls.push("current");
       return null;
     },
-    debugPage: (afterSeq: number) => {
-      calls.push(`debug ${afterSeq}`);
-      return { sessionId: "vp_1", startedAt: 1, entries: [], more: false, dropped: 0 };
+    debugPage: (afterSeq: number, sessionId?: string) => {
+      calls.push(`debug ${afterSeq}${sessionId === undefined ? "" : ` of ${sessionId}`}`);
+      return { sessionId: sessionId ?? "vp_1", startedAt: 1, entries: [], more: false, dropped: 0, live: false };
+    },
+    debugSessions: () => {
+      calls.push("debug sessions");
+      return [];
     },
   };
   const hooks = {
@@ -73,6 +77,8 @@ describe("the session RPCs", () => {
     await expect(handlers["session.focus"]({ sessionId: "vp_1", threadId: null }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["session.current"]({}, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["debug.log"]({ afterSeq: 0 }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(handlers["debug.log"]({ afterSeq: 0, sessionId: "vp_0" }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(handlers["debug.sessions"]({}, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["hooks.status"]({}, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["hooks.read"]({ hostId: "host_mine" }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["hooks.write"]({ hostId: "host_mine", name: "hook", content: "x", expectedSha256: "a".repeat(64) }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
@@ -91,6 +97,8 @@ describe("the session RPCs", () => {
     expect(await handlers["session.alive"]({ sessionId: "vp_1", threadId: "thr_b" }, APP)).toEqual({ live: true });
     expect(await handlers["session.focus"]({ sessionId: "vp_1", threadId: null }, APP)).toBeNull();
     expect(await handlers["debug.log"]({ afterSeq: 3 }, APP)).toMatchObject({ sessionId: "vp_1" });
+    expect(await handlers["debug.log"]({ afterSeq: 0, sessionId: "vp_0" }, APP)).toMatchObject({ sessionId: "vp_0" });
+    expect(await handlers["debug.sessions"]({}, APP)).toEqual({ sessions: [] });
     expect(await handlers["hooks.status"]({}, APP)).toEqual({ machines: [{ hostId: "host_mine", name: "Studio", status: { present: true, executable: true } }] });
     expect(await handlers["hooks.read"]({ hostId: "host_mine" }, APP)).toEqual({ kind: "missing" });
     expect(await handlers["hooks.write"]({ hostId: "host_mine", name: "hook.sh", content: "x", expectedSha256: "a".repeat(64) }, APP)).toMatchObject({ outcome: "written" });
@@ -99,6 +107,8 @@ describe("the session RPCs", () => {
       "alive thr_b",
       "focus null",
       "debug 3",
+      "debug 0 of vp_0",
+      "debug sessions",
       "hook status host_mine",
       "hook read host_mine",
       "hook write host_mine hook.sh",
@@ -111,9 +121,9 @@ describe("the session RPCs", () => {
     await handlers["session.start"]({ sdp: "v=0 offer", hostId: "host_elsewhere", client: "desktop" }, APP);
     await handlers["session.start"]({ sdp: "v=0 offer", hostId: "host_mine", client: "mobile" }, APP);
     expect(calls).toEqual([
-      'start v=0 offer {"hostId":"host_mine","name":"Studio"} null',
+      'start v=0 offer {"hostId":"host_mine","name":"Studio"} null at Studio',
       'start v=0 offer {"hostId":null,"why":"this window\'s machine (host_elsewhere) is not one of bb\'s active machines"} null',
-      'start v=0 offer {"hostId":null,"why":"bb\'s mobile app runs no hooks"} null pausable',
+      'start v=0 offer {"hostId":null,"why":"bb\'s mobile app runs no hooks"} null pausable at bb\'s phone app',
     ]);
   });
 

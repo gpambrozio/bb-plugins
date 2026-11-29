@@ -6,21 +6,26 @@
  * it went, each question read and answered, announcements, interruptions, errors and the session's
  * own events, and each run of the owner's voice hook on their machine (never its output).
  *
- * - **Local only.** It lives in this server's memory and is read through a client-only RPC (`debug.log`: bb's
- *   app, or its command line on this bb, never another plugin);
- *   nothing here is published, stored or logged. A new Talk starts a new log, so it holds the current
- *   session, or the last one until the next; a reload of the plugin forgets it.
- * - **No credential.** Every text passes through `scrub` (the token's patterns from `redact`, and API keys)
- *   before it is kept. The token itself never reaches the session, so it cannot reach the log.
- * - **Bounded.** At most `DEBUG_MAX_ENTRIES` entries of at most `DEBUG_MAX_TEXT` characters each; past the
- *   cap the oldest entries go, apart from the briefing at the start.
+ * - **Local only.** The live session's log is in this server's memory, and each entry is also written to the
+ *   plugin's own SQLite on this machine (`debug-store.ts`), which keeps the last five sessions across reloads,
+ *   restarts and updates. Both are read through client-only RPCs (`debug.log`, `debug.sessions`: bb's app, or
+ *   its command line on this bb, never another plugin); nothing here is published or put in the plugin log.
+ * - **No credential.** Every text passes through `scrub` (the token's patterns from `redact`, API keys and
+ *   other token shapes, secret-named fields and URL parameters) before it is kept. The token itself never
+ *   reaches the session, so it cannot reach the log.
+ * - **Bounded.** At most `DEBUG_MAX_ENTRIES` entries of at most `DEBUG_MAX_TEXT` characters each, and at most
+ *   `DEBUG_MAX_SESSION_CHARS` characters in all; past either cap the oldest entries go, apart from the
+ *   briefings.
  */
 import { z } from "zod";
 
 import { redact } from "./openai-call";
+import type { DebugSessionInfo, DebugSink } from "./debug-store";
 
 export const DEBUG_MAX_ENTRIES = 2_000;
 export const DEBUG_MAX_TEXT = 24_000;
+/** A session's titles and texts together: about a megabyte, so five kept sessions stay a few megabytes. */
+export const DEBUG_MAX_SESSION_CHARS = 1_000_000;
 /** Entries per page: the view reads again at once while `more` says there are others. */
 export const DEBUG_PAGE_ENTRIES = 200;
 
@@ -63,23 +68,64 @@ export interface DebugPage {
   more: boolean;
   /** How many entries the cap has dropped so far. */
   dropped: number;
+  /** The session is still going here, so its log can grow. */
+  live: boolean;
 }
 
-/** Removes anything credential-shaped: bearer headers, JWTs, `ek_` secrets and API keys. */
+/** A field or variable whose name says it holds a secret. */
+const SECRET_NAME = String.raw`[A-Za-z0-9_-]*(?:api[_-]?key|apikey|token|secret|password|passwd|credential|authorization)[A-Za-z0-9_-]*`;
+
+/**
+ * Removes anything credential-shaped: bearer headers, JWTs, `ek_` secrets, OpenAI, GitHub, Slack, AWS and
+ * Google keys, and the values of secret-named JSON fields, `NAME=value` assignments and URL parameters.
+ */
 export function scrub(text: string): string {
-  return redact(text).replace(/\bsk-[A-Za-z0-9_-]{12,}/gu, "sk-[redacted]");
+  return redact(text)
+    .replace(/\bsk-[A-Za-z0-9_-]{12,}/gu, "sk-[redacted]")
+    .replace(/\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/gu, "$1[redacted]")
+    .replace(/\b(xox[abprs]-)[A-Za-z0-9-]{10,}/gu, "$1[redacted]")
+    .replace(/\b(AKIA|ASIA)[0-9A-Z]{16}\b/gu, "$1[redacted]")
+    .replace(/\bAIza[0-9A-Za-z_-]{35}/gu, "AIza[redacted]")
+    .replace(new RegExp(String.raw`("${SECRET_NAME}"\s*:\s*)"(?:[^"\\]|\\.)*"`, "giu"), '$1"[redacted]"')
+    .replace(new RegExp(String.raw`([?&]${SECRET_NAME}=)[^&#\s"']+`, "giu"), "$1[redacted]")
+    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*=\s*)(?!\[redacted\])[^\s"'&]+`, "giu"), "$1[redacted]");
 }
 
 export class DebugLog {
   private readonly entries: DebugEntry[] = [];
   private seq = 0;
   private dropped = 0;
+  private chars = 0;
+  private live = true;
+  private ended: number | null = null;
 
   constructor(
     readonly sessionId: string,
     readonly startedAt: number,
     private readonly now: () => number,
-  ) {}
+    /** Where each entry is also written, to outlive this server; none in most tests. */
+    private readonly sink: DebugSink | null = null,
+    private readonly place: string | null = null,
+  ) {
+    sink?.begin(sessionId, startedAt, place);
+  }
+
+  get isLive(): boolean {
+    return this.live;
+  }
+
+  /** This session as the view's list shows it. */
+  info(): DebugSessionInfo & { live: boolean } {
+    return {
+      id: this.sessionId,
+      startedAt: this.startedAt,
+      lastAt: this.entries.at(-1)?.at ?? this.startedAt,
+      endedAt: this.ended,
+      place: this.place,
+      entries: this.entries.length,
+      live: this.live,
+    };
+  }
 
   add(kind: DebugKind, title: string, text?: string): void {
     this.seq += 1;
@@ -89,11 +135,24 @@ export class DebugLog {
       entry.text = clean.length > DEBUG_MAX_TEXT ? `${clean.slice(0, DEBUG_MAX_TEXT)}… (${clean.length - DEBUG_MAX_TEXT} more characters cut)` : clean;
     }
     this.entries.push(entry);
-    if (this.entries.length > DEBUG_MAX_ENTRIES) {
+    this.chars += size(entry);
+    this.sink?.append(this.sessionId, entry);
+    while (this.entries.length > 1 && (this.entries.length > DEBUG_MAX_ENTRIES || this.chars > DEBUG_MAX_SESSION_CHARS)) {
       const oldest = this.entries.findIndex((item) => item.kind !== "briefing");
-      this.entries.splice(oldest === -1 ? 0 : oldest, 1);
+      const [gone] = this.entries.splice(oldest === -1 ? 0 : oldest, 1);
+      if (gone === undefined) break;
+      this.chars -= size(gone);
       this.dropped += 1;
+      this.sink?.drop(this.sessionId, gone.seq, this.dropped);
     }
+  }
+
+  /** The session ended: the log stops growing. */
+  end(): void {
+    if (!this.live) return;
+    this.live = false;
+    this.ended = this.now();
+    this.sink?.end(this.sessionId, this.ended);
   }
 
   page(afterSeq: number): DebugPage {
@@ -104,8 +163,13 @@ export class DebugLog {
       entries: after.slice(0, DEBUG_PAGE_ENTRIES),
       more: after.length > DEBUG_PAGE_ENTRIES,
       dropped: this.dropped,
+      live: this.live,
     };
   }
+}
+
+function size(entry: DebugEntry): number {
+  return entry.title.length + (entry.text?.length ?? 0);
 }
 
 export const DebugPageSchema = z.object({
@@ -114,7 +178,22 @@ export const DebugPageSchema = z.object({
   entries: z.array(z.object({ seq: z.number(), at: z.number(), kind: z.enum(DEBUG_KINDS), title: z.string(), text: z.string().optional() })),
   more: z.boolean(),
   dropped: z.number(),
+  live: z.boolean(),
+});
+
+export const DebugSessionsSchema = z.object({
+  sessions: z.array(
+    z.object({
+      id: z.string(),
+      startedAt: z.number(),
+      lastAt: z.number(),
+      endedAt: z.number().nullable(),
+      place: z.string().nullable(),
+      entries: z.number(),
+      live: z.boolean(),
+    }),
+  ),
 });
 
 /** The page before any session. */
-export const EMPTY_DEBUG_PAGE: DebugPage = { sessionId: null, startedAt: null, entries: [], more: false, dropped: 0 };
+export const EMPTY_DEBUG_PAGE: DebugPage = { sessionId: null, startedAt: null, entries: [], more: false, dropped: 0, live: false };

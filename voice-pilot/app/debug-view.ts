@@ -5,15 +5,21 @@
 import type { ExperimentalPanelController, ExperimentalTabReference } from "@get-bb/plugin-sdk/app";
 
 import type { DebugEntry, DebugKind, DebugPage } from "../server/debug-log";
+import type { DebugSessionInfo } from "../server/debug-store";
 
 export interface DebugState {
   sessionId: string | null;
   startedAt: number | null;
   entries: DebugEntry[];
   dropped: number;
+  /** The session still runs, so its log can grow. */
+  live: boolean;
 }
 
-export const EMPTY_DEBUG: DebugState = { sessionId: null, startedAt: null, entries: [], dropped: 0 };
+export const EMPTY_DEBUG: DebugState = { sessionId: null, startedAt: null, entries: [], dropped: 0, live: false };
+
+/** A kept session as the header's selector lists it. */
+export type DebugSessionItem = DebugSessionInfo & { live: boolean };
 
 /** The seq to read after: the last entry's, or 0 for a session not read yet. */
 export function nextSeq(state: DebugState): number {
@@ -27,13 +33,46 @@ export function nextSeq(state: DebugState): number {
 export function mergePage(state: DebugState, page: DebugPage): { state: DebugState; reread: boolean } {
   if (page.sessionId !== state.sessionId) {
     const fromStart = nextSeq(state) === 0;
-    const fresh: DebugState = { sessionId: page.sessionId, startedAt: page.startedAt, entries: fromStart ? page.entries : [], dropped: page.dropped };
+    const fresh: DebugState = { sessionId: page.sessionId, startedAt: page.startedAt, entries: fromStart ? page.entries : [], dropped: page.dropped, live: page.live };
     return { state: fresh, reread: !fromStart && page.sessionId !== null };
   }
-  if (page.entries.length === 0 && page.dropped === state.dropped) return { state, reread: false };
+  if (page.entries.length === 0 && page.dropped === state.dropped && page.live === state.live) return { state, reread: false };
   const last = nextSeq(state);
   const added = page.entries.filter((entry) => entry.seq > last);
-  return { state: { ...state, entries: [...state.entries, ...added], dropped: page.dropped }, reread: false };
+  return { state: { ...state, entries: [...state.entries, ...added], dropped: page.dropped, live: page.live }, reread: false };
+}
+
+/** How long a session ran (or has run so far): "40 s", "12 min", "1 h 5 min". */
+export function sessionLength(session: Pick<DebugSessionItem, "startedAt" | "lastAt" | "endedAt">): string {
+  const seconds = Math.max(0, Math.round((Math.max(session.lastAt, session.endedAt ?? 0) - session.startedAt) / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const rest = minutes % 60;
+  return `${Math.floor(minutes / 60)} h${rest === 0 ? "" : ` ${rest} min`}`;
+}
+
+/** The local date and time a session started: "Nov 29, 14:02". */
+export function sessionStart(at: number): string {
+  const date = new Date(at);
+  const month = date.toLocaleString("en-US", { month: "short" });
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${month} ${date.getDate()}, ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
+/** A selector row: when it started, how long it ran, and where; the running session says so. */
+export function sessionLabel(session: DebugSessionItem): string {
+  const where = session.place === null ? "" : ` · ${session.place}`;
+  return `${session.live ? "Live · " : ""}${sessionStart(session.startedAt)} · ${sessionLength(session)}${where}`;
+}
+
+/**
+ * The session the view shows: the one the reader picked while it is still kept, else the latest (null before
+ * any session). Following the latest is what moves the view to a new session when listening starts again.
+ */
+export function shownSession(sessions: readonly DebugSessionItem[], picked: string | null): string | null {
+  if (picked !== null && sessions.some((session) => session.id === picked)) return picked;
+  return sessions[0]?.id ?? null;
 }
 
 export const KIND_LABELS: Record<DebugKind, string> = {
@@ -99,7 +138,10 @@ export function isLong(text: string): boolean {
 
 /** The whole log as plain text, for the Copy button. */
 export function asText(state: DebugState): string {
-  const head = state.sessionId === null ? "Voice Pilot debug log: no session yet." : `Voice Pilot debug log, session ${state.sessionId}`;
+  const head =
+    state.sessionId === null
+      ? "Voice Pilot debug log: no session yet."
+      : `Voice Pilot debug log, session ${state.sessionId}${state.startedAt === null ? "" : `, started ${sessionStart(state.startedAt)}`}`;
   const dropped = state.dropped > 0 ? `\n(${state.dropped} older entries were dropped at the cap.)` : "";
   const lines = state.entries.map((entry) => {
     const when = `${clockTime(entry.at)} ${sinceStart(entry.at, state.startedAt)}`.trim();
