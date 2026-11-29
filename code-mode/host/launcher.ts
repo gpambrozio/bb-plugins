@@ -10,14 +10,23 @@ export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
+/**
+ * Where the launcher looks for claude, after ~/.local/bin and PATH, when it has no plan: the old local
+ * installer, then Homebrew (the host daemon's PATH may lack it). Shell words, so `$HOME` expands. The
+ * list comes from bb-plugin-claude-code-mode's wrapper (MIT, © 2026 JonniK).
+ */
+export const KNOWN_CLAUDE_PATHS = ['"$HOME/.claude/local/claude"', "/opt/homebrew/bin/claude", "/usr/local/bin/claude"] as const;
+
 export interface LauncherPaths {
   /** The host daemon's Node: `process.execPath` in the host worker. bb.app's is Electron's binary. */
   node: string;
   /** code-mode-wrapper.mjs */
   script: string;
+  /** Shell words for the places to try last; KNOWN_CLAUDE_PATHS unless a test says otherwise. */
+  knownClaudePaths?: readonly string[];
 }
 
-export function launcherScript({ node, script }: LauncherPaths): string {
+export function launcherScript({ node, script, knownClaudePaths = KNOWN_CLAUDE_PATHS }: LauncherPaths): string {
   return `#!/bin/sh
 # Code Mode for bb. The Code Mode plugin writes this file and rewrites it on every check, so do not
 # edit it. bb runs it instead of claude for the threads that chose Code Mode; it adds Code Mode to
@@ -48,9 +57,13 @@ if [ -z "$claude" ] || [ ! -x "$claude" ]; then
   action=pass
   claude="$HOME/.local/bin/claude"
   [ -x "$claude" ] || claude=$(command -v claude 2>/dev/null) || claude=''
+  for known in ${knownClaudePaths.join(" ")}; do
+    [ -n "$claude" ] && break
+    [ -x "$known" ] && claude=$known
+  done
 fi
 if [ -z "$claude" ]; then
-  echo "bb-claude-code-mode: no real claude found (~/.local/bin/claude or PATH)" >&2
+  echo "bb-claude-code-mode: no real claude found (~/.local/bin/claude, PATH, ~/.claude/local, /opt/homebrew/bin or /usr/local/bin)" >&2
   exit 127
 fi
 case $action in

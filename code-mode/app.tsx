@@ -1,21 +1,24 @@
-// code-mode — the app entry. "Send in Code Mode" and "Send without Code Mode" in the new-thread
-// composer's Send menu, the badge and
-// the thread-menu line that show a thread is in Code Mode, and the switches on the plugin's settings
-// page. Everything is decided on the server; the app only asks and shows.
+// code-mode — the app entry. In the new-thread composer: the toolbar's </> toggle, the owner's own choice
+// per project of whether the threads they start there run in Code Mode. On a Code Mode thread: a pill
+// above its composer, a badge on its row and a line in its thread menu. And the switches on the plugin's
+// settings page. Everything is decided on the server; the app only asks and shows.
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 
-import { ComposerFacts } from "./app/composer-facts";
-import { sendInCodeMode, sendWithoutCodeMode } from "./app/send-menu";
 import { SettingsSection } from "./app/settings-section";
+import { CodeModePill } from "./app/thread-pill";
 import { menuLine, rowBadge } from "./app/thread-ui";
+import { CodeModeToggle } from "./app/toggle";
 
 export default definePluginApp((app) => {
   app.composer.customize({
     id: "code-mode",
     scopes: ["new-thread"],
-    // ComposerFacts draws nothing; it keeps what the rows' greyed-out checks read (app/composer-facts.tsx).
-    actions: [{ id: "facts", component: ComposerFacts }],
-    sendMenu: [sendInCodeMode, sendWithoutCodeMode],
+    actions: [{ id: "toggle", component: CodeModeToggle }],
+  });
+  app.composer.customize({
+    id: "code-mode-thread",
+    scopes: ["thread"],
+    banners: [{ id: "pill", chrome: "bare", component: CodeModePill }],
   });
   app.slots.experimental_threadRowMetadata(rowBadge);
   app.slots.experimental_threadAction(menuLine);

@@ -17,11 +17,14 @@ const PROJECT_NAME = "Acme Web";
 
 type Thread = ReturnType<typeof makeThreadResponse>;
 
-async function setup(options: { settings?: Record<string, string>; hostReady?: boolean | (() => boolean); storedConfig?: unknown } = {}) {
+async function setup(options: { settings?: Record<string, string>; hostReady?: boolean | (() => boolean); storedConfig?: unknown; storedKv?: Record<string, unknown> } = {}) {
   const threads = new Map<string, Thread>();
   const metadata = new Map<string, Record<string, unknown>>();
   const turns = new Set<string>();
   const hostCalls: string[] = [];
+  const spawns: Record<string, unknown>[] = [];
+  const fileReads: { path: string; hostId?: string }[] = [];
+  const environments = new Map<string, string>([["env_caller", HOST]]);
   let loading = true;
   const projectNames = new Map<string, string>([
     [PROJECT, PROJECT_NAME],
@@ -40,7 +43,36 @@ async function setup(options: { settings?: Record<string, string>; hostReady?: b
         },
         list: async () => [...projectNames].map(([id, name]) => ({ id, name })),
       },
+      system: { config: async () => ({ primaryHostId: HOST }) },
+      hosts: { list: async () => [{ id: HOST, name: "MacMini" }, { id: OTHER_HOST, name: "Work Laptop" }] },
+      environments: {
+        get: async ({ environmentId }: { environmentId: string }) => {
+          const hostId = environments.get(environmentId);
+          if (!hostId) throw new Error(`no environment ${environmentId}`);
+          return { id: environmentId, hostId };
+        },
+      },
+      files: {
+        read: async (args: { path: string; hostId?: string }) => {
+          fileReads.push(args);
+          return { content: "The brief.\n", sizeBytes: 11, contentEncoding: "utf8" };
+        },
+      },
       threads: {
+        spawn: async (args: Record<string, unknown>) => {
+          spawns.push(args);
+          const made = makeThreadResponse({
+            id: `thr_spawned${spawns.length}`,
+            projectId: args.projectId as string,
+            providerId: args.providerId as string,
+            status: "pending",
+            createdAt: Date.now() + 1,
+            originPluginId: (args.originPluginId as string | undefined) ?? null,
+            parentThreadId: (args.parentThreadId as string | undefined) ?? null,
+          });
+          threads.set(made.id, made);
+          return made;
+        },
         get: async ({ threadId }: { threadId: string }) => {
           const thread = threads.get(threadId);
           if (!thread) throw new Error(`no thread ${threadId}`);
@@ -69,6 +101,7 @@ async function setup(options: { settings?: Record<string, string>; hostReady?: b
     },
   });
   if (options.storedConfig !== undefined) await bb.storage.kv.set("config", options.storedConfig);
+  for (const [key, value] of Object.entries(options.storedKv ?? {})) await bb.storage.kv.set(key, value);
   await plugin(bb);
   // Anything the factory left running finishes here, still counted as loading.
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -98,7 +131,8 @@ async function setup(options: { settings?: Record<string, string>; hostReady?: b
     return hook(context);
   }
 
-  const codeModeSend = { experimental_submission: { pluginId: PLUGIN_ID, data: { codeMode: true } } };
+  /** A first message that asks for Code Mode itself, as `bb code-mode spawn`'s threads do. */
+  const codeModeSend = { originPluginId: PLUGIN_ID, thread: { originPluginId: PLUGIN_ID } };
 
   const resolve = (threadId: string | null, hostId = HOST) => harness.behavior.resolveProviderEnv("claude-code", { threadId, projectId: PROJECT, hostId });
 
@@ -112,18 +146,18 @@ async function setup(options: { settings?: Record<string, string>; hostReady?: b
     await harness.behavior.callRpc("config.setHost", { hostId, on: true });
   }
 
-  return { bb, harness, thread, send, resolve, started, turnOnHost, metadata, hostCalls, codeModeSend, turns };
+  return { bb, harness, thread, send, resolve, started, turnOnHost, metadata, hostCalls, codeModeSend, turns, spawns, fileReads };
 }
 
 const WRAPPER_ENTRY = [{ name: "BB_CLAUDE_CODE_EXECUTABLE", value: LAUNCHER, reason: "Code Mode was chosen for this thread" }];
 
-describe("Send in Code Mode", () => {
-  it("puts the thread in Code Mode for good: every start, resume and turn gets the wrapper", async () => {
+describe("a thread that asks for Code Mode", () => {
+  it("is in Code Mode for good: every start, resume and turn gets the wrapper", async () => {
     const t = await setup();
     await t.turnOnHost();
     t.thread("thr_cm");
     expect(await t.send("thr_cm", t.codeModeSend)).toEqual({ action: "proceed" });
-    expect(t.metadata.get("thr_cm")?.codeMode).toMatchObject({ codeMode: "on", reason: "chosen in the Send menu" });
+    expect(t.metadata.get("thr_cm")?.codeMode).toMatchObject({ codeMode: "on", reason: "started with bb code-mode spawn" });
     expect(await t.resolve("thr_cm")).toEqual(WRAPPER_ENTRY);
     t.started("thr_cm");
     expect(await t.send("thr_cm")).toEqual({ action: "proceed" });
@@ -158,23 +192,6 @@ describe("Send in Code Mode", () => {
     expect(t.metadata.has("thr_x")).toBe(false);
   });
 
-  it("records Send without Code Mode in a project that starts in Code Mode", async () => {
-    const t = await setup();
-    await t.turnOnHost();
-    await t.harness.behavior.callRpc("config.setProjectName", { name: PROJECT_NAME, on: true });
-    t.thread("thr_out");
-    expect(await t.send("thr_out", { experimental_submission: { pluginId: PLUGIN_ID, data: { codeMode: false } } })).toEqual({ action: "proceed" });
-    expect(t.metadata.get("thr_out")?.codeMode).toMatchObject({ codeMode: "off", reason: "sent without Code Mode" });
-    expect(await t.resolve("thr_out")).toEqual([]);
-  });
-
-  it("only counts this plugin's own submission data", async () => {
-    const t = await setup();
-    await t.turnOnHost();
-    t.thread("thr_other");
-    await t.send("thr_other", { experimental_submission: { pluginId: "someone-else", data: { codeMode: true } } });
-    expect(await t.resolve("thr_other")).toEqual([]);
-  });
 });
 
 describe("the model guard", () => {
@@ -190,7 +207,7 @@ describe("the model guard", () => {
     expect(await t.send("thr_cm", { requestedExecution: { model: "claude-sonnet-5-5" } })).toEqual({ action: "proceed" });
   });
 
-  it("refuses Send in Code Mode on a model without Code Mode", async () => {
+  it("refuses a thread that asks for Code Mode on a model without it", async () => {
     const t = await setup();
     await t.turnOnHost();
     t.thread("thr_old");
@@ -468,5 +485,213 @@ describe("the app's reads", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(t.hostCalls).toContain(HOST);
     expect(await t.harness.behavior.callRpc("hosts.check", { hostId: HOST })).toEqual({ ok: true, message: `Ready: ${LAUNCHER}` });
+  });
+});
+
+describe("the toolbar toggle", () => {
+  const fromApp = { origin: "app" } as const;
+  const choose = (t: Awaited<ReturnType<typeof setup>>, on: boolean, projectName = PROJECT_NAME) => t.harness.behavior.callRpc("toggle.set", { projectName, on });
+
+  it("follows the project's default until the owner clicks it there", async () => {
+    const t = await setup();
+    await t.turnOnHost();
+    await t.harness.behavior.callRpc("config.setProjectName", { name: PROJECT_NAME, on: true });
+    expect(await t.harness.behavior.callRpc("toggle.get", {})).toEqual({ projectNames: {}, allProjects: false });
+    t.thread("thr_default");
+    await t.send("thr_default", fromApp);
+    expect(t.metadata.get("thr_default")?.codeMode).toMatchObject({ codeMode: "on", reason: "the project's default" });
+  });
+
+  it("starts the owner's app threads in Code Mode in a project whose default is off, and leaves the switches alone", async () => {
+    const t = await setup();
+    await t.turnOnHost();
+    expect(await choose(t, true)).toEqual({ projectNames: { [PROJECT_NAME]: true }, allProjects: false });
+    t.thread("thr_toggle");
+    expect(await t.send("thr_toggle", fromApp)).toEqual({ action: "proceed" });
+    expect(t.metadata.get("thr_toggle")?.codeMode).toMatchObject({ codeMode: "on", reason: "your toolbar choice for this project" });
+    expect(await t.resolve("thr_toggle")).toEqual(WRAPPER_ENTRY);
+    expect(await t.harness.behavior.callRpc("config.get", {})).toEqual({ projectNames: {}, hosts: { [HOST]: true } });
+    // Only that project: another one keeps its default.
+    t.thread("thr_billing", { projectId: "proj_billing" });
+    await t.send("thr_billing", fromApp);
+    expect(t.metadata.get("thr_billing")?.codeMode).toMatchObject({ codeMode: "off" });
+  });
+
+  it("turned off in a project whose default is on, starts the owner's app threads without Code Mode", async () => {
+    const t = await setup();
+    await t.turnOnHost();
+    await t.harness.behavior.callRpc("config.setProjectName", { name: PROJECT_NAME, on: true });
+    await choose(t, false);
+    t.thread("thr_out");
+    await t.send("thr_out", fromApp);
+    expect(t.metadata.get("thr_out")?.codeMode).toMatchObject({ codeMode: "off", reason: "your toolbar choice for this project is off" });
+    expect(await t.resolve("thr_out")).toEqual([]);
+  });
+
+  it("is not for threads agents, plugins or the command line start: they keep the project's default", async () => {
+    const t = await setup();
+    await t.turnOnHost();
+    await t.harness.behavior.callRpc("config.setProjectName", { name: PROJECT_NAME, on: true });
+    await choose(t, false);
+    t.thread("thr_child");
+    await t.send("thr_child", { origin: "app", initiator: "agent", senderThreadId: "thr_parent" });
+    t.thread("thr_plugin", { originPluginId: "github-board" });
+    await t.send("thr_plugin", { origin: "plugin" });
+    t.thread("thr_cli");
+    await t.send("thr_cli", { origin: "cli" });
+    for (const id of ["thr_child", "thr_plugin", "thr_cli"]) expect(t.metadata.get(id)?.codeMode).toMatchObject({ codeMode: "on", reason: "the project's default" });
+  });
+
+  it.each([true, false])("records a send that comes right behind a click to %s as that click (review pass 1, finding 1)", async (on) => {
+    const t = await setup();
+    await t.turnOnHost();
+    if (!on) await t.harness.behavior.callRpc("config.setProjectName", { name: PROJECT_NAME, on: true });
+    t.thread("thr_race");
+    const click = choose(t, on);
+    const decision = await t.send("thr_race", fromApp);
+    await click;
+    expect(decision).toEqual({ action: "proceed" });
+    expect(t.metadata.get("thr_race")?.codeMode).toMatchObject({ codeMode: on ? "on" : "off" });
+  });
+
+  it("follows a project's new name: the dispatch reads the choice for the name the project has now", async () => {
+    const t = await setup();
+    await t.turnOnHost();
+    await choose(t, true);
+    t.thread("thr_renamed");
+    await t.send("thr_renamed", { ...fromApp, project: { name: "Renamed App" } });
+    expect(t.metadata.get("thr_renamed")?.codeMode).toMatchObject({ codeMode: "off", reason: "the project's default is off" });
+  });
+
+  it("refuses a change from another plugin, and takes one from the app (review pass 1, finding 3)", async () => {
+    const t = await setup();
+    await expect(
+      t.harness.behavior.callRpc("toggle.set", { projectName: PROJECT_NAME, on: true }, { experimental_caller: { kind: "plugin", pluginId: "unrelated-plugin" } }),
+    ).rejects.toThrow("Only the Code Mode button in the app");
+    expect(await t.harness.behavior.callRpc("toggle.get", {})).toEqual({ projectNames: {}, allProjects: false });
+    expect(await t.harness.behavior.callRpc("toggle.set", { projectName: PROJECT_NAME, on: true }, { experimental_caller: { kind: "client" } })).toEqual({
+      projectNames: { [PROJECT_NAME]: true },
+      allProjects: false,
+    });
+  });
+
+  it("reads the pre-release switch for every project as on wherever the owner hasn't chosen", async () => {
+    const t = await setup({ storedKv: { newThreadsToggle: true } });
+    await t.turnOnHost();
+    await choose(t, false, "Billing API");
+    t.thread("thr_earlier");
+    await t.send("thr_earlier", fromApp);
+    expect(t.metadata.get("thr_earlier")?.codeMode).toMatchObject({ codeMode: "on", reason: "your earlier toolbar choice for every project" });
+    t.thread("thr_billing", { projectId: "proj_billing" });
+    await t.send("thr_billing", fromApp);
+    expect(t.metadata.get("thr_billing")?.codeMode).toMatchObject({ codeMode: "off" });
+  });
+
+  it("leaves the thread off, without refusing the send, on a machine that is off or not ready, or a model without Code Mode", async () => {
+    const off = await setup();
+    await choose(off, true);
+    off.thread("thr_x");
+    expect(await off.send("thr_x", { ...fromApp, host: { id: OTHER_HOST, name: "Work Laptop" } })).toEqual({ action: "proceed" });
+    expect(off.metadata.get("thr_x")?.codeMode).toMatchObject({ codeMode: "off" });
+    off.thread("thr_old");
+    expect(await off.send("thr_old", { ...fromApp, requestedExecution: { model: "claude-opus-5" } })).toEqual({ action: "proceed" });
+    expect(off.metadata.get("thr_old")?.codeMode).toMatchObject({ codeMode: "off" });
+    // Nothing is handed to bb for such a thread (regression check for a start that failed there).
+    expect(await off.resolve("thr_x", OTHER_HOST)).toEqual([]);
+    expect(off.hostCalls).not.toContain(OTHER_HOST);
+
+    const notReady = await setup({ hostReady: false });
+    await notReady.turnOnHost();
+    await choose(notReady, true);
+    notReady.thread("thr_y");
+    expect(await notReady.send("thr_y", fromApp)).toEqual({ action: "proceed" });
+    expect(notReady.metadata.get("thr_y")?.codeMode).toMatchObject({ codeMode: "off", reason: expect.stringContaining("wrapper isn't ready") });
+  });
+});
+
+describe("bb code-mode spawn", () => {
+  const CALLER = "thr_caller";
+
+  async function withCaller(options: Parameters<typeof setup>[0] = {}) {
+    const t = await setup(options);
+    t.thread(CALLER, { status: "idle", environmentId: "env_caller" });
+    const run = (args: string[], ctx: Record<string, string> = { threadId: CALLER, projectId: PROJECT, cwd: "/work" }) => t.harness.runCli(["spawn", ...args], ctx);
+    return { ...t, run };
+  }
+
+  it("starts a thread that the dispatch hook records in Code Mode, on the calling thread's machine", async () => {
+    const t = await withCaller({ settings: { [SPAWNED_SETTING]: "off" } });
+    await t.turnOnHost();
+    const result = await t.run(["--model", "claude-opus-5-5", "--prompt", "Count the files", "--new-environment", "worktree", "--parent-self"]);
+    expect(result).toMatchObject({ exitCode: 0, stdout: "thr_spawned1\n" });
+    expect(t.spawns[0]).toMatchObject({
+      origin: "plugin",
+      originPluginId: PLUGIN_ID,
+      providerId: "claude-code",
+      model: "claude-opus-5-5",
+      prompt: "Count the files",
+      projectId: PROJECT,
+      parentThreadId: CALLER,
+      senderThreadId: CALLER,
+      environment: { type: "host", hostId: HOST, workspace: { type: "managed-worktree", baseBranch: { kind: "default" } } },
+    });
+    // The spawned-threads setting says Never, but the command asked for Code Mode itself.
+    expect(await t.send("thr_spawned1", { origin: "plugin", originPluginId: PLUGIN_ID, initiator: "agent", senderThreadId: CALLER })).toEqual({ action: "proceed" });
+    expect(t.metadata.get("thr_spawned1")?.codeMode).toMatchObject({ codeMode: "on", reason: "started with bb code-mode spawn" });
+    expect(await t.resolve("thr_spawned1")).toEqual(WRAPPER_ENTRY);
+  });
+
+  it("refuses a model that can't run Code Mode, or an id it can't read, and makes nothing", async () => {
+    const t = await withCaller();
+    await t.turnOnHost();
+    const old = await t.run(["--model", "claude-opus-5", "--prompt", "x"]);
+    expect(old.exitCode).not.toBe(0);
+    expect(old.stderr).toContain("Code Mode only works with");
+    const alias = await t.run(["--model", "opus", "--prompt", "x"]);
+    expect(alias.stderr).toContain("pass a plain id such as claude-opus-5-5");
+    expect(t.spawns).toHaveLength(0);
+  });
+
+  it("refuses a machine where Code Mode is off or its wrapper isn't ready, naming it, and makes nothing", async () => {
+    const off = await withCaller();
+    const result = await off.run(["--model", "claude-sonnet-5-5", "--prompt", "x", "--new-environment", "personal", "--machine", "Work Laptop"]);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("Code Mode is off on Work Laptop. Nothing was started.");
+
+    const notReady = await withCaller({ hostReady: false });
+    await notReady.turnOnHost();
+    const reused = await notReady.run(["--model", "claude-sonnet-5-5", "--prompt", "x", "--environment", "env_caller"]);
+    expect(reused.stderr).toContain("Code Mode's wrapper isn't ready on MacMini: Windows");
+    expect(off.spawns).toHaveLength(0);
+    expect(notReady.spawns).toHaveLength(0);
+  });
+
+  it("leaves the project's default environment to the dispatch hook, which refuses a machine that is off", async () => {
+    const t = await withCaller();
+    await t.turnOnHost();
+    expect((await t.run(["--model", "claude-opus-5-5", "--prompt", "x"])).exitCode).toBe(0);
+    expect(t.spawns[0]).toMatchObject({ environment: { type: "project-default" } });
+    const decision = await t.send("thr_spawned1", { origin: "plugin", originPluginId: PLUGIN_ID, host: { id: OTHER_HOST, name: "Work Laptop" } });
+    expect(decision.action === "reject" && decision.message).toContain("Code Mode is off on Work Laptop");
+    expect(decision.action === "reject" && decision.message).toContain("or start the thread with bb thread spawn");
+    expect(t.metadata.has("thr_spawned1")).toBe(false);
+  });
+
+  it("reads --prompt-file on the calling thread's machine, from its working directory", async () => {
+    const t = await withCaller();
+    await t.turnOnHost();
+    expect((await t.run(["--model", "claude-opus-5-5", "--prompt-file", "brief.md"])).exitCode).toBe(0);
+    expect(t.fileReads).toEqual([{ path: "/work/brief.md", hostId: HOST }]);
+    expect(t.spawns[0]).toMatchObject({ prompt: "The brief.\n" });
+  });
+
+  it("needs exactly one prompt and a project", async () => {
+    const t = await withCaller();
+    await t.turnOnHost();
+    expect((await t.run(["--model", "claude-opus-5-5"])).exitCode).not.toBe(0);
+    expect((await t.run(["--model", "claude-opus-5-5", "--prompt", "x", "--prompt-file", "b.md"])).exitCode).not.toBe(0);
+    const outside = await t.run(["--model", "claude-opus-5-5", "--prompt", "x"], {});
+    expect(outside.stderr).toContain("--project is required outside a bb thread");
+    expect(t.spawns).toHaveLength(0);
   });
 });

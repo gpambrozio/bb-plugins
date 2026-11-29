@@ -22,7 +22,7 @@ export function createWrappers(deps: WrappersDeps) {
   /** Confirmed on this load. */
   const confirmed = new Map<string, string>();
   const checking = new Map<string, Promise<InstallResult>>();
-  /** Each machine's last check on this load, for the app's Send-menu row. */
+  /** Each machine's last check on this load, for the app's toolbar toggle. */
   const last = new Map<string, InstallResult>();
   let stored: Promise<Record<string, string>> | null = null;
 
