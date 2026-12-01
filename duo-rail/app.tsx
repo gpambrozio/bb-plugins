@@ -7,6 +7,8 @@ import { definePluginApp } from "@get-bb/plugin-sdk/app";
 
 import { ButtonsEditor } from "./app/editor";
 import { DuoRail } from "./app/rail";
+import { sidebarBridge } from "./app/sidebar-bridge";
+import { SidebarPagesDisclosure } from "./app/sidebar-pages-disclosure";
 
 export default definePluginApp((app) => {
   app.slots.experimental_appOverlay({ id: "rail", component: DuoRail });
@@ -16,4 +18,14 @@ export default definePluginApp((app) => {
     description: "Which buttons the rail shows on each display, in what order, and what each one does.",
     component: ButtonsEditor,
   });
+  // SPIKE: the rail reaches bb's sidebar pages through this footer disclosure (app/sidebar-bridge.ts).
+  sidebarBridge.attach(
+    app.experimental_sidebarFooter.register({
+      kind: "disclosure",
+      id: "sidebar-pages",
+      label: "Duo Rail: sidebar pages (test)",
+      icon: "Smartphone",
+      component: SidebarPagesDisclosure,
+    }),
+  );
 });

@@ -38,6 +38,7 @@ import { DebugReadout } from "./debug";
 import { PROBE_STYLE, useViewport } from "./insets";
 import { openThreadTarget } from "./open-thread";
 import { recentThreads } from "./recent";
+import { reportSidebarOpen, sidebarBridge } from "./sidebar-bridge";
 import { useStoredLayout } from "./stored-layout";
 
 /**
@@ -217,7 +218,24 @@ function MenuRows({ items }: { items: readonly MenuItem[] }) {
  */
 const menuSide = (side: RailSide) => (side === "right" ? "left" : "right");
 
-function MenuButton({ label, icon, items, size, side }: { label: string; icon: string; items: readonly MenuItem[]; size: number; side: RailSide }) {
+/** SPIKE: opens the Terminals page through bb's sidebar (sidebar-bridge.ts), at the end of every menu. */
+function OpenTerminalsTestRow() {
+  return (
+    <DropdownMenuItem
+      onSelect={() =>
+        void sidebarBridge.open((item) => item.pluginId === "terminals").then((result) => {
+          console.info("duo-rail: sidebar page request", result);
+          reportSidebarOpen(toast, "Terminals", result);
+        })
+      }
+    >
+      <Icon name="Terminal" />
+      Open Terminals (test)
+    </DropdownMenuItem>
+  );
+}
+
+function MenuButton({ label, icon, items, size, side, extra }: { label: string; icon: string; items: readonly MenuItem[]; size: number; side: RailSide; extra?: ReactNode }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -227,6 +245,7 @@ function MenuButton({ label, icon, items, size, side }: { label: string; icon: s
       </DropdownMenuTrigger>
       <DropdownMenuContent side={menuSide(side)} align="end" mobileTitle={label}>
         <MenuRows items={items} />
+        {extra}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -251,7 +270,22 @@ function RailItem({ button, size, side }: { button: RailButtonConfig; size: numb
   const deps = useActionDeps();
   const thread = useOpenThread();
   const { action } = button;
-  if (action.kind === "menu") return <MenuButton label={button.label} icon={button.icon} items={action.items} size={size} side={side} />;
+  if (action.kind === "menu")
+    return (
+      <MenuButton
+        label={button.label}
+        icon={button.icon}
+        items={action.items}
+        size={size}
+        side={side}
+        extra={
+          <>
+            <DropdownMenuSeparator />
+            <OpenTerminalsTestRow />
+          </>
+        }
+      />
+    );
   if (action.kind === "recentThreads") return <MenuButton label={button.label} icon={button.icon} items={[{ ...button, action }]} size={size} side={side} />;
   if (action.kind === "threadAction") {
     if (thread === null) return <RailButton label={button.label} size={size} disabled><ActionIcon icon={button.icon} /></RailButton>;
