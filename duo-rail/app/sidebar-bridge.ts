@@ -7,6 +7,9 @@
 // the sidebar, and only while the disclosure is open. A request opens the disclosure through its controller;
 // the component (sidebar-pages-disclosure.tsx) hands the bridge the sidebar's navigation, the bridge answers
 // every waiting request (opens the page, or lists the pages) and the component closes the disclosure.
+// When the disclosure closes with an open it had been handed still waiting (its page still loading, and
+// the owner closed the item), that open is cancelled, silently: a later opening must not run a navigation
+// the owner has left behind.
 //
 // bb draws the footer with the drawer closed on a phone, with the sidebar collapsed on a wide screen, on
 // the settings page, and with the item hidden from the footer (checked live, bb 0.50.1). When no answer
@@ -38,9 +41,11 @@ export type OpenOutcome =
   /** The sidebar did not answer: bb did not draw the disclosure in time. */
   | { outcome: "unreachable" }
   /** A later request to open a page came before this one was answered. */
-  | { outcome: "superseded" };
+  | { outcome: "superseded" }
+  /** The disclosure closed before the page could open, or Duo Rail unloaded. Nothing to report. */
+  | { outcome: "cancelled" };
 
-export type ListOutcome = { outcome: "listed"; pages: readonly SidebarPage[] } | { outcome: "unreachable" };
+export type ListOutcome = { outcome: "listed"; pages: readonly SidebarPage[] } | { outcome: "unreachable" } | { outcome: "cancelled" };
 
 type Controller = Pick<ExperimentalSidebarFooterDisclosureController, "open" | "close">;
 export type SidebarNavigation = Pick<ExperimentalSidebarNavigationState, "items" | "actions">;
@@ -51,6 +56,9 @@ interface Request {
   /** Answers from the sidebar's navigation; false to keep waiting. */
   answer(navigation: SidebarNavigation): boolean;
   supersede(): void;
+  cancel(): void;
+  /** A drawn disclosure has been handed this request. */
+  seen: boolean;
 }
 
 export interface SidebarBridge {
@@ -66,6 +74,14 @@ export interface SidebarBridge {
    * whether a request was waiting (the component then draws nothing).
    */
   serve(navigation: SidebarNavigation, dismiss: () => void): boolean;
+  /**
+   * Called by the disclosure's component when bb stops drawing it (closed by the owner, or by itself).
+   * Cancels the opens it was handed and could not answer, so a later opening does not run them; requests
+   * that came after it last served stay, and their own opening of the disclosure answers them.
+   */
+  closed(): void;
+  /** Cancels every waiting request, as when Duo Rail unloads. */
+  cancelAll(): void;
   /** For `useSyncExternalStore`: changes whenever a request starts. */
   subscribe(listener: () => void): () => void;
   version(): number;
@@ -90,8 +106,14 @@ export function createSidebarBridge({
   const listeners = new Set<() => void>();
   let changes = 0;
   let lastPages: readonly SidebarPage[] = [];
+  /** A close waiting a tick to cancel what the disclosure was handed; a serve in between calls it off. */
+  let closing: unknown = null;
 
-  function ask<T>(kind: Request["kind"], answer: (navigation: SidebarNavigation) => T | undefined, onTimeout: () => T, superseded: T): Promise<T> {
+  function ask<T>(
+    kind: Request["kind"],
+    answer: (navigation: SidebarNavigation) => T | undefined,
+    { onTimeout, superseded, cancelled }: { onTimeout: () => T; superseded: T; cancelled: T },
+  ): Promise<T> {
     if (kind === "open") for (const request of [...pending]) if (request.kind === "open") request.supersede();
     const target = controller;
     if (target === null) return Promise.resolve(onTimeout());
@@ -110,6 +132,8 @@ export function createSidebarBridge({
           return true;
         },
         supersede: () => finish(superseded),
+        cancel: () => finish(cancelled),
+        seen: false,
       };
       const timer = setTimer(() => {
         finish(onTimeout());
@@ -141,23 +165,45 @@ export function createSidebarBridge({
           navigation.actions.activate(item.id, { target: "current" });
           return { outcome: "opened", page: seen };
         },
-        () => (seen === null ? { outcome: "unreachable" } : { outcome: "loading", page: seen }),
-        { outcome: "superseded" },
+        {
+          onTimeout: () => (seen === null ? { outcome: "unreachable" } : { outcome: "loading", page: seen }),
+          superseded: { outcome: "superseded" },
+          cancelled: { outcome: "cancelled" },
+        },
       );
     },
     list() {
-      return ask<ListOutcome>("list", (navigation) => ({ outcome: "listed", pages: navigation.items.map(toSidebarPage) }), () => ({ outcome: "unreachable" }), {
-        outcome: "unreachable",
+      return ask<ListOutcome>("list", (navigation) => ({ outcome: "listed", pages: navigation.items.map(toSidebarPage) }), {
+        onTimeout: () => ({ outcome: "unreachable" }),
+        superseded: { outcome: "unreachable" },
+        cancelled: { outcome: "cancelled" },
       });
     },
     serve(navigation, dismiss) {
       if (navigation.items.length > 0) lastPages = navigation.items.map(toSidebarPage);
+      // Drawn again before a close took effect (React's StrictMode unmounts and remounts once): carry on.
+      if (closing !== null) {
+        clearTimer(closing);
+        closing = null;
+      }
       if (pending.size === 0) return false;
+      for (const request of pending) request.seen = true;
       // No items yet: the sidebar's model is still loading. Wait for its next state or the timeout.
       if (navigation.items.length === 0) return true;
       for (const request of [...pending]) request.answer(navigation);
       if (pending.size === 0) dismiss();
       return true;
+    },
+    closed() {
+      if (closing !== null) clearTimer(closing);
+      closing = setTimer(() => {
+        closing = null;
+        // A list is only a read: answering it at a later opening does no harm, so it waits for that or its timeout.
+        for (const request of [...pending]) if (request.kind === "open" && request.seen) request.cancel();
+      }, 0);
+    },
+    cancelAll() {
+      for (const request of [...pending]) request.cancel();
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -176,6 +222,7 @@ export function reportSidebarOpen(notify: Notify, name: string, result: OpenOutc
   switch (result.outcome) {
     case "opened":
     case "superseded":
+    case "cancelled":
       return;
     case "missing":
       notify.error(`${name}: that page is no longer in bb's sidebar`, {

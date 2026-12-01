@@ -14,6 +14,8 @@ export function SidebarPagesDisclosure({ dismiss }: ExperimentalSidebarFooterDis
   useEffect(() => {
     setAnswering(sidebarBridge.serve(navigation, dismiss));
   }, [navigation, dismiss, requests]);
+  // Closed (by the owner, or by itself): an open it was handed and could not answer is abandoned.
+  useEffect(() => () => sidebarBridge.closed(), []);
   if (answering) return null;
   // Opened by the owner from the footer: say what it is for.
   return (

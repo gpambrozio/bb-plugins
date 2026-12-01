@@ -290,6 +290,8 @@ export function DuoRail() {
     return () => {
       window.removeEventListener("pagehide", cancelBbRuns);
       cancelBbRuns();
+      // Unloaded: a sidebar page still being asked for must not open later.
+      sidebarBridge.cancelAll();
     };
   }, []);
   const showDebug = (settings.values?.[DEBUG_SETTING] ?? DEFAULT_SHOW_DEBUG) === true;

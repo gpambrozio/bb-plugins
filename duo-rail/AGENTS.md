@@ -83,7 +83,11 @@ scout report that proposed this plugin.
   Keep the registration id `sidebar-pages`: bb keys the owner's "Hide from footer" by it. Requests time out
   after `BRIDGE_TIMEOUT_MS` (2 s) with a notice, and the last one to time out closes the disclosure, so a
   footer bb draws later does not open it for nothing. A later `open` supersedes an earlier one; lists are
-  never superseded. A page is stored by its sidebar id (`<pluginId>/<panelId>`, `__bb__/<name>`), and a
+  never superseded. When bb stops drawing the disclosure (the owner closes it, or it closes itself), the
+  opens it was handed and could not answer (a page still loading) are cancelled, silently, so a later
+  opening does not navigate on their behalf; the cancel waits a tick and a serve in between calls it off,
+  because bb renders under React's `StrictMode`, which unmounts and remounts once in development. The rail's
+  unmount (Duo Rail unloading) cancels every waiting request. A page is stored by its sidebar id (`<pluginId>/<panelId>`, `__bb__/<name>`), and a
   button whose id the sidebar no longer lists says so when pressed. The SDK's app harness draws the
   disclosure (`experimentalSidebarFooterItems`, `sidebarNavigation`), so `app/rail.test.tsx` and
   `app/editor.test.tsx` run the whole round trip.

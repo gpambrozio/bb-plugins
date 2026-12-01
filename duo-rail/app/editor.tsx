@@ -117,7 +117,7 @@ function useSidebarPages(): SidebarPages {
   useEffect(() => {
     let live = true;
     void sidebarBridge.list().then((result) => {
-      if (!live) return;
+      if (!live || result.outcome === "cancelled") return;
       setState((previous) => (result.outcome === "listed" ? { pages: result.pages, unreachable: false } : { pages: previous.pages, unreachable: true }));
     });
     return () => {

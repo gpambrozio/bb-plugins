@@ -154,6 +154,67 @@ describe("the sidebar bridge", () => {
     expect(listener).toHaveBeenCalledOnce();
   });
 
+  it("cancels, silently, an open still waiting when the disclosure is closed, so reopening it does not navigate", async () => {
+    const timers: (() => void)[] = [];
+    const bridge = createSidebarBridge({ setTimer: (fn) => timers.push(fn), clearTimer: () => undefined });
+    bridge.attach({ open: vi.fn(), close: vi.fn() });
+    const activate = vi.fn();
+    const result = bridge.open("terminals/terminals");
+    // Drawn while Terminals is still loading: the open waits.
+    bridge.serve({ items: [SKILLS, { ...TERMINALS, isLoading: true }], actions: { activate } as never }, vi.fn());
+    // The owner closes the item (Escape, or its toggle); the close takes effect on the next tick.
+    bridge.closed();
+    timers.at(-1)?.();
+    await expect(result).resolves.toEqual({ outcome: "cancelled" });
+    // Reopened with the page ready, it shows its text and opens nothing.
+    expect(bridge.serve({ items: PAGES, actions: { activate } as never }, vi.fn())).toBe(false);
+    expect(activate).not.toHaveBeenCalled();
+  });
+
+  it("keeps a waiting open when the disclosure is drawn again before the close takes effect (StrictMode's remount)", async () => {
+    const timers: (() => void)[] = [];
+    const cleared = new Set<unknown>();
+    const bridge = createSidebarBridge({ setTimer: (fn) => (timers.push(fn), timers.length - 1), clearTimer: (timer) => cleared.add(timer) });
+    bridge.attach({ open: vi.fn(), close: vi.fn() });
+    const activate = vi.fn();
+    const result = bridge.open("terminals/terminals");
+    bridge.serve({ items: [], actions: { activate } as never }, vi.fn());
+    bridge.closed();
+    const closeTimer = timers.length - 1;
+    bridge.serve({ items: PAGES, actions: { activate } as never }, vi.fn());
+    expect(cleared.has(closeTimer)).toBe(true);
+    await expect(result).resolves.toMatchObject({ outcome: "opened" });
+    expect(activate).toHaveBeenCalledOnce();
+  });
+
+  it("leaves an open alone when the disclosure closes before it was handed it, and keeps a list", async () => {
+    const timers: (() => void)[] = [];
+    const bridge = createSidebarBridge({ setTimer: (fn) => timers.push(fn), clearTimer: () => undefined });
+    bridge.attach({ open: vi.fn(), close: vi.fn() });
+    const activate = vi.fn();
+    const listed = bridge.list();
+    bridge.serve({ items: [], actions: { activate } as never }, vi.fn());
+    // An open asked for after the disclosure last served: its own opening of the disclosure answers it.
+    const opened = bridge.open("terminals/terminals");
+    bridge.closed();
+    timers.at(-1)?.();
+    expect(bridge.isWaiting()).toBe(true);
+    bridge.serve({ items: PAGES, actions: { activate } as never }, vi.fn());
+    await expect(opened).resolves.toMatchObject({ outcome: "opened" });
+    await expect(listed).resolves.toMatchObject({ outcome: "listed" });
+  });
+
+  it("cancels everything when Duo Rail unloads", async () => {
+    const { bridge, activate, navigation } = harness();
+    const opened = bridge.open("terminals/terminals");
+    const listed = bridge.list();
+    bridge.cancelAll();
+    await expect(opened).resolves.toEqual({ outcome: "cancelled" });
+    await expect(listed).resolves.toEqual({ outcome: "cancelled" });
+    expect(bridge.serve(navigation(PAGES), vi.fn())).toBe(false);
+    expect(activate).not.toHaveBeenCalled();
+  });
+
   it("serves nothing when the owner opens the disclosure from the footer, and remembers the pages", () => {
     const { bridge, activate, navigation } = harness();
     const dismiss = vi.fn();
@@ -171,9 +232,10 @@ describe("reportSidebarOpen", () => {
     return notify.error.mock.calls;
   };
 
-  it("says nothing when the page opened, or a later press took over", () => {
+  it("says nothing when the page opened, a later press took over, or the request was cancelled", () => {
     expect(report({ outcome: "opened", page: { id: "terminals/terminals", label: "Terminals", pluginId: "terminals" } })).toEqual([]);
     expect(report({ outcome: "superseded" })).toEqual([]);
+    expect(report({ outcome: "cancelled" })).toEqual([]);
   });
 
   it("says plainly when the page is gone, and what to do", () => {

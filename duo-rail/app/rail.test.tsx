@@ -465,6 +465,23 @@ describe("sidebar pages", () => {
     await vi.waitFor(() => expect(second.slot.sidebarNavigationCalls).toEqual([{ method: "activate", itemId: "__bb__/skills", target: "current" }]));
   });
 
+  it("does not open a page whose press was abandoned when the owner closed the footer item while it loaded", async () => {
+    const error = vi.spyOn(toast, "error");
+    await renderRail({ stored: layout([{ id: "t", label: "Terminals", icon: "Terminal", action: { kind: "openSidebarPage", pageId: "terminals/terminals" } }]) });
+    fireEvent.click(screen.getByRole("button", { name: "Terminals" }));
+    const loading = await drawFooterDisclosure(SIDEBAR_PAGES.map((page) => (page.pluginId === null ? page : { ...page, isLoading: true })));
+    // The owner closes the item (Escape, or its toggle) before Terminals has loaded.
+    loading.slot.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // Reopened with Terminals ready, before the 2 s deadline: it shows its text and opens nothing.
+    const ready = await drawFooterDisclosure();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(ready.slot.getByTestId("duo-rail-sidebar-pages")).toBeTruthy();
+    expect(ready.slot.sidebarNavigationCalls).toEqual([]);
+    expect(ready.dismiss).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it("says plainly, when pressed, that a button's sidebar page is gone", async () => {
     const error = vi.spyOn(toast, "error");
     await renderRail({ stored: layout([{ id: "t", label: "Terminals", icon: "Terminal", action: { kind: "openSidebarPage", pageId: "terminals/terminals" } }]) });
