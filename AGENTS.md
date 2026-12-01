@@ -502,6 +502,14 @@ by `hostId`, as bb's own `/` menu does there (`skills/app/subject.ts`, `skills/s
 `bb.sdk.skills.list` and `getContent` take no `hostId`: with `environmentId: null` bb 0.48.1 scans the
 primary host's checkout, whatever machine was picked (`skills/AGENTS.md`).
 
+**Any sidebar page opens from anywhere through a sidebar-footer disclosure.** `experimental_useSidebarNavigation()`
+(every sidebar destination: other plugins' pages, Search, Skills, Automations, …, with `actions.activate`)
+works only inside bb's sidebar, and `toPluginPanel` reaches only the plugin's own panels. A disclosure
+registered with `app.experimental_sidebarFooter.register({ kind: "disclosure", … })` is drawn inside the
+sidebar while open, and the controller it returns opens it from an overlay or a settings section: with
+the phone drawer closed, the wide sidebar collapsed, or the item hidden from the footer (bb 0.50.1). Its
+component reads the items, activates one and dismisses itself (`duo-rail/app/sidebar-bridge.ts`).
+
 **An app overlay's panel controller opens no pane's side panel.** `experimental_useAppPanel()` belongs to
 the surface the component renders in, and an `experimental_appOverlay` renders in none: after
 `toThread(id, { split: true })` its `openTab` showed nothing (bb 0.49). To open a tab in the thread just

@@ -66,11 +66,31 @@ scout report that proposed this plugin.
   `experimental_useSidebarThreads`, a thread-menu action is `experimental_useThreadActions` on the open
   thread (its target built from the sidebar row, `app/open-thread.ts`; the editor lists
   `experimental_useThreadActionRegistrations`), and Back, Forward and Reload are `history.back()`,
-  `history.forward()` and `location.reload()`. bb's thread search, its sidebar drawer, its own pages,
-  other plugins' pages and its command palette have no SDK route from an overlay
-  (`experimental_useSidebarNavigation()` is empty outside the sidebar, `toPluginPanel` reaches only this
+  `history.forward()` and `location.reload()`. A sidebar page (another plugin's, or bb's own: Search,
+  Skills, Automations, …) goes through the sidebar-footer bridge below. bb's sidebar drawer itself, its
+  Settings and its command palette have no SDK route from an overlay (`toPluginPanel` reaches only this
   plugin's own panels, and a plugin cannot run another's commands). Do not add them by clicking bb's
   buttons or sending its keyboard shortcuts.
+- **Sidebar pages go through a sidebar-footer disclosure** (`app/sidebar-bridge.ts`,
+  `app/sidebar-pages-disclosure.tsx`, registered in `app.tsx`). `experimental_useSidebarNavigation()`
+  lists the sidebar's pages and activates one, but only inside bb's sidebar; outside it, it returns no
+  items and actions that do nothing. bb draws a disclosure's component inside the sidebar, only while it
+  is open, so a request (the rail's `open(pageId)`, the editor's `list()`) opens it through the
+  controller `experimental_sidebarFooter.register` returns; the component hands the bridge the navigation
+  state, the bridge answers every waiting request and the component dismisses itself, drawing nothing
+  meanwhile. Checked live on bb 0.50.1 (and by the owner on the Duo): it works with the phone drawer
+  closed, with the wide sidebar collapsed, on the settings page, and with the item hidden from the footer.
+  Keep the registration id `sidebar-pages`: bb keys the owner's "Hide from footer" by it. Requests time out
+  after `BRIDGE_TIMEOUT_MS` (2 s) with a notice, and the last one to time out closes the disclosure, so a
+  footer bb draws later does not open it for nothing. A later `open` supersedes an earlier one; lists are
+  never superseded. When bb stops drawing the disclosure (the owner closes it, or it closes itself), the
+  opens it was handed and could not answer (a page still loading) are cancelled, silently, so a later
+  opening does not navigate on their behalf; the cancel waits a tick and a serve in between calls it off,
+  because bb renders under React's `StrictMode`, which unmounts and remounts once in development. The rail's
+  unmount (Duo Rail unloading) cancels every waiting request. A page is stored by its sidebar id (`<pluginId>/<panelId>`, `__bb__/<name>`), and a
+  button whose id the sidebar no longer lists says so when pressed. The SDK's app harness draws the
+  disclosure (`experimentalSidebarFooterItems`, `sidebarNavigation`), so `app/rail.test.tsx` and
+  `app/editor.test.tsx` run the whole round trip.
 - **A `bb` command runs in an SDK terminal** (`app/bb-command.ts`). bb has no call that runs a
   command-line command for a plugin, so the button creates a terminal on the server's machine
   (`terminals.create`, `host_path` on `system.config().primaryHostId`) running bb's installed launcher

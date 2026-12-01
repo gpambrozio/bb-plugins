@@ -6,12 +6,15 @@ import { toast } from "sonner";
 
 import { joinArgs, type LeafAction } from "../shared/layout";
 import { summarize, type BbCommandResult } from "./bb-command";
+import { reportSidebarOpen, type OpenOutcome } from "./sidebar-bridge";
 
 export interface ActionDeps {
   navigate: Pick<BbNavigate, "toThread" | "toProject" | "toCompose" | "openUrl">;
   history: Pick<History, "back" | "forward">;
   reload(): void;
   runBbCommand(args: readonly string[]): Promise<BbCommandResult>;
+  /** Opens a page from bb's sidebar, through the footer bridge (sidebar-bridge.ts). */
+  openSidebarPage(pageId: string): Promise<OpenOutcome>;
   notify: Pick<typeof toast, "success" | "error" | "message">;
 }
 
@@ -45,7 +48,8 @@ export function reportBbCommand(notify: ActionDeps["notify"], args: readonly str
   }
 }
 
-export function runAction(action: DirectAction, deps: ActionDeps): void {
+/** Runs a button's or a menu item's action; `label` is its name, for what a notice says. */
+export function runAction(action: DirectAction, deps: ActionDeps, label = "This button"): void {
   switch (action.kind) {
     case "back":
       deps.history.back();
@@ -67,6 +71,12 @@ export function runAction(action: DirectAction, deps: ActionDeps): void {
       return;
     case "openUrl":
       if (!deps.navigate.openUrl(action.url)) deps.notify.error("bb would not open that address", { description: action.url });
+      return;
+    case "openSidebarPage":
+      void deps.openSidebarPage(action.pageId).then(
+        (result) => reportSidebarOpen(deps.notify, label, result),
+        (error: unknown) => deps.notify.error(`Could not open ${label}`, { description: error instanceof Error ? error.message : String(error) }),
+      );
       return;
     case "bbCommand": {
       const id = runToastId();
