@@ -51,6 +51,11 @@ machine running the bb server is listed first.
   terminal does. Turning it on or off in Settings counts at once. Only a selection you make with the
   mouse is copied, never one a program or new output makes.
 
+- **On a phone or tablet**, drag a finger up or down over the terminal to scroll back through its
+  output; a flick keeps it gliding until you touch it again. A tap still brings up the keyboard. In a
+  full-screen program such as `less` or an editor, or one that uses the mouse, the drag scrolls it as
+  a mouse wheel would.
+
 The colours and font follow bb's theme, as bb's own terminal does.
 
 ## Ask an agent

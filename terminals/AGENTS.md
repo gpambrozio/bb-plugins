@@ -20,6 +20,7 @@ specific to `terminals`.
 | `app/bb-tab-strip/` | bb's own tab strip and tab pill, copied from bb (MIT, `LICENSE` beside them): drag to reorder, overflow arrows and fades, the close button, the context menu. |
 | `app/bb-late-ime/` | bb's `forwardLateImeInput` and its test, copied from bb (MIT, `LICENSE` beside them): sends text an iOS keyboard (the system Pinyin one) inserts after xterm stopped listening for it. Installed right after each xterm's `open()`. |
 | `app/live-terminals.ts` | One xterm instance and one connection per open tab, in module scope for the life of the window, so leaving the page keeps them. Re-parents the element on return and restores the scrolled-to line. |
+| `app/touch-scroll.ts` | Scrolling with a finger: a one-finger vertical drag (and a flick's glide) turned into the scrollback's `scrollLines`, or one-line wheel events for a program on the alternate screen or one that reads the mouse. Installed right after each xterm's `open()`. |
 | `app/connection.ts` | One tab's line to bb's terminal socket: replay and resume by sequence number, acknowledgement after drawing, heartbeat, reconnect (also after a failed or silent attach), the output an exited shell left, when to stop. No React, no xterm. |
 | `app/sizing.ts` | Which window sizes a shell several windows show, and drawing every window at the shell's real size. |
 | `app/selection.ts` | Which tab this window shows, and where the selection goes when a tab closes; kept in localStorage. |
@@ -49,7 +50,8 @@ specific to `terminals`.
 `npm test` runs everything. Nothing in it opens a shell or a socket: the connection runs against a
 scripted socket and a manual clock, the server against the SDK's fake host with stubbed terminals,
 and the page (`app/terminals-page.test.tsx`) against fake RPCs with `app/live-terminals.ts` mocked,
-since xterm needs a real layout. The strip's drags are real dnd-kit drags over a stubbed layout
+since xterm needs a real layout. `app/live-terminals.test.ts` opens a real xterm in jsdom (socket
+mocked, canvas and `matchMedia` stubbed) only to check that a finger's drag reaches `scrollLines`. The strip's drags are real dnd-kit drags over a stubbed layout
 (`layOutTabs`); after a drop dnd-kit swallows every click on the document for 50 ms, so a test that
 drags waits that out (`afterDrop`) or the next test's first click vanishes.
 
@@ -83,6 +85,23 @@ late input-method text, by `app/bb-late-ime/` (get-bb/bb#6815), and a release th
 reports neither as an end nor as a cancel (it arrives before the render of the drag's start commits),
 by the strip's own release listener (`watchForRelease` in `app/bb-tab-strip/`, get-bb/bb#6847). Check
 bb's `patches/` and `apps/app/src/components/thread/terminal/` at each release for more.
+
+**Touch scrolling is the plugin's own** (`app/touch-scroll.ts`). xterm 6 replaced xterm 5's natively
+scrolling `.xterm-viewport` with VS Code's scrollable element, which scrolls on a wheel or its
+scrollbar only and installs no touch handling, so on a phone a finger dragged over the terminal moved
+nothing; the plugin has used xterm 6 since 0.1.0. Checked in Chromium with iPhone emulation: the same
+drag scrolls xterm 5.5 and does nothing in xterm 6, and nothing else on the page scrolls instead (no
+parent takes the touch). bb 0.50.1's own terminal view has no touch handling either (read from its
+bundle), so no fix comes from bb's side. Three things the fix depends on: a constructed `WheelEvent`
+does not move xterm 6's viewport (VS Code's `StandardWheelEvent` reads the deprecated `wheelDeltaY`,
+which a browser fills in its own way for a constructed event: Chrome gave it `deltaY`'s sign, the
+opposite of a real wheel's), so the scrollback moves through `term.scrollLines`,
+a row per row height of finger travel; a program on the alternate screen or one with mouse tracking
+gets one-line (`DOM_DELTA_LINE`) wheel events instead, which xterm's own handlers read from
+`deltaY` and turn into arrow keys or a mouse report (in X10 encoding through `onBinary`); and the
+listener is on the host element, not `term.element`, which is only as tall as the rows. A tap is
+never prevented (it focuses xterm's textarea and brings up the keyboard), except the touch that stops
+a glide, as in a native scroll view; sideways swipes and two fingers are left to the page.
 
 **The stream is bb's own terminal socket, not an SDK call.** `/ws/terminals/<id>?sinceSeq=&outputAcks=1`
 on the page's origin is what bb's terminal panel and Wterm use; it is not in the SDK's typings, so a bb
@@ -354,4 +373,8 @@ close it. Never open sessions on someone else's machines to test.
 The agent was checked the same way, in a dev bb (never the owner's): open a tab through the `open` RPC,
 `source` the README's zsh or bash lines into that one shell with `bb terminal send` (no settings file is
 touched), and start a Claude Code thread with the `startAgent` RPC asking it to call both tools. The
-page itself was driven with `playwright-core` from `tools/shots`.
+page itself was driven with `playwright-core` from `tools/shots`. Touch scrolling was checked the same
+way, in the `phoneDark` variant (`hasTouch`, `isMobile`): Playwright's touchscreen only taps, so a drag
+is CDP `Input.dispatchTouchEvent`, and the page's xterm draws with its DOM renderer, so the top row of
+`.xterm-rows` says where it is scrolled (type `PS1='$ '` first: the shell's prompt names the real
+machine, which the privacy gate refuses).

@@ -5,6 +5,17 @@ Notable changes to `terminals`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.5.1
+
+### Fixed
+
+- **Scrolling with a finger on a phone.** Dragging a finger up or down over a terminal did nothing on
+  a phone or tablet, so there was no way to read back through its output. Now the drag scrolls it, and
+  a flick keeps it gliding until you touch it again. A tap still brings up the keyboard, and scrolling
+  with a mouse wheel or trackpad and selecting text on a computer work as before. In a full-screen
+  program such as `less` or an editor, or one that uses the mouse, the drag scrolls it as a mouse
+  wheel would.
+
 ## 0.5.0
 
 ### Added
