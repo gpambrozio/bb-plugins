@@ -12,6 +12,11 @@
  * A tap is left alone (it focuses the terminal and brings up the keyboard),
  * and so are sideways swipes and two fingers. Desktop never sees a touch
  * event, so its wheel and selection are untouched.
+ *
+ * The element's `touch-action` keeps vertical panning from the browser from
+ * the first touch: iOS hands a gesture to native panning (of the page, or of
+ * the visual viewport while the keyboard is up) once its first touchmove goes
+ * unprevented, and a slow drag's first move is still inside the slop.
  */
 import type { Terminal } from "@xterm/xterm";
 
@@ -25,6 +30,15 @@ const MAX_FLING_SPEED = 6;
 /** How much of its speed a glide keeps per 16 ms frame. */
 const FLING_DECAY = 0.95;
 const STOP_SPEED = 0.05;
+/**
+ * A longer wait for a frame means frames were paused (the page was hidden or
+ * the phone slept): the glide ends there rather than catching up the whole
+ * wait at its old speed, which would jump thousands of rows, or send as many
+ * keys to a program on the alternate screen.
+ */
+const MAX_FRAME_GAP_MS = 100;
+/** The browser pans sideways and zooms; vertical drags are ours. Not every browser knows `pinch-zoom`. */
+const TOUCH_ACTIONS = ["pan-x", "pan-x pinch-zoom"];
 
 export interface TouchScrollClock {
   now(): number;
@@ -66,12 +80,18 @@ function touchCount(event: Event): number {
   return (event as TouchEvent).touches?.length ?? 0;
 }
 
+export interface TouchScrollHandle {
+  /** Ends a glide in progress, as when the terminal leaves the screen. */
+  stop(): void;
+  dispose(): void;
+}
+
 /** Follows one-finger vertical drags over `element` and hands their distances to `scrollBy`. */
 export function followTouchScroll(
   element: HTMLElement,
   scrollBy: ScrollBy,
   clock: TouchScrollClock = browserClock,
-): { dispose(): void } {
+): TouchScrollHandle {
   let drag: Drag | null = null;
   let fling: number | null = null;
 
@@ -89,6 +109,10 @@ export function followTouchScroll(
       const now = clock.now();
       const elapsed = now - last;
       last = now;
+      if (!(elapsed >= 0 && elapsed <= MAX_FRAME_GAP_MS)) {
+        fling = null;
+        return;
+      }
       scrollBy(velocity * elapsed, point);
       velocity *= FLING_DECAY ** (elapsed / 16);
       fling = Math.abs(velocity) < STOP_SPEED ? null : clock.frame(step);
@@ -152,18 +176,32 @@ export function followTouchScroll(
     if (Math.abs(speed) >= MIN_FLING_SPEED) startFling(speed, ended.point);
   };
 
+  const onVisibility = () => {
+    if (element.ownerDocument.visibilityState === "hidden") stopFling();
+  };
+
+  const touchAction = element.style.touchAction;
+  // Assigned in turn: a browser that rejects the second keeps the first.
+  for (const value of TOUCH_ACTIONS) element.style.touchAction = value;
   element.addEventListener("touchstart", onStart, { passive: false });
   element.addEventListener("touchmove", onMove, { passive: false });
   element.addEventListener("touchend", onEnd);
   element.addEventListener("touchcancel", onEnd);
+  element.ownerDocument.addEventListener("visibilitychange", onVisibility);
   return {
+    stop() {
+      stopFling();
+      drag = null;
+    },
     dispose() {
       stopFling();
       drag = null;
+      element.style.touchAction = touchAction;
       element.removeEventListener("touchstart", onStart);
       element.removeEventListener("touchmove", onMove);
       element.removeEventListener("touchend", onEnd);
       element.removeEventListener("touchcancel", onEnd);
+      element.ownerDocument.removeEventListener("visibilitychange", onVisibility);
     },
   };
 }
@@ -233,7 +271,7 @@ export function terminalScroller(term: ScrollableTerminal, options: TerminalScro
  * is only as tall as its rows: a touch in the strip a fitted terminal leaves
  * below its last row scrolls too.
  */
-export function scrollTerminalByTouch(term: Terminal, host: HTMLElement): { dispose(): void } {
+export function scrollTerminalByTouch(term: Terminal, host: HTMLElement): TouchScrollHandle {
   const screen = () => term.element?.querySelector(".xterm-screen") ?? null;
   return followTouchScroll(
     host,

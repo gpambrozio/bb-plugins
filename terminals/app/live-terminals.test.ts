@@ -91,5 +91,36 @@ describe("a tab's terminal on a touch screen", () => {
     expect(moves.every((move) => move.defaultPrevented)).toBe(true);
     // Ten rows of finger travel, ten lines back into the scrollback.
     expect(scrollLines.mock.calls.reduce((sum, [lines]) => sum + lines, 0)).toBe(-10);
+    // Vertical panning is the terminal's from the first touch (see touch-scroll.ts).
+    expect((host as HTMLElement).style.touchAction).toBe("pan-x pinch-zoom");
+  });
+
+  it("ends a flick's glide when its tab leaves the screen", () => {
+    let time = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => time);
+    const frames = new Set<number>();
+    let nextFrame = 1;
+    vi.stubGlobal("requestAnimationFrame", () => {
+      frames.add(nextFrame);
+      return nextFrame++;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => void frames.delete(id));
+    const tab = liveTerminal("term_flick", backend);
+    const parent = document.createElement("div");
+    document.body.append(parent);
+    tab.attach(parent);
+    const host = parent.firstElementChild!;
+    touch(host, "touchstart", 400);
+    for (const y of [300, 200, 100]) {
+      time += 16;
+      touch(host, "touchmove", y);
+    }
+    // xterm asks for frames of its own; the glide's is the one the lift asked for.
+    const before = nextFrame;
+    touch(host, "touchend", 100);
+    const glide = [...frames].filter((id) => id >= before);
+    expect(glide).toHaveLength(1);
+    tab.detach();
+    expect(frames.has(glide[0]!)).toBe(false);
   });
 });

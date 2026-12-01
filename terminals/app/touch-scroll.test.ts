@@ -8,7 +8,7 @@
 import { Terminal } from "@xterm/xterm";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { followTouchScroll, terminalScroller, type TouchScrollClock } from "./touch-scroll";
+import { followTouchScroll, terminalScroller, type ScrollBy, type TouchScrollClock } from "./touch-scroll";
 
 type Point = { clientX: number; clientY: number };
 
@@ -53,12 +53,19 @@ function touch(element: HTMLElement, type: string, points: Point[]): Event {
 
 const at = (clientY: number, clientX = 100): Point => ({ clientX, clientY });
 
-function setUp() {
+function setUp(scrollBy?: ScrollBy) {
   const element = document.createElement("div");
   document.body.appendChild(element);
   const time = manualClock();
   const scrolled: number[] = [];
-  const follower = followTouchScroll(element, (pixels) => scrolled.push(pixels), time.clock);
+  const follower = followTouchScroll(
+    element,
+    (pixels, point) => {
+      scrolled.push(pixels);
+      scrollBy?.(pixels, point);
+    },
+    time.clock,
+  );
   const total = () => scrolled.reduce((sum, pixels) => sum + pixels, 0);
   return { element, time, scrolled, follower, total };
 }
@@ -175,6 +182,64 @@ describe("a finger dragged over the terminal", () => {
     const count = setup.scrolled.length;
     drag(setup, 200, 400);
     expect(setup.scrolled.length).toBe(count);
+    expect(setup.element.style.touchAction).toBe("");
+  });
+
+  it("keeps vertical panning from the browser from the first touch, so a slow drag's first small move cannot start a page pan", () => {
+    const setup = setUp();
+    // iOS gives the gesture to native panning when its first touchmove goes
+    // unprevented; inside the slop it is, so the element must not allow a
+    // vertical pan at all. Sideways panning and zooming stay the browser's.
+    expect(setup.element.style.touchAction).toBe("pan-x pinch-zoom");
+    const { element, time } = setup;
+    touch(element, "touchstart", [at(200)]);
+    time.advance(100);
+    const first = touch(element, "touchmove", [at(204)]);
+    expect(first.defaultPrevented).toBe(false);
+    expect(setup.scrolled).toEqual([]);
+    const later: Event[] = [];
+    for (let y = 220; y <= 300; y += 20) {
+      time.advance(100);
+      later.push(touch(element, "touchmove", [at(y)]));
+    }
+    touch(element, "touchend", [at(300)]);
+    while (setup.time.runFrame()) {}
+    // The terminal still takes the whole drag, the move inside the slop included.
+    expect(setup.total()).toBe(-100);
+    expect(later.every((move) => move.defaultPrevented)).toBe(true);
+  });
+
+  it("ends a flick rather than catching up when frames were paused (a hidden page, a sleeping phone)", () => {
+    const setup = setUp();
+    drag(setup, 600, 300, { steps: 6, stepMs: 16 });
+    setup.time.runFrame();
+    const before = setup.total();
+    expect(setup.time.runFrame(30_000)).toBe(true);
+    expect(setup.total()).toBe(before);
+    expect(setup.time.pendingFrames()).toBe(0);
+  });
+
+  it("ends a flick when the page is hidden", () => {
+    const setup = setUp();
+    drag(setup, 600, 300, { steps: 6, stepMs: 16 });
+    expect(setup.time.pendingFrames()).toBe(1);
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+    } finally {
+      delete (document as { visibilityState?: string }).visibilityState;
+    }
+    expect(setup.time.pendingFrames()).toBe(0);
+  });
+
+  it("ends a flick when told to stop, and still follows the next drag", () => {
+    const setup = setUp();
+    drag(setup, 600, 300, { steps: 6, stepMs: 16 });
+    setup.follower.stop();
+    expect(setup.time.pendingFrames()).toBe(0);
+    const before = setup.total();
+    drag(setup, 200, 300, { stepMs: 100 });
+    expect(setup.total()).toBe(before - 100);
   });
 });
 
@@ -239,6 +304,24 @@ describe("scrolling the terminal by a finger's distance", () => {
     scroll(CELL, at(50));
     expect(wheel.map((event) => event.deltaY)).toEqual([1]);
     expect(term.buffer.active.viewportY).toBe(bottom);
+    term.dispose();
+  });
+
+  it("sends a program on the alternate screen no burst of keys after frames were paused mid-flick", async () => {
+    const term = await terminalWithScrollback();
+    await write(term, "\x1b[?1049h");
+    const wheel: WheelEvent[] = [];
+    const setup = setUp(
+      terminalScroller(term, { cellHeight: () => CELL, wheelTarget: () => document.body, dispatchWheel: (event) => wheel.push(event) }),
+    );
+    drag(setup, 600, 300, { steps: 6, stepMs: 16 });
+    setup.time.runFrame();
+    const before = wheel.length;
+    setup.time.runFrame(30_000);
+    expect(wheel.length).toBe(before);
+    // Everything the flick sent, before the pause: its drag and one frame, nowhere near 30 s of glide.
+    expect(wheel.length).toBeLessThan(25);
+    expect(setup.time.pendingFrames()).toBe(0);
     term.dispose();
   });
 

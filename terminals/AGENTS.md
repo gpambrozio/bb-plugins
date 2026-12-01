@@ -101,7 +101,14 @@ gets one-line (`DOM_DELTA_LINE`) wheel events instead, which xterm's own handler
 `deltaY` and turn into arrow keys or a mouse report (in X10 encoding through `onBinary`); and the
 listener is on the host element, not `term.element`, which is only as tall as the rows. A tap is
 never prevented (it focuses xterm's textarea and brings up the keyboard), except the touch that stops
-a glide, as in a native scroll view; sideways swipes and two fingers are left to the page.
+a glide, as in a native scroll view; sideways swipes and two fingers are left to the page. The host's
+`touch-action` is `pan-x pinch-zoom` (`pan-x` where a browser rejects `pinch-zoom`), so the browser
+never pans vertically there: iOS gives a gesture to native panning (the page, or the visual viewport
+while the keyboard is up) once its first touchmove goes unprevented, and a slow drag's first move is
+still inside the slop (in Chromium the same drag with no `preventDefault` at all left the page
+still). A glide ends rather than catching up when a frame comes more than 100 ms after the last
+(frames pause in a hidden page: a 30 s gap at the old speed was 5,515 rows, or as many wheel events
+to `less`), when the page is hidden, and when the tab is detached.
 
 **The stream is bb's own terminal socket, not an SDK call.** `/ws/terminals/<id>?sinceSeq=&outputAcks=1`
 on the page's origin is what bb's terminal panel and Wterm use; it is not in the SDK's typings, so a bb
