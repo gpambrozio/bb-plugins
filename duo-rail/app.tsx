@@ -1,7 +1,8 @@
 // duo-rail — the app entry.
 //
 // An app overlay: the owner's buttons standing on the bottom of the iPhone Duo's empty side strip, folded
-// or unfolded. It draws nothing anywhere else. And a settings section, where the owner picks the buttons.
+// or unfolded. It draws nothing anywhere else. A settings section, where the owner picks the buttons. And a
+// sidebar-footer item through which the rail and the editor reach bb's sidebar pages (app/sidebar-bridge.ts).
 // See AGENTS.md.
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 
@@ -18,12 +19,12 @@ export default definePluginApp((app) => {
     description: "Which buttons the rail shows on each display, in what order, and what each one does.",
     component: ButtonsEditor,
   });
-  // SPIKE: the rail reaches bb's sidebar pages through this footer disclosure (app/sidebar-bridge.ts).
+  // The id is what bb keys the owner's "Hide from footer" by; keep it.
   sidebarBridge.attach(
     app.experimental_sidebarFooter.register({
       kind: "disclosure",
       id: "sidebar-pages",
-      label: "Duo Rail: sidebar pages (test)",
+      label: "Duo Rail",
       icon: "Smartphone",
       component: SidebarPagesDisclosure,
     }),

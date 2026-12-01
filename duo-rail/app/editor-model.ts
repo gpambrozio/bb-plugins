@@ -32,6 +32,7 @@ export const ACTION_CHOICES: readonly ActionChoice[] = [
   { kind: "recentThreads", title: "Recent threads", label: "Recent threads", icon: "Clock" },
   { kind: "openThread", title: "Open a thread", label: "Thread", icon: "MessageSquare" },
   { kind: "openProject", title: "Open a project", label: "Project", icon: "Folder" },
+  { kind: "openSidebarPage", title: "Open a sidebar page (a plugin's or bb's)", label: "Sidebar page", icon: "PanelLeft" },
   { kind: "threadAction", title: "Thread menu action, on the open thread", label: "Thread action", icon: "Zap" },
   { kind: "bbCommand", title: "Run a bb command (a plugin's or bb's)", label: "bb command", icon: "Terminal" },
   { kind: "openUrl", title: "Open a URL", label: "Link", icon: "Globe" },
@@ -78,6 +79,7 @@ export interface Offers {
   firstThreadId?: string;
   firstProjectId?: string;
   firstThreadActionKey?: string;
+  firstSidebarPageId?: string;
 }
 
 export function newLeafAction(kind: LeafKind, offers: Offers = {}): LeafAction {
@@ -101,6 +103,8 @@ export function newLeafAction(kind: LeafKind, offers: Offers = {}): LeafAction {
       return { kind, args: [] };
     case "openUrl":
       return { kind, url: "https://" };
+    case "openSidebarPage":
+      return { kind, pageId: offers.firstSidebarPageId ?? "" };
   }
 }
 
@@ -153,6 +157,8 @@ export function suggestedLabel(action: RailAction, names: Names): string | null 
     }
     case "threadAction":
       return names.threadAction(action.key) ?? null;
+    case "openSidebarPage":
+      return names.sidebarPage(action.pageId) ?? null;
     case "openUrl":
       try {
         return new URL(action.url).hostname || null;
@@ -227,9 +233,10 @@ export interface Names {
   thread(id: string): string | undefined;
   project(id: string): string | undefined;
   threadAction(key: string): string | undefined;
+  sidebarPage(id: string): string | undefined;
 }
 
-const NO_NAMES: Names = { thread: () => undefined, project: () => undefined, threadAction: () => undefined };
+const NO_NAMES: Names = { thread: () => undefined, project: () => undefined, threadAction: () => undefined, sidebarPage: () => undefined };
 
 /** One line saying what an action does, for the button list. */
 export function describeAction(action: RailAction, names: Names): string {
@@ -254,6 +261,8 @@ export function describeAction(action: RailAction, names: Names): string {
       return action.args.length === 0 ? "Runs a bb command (type one)" : `Runs bb ${joinArgs(action.args)}`;
     case "openUrl":
       return `Opens ${action.url}`;
+    case "openSidebarPage":
+      return action.pageId === "" ? "Opens a sidebar page (pick one)" : `Opens ${names.sidebarPage(action.pageId) ?? "a page that is no longer in the sidebar"}`;
     case "menu":
       return `A menu: ${action.items.map((item) => item.label).join(", ")}`;
   }

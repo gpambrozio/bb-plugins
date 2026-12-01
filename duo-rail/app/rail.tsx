@@ -38,7 +38,7 @@ import { DebugReadout } from "./debug";
 import { PROBE_STYLE, useViewport } from "./insets";
 import { openThreadTarget } from "./open-thread";
 import { recentThreads } from "./recent";
-import { reportSidebarOpen, sidebarBridge } from "./sidebar-bridge";
+import { sidebarBridge } from "./sidebar-bridge";
 import { useStoredLayout } from "./stored-layout";
 
 /**
@@ -105,6 +105,7 @@ function useActionDeps(): ActionDeps {
       history: window.history,
       reload: () => window.location.reload(),
       runBbCommand: (args) => runBbCommand(sdk, args),
+      openSidebarPage: (pageId) => sidebarBridge.open(pageId),
       notify: toast,
     }),
     [navigate, sdk],
@@ -196,7 +197,7 @@ function MenuRows({ items }: { items: readonly MenuItem[] }) {
           row = thread === null ? <DisabledRow item={item} /> : <ThreadActionRows item={{ ...item, action }} thread={thread} />;
         else
           row = (
-            <DropdownMenuItem onSelect={() => runAction(action, deps)}>
+            <DropdownMenuItem onSelect={() => runAction(action, deps, item.label)}>
               <ActionIcon icon={item.icon} />
               {item.label}
             </DropdownMenuItem>
@@ -218,24 +219,7 @@ function MenuRows({ items }: { items: readonly MenuItem[] }) {
  */
 const menuSide = (side: RailSide) => (side === "right" ? "left" : "right");
 
-/** SPIKE: opens the Terminals page through bb's sidebar (sidebar-bridge.ts), at the end of every menu. */
-function OpenTerminalsTestRow() {
-  return (
-    <DropdownMenuItem
-      onSelect={() =>
-        void sidebarBridge.open((item) => item.pluginId === "terminals").then((result) => {
-          console.info("duo-rail: sidebar page request", result);
-          reportSidebarOpen(toast, "Terminals", result);
-        })
-      }
-    >
-      <Icon name="Terminal" />
-      Open Terminals (test)
-    </DropdownMenuItem>
-  );
-}
-
-function MenuButton({ label, icon, items, size, side, extra }: { label: string; icon: string; items: readonly MenuItem[]; size: number; side: RailSide; extra?: ReactNode }) {
+function MenuButton({ label, icon, items, size, side }: { label: string; icon: string; items: readonly MenuItem[]; size: number; side: RailSide }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -245,7 +229,6 @@ function MenuButton({ label, icon, items, size, side, extra }: { label: string; 
       </DropdownMenuTrigger>
       <DropdownMenuContent side={menuSide(side)} align="end" mobileTitle={label}>
         <MenuRows items={items} />
-        {extra}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -270,29 +253,14 @@ function RailItem({ button, size, side }: { button: RailButtonConfig; size: numb
   const deps = useActionDeps();
   const thread = useOpenThread();
   const { action } = button;
-  if (action.kind === "menu")
-    return (
-      <MenuButton
-        label={button.label}
-        icon={button.icon}
-        items={action.items}
-        size={size}
-        side={side}
-        extra={
-          <>
-            <DropdownMenuSeparator />
-            <OpenTerminalsTestRow />
-          </>
-        }
-      />
-    );
+  if (action.kind === "menu") return <MenuButton label={button.label} icon={button.icon} items={action.items} size={size} side={side} />;
   if (action.kind === "recentThreads") return <MenuButton label={button.label} icon={button.icon} items={[{ ...button, action }]} size={size} side={side} />;
   if (action.kind === "threadAction") {
     if (thread === null) return <RailButton label={button.label} size={size} disabled><ActionIcon icon={button.icon} /></RailButton>;
     return <ThreadActionButton button={button} thread={thread} size={size} side={side} />;
   }
   return (
-    <RailButton label={button.label} size={size} onClick={() => runAction(action, deps)}>
+    <RailButton label={button.label} size={size} onClick={() => runAction(action, deps, button.label)}>
       <ActionIcon icon={button.icon} />
     </RailButton>
   );

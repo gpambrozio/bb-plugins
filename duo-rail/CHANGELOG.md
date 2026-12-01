@@ -5,6 +5,17 @@ Notable changes to `duo-rail`. The other plugins in this repository version sepa
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.0
+
+### Added
+
+- **A button that opens a sidebar page**: another plugin's page, such as Terminals, or one of bb's own,
+  such as Search threads, Skills or Automations. Pick the page from the ones your sidebar has; the button is named after
+  it until you name it yourself. It works as a button or as a menu item. If the page is gone when you
+  press the button, because its plugin was removed or turned off, a notice says so.
+- **A Duo Rail item in bb's sidebar footer**, which these buttons go through to reach bb's sidebar. It
+  opens and closes by itself when needed. You can hide it from the footer, and the buttons keep working.
+
 ## 0.1.0
 
 ### Added

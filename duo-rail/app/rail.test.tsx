@@ -7,6 +7,7 @@ import { rpcContract } from "../shared/contract";
 import { DEFAULT_BUTTONS, defaultLayout, type Layout, type RailButton } from "../shared/layout";
 import { BOTTOM_MARGIN, type Insets } from "../shared/placement";
 import type { Viewport } from "./insets";
+import { toast } from "sonner";
 
 // jsdom resolves no env(), so the viewport is what each test says it is.
 const viewport = vi.hoisted(() => ({ current: { insets: { top: 0, right: 0, bottom: 0, left: 0 }, height: 678 } as Viewport }));
@@ -56,6 +57,33 @@ async function renderRail({ stored, ...options }: Parameters<typeof renderSlot>[
   await screen.findByTestId("duo-rail-probe");
   await new Promise((resolve) => setTimeout(resolve, 0));
   return slot;
+}
+
+
+/** bb's sidebar as the footer disclosure sees it: two of bb's own pages and Terminals. */
+const SIDEBAR_PAGES = [
+  { id: "__bb__/new-thread", label: "New thread", pluginId: null },
+  { id: "__bb__/skills", label: "Skills", pluginId: null },
+  { id: "terminals/terminals", label: "Terminals", pluginId: "terminals" },
+].map((page) => ({
+  ...page,
+  icon: page.pluginId === null ? { kind: "host" as const, name: "skills" as const } : { kind: "plugin" as const, pluginId: page.pluginId, icon: null },
+  action: { kind: "open-skills" as const },
+  isDisabled: false,
+  isVisible: true,
+  isLoading: false,
+  shortcut: null,
+  badge: null,
+}));
+
+/** Draws Duo Rail's sidebar-footer disclosure, as bb does when it is opened, over `items`. */
+async function drawFooterDisclosure(items = SIDEBAR_PAGES) {
+  const app = await loadPluginApp(() => import("../app"));
+  const item = app.experimentalSidebarFooterItems.find((entry) => entry.id === "sidebar-pages");
+  if (item === undefined || item.kind !== "disclosure") throw new Error("no sidebar-footer disclosure registered");
+  const dismiss = vi.fn();
+  const slot = await renderSlot(item, { dismiss }, { sidebarNavigation: { items } });
+  return { slot, dismiss };
 }
 
 beforeEach(() => {
@@ -417,5 +445,42 @@ describe("the debug numbers", () => {
     viewport.current = { insets: { top: 0, right: 0, bottom: 0, left: 0 }, height: 678 };
     await renderRail({ settings: { showDebugNumbers: true } });
     expect(screen.queryByTestId("duo-rail-debug")).toBeNull();
+  });
+});
+
+describe("sidebar pages", () => {
+  it("opens a sidebar page through bb's sidebar footer, as a button and as a menu item", async () => {
+    const terminals: RailButton = { id: "t", label: "Terminals", icon: "Terminal", action: { kind: "openSidebarPage", pageId: "terminals/terminals" } };
+    const more: RailButton = { id: "m", label: "More", icon: "MoreHorizontal", action: { kind: "menu", items: [{ id: "s", label: "Skills", icon: "PanelLeft", action: { kind: "openSidebarPage", pageId: "__bb__/skills" } }] } };
+    await renderRail({ stored: layout([terminals, more]) });
+    fireEvent.click(screen.getByRole("button", { name: "Terminals" }));
+    const first = await drawFooterDisclosure();
+    await vi.waitFor(() => expect(first.slot.sidebarNavigationCalls).toEqual([{ method: "activate", itemId: "terminals/terminals", target: "current" }]));
+    expect(first.dismiss).toHaveBeenCalledOnce();
+    first.slot.unmount();
+
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(await screen.findByText("Skills"));
+    const second = await drawFooterDisclosure();
+    await vi.waitFor(() => expect(second.slot.sidebarNavigationCalls).toEqual([{ method: "activate", itemId: "__bb__/skills", target: "current" }]));
+  });
+
+  it("says plainly, when pressed, that a button's sidebar page is gone", async () => {
+    const error = vi.spyOn(toast, "error");
+    await renderRail({ stored: layout([{ id: "t", label: "Terminals", icon: "Terminal", action: { kind: "openSidebarPage", pageId: "terminals/terminals" } }]) });
+    fireEvent.click(screen.getByRole("button", { name: "Terminals" }));
+    const { slot } = await drawFooterDisclosure(SIDEBAR_PAGES.filter((page) => page.pluginId === null));
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith("Terminals: that page is no longer in bb's sidebar", expect.objectContaining({ description: expect.stringContaining("removed") })));
+    expect(slot.sidebarNavigationCalls).toEqual([]);
+  });
+});
+
+describe("the sidebar-footer item", () => {
+  it("is a disclosure named Duo Rail, which says what it is for when the owner opens it", async () => {
+    const { slot, dismiss } = await drawFooterDisclosure();
+    expect(slot.getByTestId("duo-rail-sidebar-pages").textContent).toMatch(/hide it from the footer; the buttons keep working/);
+    expect(dismiss).not.toHaveBeenCalled();
+    const app = await loadPluginApp(() => import("../app"));
+    expect(app.experimentalSidebarFooterItems.map((item) => ({ id: item.id, label: item.label, kind: item.kind }))).toEqual([{ id: "sidebar-pages", label: "Duo Rail", kind: "disclosure" }]);
   });
 });

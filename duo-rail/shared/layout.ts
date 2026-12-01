@@ -56,6 +56,12 @@ const leafActions = [
   /** `bb <args…>` on the bb server's machine, a plugin's command or one of bb's. */
   z.object({ kind: z.literal("bbCommand"), args: z.array(z.string().min(1).max(500)).min(1).max(32) }),
   z.object({ kind: z.literal("openUrl"), url }),
+  /**
+   * A page from bb's sidebar, by its sidebar id: another plugin's (`<pluginId>/<panelId>`, Terminals' is
+   * `terminals/terminals`) or one of bb's own (`__bb__/skills`, …). Opened through the sidebar-footer
+   * bridge (app/sidebar-bridge.ts).
+   */
+  z.object({ kind: z.literal("openSidebarPage"), pageId: id.max(200) }),
 ] as const;
 
 export const leafActionSchema = z.discriminatedUnion("kind", [...leafActions]);

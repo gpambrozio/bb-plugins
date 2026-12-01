@@ -1,26 +1,24 @@
-// SPIKE: the sidebar-footer disclosure that answers the rail's requests for a sidebar page. See
-// sidebar-bridge.ts.
+// The sidebar-footer disclosure that answers the rail's and the editor's requests for bb's sidebar pages.
+// bb draws it inside the sidebar, only while it is open; see sidebar-bridge.ts.
 import { experimental_useSidebarNavigation, type ExperimentalSidebarFooterDisclosureProps } from "@get-bb/plugin-sdk/app";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { sidebarBridge } from "./sidebar-bridge";
 
 export function SidebarPagesDisclosure({ dismiss }: ExperimentalSidebarFooterDisclosureProps) {
   const navigation = experimental_useSidebarNavigation();
-  // Drawn empty while it answers the rail, so it does not flash a list on the way.
+  // A new request while the owner has it open is answered too.
+  const requests = useSyncExternalStore(sidebarBridge.subscribe, sidebarBridge.version);
+  // Drawn empty while it answers, so it does not flash its text on the way.
   const [answering, setAnswering] = useState(sidebarBridge.isWaiting);
   useEffect(() => {
     setAnswering(sidebarBridge.serve(navigation, dismiss));
-  }, [navigation, dismiss]);
+  }, [navigation, dismiss, requests]);
   if (answering) return null;
+  // Opened by the owner from the footer: say what it is for.
   return (
-    <div className="flex flex-col gap-1 px-2 py-1 text-xs" data-testid="duo-rail-sidebar-pages">
-      <p className="text-muted-foreground">Duo Rail (test): the sidebar pages it can open</p>
-      {navigation.items.map((item) => (
-        <p key={item.id} className="truncate">
-          {item.label} <span className="text-muted-foreground">{item.id}</span>
-        </p>
-      ))}
-    </div>
+    <p className="px-2 py-1 text-xs text-muted-foreground" data-testid="duo-rail-sidebar-pages">
+      Duo Rail's buttons open bb's sidebar pages through this item. You can hide it from the footer; the buttons keep working.
+    </p>
   );
 }
