@@ -112,15 +112,22 @@ export class PromptEdits {
     return { staged, replaced };
   }
 
-  /** Applies staged edit `id`: its text, or the owner's tweak of it. The next session starts with it. */
-  async apply(id: string, tweaked?: string): Promise<void> {
-    return this.inTurn(() => this.applyNow(id, tweaked));
+  /**
+   * Applies staged edit `id`: its text, or the owner's tweak of it. The next session starts with it. `reviewed`
+   * is the instructions the owner's diff was drawn against: when the setting has changed since (in another
+   * window, or bb's settings form), the Apply is refused rather than writing over a change the owner never saw.
+   */
+  async apply(id: string, reviewed: string, tweaked?: string): Promise<void> {
+    return this.inTurn(() => this.applyNow(id, reviewed, tweaked));
   }
 
-  private async applyNow(id: string, tweaked?: string): Promise<void> {
+  private async applyNow(id: string, reviewed: string, tweaked?: string): Promise<void> {
     const staged = await this.waiting(id);
     const text = tweaked ?? staged.proposed;
     if (text.trim() === "") throw new Error("The instructions cannot be empty. To go back to the default, clear the Instructions setting.");
+    if ((await this.deps.instructions.get()) !== reviewed) {
+      throw new Error("The instructions changed since this edit was shown. Look at the edit against them again, then apply it.");
+    }
     // The claim goes into storage before the setting is written: see the module's comment.
     await this.deps.kv.set(STAGED_KEY, { ...staged, applying: { text, at: this.deps.clock.now() } });
     try {

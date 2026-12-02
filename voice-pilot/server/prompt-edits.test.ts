@@ -78,7 +78,7 @@ describe("the owner's review", () => {
   it("applies the edit as staged: the setting takes it, and nothing waits any more", async () => {
     const { edits, rows, setting, changed } = setUp();
     const { staged } = await edits.stage({ summary: "Sam", text: `${NOW}\n\nCall the user Sam.` });
-    await edits.apply(staged.id);
+    await edits.apply(staged.id, NOW);
     expect(setting.writes).toEqual([`${NOW}\n\nCall the user Sam.`]);
     expect(rows.has(STAGED_KEY)).toBe(false);
     expect(changed).toHaveBeenCalledTimes(2);
@@ -88,15 +88,15 @@ describe("the owner's review", () => {
   it("applies the owner's tweak of it instead, when there is one", async () => {
     const { edits, setting } = setUp();
     const { staged } = await edits.stage({ summary: "Sam", text: `${NOW}\n\nCall the user Sam.` });
-    await edits.apply(staged.id, `${NOW}\n\nCall the user Samantha.`);
+    await edits.apply(staged.id, NOW, `${NOW}\n\nCall the user Samantha.`);
     expect(setting.writes).toEqual([`${NOW}\n\nCall the user Samantha.`]);
-    await expect(edits.apply(staged.id)).rejects.toThrow(/No instructions edit is waiting/u);
+    await expect(edits.apply(staged.id, NOW)).rejects.toThrow(/No instructions edit is waiting/u);
   });
 
   it("refuses an empty tweak, keeping the edit waiting", async () => {
     const { edits, setting } = setUp();
     const { staged } = await edits.stage({ summary: "Sam", text: `${NOW}\n\nCall the user Sam.` });
-    await expect(edits.apply(staged.id, "   ")).rejects.toThrow(/cannot be empty/u);
+    await expect(edits.apply(staged.id, NOW, "   ")).rejects.toThrow(/cannot be empty/u);
     expect(setting.writes).toEqual([]);
     expect((await edits.staged())?.id).toBe(staged.id);
   });
@@ -114,10 +114,24 @@ describe("the owner's review", () => {
     const { edits, setting } = setUp();
     const first = await edits.stage({ summary: "Sam", text: `${NOW}\n\nCall the user Sam.` });
     const second = await edits.stage({ summary: "Short", text: `${NOW}\n\nBe short.` });
-    await expect(edits.apply(first.staged.id)).rejects.toThrow(/A newer instructions edit replaced this one/u);
+    await expect(edits.apply(first.staged.id, NOW)).rejects.toThrow(/A newer instructions edit replaced this one/u);
     await expect(edits.reject(first.staged.id)).rejects.toThrow(/A newer instructions edit replaced this one/u);
     expect(setting.writes).toEqual([]);
     expect((await edits.staged())?.id).toBe(second.staged.id);
+  });
+
+  it("refuses an Apply drawn against instructions that changed since, so it never writes over a change the owner did not see", async () => {
+    const { edits, setting } = setUp();
+    const { staged } = await edits.stage({ summary: "Sam", text: `${NOW}\n\nCall the user Sam.` });
+    // Another window (or bb's settings form) changes the instructions after this one drew the diff against NOW.
+    setting.value = `${NOW}\n\nNever mention the weather.`;
+    await expect(edits.apply(staged.id, NOW)).rejects.toThrow(/instructions changed since this edit was shown/u);
+    await expect(edits.apply(staged.id, NOW, `${NOW}\n\nCall the user Samantha.`)).rejects.toThrow(/instructions changed since/u);
+    expect(setting.writes).toEqual([]);
+    expect((await edits.staged())?.id).toBe(staged.id);
+    // Drawn again against what is in force now, it applies.
+    await edits.apply(staged.id, setting.value);
+    expect(setting.writes).toEqual([`${NOW}\n\nCall the user Sam.`]);
   });
 });
 
@@ -136,7 +150,7 @@ describe("overlapping changes", () => {
     await edits.stage(first);
     const writing = gate();
     setting.hold = writing.promise;
-    const applying = edits.apply("edit_1");
+    const applying = edits.apply("edit_1", NOW);
     const staging = edits.stage(second);
     writing.open();
     await applying;
@@ -151,7 +165,7 @@ describe("overlapping changes", () => {
     await edits.stage(first);
     const writing = gate();
     setting.hold = writing.promise;
-    const applying = edits.apply("edit_1");
+    const applying = edits.apply("edit_1", NOW);
     const rejecting = edits.reject("edit_1");
     writing.open();
     await applying;
@@ -165,7 +179,7 @@ describe("overlapping changes", () => {
     await old.edits.stage(first);
     const writing = gate();
     old.setting.hold = writing.promise;
-    const applying = old.edits.apply("edit_1");
+    const applying = old.edits.apply("edit_1", NOW);
     await new Promise((resolve) => setTimeout(resolve, 0));
     await fresh.edits.stage(second);
     writing.open();
@@ -180,7 +194,7 @@ describe("overlapping changes", () => {
     await old.edits.stage(first);
     const writing = gate();
     old.setting.hold = writing.promise;
-    const applying = old.edits.apply("edit_1");
+    const applying = old.edits.apply("edit_1", NOW);
     await new Promise((resolve) => setTimeout(resolve, 0));
     return { old, fresh, writing, applying };
   }
@@ -197,7 +211,7 @@ describe("overlapping changes", () => {
 
   it("refuse a tweak in the new copy while the old copy's Apply is still writing, so neither overwrites the other", async () => {
     const { old, fresh, writing, applying } = await applyingAcrossReload();
-    await expect(fresh.edits.apply("edit_1", `${NOW}\n\nCall the user Skipper.`)).rejects.toThrow(/being applied/u);
+    await expect(fresh.edits.apply("edit_1", NOW, `${NOW}\n\nCall the user Skipper.`)).rejects.toThrow(/being applied/u);
     writing.open();
     await applying;
     expect(old.setting.writes).toEqual([first.text]);
@@ -233,12 +247,12 @@ describe("overlapping changes", () => {
     const { edits, setting } = setUp();
     await edits.stage(first);
     setting.hold = Promise.reject(new Error("settings are read-only"));
-    await expect(edits.apply("edit_1")).rejects.toThrow(/read-only/u);
+    await expect(edits.apply("edit_1", NOW)).rejects.toThrow(/read-only/u);
     setting.hold = null;
     const { staged } = await edits.read();
     expect(staged).toMatchObject({ id: "edit_1" });
     expect(staged?.applying).toBeUndefined();
-    await edits.apply("edit_1");
+    await edits.apply("edit_1", NOW);
     expect(setting.writes).toEqual([first.text]);
   });
 });
@@ -252,11 +266,11 @@ describe("the staged edit's RPCs", () => {
     const handlers = promptHandlers(edits);
     const { staged } = await edits.stage({ summary: "Sam", text: `${NOW}\n\nCall the user Sam.` });
     await expect(handlers["prompt.staged"]({}, plugin)).rejects.toThrow(/never by another plugin/u);
-    await expect(handlers["prompt.apply"]({ id: staged.id }, plugin)).rejects.toThrow(/never by another plugin/u);
+    await expect(handlers["prompt.apply"]({ id: staged.id, reviewed: NOW }, plugin)).rejects.toThrow(/never by another plugin/u);
     await expect(handlers["prompt.reject"]({ id: staged.id }, plugin)).rejects.toThrow(/never by another plugin/u);
     expect(setting.writes).toEqual([]);
     await expect(handlers["prompt.staged"]({}, client)).resolves.toMatchObject({ staged: { id: staged.id }, current: NOW });
-    await expect(handlers["prompt.apply"]({ id: staged.id, text: "Tweaked." }, client)).resolves.toEqual({ applied: true });
+    await expect(handlers["prompt.apply"]({ id: staged.id, reviewed: NOW, text: "Tweaked." }, client)).resolves.toEqual({ applied: true });
     expect(setting.value).toBe("Tweaked.");
   });
 });

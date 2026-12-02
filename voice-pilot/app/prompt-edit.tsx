@@ -106,7 +106,7 @@ export function PromptEditCard() {
       <div className="flex flex-wrap items-center gap-2">
         {draft === null ? (
           <>
-            <Button type="button" size="sm" disabled={busy} onClick={() => void act(() => rpc.call("prompt.apply", { id: staged.id }), "Applied. The next voice session starts with the new instructions.")}>
+            <Button type="button" size="sm" disabled={busy} onClick={() => void act(() => rpc.call("prompt.apply", { id: staged.id, reviewed: current }), "Applied. The next voice session starts with the new instructions.")}>
               Apply
             </Button>
             <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setDraft(staged.proposed)}>
@@ -122,7 +122,7 @@ export function PromptEditCard() {
               type="button"
               size="sm"
               disabled={busy || draft.trim() === ""}
-              onClick={() => void act(() => rpc.call("prompt.apply", { id: staged.id, text: draft }), "Applied your tweak. The next voice session starts with it.")}
+              onClick={() => void act(() => rpc.call("prompt.apply", { id: staged.id, reviewed: current, text: draft }), "Applied your tweak. The next voice session starts with it.")}
             >
               Apply tweak
             </Button>

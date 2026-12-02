@@ -47,8 +47,14 @@ export const promptContract = {
     output: z.object({ staged: StagedEditSchema.nullable(), current: z.string() }),
     tags: () => [PROMPT_EDIT_TAG],
   },
-  /** Applies staged edit `id`, as staged or as the owner tweaked it (`text`). Refused when another edit replaced it. */
-  "prompt.apply": { input: z.object({ id: z.string().min(1).max(64), text: z.string().max(PROMPT_MAX).optional() }), output: z.object({ applied: z.literal(true) }) },
+  /**
+   * Applies staged edit `id`, as staged or as the owner tweaked it (`text`). `reviewed` is the `current` the
+   * owner's diff showed, uncapped like the setting. Refused when another edit replaced it, or the instructions changed since.
+   */
+  "prompt.apply": {
+    input: z.object({ id: z.string().min(1).max(64), reviewed: z.string(), text: z.string().max(PROMPT_MAX).optional() }),
+    output: z.object({ applied: z.literal(true) }),
+  },
   /** Drops staged edit `id`, leaving the instructions as they are. */
   "prompt.reject": { input: z.object({ id: z.string().min(1).max(64) }), output: z.null() },
 } satisfies PluginRpcContract;

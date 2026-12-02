@@ -810,7 +810,7 @@ describe("an edit of the voice's instructions", () => {
     expect(setting.instructions).toBe("Greet me like a ship's captain.");
 
     const staged = await prompts.staged();
-    await prompts.apply(staged?.id ?? "");
+    await prompts.apply(staged?.id ?? "", (await prompts.read()).current);
     expect(setting.instructions).toBe("Greet me like a ship's captain.\n\nCall the user Sam.");
 
     // The session in progress keeps its instructions, its hourly renewal included.

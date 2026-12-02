@@ -54,9 +54,9 @@ export function promptHandlers(prompts: Pick<PromptEdits, "read" | "apply" | "re
       requireApp(ctx?.experimental_caller);
       return prompts.read();
     },
-    "prompt.apply": async ({ id, text }, ctx) => {
+    "prompt.apply": async ({ id, reviewed, text }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      await prompts.apply(id, text);
+      await prompts.apply(id, reviewed, text);
       return { applied: true as const };
     },
     "prompt.reject": async ({ id }, ctx) => {

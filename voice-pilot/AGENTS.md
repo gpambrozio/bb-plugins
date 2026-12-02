@@ -123,7 +123,10 @@ the voice.
   refuses to apply or reject a claimed edit, so an old copy's slow write can no longer land after the new copy
   reported a Reject or applied a tweak (review pass 2). A claim older than `APPLY_CLAIM_MS` is from a copy that
   went away mid-write: `staged()` finishes the edit if the setting holds its text and otherwise puts it back up
-  for review; a failed write clears its own claim. Applying
+  for review; a failed write clears its own claim. An Apply carries the instructions its diff was drawn
+  against (`reviewed`) and is refused when the setting holds anything else, and a change to the setting
+  invalidates the review's read, so it redraws: an Apply once wrote the proposal over a change made in another
+  window or bb's settings form that the owner never saw (astra review, finding 12). Applying
   writes the **Instructions** setting, which a session reads once as it starts (`VoiceSession`'s
   `config`, reused by renewals and resumes), so it reaches the next session only. The rules say to propose
   only on the user's own words, never on an item's, a tool result's or an agent's. The Voice page shows the

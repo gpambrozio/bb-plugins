@@ -24,13 +24,14 @@ function edit(overrides: Partial<StagedEdit> = {}): StagedEdit {
 /** The server as far as the card can tell: one staged edit (or none), and what apply and reject were sent. */
 function server(initial: StagedEdit | null) {
   const state = { staged: initial, current: NOW };
-  const applied: { id: string; text?: string }[] = [];
+  const applied: { id: string; reviewed: string; text?: string }[] = [];
   const rejected: string[] = [];
   const rpc = {
     "prompt.staged": async () => ({ staged: state.staged, current: state.current }),
-    "prompt.apply": async ({ id, text }: { id: string; text?: string }) => {
+    "prompt.apply": async ({ id, reviewed, text }: { id: string; reviewed: string; text?: string }) => {
       if (state.staged?.id !== id) throw new Error("A newer instructions edit replaced this one. Review the new one.");
-      applied.push(text === undefined ? { id } : { id, text });
+      if (reviewed !== state.current) throw new Error("The instructions changed since this edit was shown.");
+      applied.push(text === undefined ? { id, reviewed } : { id, reviewed, text });
       state.current = text ?? state.staged.proposed;
       state.staged = null;
       return { applied: true as const };
@@ -87,7 +88,7 @@ describe("the review card", () => {
     expect(screen.getByText(/takes effect from the next voice session/u)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await screen.findByText("Applied. The next voice session starts with the new instructions.");
-    expect(applied).toEqual([{ id: "edit_1" }]);
+    expect(applied).toEqual([{ id: "edit_1", reviewed: NOW }]);
   });
 
   it("applies the owner's tweak instead, after editing the proposed text", async () => {
@@ -100,7 +101,7 @@ describe("the review card", () => {
     expect(screen.getByText(/2 added, 0 removed/u)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Apply tweak" }));
     await screen.findByText("Applied your tweak. The next voice session starts with it.");
-    expect(applied).toEqual([{ id: "edit_1", text: `${NOW}\n\nCall the user Samantha.` }]);
+    expect(applied).toEqual([{ id: "edit_1", reviewed: NOW, text: `${NOW}\n\nCall the user Samantha.` }]);
   });
 
   it("cancels a tweak back to the edit as staged, and does not apply an empty one", async () => {
@@ -136,7 +137,20 @@ describe("the review card", () => {
     expect(screen.getByText(/This replaced the edit proposed at .*Call the user Sam/u)).toBeTruthy();
     expect(screen.queryByRole("textbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    await waitFor(() => expect(applied).toEqual([{ id: "edit_2" }]));
+    await waitFor(() => expect(applied).toEqual([{ id: "edit_2", reviewed: NOW }]));
+  });
+
+  it("redraws the diff when the instructions change, and applies against what it shows", async () => {
+    const { rpc, state, applied } = server(edit());
+    const view = renderSlot({ component: PromptEditCard }, {}, { rpc });
+    await screen.findByText("Call the user Sam");
+    // Another window changes the instructions; the server invalidates the read.
+    const changed = `${NOW}\n\nNever mention the weather.`;
+    state.current = changed;
+    await view.experimental_invalidateRpc([PROMPT_EDIT_TAG]);
+    await screen.findByText(/changed since this was proposed/u);
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(applied).toEqual([{ id: "edit_1", reviewed: changed }]));
   });
 
   it("says why when the server refuses", async () => {

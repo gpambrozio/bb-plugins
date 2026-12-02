@@ -187,6 +187,11 @@ export default async function plugin(bb: BbPluginApi) {
     log: bb.log,
     changed: () => void bb.rpc.experimental_invalidate([PROMPT_EDIT_TAG]),
   });
+  // The Voice page's diff is drawn against the instructions in force, so a change to the setting (bb's settings
+  // form, or an Apply in another window) redraws it; an Apply against the old text is refused (`PromptEdits.apply`).
+  settings.onChange((next, prev) => {
+    if (next.instructions !== prev.instructions) void bb.rpc.experimental_invalidate([PROMPT_EDIT_TAG]);
+  });
   // The last sessions' debug logs, kept in the plugin's own database on this machine across reloads.
   const db = bb.storage.database();
   bb.storage.migrate(db, DEBUG_MIGRATIONS);
