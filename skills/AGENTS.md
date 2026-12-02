@@ -121,7 +121,10 @@ checkout. bb runs most threads in worktrees somewhere else on disk, so `projectP
 injects its plugins' skills, `~/.bb/skills` and the workspace's `.bb/skills` into every thread, so
 they are listed (kind `bb`) after the provider's own. bb's list also finds Codex plugin skills
 (`~/.codex/plugins`); rows with scope `plugin` and the thread's own provider are listed as kind
-`plugin`. Every other row of bb's list is another provider's root and is ignored — discovery reads the
+`plugin`. Which agents read a row changed shape in bb 0.51 (get-bb/bb#7851): a single `provider` up to
+bb 0.50, a `providers` list from 0.51, where a skill several agents read (a Claude Code plugin's, once
+the Grok Build CLI is installed) has no single `provider`. Read it only through `providersOf`, which
+takes either; no agents at all means bb's own skill. Every other row of bb's list is another provider's root and is ignored — discovery reads the
 thread's provider in its own order. Their ids are `bb:<bb skill id>`, and their body comes from
 `bb.sdk.skills.getContent`. From bb 0.47.1 bb's list collapses registrations of one name with
 identical `SKILL.md` bytes, keeping bb's own scopes before a provider's and personal before project, so
