@@ -380,12 +380,13 @@ export function readableReply(markdown: string, links: LinkList = new LinkList()
   );
   text = text
     .replace(/<!--[\s\S]*?-->/gu, "")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, (_all, alt: string) => (alt.trim() === "" ? "" : `(image: ${alt.trim()})`))
+    .replace(/!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/gu, (_all, alt: string) => (alt.trim() === "" ? "" : `(image: ${alt.trim()})`))
     .replace(/\[([^\]]+)\]\((@thread:thr_[A-Za-z0-9]+(?:#msg=\d+)?)\)/gu, (_all, label: string, mention: string) => {
       const [, id, msg] = /@thread:(thr_[A-Za-z0-9]+)(?:#msg=(\d+))?/u.exec(mention) ?? [];
       return `${label} ${links.ref(threadLink(id ?? "", msg), label)}`;
     })
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/gu, (_all, label: string, url: string) => `${label} ${links.ref(url, label)}`)
+    // A destination may hold balanced parentheses (`Widget_(v2)`), as CommonMark allows; it once ended at the first ")".
+    .replace(/\[([^\]]+)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/gu, (_all, label: string, url: string) => `${label} ${links.ref(url, label)}`)
     .replace(/<(https?:\/\/[^>\s]+)>/gu, (_all, url: string) => links.ref(url));
   text = linked(text, links)
     .replace(/(\*\*|__|~~)(.+?)\1/gu, "$2")

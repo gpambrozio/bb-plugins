@@ -60,6 +60,13 @@ describe("flattenUi", () => {
 });
 
 describe("readableReply", () => {
+  // Astra review pass 2, finding 21: the destination ended at its first ")".
+  it("keeps balanced parentheses in a Markdown link's destination, and a title out of it", () => {
+    const { text, links } = readableReply('See [the widget](https://en.example.org/wiki/Widget_(v2)) and [docs](https://example.com/a "Docs") and ![a chart](https://example.com/c_(1).png).');
+    expect(links.map((link) => link.url)).toEqual(["https://en.example.org/wiki/Widget_(v2)", "https://example.com/a"]);
+    expect(text).toBe("See the widget [link 1] and docs [link 2] and (image: a chart).");
+  });
+
   it("keeps the prose, flattens the ui block and numbers every link once", () => {
     const reply = [
       "## Status",
