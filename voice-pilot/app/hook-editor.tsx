@@ -33,8 +33,9 @@ export const GONE_TEXT = "The file is no longer there: it was removed or renamed
 
 export function HookEditor({ path, source }: PluginFileOpenerProps) {
   const rpc = useRpc<typeof rpcContract>();
-  const known = editorMachine(path);
-  const hostId = source.experimental_hostId ?? known?.hostId ?? null;
+  // The name shown and the machine saved to come from one target.
+  const known = editorMachine(path, source.experimental_hostId ?? null);
+  const hostId = known?.hostId ?? null;
   const machine = known?.machine ?? "its machine";
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [draft, setDraft] = useState("");

@@ -60,17 +60,31 @@ export const hookOpen = makeHookOpenRequest();
 /** The id of Voice Pilot's hook editor (`app/hook-editor.tsx`), the file opener Open the script names. */
 export const HOOK_EDITOR_ID = "hook-editor";
 
-/** Where each opened script is, by path: bb may not pass the machine to the editor, and the name is for its messages. */
-const opened = new Map<string, { hostId: string; machine: string }>();
+/**
+ * Where each opened script is. bb may not pass the machine to the editor, and the name is for its messages. The
+ * same home-relative script has the same path on two machines, so the name is kept by machine and path: kept by
+ * path alone, A's editor once said "on B" while it saved to A (astra review pass 2, finding 20).
+ */
+const opened = new Map<string, string>();
+/** The last script opened at each path, for an editor bb did not tell its machine. */
+const lastAt = new Map<string, string>();
+
+const key = (hostId: string, path: string) => `${hostId}\u0000${path}`;
 
 /** Notes the machine of a script being opened, for its editor. */
 export function rememberEditorMachine(target: HookFileTarget, machine: string): void {
-  opened.set(target.path, { hostId: target.hostId, machine });
+  opened.set(key(target.hostId, target.path), machine);
+  lastAt.set(target.path, target.hostId);
 }
 
-/** The machine of a script opened in this window, or undefined. */
-export function editorMachine(path: string): { hostId: string; machine: string } | undefined {
-  return opened.get(path);
+/**
+ * The machine an editor saves to and its name: `hostId` (bb's word for where the file is), or the last machine
+ * a script at `path` was opened on when bb did not say. The name is only ever the one noted for that machine.
+ */
+export function editorMachine(path: string, hostId: string | null = null): { hostId: string; machine: string } | undefined {
+  const host = hostId ?? lastAt.get(path);
+  if (host === undefined) return undefined;
+  return { hostId: host, machine: opened.get(key(host, path)) ?? "its machine" };
 }
 
 /** Opens a hook script in Voice Pilot's editor, in the file panel of the surface `open` belongs to. */

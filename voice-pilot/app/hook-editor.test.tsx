@@ -142,4 +142,19 @@ describe("the hook editor", () => {
     await screen.findByRole("textbox");
     await waitFor(() => expect(sent.read).toEqual(["host_studio"]));
   });
+
+  // Astra review pass 2, finding 20: the same path on two machines; A's editor named B while saving to A.
+  it("names the machine it saves to when the same script was opened on two machines", async () => {
+    const { rpc, sent } = machine([text("#!/bin/sh\n")], [{ outcome: "written", sha256: "c".repeat(64), executable: true }]);
+    rememberEditorMachine({ kind: "host", hostId: "host_studio", path: PATH }, "Studio");
+    rememberEditorMachine({ kind: "host", hostId: "host_laptop", path: PATH }, "Laptop");
+    renderSlot({ component: HookEditor }, { path: PATH, source: SOURCE, Original: () => null }, { rpc });
+    const box = await screen.findByRole("textbox", { name: "Hook script" });
+    expect(screen.getByText(/hook\.sh on Studio/u)).toBeTruthy();
+    expect(screen.queryByText(/on Laptop/u)).toBeNull();
+    fireEvent.change(box, { target: { value: "#!/bin/sh\necho new\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText(savedText("Studio", true));
+    expect(sent.write.map((write) => write.hostId)).toEqual(["host_studio"]);
+  });
 });
