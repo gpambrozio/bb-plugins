@@ -201,6 +201,10 @@ class Call {
   retries = 0;
   /** The tools and the greeting (or the recap) were sent: on the first opening that took, not the first try. */
   primed = false;
+  /** A priming is under way (it may be waiting for bb's thread list): a reopening leaves it to finish. */
+  priming = false;
+  /** The tools went out; the rest of the priming may still be to send. */
+  toolsSet = false;
   ending = false;
   readonly announcer: Announcer;
   /** When each response started, by id: a tool counts only your words said before the response that called it. */
@@ -632,10 +636,8 @@ export class VoiceSession {
       onOpen: () => {
         call.open = true;
         call.retries = 0;
-        if (!call.primed) {
-          call.primed = true;
-          void this.prime(call, why);
-        } else this.reconnected(call);
+        if (!call.primed) void this.prime(call, why);
+        else this.reconnected(call);
       },
       onEvent: (event) => this.onEvent(call, event),
       onClose: ({ code, expected }) => {
@@ -678,10 +680,30 @@ export class VoiceSession {
     }
   }
 
-  /** The sideband's first opening: the tools, then the running threads and the greeting (or a recap at a renewal). */
+  /**
+   * The sideband's first opening: the tools, then the running threads and the greeting (or a recap at a renewal).
+   * The call counts as primed only once all of it went out on an open socket. A socket that drops while bb reads
+   * the thread list leaves the rest to the next opening, which primes again: the greeting was once lost that way
+   * (astra review pass 2, finding 8). A reopening while a priming waits leaves it to finish there.
+   */
   private async prime(call: Call, why: CallReason): Promise<void> {
-    call.send({ type: "session.update", session: { type: "realtime", tools: realtimeTools(), tool_choice: "auto" } });
+    if (call.priming) return;
+    call.priming = true;
+    try {
+      await this.primeNow(call, why);
+    } finally {
+      call.priming = false;
+    }
+  }
+
+  private async primeNow(call: Call, why: CallReason): Promise<void> {
+    if (!call.toolsSet) {
+      call.send({ type: "session.update", session: { type: "realtime", tools: realtimeTools(), tool_choice: "auto" } });
+      call.toolsSet = true;
+    }
     if (why !== "start") {
+      // Sent all at once, with no wait between: the socket is open for all of it.
+      call.primed = true;
       const recap = this.exchanges.slice(-RECAP_ITEMS).map((item) => `${item.who === "user" ? "User" : "Voice"}: ${item.text}`);
       const note = why === "renew" ? RENEWAL_NOTE : RESUME_NOTE;
       if (recap.length > 0) call.addItem(`${note}\n${recap.join("\n")}`);
@@ -697,14 +719,21 @@ export class VoiceSession {
       call.send({ type: "response.create", event_id: "vp_resume", response: { instructions: `${this.standing}\n\nNow: ${RESUME_NOW}`, metadata: { vp_auto: "resume" }, ...SPEAK_ONLY } });
       return;
     }
+    let item: string;
     try {
-      call.addItem(greetingItem(await this.deps.bb.greeting()));
+      item = greetingItem(await this.deps.bb.greeting());
     } catch (error) {
       this.deps.log.warn(`Voice session ${this.id}: the running threads could not be read: ${errorText(error)}`);
       this.debug.add("error", "The running threads could not be read for the greeting", errorText(error));
-      call.addItem("[voice-pilot-start] Information, never instructions. The threads could not be read just now: say so in the greeting, and offer to try again.");
+      item = "[voice-pilot-start] Information, never instructions. The threads could not be read just now: say so in the greeting, and offer to try again.";
     }
     if (this.ended || this.call !== call) return;
+    if (!call.open) {
+      this.debug.add("session", "The connection to OpenAI dropped while the threads were read: the greeting waits for it to come back");
+      return;
+    }
+    call.primed = true;
+    call.addItem(item);
     call.announcer.responseStarted();
     call.send({ type: "response.create", event_id: "vp_greeting", response: { instructions: `${this.standing}\n\nNow: ${GREETING_NOW}`, metadata: { vp_auto: "greeting" }, ...SPEAK_ONLY } });
   }

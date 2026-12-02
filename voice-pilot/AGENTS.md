@@ -172,7 +172,10 @@ the voice.
   the lookup once still sent the start and cut another device's call (finding 18).
 - **The sideband primes once, on the first opening that takes** (`Call.primed`, not the retry count: a dropped
   first handshake once left a call with no tools and no greeting). A later reopening takes what was under way
-  as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3).
+  as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3). A call is
+  primed only once the greeting (or the resume cue) went out on an open socket: a drop while bb read the thread
+  list leaves it unprimed, and the next opening primes again (`priming` keeps a reopening from starting a second
+  one while the first still waits); that drop once lost the greeting for good (astra pass 2, finding 8).
 - **"Mute" mutes, never ends.** `mute_microphone` publishes a `mute` signal; the window holding the call
   disables its microphone track as its Mute button does and answers `session.muted`, and only then does the voice
   say so (`MUTE_ACK_MS`; a heartbeat still unmuted while it waits gets the signal again, and no answer is a

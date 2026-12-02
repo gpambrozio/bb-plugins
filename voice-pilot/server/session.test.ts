@@ -659,6 +659,58 @@ describe("the connection to OpenAI", () => {
     expect(realtime.last.sent.map((event) => event.type)).toEqual(["session.update", "conversation.item.create", "response.create"]);
   });
 
+  // Astra review pass 2, finding 8: the socket dropped while bb read the thread list, and the greeting was lost.
+  it("greets once the connection is back when it dropped while the threads were read", async () => {
+    const { sessions, realtime, clock, bb } = await setup();
+    const list = bb.greetingList;
+    let answer: () => void = () => undefined;
+    // The first read waits; any later one answers at once.
+    bb.greeting = () => {
+      bb.greeting = async () => list;
+      return new Promise((resolve) => (answer = () => resolve(list)));
+    };
+    await sessions.start("v=0 offer");
+    const first = realtime.last;
+    first.open();
+    await settle();
+    first.drop();
+    answer();
+    await settle();
+    await clock.advance(1_000);
+    const second = realtime.last;
+    expect(second).not.toBe(first);
+    second.open();
+    await settle();
+    const sent = [...first.sent, ...second.sent].map((event) => event.type);
+    expect(sent.filter((type) => type === "response.create")).toHaveLength(1);
+    expect(second.ofType("response.create")[0]).toMatchObject({ event_id: "vp_greeting" });
+    expect(second.items()[0]).toContain('"Fix the login test", in web: working');
+    expect(sent.filter((type) => type === "session.update")).toHaveLength(1);
+  });
+
+  it("greets once when the connection comes back while the threads are still being read", async () => {
+    const { sessions, realtime, clock, bb } = await setup();
+    const list = bb.greetingList;
+    let answer: () => void = () => undefined;
+    let reads = 0;
+    bb.greeting = () => {
+      reads += 1;
+      return new Promise((resolve) => (answer = () => resolve(list)));
+    };
+    await sessions.start("v=0 offer");
+    const first = realtime.last;
+    first.open();
+    await settle();
+    first.drop();
+    await clock.advance(1_000);
+    realtime.last.open();
+    await settle();
+    answer();
+    await settle();
+    expect(reads).toBe(1);
+    expect(realtime.last.ofType("response.create")).toHaveLength(1);
+  });
+
   it("does not wait for a response the drop took with it", async () => {
     const { sideband, realtime, clock } = await started();
     await respond(sideband); // the greeting
