@@ -349,6 +349,30 @@ describe("the voice controller", () => {
 });
 
 describe("the window's screen", () => {
+  // Review pass 3: End waited for bb's answer before letting the microphone go, so a stalled answer kept
+  // audio flowing to OpenAI; and a stream still waiting on the start was the attempt's alone.
+  it("stops the microphone and closes the leg at End, before bb answers, and while the start is on its way", async () => {
+    for (const stall of ["session.end", "session.start"]) {
+      legs.length = 0;
+      const asks = pendingMicrophone();
+      const { rpc: base } = fakeRpc();
+      const rpc = {
+        call: (method: string, input: Record<string, unknown>) =>
+          method === stall ? new Promise(() => undefined) : (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input),
+      };
+      const voice = new VoiceController();
+      voice.attach(rpc as never);
+      voice.talk();
+      const { stream, track } = fakeStream();
+      asks[0]?.resolve(stream);
+      await flush();
+      expect(voice.snapshot.phase).toBe(stall === "session.end" ? "live" : "connecting");
+      void voice.end("ended by you");
+      expect(track.stopped).toBe(true);
+      expect(legs[0]?.closed).toBe(true);
+    }
+  });
+
   it("names the thread on screen at Talk, tells the live session when it changes, and shows a thread the voice asks for", async () => {
     const asks = pendingMicrophone();
     const { rpc, calls } = fakeRpc();

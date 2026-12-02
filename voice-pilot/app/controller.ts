@@ -149,14 +149,16 @@ export class VoiceController {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       if (!current()) return void (await abandon("ended while connecting"));
+      // The controller holds the microphone and the leg from the moment they exist, so an End while the
+      // server is still making the call lets them go at once (review pass 3).
+      this.stream = stream;
       leg = await this.newLeg(stream, audio);
       if (!current()) return void (await abandon("ended while connecting"));
+      this.leg = leg;
       const started = await rpc.call("session.start", { sdp: leg.offer, hostId: await machine, client, threadId: this.focusedThread });
       made = started.sessionId;
       if (!current()) return void (await abandon("ended while connecting"));
-      this.stream = stream;
       this.sessionId = started.sessionId;
-      this.leg = leg;
       await leg.accept(started.answerSdp);
       await leg.connected();
       if (!current()) return void (await abandon("ended while connecting"));
@@ -206,12 +208,12 @@ export class VoiceController {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       for (const track of stream.getAudioTracks()) track.enabled = !this.state.muted;
       if (!current()) return drop();
+      this.stream = stream;
       leg = await this.newLeg(stream, audio);
       if (!current()) return drop();
+      this.leg = leg;
       const { answerSdp } = await rpc.call("session.resume", { sessionId, sdp: leg.offer });
       if (!current()) return drop();
-      this.stream = stream;
-      this.leg = leg;
       await leg.accept(answerSdp);
       await leg.connected();
       if (!current()) return;
@@ -291,6 +293,9 @@ export class VoiceController {
     const sessionId = this.sessionId;
     const attempt = this.attempt;
     this.set({ phase: "ending" });
+    // The microphone stops and the leg closes now, not once bb answers: a stalled answer once left the
+    // microphone feeding OpenAI after End (review pass 3). The server hangs the call up when it hears.
+    this.release();
     if (sessionId !== null) await this.rpc?.call("session.end", { sessionId, reason }).catch(() => null);
     // The server's "ended" signal can arrive first and a new Talk begin before this answer does: that new
     // session is not this End's to tear down.
