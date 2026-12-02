@@ -245,10 +245,11 @@ export interface ToolDeps {
   mark?(): unknown;
   /**
    * How the first reply the voice made after `mark` (an announcement or a greeting never counts) went: heard
-   * to its end at `heardAt`, cut off before its end (or the call changed), or not over yet (null). Without it,
-   * the read-back counts as heard when it was prepared.
+   * to its end at `heardAt`, cut off before its end (or the call changed), or not over yet (null). `until` is
+   * when the voice next began to speak after it, null while it has not. Without it, the read-back counts as
+   * heard when it was prepared.
    */
-  readBack?(mark: unknown): { heardAt: number } | { cut: true } | null;
+  readBack?(mark: unknown): { heardAt: number; until: number | null } | { cut: true } | null;
 }
 
 /** How long a read question stays answerable without reading it again. */
@@ -493,12 +494,16 @@ export class VoiceTools {
       const answer = asked !== null && asked.url === target.url && this.deps.clock.now() - asked.at <= CONFIRM_WINDOW_MS ? await this.yesTo(asked, askedAt) : null;
       if (answer !== null && "unheard" in answer) return fail(answer.unheard);
       if (answer?.yes !== true) {
+        // One read-back waits for a yes at a time, a link's or an approval's: a yes goes to the last one said.
+        this.prepared = null;
         this.unseen = { url: target.url, at: this.deps.clock.now(), mark: this.deps.mark?.() };
         const readback = `Open ${target.label}? It is not a link from anything read in this session.`;
         this.deps.debug.add("link", `Read back a link the voice wrote, waiting for a yes: ${target.label}`, target.url);
         return { ok: false, read_back: readback, note: "Say the read-back as a question and wait. Call open_link again with the same url only once the user says yes to it." };
       }
       this.unseen = null;
+      // The yes is used: it confirms nothing else.
+      this.consumedTo = askedAt;
     }
     if (!this.opens.take()) return fail("Too many links just now. Wait a moment.");
     if (target.kind === "thread") {
@@ -529,10 +534,13 @@ export class VoiceTools {
    * heard all of it; `unheard` when it is still being said. A read-back cut off counts as never said.
    */
   private async yesTo(asked: { at: number; mark: unknown }, askedAt: number): Promise<{ yes: boolean; words: string | null } | { unheard: string }> {
-    const heard = this.deps.readBack === undefined ? { heardAt: asked.at } : this.deps.readBack(asked.mark);
+    const heard = this.deps.readBack === undefined ? { heardAt: asked.at, until: null } : this.deps.readBack(asked.mark);
     if (heard === null) return { unheard: "The read-back has not been said to its end yet. Say it, then wait for the user's answer." };
     if ("cut" in heard) return { yes: false, words: null };
-    const words = await this.deps.words(heard.heardAt, askedAt);
+    // The yes is to this read-back only: said after all of it was heard, before the voice said anything else
+    // (another question it asked after takes the words said after it), and in words no other answer used.
+    const to = Math.min(askedAt, heard.until ?? askedAt);
+    const words = await this.deps.words(Math.max(heard.heardAt, this.consumedTo), to);
     return { yes: saidYes(words), words };
   }
 
@@ -614,6 +622,9 @@ export class VoiceTools {
     const pending = (await this.deps.bb.interactions(thread.id)).map(parsePending).filter((entry): entry is Pending => entry !== null);
     if (pending.length === 0) return { ok: true, thread: thread.title, note: "Nothing in this thread waits on the user any more." };
     const readAt = this.deps.clock.now();
+    // Another question read aloud: a read-back still waiting for its yes is over; read it back again to decide.
+    this.prepared = null;
+    this.unseen = null;
     for (const entry of pending) {
       const key = `${thread.id}/${entry.interactionId}`;
       // Reading it again keeps the answers already given; the words for the next one start here.
@@ -698,6 +709,7 @@ export class VoiceTools {
     const session = pending.sessionScope === null ? "" : `, which also lets it ${pending.sessionScope}`;
     const scope = decision === "allow_for_session" ? `, for the rest of its session${session}` : decision === "allow_once" ? ", this once" : "";
     const readback = `${decision === "deny" ? "Deny" : "Approve"} the request from "${spoken(thread, 80)}" to ${pending.what}${subject}${scope}?`;
+    this.unseen = null;
     this.prepared = {
       threadId: pending.threadId,
       interactionId: pending.interactionId,
@@ -727,6 +739,8 @@ export class VoiceTools {
       return fail("The user has not said a plain yes since hearing the whole read-back. Read it again with decide_request, or leave it.");
     }
     this.prepared = null;
+    // The yes is used, whatever bb answers: it confirms nothing else.
+    this.consumedTo = askedAt;
     return this.sending(async () => {
       const now = (await this.deps.bb.interactions(prepared.threadId)).map(parsePending).find((pending) => pending?.interactionId === prepared.interactionId) ?? null;
       if (now === null) return fail("It no longer waits: it was answered elsewhere or withdrawn.");

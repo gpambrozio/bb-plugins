@@ -166,7 +166,7 @@ describe("open_link", () => {
   });
 
   it("takes the yes to a URL's read-back only once the read-back was heard to its end", async () => {
-    let heard: { heardAt: number } | { cut: true } | null = null;
+    let heard: { heardAt: number; until: number | null } | { cut: true } | null = null;
     const { run, say, links } = setup({ mark: () => "m", readBack: () => heard });
     const url = "https://github.com/acme/web/pulls";
     await run("open_link", { url });
@@ -423,6 +423,31 @@ describe("approvals", () => {
     await say("Yes.");
     expect(await run("confirm_decision")).toEqual({ ok: true, sent: "approve it this once", note: "Say back what was sent." });
     expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }]);
+  });
+
+  // Astra review pass 2, finding 2: a link's read-back and an approval's had separate pending state, so a yes to
+  // the link's read-back also approved the request read back before it.
+  it("wait for one yes at a time: a link read back after it takes the approval's place", async () => {
+    const { run, bb, say, links } = withApproval();
+    await run("read_question", { thread_id: "thr_a" });
+    await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
+    const url = "https://github.com/acme/web/pulls";
+    expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: expect.any(String) });
+    await say("Yes.");
+    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("nothing to confirm") });
+    expect(bb.decisions).toEqual([]);
+    expect(await run("open_link", { url })).toMatchObject({ ok: true });
+    expect(links).toHaveLength(1);
+  });
+
+  it("drop a read-back waiting for its yes when another question is read", async () => {
+    const { run, bb, say } = withApproval();
+    await run("read_question", { thread_id: "thr_a" });
+    await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
+    await run("read_question", { thread_id: "thr_a" });
+    await say("Yes.");
+    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("nothing to confirm") });
+    expect(bb.decisions).toEqual([]);
   });
 
   it("are not sent on a no, a maybe or silence", async () => {

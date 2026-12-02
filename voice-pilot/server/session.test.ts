@@ -260,6 +260,9 @@ describe("an approval by voice", () => {
     await readBack(harness, () => hear(harness, "u2", "Yes."));
     await confirm(harness.sideband);
     expect(harness.bb.decisions).toEqual([]);
+    // The voice has spoken since (its answer to the refused confirm): the read-back is said again.
+    await respond(harness.sideband, { tool: { name: "decide_request", args: { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" } } });
+    await readBack(harness);
     await hear(harness, "u3", "Yes.");
     await confirm(harness.sideband);
     expect(harness.bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }]);
@@ -277,6 +280,18 @@ describe("an approval by voice", () => {
     await hear(again, "u2", "What happens if I say yes?");
     await confirm(again.sideband);
     expect(again.bb.decisions).toEqual([]);
+  });
+
+  // Astra review pass 2, finding 2: the voice offered to read a new question after the read-back, and the
+  // user's yes to that offer approved the request.
+  it("takes no yes said after the voice spoke again, to something else", async () => {
+    const harness = await approving();
+    await readBack(harness);
+    // An announcement after the read-back: "Another thread waits on you. Shall I read it?"
+    await respond(harness.sideband, { metadata: { vp_announcement: "ann_1" } });
+    await hear(harness, "u2", "Yes.");
+    await confirm(harness.sideband);
+    expect(harness.bb.decisions).toEqual([]);
   });
 });
 

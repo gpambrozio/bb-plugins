@@ -147,6 +147,8 @@ const SPEAK_ONLY = { tool_choice: "none" } as const;
 /** A response of the call, in the order they started: a read-back counts as heard only once its audio ended. */
 interface Spoken {
   id: string;
+  /** When it started. */
+  startedAt: number;
   /** Made by this side on its own: the greeting, the cue that it is back, an announcement. */
   auto: boolean;
   /** When its audio ended, played to its end; null until then. */
@@ -806,7 +808,7 @@ export class VoiceSession {
           call.lastResponseId = response.id;
           if (typeof response.metadata?.vp_announcement === "string") call.announcements.set(response.id, response.metadata.vp_announcement);
           const auto = typeof response.metadata?.vp_announcement === "string" || typeof response.metadata?.vp_auto === "string";
-          call.spoken.push({ id: response.id, auto, heardAt: null, cut: false });
+          call.spoken.push({ id: response.id, startedAt: this.clock.now(), auto, heardAt: null, cut: false });
         }
         call.activeResponses += 1;
         call.askedAt = null;
@@ -885,15 +887,21 @@ export class VoiceSession {
     return { call: this.call, index: this.call?.spoken.length ?? 0 };
   }
 
-  /** The first reply of its own the voice made after `mark`: heard, cut off, or not over yet. */
-  private readBack(mark: unknown): { heardAt: number } | { cut: true } | null {
+  /**
+   * The first reply of its own the voice made after `mark`: heard, cut off, or not over yet. `until` is when the
+   * voice next began to speak after it (null while it has not): words after that answer what it said then, not
+   * the read-back (astra review pass 2, finding 2).
+   */
+  private readBack(mark: unknown): { heardAt: number; until: number | null } | { cut: true } | null {
     const { call, index } = mark as { call: Call | null; index: number };
     // A new call (a renewal, back from a pause) since: the read-back is not known to have been heard.
     if (call === null || call !== this.call) return { cut: true };
-    const reply = call.spoken.slice(index).find((spoken) => !spoken.auto);
+    const at = call.spoken.findIndex((spoken, position) => position >= index && !spoken.auto);
+    const reply = at === -1 ? undefined : call.spoken[at];
     if (reply === undefined) return null;
     if (reply.cut) return { cut: true };
-    return reply.heardAt === null ? null : { heardAt: reply.heardAt };
+    if (reply.heardAt === null) return null;
+    return { heardAt: reply.heardAt, until: call.spoken[at + 1]?.startedAt ?? null };
   }
 
   /**

@@ -57,7 +57,10 @@ the voice.
   no no word, no question, nothing but yes words and the few that go with them), within two minutes. The window
   opens when the read-back's audio ends (`readBack`: the first response after it was prepared that is not the
   voice's own); one you talked over, or a new call since, takes no yes. "What happens if I say yes?" once passed
-  (review pass 3). The "approve it" that led to the read-back does not count. **The read-back is the
+  (review pass 3). The window closes when the voice next starts to speak (`until`): a yes to the offer an
+  announcement made after the read-back once approved the request (astra pass 2, finding 2). One read-back waits
+  at a time, a link's (`unseen`) or an approval's (`prepared`): preparing one drops the other, and reading
+  another question drops both. A yes, once used, confirms nothing else (`consumedTo`). The "approve it" that led to the read-back does not count. **The read-back is the
   whole command, never a cut of it**: a command is kept whole (only whitespace folded), and one longer than
   `COMMAND_VOICE_MAX` (300 characters) cannot be approved by voice at all (`inBb`; the voice sends the owner to
   bb and may still deny it), because a cut-off end (`…; rm -rf ./data`) would be approved unheard (review pass
