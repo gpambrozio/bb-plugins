@@ -154,6 +154,11 @@ describe("the kept debug logs", () => {
       "hunter2-password-value",
       "q1w2e3r4-query-token",
       "env-secret-value",
+      // Quoted, as a shell or a config file writes them (review pass 3).
+      "quoted double value",
+      "single-quoted-value",
+      "colon-quoted-value",
+      "option-value-123",
     ];
     log.add("tool-result", "Tool answer: read_reply", [
       `The agent printed ${secrets[0]} and ${secrets[1]}, then ${secrets[2]}.`,
@@ -161,6 +166,9 @@ describe("the kept debug logs", () => {
       JSON.stringify({ openaiApiKey: secrets[0], password: secrets[6], question: "Which database?" }),
       `https://example.com/callback?code=1&access_token=${secrets[7]}&page=2`,
       `export OPENAI_API_KEY=${secrets[8]}`,
+      `PASSWORD="${secrets[9]}" DB_TOKEN='${secrets[10]}' ./deploy.sh`,
+      `api_key: "${secrets[11]}"`,
+      `mysql --password "${secrets[12]}" -h db`,
     ].join("\n"));
     const saved = JSON.stringify(bb.storage.database().prepare("SELECT * FROM debug_entries").all());
     for (const secret of secrets) expect(saved).not.toContain(secret);
@@ -168,5 +176,7 @@ describe("the kept debug logs", () => {
     expect(saved).toContain("Which database?");
     expect(saved).toContain("code=1");
     expect(saved).toContain("page=2");
+    expect(saved).toContain("./deploy.sh");
+    expect(saved).toContain("-h db");
   });
 });

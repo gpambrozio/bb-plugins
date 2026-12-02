@@ -75,9 +75,13 @@ export interface DebugPage {
 /** A field or variable whose name says it holds a secret. */
 const SECRET_NAME = String.raw`[A-Za-z0-9_-]*(?:api[_-]?key|apikey|token|secret|password|passwd|credential|authorization)[A-Za-z0-9_-]*`;
 
+/** A quoted value, in double or single quotes, escapes kept inside. */
+const QUOTED = String.raw`(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*')`;
+
 /**
  * Removes anything credential-shaped: bearer headers, JWTs, `ek_` secrets, OpenAI, GitHub, Slack, AWS and
- * Google keys, and the values of secret-named JSON fields, `NAME=value` assignments and URL parameters.
+ * Google keys, and the values of secret-named JSON fields, `NAME=value` and `NAME: value` assignments (quoted
+ * or not: `PASSWORD="…"` once passed untouched, review pass 3), `--name value` options and URL parameters.
  */
 export function scrub(text: string): string {
   return redact(text)
@@ -88,6 +92,8 @@ export function scrub(text: string): string {
     .replace(/\bAIza[0-9A-Za-z_-]{35}/gu, "AIza[redacted]")
     .replace(new RegExp(String.raw`("${SECRET_NAME}"\s*:\s*)"(?:[^"\\]|\\.)*"`, "giu"), '$1"[redacted]"')
     .replace(new RegExp(String.raw`([?&]${SECRET_NAME}=)[^&#\s"']+`, "giu"), "$1[redacted]")
+    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*[=:]\s*)${QUOTED}`, "giu"), "$1[redacted]")
+    .replace(new RegExp(String.raw`(--${SECRET_NAME}[=\s]+)(?:${QUOTED}|[^\s"']+)`, "giu"), "$1[redacted]")
     .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*=\s*)(?!\[redacted\])[^\s"'&]+`, "giu"), "$1[redacted]");
 }
 

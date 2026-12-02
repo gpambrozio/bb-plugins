@@ -244,8 +244,8 @@ files. What you say never goes to the plugin's log. The session's log holds it, 
 Voice Pilot's own database on the bb server's machine, for the last five sessions only (older ones are
 deleted as new ones start); only bb's app and bb's command line on your own bb can read it (no other plugin).
 Anything shaped like a credential is removed before it is kept: API keys and tokens (OpenAI, GitHub, Slack,
-AWS, Google), bearer headers and JWTs, and the values of fields, variables and web-address parameters named
-like a key, token, secret or password. Your OpenAI API key and the call's token never reach the log.
+AWS, Google), bearer headers and JWTs, and the values, quoted or not, of fields, variables, command options
+and web-address parameters named like a key, token, secret or password. Your OpenAI API key and the call's token never reach the log.
 [Herald](../herald) keeps speaking while a session is live; mute it from a hook if you hear both.
 
 ## Limitations
