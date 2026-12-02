@@ -1,6 +1,18 @@
 {
   "name": "@gpambrozio/bb-plugin-project-actions",
   "version": "0.1.1",
+  "keywords": [
+    "actions",
+    "scripts",
+    "dev-server",
+    "terminal",
+    "run",
+    "commands",
+    "worktree",
+    "npm-scripts",
+    "launcher",
+    "tasks"
+  ],
   "license": "MIT",
   "author": "gpambrozio (https://github.com/gpambrozio)",
   "homepage": "https://github.com/gpambrozio/bb-plugins/tree/main/project-actions#readme",
@@ -46,6 +58,12 @@
     },
     "server": "./server.ts",
     "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "command-line",
+    "secondaryCategories": [
+      "tasks-and-workflows"
+    ]
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.5.0",

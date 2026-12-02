@@ -1,6 +1,16 @@
 {
   "name": "@gpambrozio/bb-plugin-codex-realtime",
   "version": "0.1.0",
+  "keywords": [
+    "voice",
+    "realtime",
+    "chatgpt",
+    "codex",
+    "openai",
+    "subscription",
+    "voice-mode",
+    "speech"
+  ],
   "license": "MIT",
   "author": "gpambrozio (https://github.com/gpambrozio)",
   "homepage": "https://github.com/gpambrozio/bb-plugins/tree/main/codex-realtime#readme",
@@ -38,6 +48,12 @@
       "icon": "Mic"
     },
     "server": "./server.ts"
+  },
+  "bbMarketplace": {
+    "category": "agents-and-providers",
+    "secondaryCategories": [
+      "token-usage-and-limits"
+    ]
   },
   "dependencies": {
     "zod": "^4.3.6"

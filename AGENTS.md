@@ -79,8 +79,9 @@ bb plugin new <id>          # scaffolds ./bb-plugin-<id>; rename the folder to <
 Then set the package name to `@gpambrozio/bb-plugin-<id>`. **The plugin id is the package name's
 last segment minus `bb-plugin-`**, so the scope costs nothing, and the id is the Paseo one unless it is
 taken. Check both places before you scaffold: `bb plugin list` shows the built-ins (an install over a
-reserved id is refused), and `entries/<id>.json` in `get-bb/marketplace` shows the Community ids (see
-*Submitting to the BB Community marketplace*). The FirstMate port is `firstmate-crew` for that reason.
+reserved id is refused), and `bb plugin publish --check` in the new folder reports an id another
+marketplace source holds (`id-claimed`) or bb reserves (`id-reserved`) (see *Listing in the BB Community
+marketplace*). The FirstMate port is `firstmate-crew` for that reason.
 
 The scaffold ships a todo-list example (`server.ts`, `app.tsx`, `skills/example-todos/`). Delete the
 example before writing anything. If the plugin has no UI, remove `bb.app` from the manifest and the
@@ -116,7 +117,9 @@ There is no separate manifest file. The `bb` key carries it:
   bb 0.45), and make that a minor version: installs on the older bb stop at the previous one.
 
 `PLUGIN_OVERVIEW.md` beside `package.json` is the long store listing (under 4000 characters, no
-leading `#` title, no raw HTML, images or tables). The community marketplace requires it.
+leading `#` title, no raw HTML, images or tables). Two more top-level keys feed only the marketplace
+listing and are ignored when bb loads the plugin: `keywords` (its search tags) and `bbMarketplace`
+(`category`, `secondaryCategories`, `screenshots`). See *Listing in the BB Community marketplace*.
 
 ## Commands
 
@@ -675,9 +678,9 @@ tag that now names a different commit. **Merging a version bump is the release**
    install does, typechecks and tests it, then pushes the annotated tag `<id>/vX.Y.Z` on the commit
    that introduced the version (the bump's merge) and creates the GitHub release `<id> X.Y.Z` with
    that changelog section as its notes.
-3. Installs following a compatible range — the README's command and the marketplace entry — pick the
-   tag up on their next update check. Only a change of range (or of anything else in the entry) needs
-   a marketplace pull request.
+3. Installs following a compatible range — the README's command and the marketplace listing — pick the
+   tag up on their next update check, and the marketplace's crawler moves the listing to the new tag
+   within about 30 minutes. Nothing needs a marketplace pull request.
 
 Do not tag by hand. Every run releases whatever version has no tag or no GitHub release, so a failed
 or cancelled release is finished by the next push, by "Re-run all jobs", or by `workflow_dispatch` with
@@ -706,7 +709,7 @@ Installs track a semver range over those tags:
 
 ```bash
 bb plugin install 'git:github.com/gpambrozio/bb-plugins@^X.Y.Z' --plugin <id> --tag-prefix <id>/
-bb plugin install <id>@bb-community        # once the plugin is in the Community marketplace
+bb plugin install <id>@bb-community        # the Community marketplace lists every released plugin
 ```
 
 - **A git install builds from source with production dependencies only**
@@ -722,42 +725,63 @@ bb plugin install <id>@bb-community        # once the plugin is in the Community
 - Give each plugin's `package.json` `repository` (with `directory`), `homepage`, `bugs` and `author`,
   as `firstmate-crew` does. The author is the GitHub account, not a personal name or an email.
 
-## Submitting to the BB Community marketplace
+## Listing in the BB Community marketplace
 
-The Community marketplace is [`get-bb/marketplace`](https://github.com/get-bb/marketplace): one JSON
-entry per plugin, pointing at this repository's tags. Use bb's `submit-a-plugin` skill for the
-workflow, and read the marketplace's `README.md`, `schema/marketplace-v2.schema.json` and
-`marketplace.base.json` fresh every time — that contract changes independently of bb.
+The repository carries the GitHub topic `bb-plugin`, so bb's marketplace crawler
+([`get-bb/marketplace`](https://github.com/get-bb/marketplace), `scripts/crawl.mjs`) lists every plugin
+that `.bb/plugins.json` names on `main`, from its highest stable `<id>/vX.Y.Z` tag, about 30 minutes
+after the tag. **Merging a plugin's first version to `main` publishes it**: the release workflow tags
+it and the crawler lists it, with no pull request and no review. Never open a pull request to
+get-bb/marketplace. bb's `publish-a-plugin` skill and the marketplace's `README.md` are the contract;
+read them fresh when something here disagrees.
 
-- **Choose the id before the first release, and check it is free.** The id is the package name's last
-  segment minus `bb-plugin-`; the entry file must be `entries/<id>.json`. Look for that file in the
-  marketplace and for a bb built-in (`bb plugin list`). `firstmate` was taken by another author's
-  port, so ours is `firstmate-crew`. Renaming later touches the folder, the package name,
-  `.bb/plugins.json`, the tag prefix, the plugin's `bb <id>` CLI (which charters and skills may name),
-  anything that hardcodes `/settings/plugins/<id>`, and every user's settings, which are keyed by id.
-- **The source must be public, and the tag must exist,** before the marketplace PR: its `npm run check`
-  runs `git ls-remote` for a `<tagPrefix>vX.Y.Z` tag matching the range. The entry's source is
-  `{ "git": { "url": "https://github.com/gpambrozio/bb-plugins.git", "subdir": "<id>", "tagPrefix":
-  "<id>/", "range": "^X.Y.Z" } }`.
-- **`PLUGIN_OVERVIEW.md` is copied to `overview/<id>.md`.** At most 4000 characters, no leading `#`
-  title, `##` section headings, only `https` links; no raw HTML, images, tables, footnotes or task
-  lists. Keep it saying the same thing as `bb.description` and the entry's description, at length.
+- **Every listing field is read from the release tag, never from `main`.** A change reaches the listing
+  only with the plugin's next version:
+
+  | Listing | From |
+  | --- | --- |
+  | name, description | `bb.name`, `bb.description` |
+  | icon | `bb.branding.icon`: a bb icon name or a `./icons/*.svg` in the plugin folder |
+  | tags | `keywords`: at most ten lowercase kebab-case words, `bb-plugin` and `bb` dropped |
+  | category | `bbMarketplace.category` and up to three `secondaryCategories`, ids from the marketplace's `marketplace.base.json` |
+  | screenshots | `bbMarketplace.screenshots`: up to six `./` paths inside the plugin folder |
+  | overview | `PLUGIN_OVERVIEW.md` |
+
+  An unknown key in `bbMarketplace`, an unknown category, or a bad screenshot or icon keeps the plugin
+  out; a bad overview is only left out.
+- **Run `bb plugin publish --check`** (bb 0.51 or later) in the plugin folder before merging anything
+  that changes those fields, and fix every error. On a branch it also warns `release-behind-head` and
+  `version-mismatch`, which a bump PR expects. It never pushes or tags.
+- **Choose the id before the first merge.** The id is the package name's last segment minus
+  `bb-plugin-`. The check reports `id-claimed` when another source holds it and `id-reserved` for bb's
+  own; `firstmate` was taken by another author's port, so ours is `firstmate-crew`. Renaming later
+  touches the folder, the package name, `.bb/plugins.json`, the tag prefix, the plugin's `bb <id>` CLI
+  (which charters and skills may name), anything that hardcodes `/settings/plugins/<id>`, and every
+  user's settings, which are keyed by id.
+- **A plugin that must not be public stays off `main`.** There is no per-plugin opt-out: the crawler
+  reads every directory `.bb/plugins.json` lists, and the release workflow tags every version on
+  `main`. Keep such a plugin on a branch or in another repository.
+- **The description is a store listing.** `bb.description` is the hook: the outcome, under about 140
+  characters, starting with a verb, not with the plugin's name. `PLUGIN_OVERVIEW.md` says the same at
+  length, one capability per sentence. Name every cost: an external service, an account, a separate
+  install, a limited OS. No "powerful", "seamless", "easy" and the like.
 - **Screenshots are expected:** one to six of the real plugin surface, PNG, JPEG or WebP, at least 1200
-  pixels wide, at most 2 MiB, in `screenshots/<id>/`. Capture at 2× in a wide enough window; show real
-  content with no home paths, tokens, email addresses or unrelated thread text. Lead with the surface a
-  user meets first.
-- **The description is a store listing.** The first sentence is the hook — the outcome, under about
-  140 characters, starting with a verb, not with the plugin's name — and each later sentence one
-  capability. Name every cost: an external service, an account, a separate install, a limited OS. No
-  "powerful", "seamless", "easy" and the like.
-- **The rest of the entry:** `category` is one id from `marketplace.base.json`; `icon` is a bb host icon
-  name (ours use the manifest's) or a file vendored as `icons/<id>-<first 8 of sha256>.<ext>`, 256 KB
-  at most; up to ten lowercase `tags`, not repeating the name or category; `author.github` is the
-  account that opens the marketplace PR.
-- **Validate in a clean marketplace clone** before the PR: `npm ci --ignore-scripts && npm run build &&
-  npm run check`. Commit only `entries/<id>.json`, the icon, `screenshots/<id>/` and `overview/<id>.md`.
-- A compatible release inside the entry's range needs no new marketplace PR. A change of source, name,
-  branding, description, overview, category, screenshots or range does.
+  pixels wide, at most 2 MiB, in `<id>/docs/marketplace/` and listed in `bbMarketplace.screenshots`.
+  Capture at 2× in a wide enough window; show real content with no home paths, tokens, email addresses or
+  unrelated thread text. Lead with the surface a user meets first. Listing any replaces all the old ones.
+- **The sixteen plugins listed before self-publishing** still have `entries/<id>.json`, an overview
+  and screenshots in get-bb/marketplace. Until a release sets its own, the listing keeps that entry's
+  category, icon, screenshots and overview, and its first-listed date; it does not keep the entry's tags
+  or range. Do not edit those entries; change the plugin and release it.
+- **Range.** A listing installs with `>=<first release>`, so new installs follow every later version
+  that their bb's `engines` allow, majors included. Installs made from an older entry keep their saved
+  range (`^0.6.0`, say); bb 0.50 and later offer a release outside it as a range upgrade for the user
+  to accept.
+- **Check the listing** after a release: `"status": "listed"` with the new version under
+  `github:gpambrozio/bb-plugins/<id>` in https://getbb.app/marketplace/index/v1/report.json, then
+  https://getbb.app/marketplace/<id>.
+- **Never move or delete a release tag.** The crawler reads a moved tag as a new release, and bb refuses
+  an installed tag that now names another commit.
 
 ## Plugin docs
 
@@ -779,7 +803,7 @@ bb driven by `<plugin>/shots/shots.mjs`). Read `tools/shots/README.md` before ru
 
 `.claude/hooks/pr-checklist.md` is the one list of what a pull request needs beyond green CI:
 screenshots and a proof GIF, a regression test for a fix, the changelog's wording, docs, a privacy
-check of every image, and whether the marketplace listing needs its own PR. Claude Code gets it
+check of every image, and whether the release changes the marketplace listing. Claude Code gets it
 automatically: a PostToolUse hook (`.claude/hooks/pr-checklist.py`, registered in
 `.claude/settings.json`) prints it after `gh pr create`. Codex and other agents get no hook, so read
 the file before opening the PR and work through it. Edit the list there, not here. The hook's tests

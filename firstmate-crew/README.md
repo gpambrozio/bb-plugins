@@ -59,8 +59,7 @@ its board beside it and the first mate shows you around._
 
 ## Install
 
-From the BB Community marketplace, once it is listed there: find **FirstMate Crew** under Plugins in bb,
-or run
+From the BB Community marketplace: find **FirstMate Crew** under Plugins in bb, or run
 
 ```bash
 bb plugin install firstmate-crew@bb-community
