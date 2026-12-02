@@ -58,12 +58,44 @@ describe("parsePending", () => {
       kind: "approval",
       interactionId: "int_a1",
       threadId: "thr_a",
+      subject: "command",
       what: "run a command",
       detail: "npm test",
+      sessionScope: null,
       reason: "To run the tests",
       decisions: ["allow_once", "deny"],
       inBb: null,
     });
+  });
+
+  // Review pass 3: "get more permissions" was read back for a request that named the paths it may write.
+  it("reads back the permissions, the files and what a session-long approval also grants", () => {
+    const approval = (subject: Record<string, unknown>) => ({
+      id: "int_a1",
+      threadId: "thr_a",
+      status: "pending",
+      payload: { kind: "approval", availableDecisions: ["allow_once", "allow_for_session", "deny"], reason: null, subject: { itemId: "i1", ...subject } },
+    });
+    const permissions = { fileSystem: { read: ["/src"], write: ["/src/out", "/tmp/cache"] }, network: { enabled: true } };
+    expect(parsePending(approval({ kind: "permission_grant", toolName: "Bash", permissions }))).toMatchObject({
+      what: "get more permissions for Bash",
+      detail: "read /src; write /src/out and /tmp/cache; network access",
+      inBb: null,
+    });
+    expect(parsePending(approval({ kind: "file_change", writeScope: "/src/app", sessionGrant: { fileSystem: { read: [], write: ["/"] }, network: null } }))).toMatchObject({
+      detail: "write /src/app",
+      sessionScope: "write /",
+      decisions: ["allow_once", "allow_for_session", "deny"],
+    });
+    const pending = parsePending(approval({ kind: "file_change", writeScope: "/src/app", sessionGrant: { fileSystem: { read: [], write: ["/"] }, network: null } }));
+    expect(pending === null ? "" : readAloud(pending, "It")).toContain("approve it for the rest of the session, which also lets it write /");
+    // Too long to say whole, unreadable, or of a kind the voice cannot describe: approved in bb, never by voice.
+    const many = { fileSystem: { read: [], write: Array.from({ length: 40 }, (_, i) => `/data/folder-${i}`) }, network: null };
+    for (const subject of [{ kind: "permission_grant", toolName: null, permissions: many }, { kind: "permission_grant", toolName: null, permissions: { fileSystem: "everything" } }, { kind: "browser_takeover" }]) {
+      expect(parsePending(approval(subject))).toMatchObject({ decisions: ["deny"], inBb: expect.stringContaining("Approve it in bb") });
+    }
+    // A session-long approval whose grant is too long to say is not offered by voice; once still is.
+    expect(parsePending(approval({ kind: "file_change", writeScope: "/src", sessionGrant: many }))).toMatchObject({ decisions: ["allow_once", "deny"] });
   });
 
   it("keeps a command whole, and sends one too long to read aloud whole to bb, never cut", () => {

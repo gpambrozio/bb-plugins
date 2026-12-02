@@ -303,6 +303,8 @@ interface Prepared {
   readback: string;
   /** The command (or other detail) read back, compared with the request again before it is sent. */
   detail: string | null;
+  /** What a session-long approval also grants, read back and compared the same way. */
+  sessionScope: string | null;
 }
 
 /** One session's tools: what was read, what waits for a yes, and the limits on sends. */
@@ -687,11 +689,22 @@ export class VoiceTools {
     const decision = str(args.decision) as Decision;
     if (pending.inBb !== null && decision !== "deny") return fail(`${pending.inBb} Say so to the user.`);
     if (!pending.decisions.includes(decision)) return fail(`It offers only: ${pending.decisions.map((option) => DECISION_WORDS[option]).join(", ")}.`);
-    // The whole command, never cut: a yes approves all of it, so all of it is read back.
-    const command = pending.what === "run a command" && pending.detail !== null ? `: ${pending.detail}` : "";
-    const scope = decision === "allow_for_session" ? ", for the rest of its session" : decision === "allow_once" ? ", this once" : "";
-    const readback = `${decision === "deny" ? "Deny" : "Approve"} the request from "${spoken(thread, 80)}" to ${pending.what}${command}${scope}?`;
-    this.prepared = { threadId: pending.threadId, interactionId: pending.interactionId, decision, preparedAt: this.deps.clock.now(), mark: this.deps.mark?.(), readback, detail: pending.detail };
+    // The whole subject, never cut: a yes approves all of it, so all of it is read back (a plan was read whole
+    // with read_question and is compared below). What a session-long approval also grants is said with it.
+    const subject = pending.subject !== "plan" && pending.detail !== null ? `: ${pending.detail}` : "";
+    const session = pending.sessionScope === null ? "" : `, which also lets it ${pending.sessionScope}`;
+    const scope = decision === "allow_for_session" ? `, for the rest of its session${session}` : decision === "allow_once" ? ", this once" : "";
+    const readback = `${decision === "deny" ? "Deny" : "Approve"} the request from "${spoken(thread, 80)}" to ${pending.what}${subject}${scope}?`;
+    this.prepared = {
+      threadId: pending.threadId,
+      interactionId: pending.interactionId,
+      decision,
+      preparedAt: this.deps.clock.now(),
+      mark: this.deps.mark?.(),
+      readback,
+      detail: pending.detail,
+      sessionScope: pending.sessionScope,
+    };
     this.deps.debug.add("question", `Read back, waiting for a yes: ${readback}`);
     return { ok: true, read_back: readback, note: "Say the read-back as a question and wait. Call confirm_decision only once the user says yes to it." };
   }
@@ -715,7 +728,7 @@ export class VoiceTools {
       const now = (await this.deps.bb.interactions(prepared.threadId)).map(parsePending).find((pending) => pending?.interactionId === prepared.interactionId) ?? null;
       if (now === null) return fail("It no longer waits: it was answered elsewhere or withdrawn.");
       // What is sent is what was read back: the same request, still one the voice may decide this way.
-      if (now.kind !== "approval" || now.detail !== prepared.detail || !now.decisions.includes(prepared.decision)) {
+      if (now.kind !== "approval" || now.detail !== prepared.detail || now.sessionScope !== prepared.sessionScope || !now.decisions.includes(prepared.decision)) {
         return fail("The request changed since it was read back. Read it again with read_question.");
       }
       await this.deps.bb.decide(prepared.threadId, prepared.interactionId, prepared.decision);

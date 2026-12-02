@@ -49,8 +49,15 @@ export type Pending =
       threadId: string;
       /** What it asks to do, in plain words. */
       what: string;
-      /** The command (always whole: see `COMMAND_VOICE_MAX`), the plan's opening, the files. */
+      /** What bb's subject is: `command`, `file_change`, `permission_grant`, `plan`, `tool_use`. */
+      subject: string;
+      /**
+       * The command (always whole: see `COMMAND_VOICE_MAX`), the files it may write, the permissions it asks
+       * for, the plan's opening: read back with the decision, and compared again before it is sent.
+       */
       detail: string | null;
+      /** What approving it for the rest of its session also grants (bb's `sessionGrant`); null for nothing more. */
+      sessionScope: string | null;
       reason: string | null;
       /** The decisions the voice may send: never an approval when `inBb` is set. */
       decisions: Decision[];
@@ -119,6 +126,35 @@ const DECISIONS: readonly Decision[] = ["allow_once", "allow_for_session", "deny
  */
 export const COMMAND_VOICE_MAX = 300;
 
+const PermissionsSchema = z.object({
+  fileSystem: z.object({ read: z.array(z.string()), write: z.array(z.string()) }).nullable().optional(),
+  network: z.object({ enabled: z.boolean().nullable() }).nullable().optional(),
+});
+
+/**
+ * Permissions as the voice says them ("read /a; write /b and /c; network access"); "" for none; null when they
+ * cannot be read, which no voice approval may pass over.
+ */
+export function scopeText(permissions: unknown): string | null {
+  if (permissions === null || permissions === undefined) return "";
+  const parsed = PermissionsSchema.safeParse(permissions);
+  if (!parsed.success) return null;
+  const { fileSystem, network } = parsed.data;
+  const list = (paths: string[]) => paths.map((path) => path.replace(/\s+/gu, " ").trim()).join(" and ");
+  return [
+    fileSystem !== null && fileSystem !== undefined && fileSystem.read.length > 0 ? `read ${list(fileSystem.read)}` : null,
+    fileSystem !== null && fileSystem !== undefined && fileSystem.write.length > 0 ? `write ${list(fileSystem.write)}` : null,
+    network?.enabled === true ? "network access" : null,
+  ]
+    .filter((part) => part !== null)
+    .join("; ");
+}
+
+/** Why a permission too long to say whole cannot be approved by voice. */
+function tooLong(what: string, text: string): string {
+  return `${what} is too long to read aloud in full (${text.length} characters), so it cannot be approved by voice. Approve it in bb.`;
+}
+
 function approvalWhat(subject: Record<string, unknown>): { what: string; detail: string | null; inBb: string | null } {
   const text = (key: string) => (typeof subject[key] === "string" ? (subject[key] as string) : null);
   switch (subject.kind) {
@@ -132,16 +168,32 @@ function approvalWhat(subject: Record<string, unknown>): { what: string; detail:
       }
       return { what: "run a command", detail: whole, inBb: null };
     }
-    case "file_change":
-      return { what: "change files", detail: text("writeScope"), inBb: null };
-    case "permission_grant":
-      return { what: `get more permissions${text("toolName") === null ? "" : ` for ${text("toolName")}`}`, detail: null, inBb: null };
+    case "file_change": {
+      const scope = text("writeScope");
+      const files = scope === null ? null : `write ${scope.replace(/\s+/gu, " ").trim()}`;
+      if (files !== null && files.length > COMMAND_VOICE_MAX) return { what: "change files", detail: null, inBb: tooLong("Where it may write", files) };
+      return { what: "change files", detail: files, inBb: null };
+    }
+    case "permission_grant": {
+      const what = `get more permissions${text("toolName") === null ? "" : ` for ${text("toolName")}`}`;
+      // The permissions are the point of the request: one that cannot be said whole is approved in bb.
+      const scope = scopeText(subject.permissions);
+      if (scope === null) return { what, detail: null, inBb: "bb's request does not say plainly which permissions, so it cannot be approved by voice. Approve it in bb." };
+      if (scope.length > COMMAND_VOICE_MAX) return { what, detail: null, inBb: tooLong("The list of permissions", scope) };
+      return { what, detail: scope === "" ? null : scope, inBb: null };
+    }
     case "plan":
       return { what: "go ahead with its plan", detail: text("plan") === null ? null : spoken(text("plan") ?? "", 1_200), inBb: null };
-    case "tool_use":
-      return { what: `use the tool ${text("tool") ?? "it names"}`, detail: null, inBb: null };
+    case "tool_use": {
+      const presentation = subject.presentation as { detail?: unknown } | undefined;
+      const detail = typeof presentation?.detail === "string" ? presentation.detail.replace(/\s+/gu, " ").trim() : null;
+      const what = `use the tool ${text("tool") ?? "it names"}`;
+      if (detail !== null && detail.length > COMMAND_VOICE_MAX) return { what, detail: null, inBb: tooLong("What the tool would do", detail) };
+      return { what, detail: detail === "" ? null : detail, inBb: null };
+    }
     default:
-      return { what: "do something bb asks you to approve", detail: null, inBb: null };
+      // Nothing to read back faithfully: bb's own approval screen shows what it is.
+      return { what: "do something bb asks you to approve", detail: null, inBb: "The voice cannot tell what this request would allow, so it cannot be approved by voice. Approve it in bb." };
   }
 }
 
@@ -160,11 +212,16 @@ export function parsePending(interaction: unknown): Pending | null {
   }
   const approval = Approval.safeParse(interaction);
   if (approval.success) {
-    const { what, detail, inBb } = approvalWhat(approval.data.payload.subject);
-    const offered = DECISIONS.filter((decision) => approval.data.payload.availableDecisions.includes(decision));
+    const { subject } = approval.data.payload;
+    const { what, detail, inBb } = approvalWhat(subject);
+    // What a session-long approval grants beyond this request: said with it, or that choice is not offered.
+    const session = scopeText(subject.sessionGrant);
+    const sessionScope = session === null || session === "" ? null : session;
+    const sessionOk = session !== null && session.length <= COMMAND_VOICE_MAX;
+    const offered = DECISIONS.filter((decision) => approval.data.payload.availableDecisions.includes(decision) && (decision !== "allow_for_session" || sessionOk));
     const decisions = inBb === null ? offered : offered.filter((decision) => decision === "deny");
     const reason = approval.data.payload.reason ?? null;
-    return { kind: "approval", interactionId, threadId, what, detail, reason: reason === null ? null : spoken(reason, 300), decisions, inBb };
+    return { kind: "approval", interactionId, threadId, subject: subject.kind, what, detail, sessionScope, reason: reason === null ? null : spoken(reason, 300), decisions, inBb };
   }
   const titled = Titled.safeParse(interaction);
   return { kind: "other", interactionId, threadId, title: titled.success ? spoken(titled.data.payload.title ?? titled.data.payload.kind, 200) : "a request" };
@@ -195,7 +252,9 @@ export function readAloud(pending: Pending, thread: string): string {
       const bare = (text: string) => text.replace(/[\s.!?:;,]+$/u, "");
       const detail = pending.detail === null ? "" : `: ${bare(pending.detail)}`;
       const reason = pending.reason === null ? "" : ` Its reason: ${bare(pending.reason)}.`;
-      const choices = pending.decisions.map((decision) => DECISION_WORDS[decision]).join(", or ");
+      const choices = pending.decisions
+        .map((decision) => (decision === "allow_for_session" && pending.sessionScope !== null ? `${DECISION_WORDS[decision]}, which also lets it ${pending.sessionScope}` : DECISION_WORDS[decision]))
+        .join(", or ");
       if (pending.inBb !== null) {
         const deny = pending.decisions.includes("deny") ? " You can deny it here." : "";
         return `${thread} asks to ${pending.what}${detail}.${reason} ${pending.inBb}${deny}`;

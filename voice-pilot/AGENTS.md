@@ -61,7 +61,11 @@ the voice.
   whole command, never a cut of it**: a command is kept whole (only whitespace folded), and one longer than
   `COMMAND_VOICE_MAX` (300 characters) cannot be approved by voice at all (`inBb`; the voice sends the owner to
   bb and may still deny it), because a cut-off end (`…; rm -rf ./data`) would be approved unheard (review pass
-  1). `confirm_decision` sends only if the request still has the detail that was read back.
+  1). The same holds for what else a yes approves: the paths a file change may write, a permission request's
+  read, write and network scopes (`scopeText`), and what approving for the session also grants (bb's
+  `sessionGrant`); one too long to say whole, unreadable, or of a kind the voice cannot describe is approved in
+  bb only ("get more permissions" was once read back for named write paths, review pass 3). `confirm_decision`
+  sends only if the request still has the detail and session grant that were read back.
 - **Messages and new threads go in the model's wording, with your request's words beside them.** Each
   carries, as an agent-only part framed as context and not instructions, the words of the request alone:
   what you said from the start of the last voice response before you last spoke (`requestStart`), never

@@ -491,6 +491,31 @@ describe("approvals", () => {
     expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "deny" }]);
   });
 
+  it("read back the files a change may write and what approving for the session also grants, and send only that", async () => {
+    const { run, bb, say } = setup();
+    const change = (write: string[]) => ({
+      id: "int_a1",
+      threadId: "thr_a",
+      status: "pending",
+      payload: {
+        kind: "approval",
+        availableDecisions: ["allow_once", "allow_for_session", "deny"],
+        reason: null,
+        subject: { kind: "file_change", itemId: "i1", writeScope: "/w/src", sessionGrant: { fileSystem: { read: [], write }, network: null } },
+      },
+    });
+    bb.pending.set("thr_a", [change(["/w"])]);
+    await run("read_question", { thread_id: "thr_a" });
+    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_for_session" })).toMatchObject({
+      read_back: 'Approve the request from "Fix the login test" to change files: write /w/src, for the rest of its session, which also lets it write /w?',
+    });
+    // The grant widened after the read-back: not what the user heard.
+    bb.pending.set("thr_a", [change(["/"])]);
+    await say("Yes.");
+    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("changed") });
+    expect(bb.decisions).toEqual([]);
+  });
+
   it("are not sent when the request changed after the read-back", async () => {
     const { run, bb, say } = withApproval();
     await run("read_question", { thread_id: "thr_a" });
