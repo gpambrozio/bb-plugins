@@ -29,7 +29,8 @@ phone; switch away from bb on the phone and the session pauses, then picks up wh
 
 A script you write on each machine, run as listening starts and stops, as the voice speaks and as you talk:
 pause your music, mute Herald, dim a light. No setting holds it; the settings say which machines have one,
-and edit it on its machine in Voice Pilot's own editor.
+and edit it on its machine in Voice Pilot's own editor. Hooks run only for a session held in bb's desktop app
+on macOS or Linux; bb's phone app and a browser tab run none.
 
 ## What it needs
 
