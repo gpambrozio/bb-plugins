@@ -129,6 +129,9 @@ export class VoiceController {
     void audio.play().catch(() => undefined);
     this.set({ phase: "connecting", muted: false, note: null, opened: null, speaking: { user: false, voice: false } });
     this.attempt += 1;
+    // From Talk on, not from live: bb's phone app leaving the screen while it connects ends the attempt, where a
+    // listener added once live missed it and the session ran on until its heartbeat ran out (astra pass 2, 19).
+    document.addEventListener("visibilitychange", this.onVisibility);
     void this.connect(rpc, audio, this.attempt);
   }
 
@@ -155,7 +158,11 @@ export class VoiceController {
       leg = await this.newLeg(stream, audio);
       if (!current()) return void (await abandon("ended while connecting"));
       this.leg = leg;
-      const started = await rpc.call("session.start", { sdp: leg.offer, hostId: await machine, client, threadId: this.focusedThread });
+      // A start ends any other session, another device's included: an End during the lookup must stop it here
+      // (astra review pass 2, finding 18).
+      const hostId = await machine;
+      if (!current()) return void (await abandon("ended while connecting"));
+      const started = await rpc.call("session.start", { sdp: leg.offer, hostId, client, threadId: this.focusedThread });
       made = started.sessionId;
       if (!current()) return void (await abandon("ended while connecting"));
       this.sessionId = started.sessionId;
@@ -164,7 +171,8 @@ export class VoiceController {
       if (!current()) return void (await abandon("ended while connecting"));
       this.set({ phase: "live" });
       this.heartbeat = setInterval(() => void this.beat(), ALIVE_EVERY_MS);
-      document.addEventListener("visibilitychange", this.onVisibility);
+      // Left the screen just as it connected: paused now, not at the heartbeat's end.
+      if (voicePlatform() === "mobile" && document.visibilityState === "hidden") return this.pause("bb left the screen");
       await this.keepAwake(attempt);
     } catch (error) {
       // The server made the call but this side cannot hold it: hang it up now, not at the heartbeat's end.

@@ -146,6 +146,28 @@ describe("the voice controller", () => {
     }
   });
 
+  // Astra review pass 2, finding 18: the machine lookup was awaited inside the start's arguments, after the last
+  // check, so an End during it still sent a start, which ends any other device's session.
+  it("starts no server call when End comes while the machine lookup is on its way", async () => {
+    const asks = pendingMicrophone();
+    const { rpc, calls } = fakeRpc();
+    let found: (hostId: string | null) => void = () => undefined;
+    const voice = new VoiceController();
+    voice.attach(rpc, () => new Promise<string | null>((resolve) => (found = resolve)));
+    voice.talk();
+    const { stream, track } = fakeStream();
+    asks[0]?.resolve(stream);
+    await flush();
+    expect(legs).toHaveLength(1);
+    await voice.end("ended by you");
+    found("host_mine");
+    await flush();
+    expect(calls.filter((call) => call.method === "session.start")).toEqual([]);
+    expect(track.stopped).toBe(true);
+    expect(legs[0]?.closed).toBe(true);
+    expect(voice.snapshot.phase).toBe("idle");
+  });
+
   it("stops the microphone granted after End, and starts no server call", async () => {
     const asks = pendingMicrophone();
     const { rpc, calls } = fakeRpc();
@@ -424,6 +446,40 @@ describe("bb's mobile app leaving the screen", () => {
     expect(voice.snapshot.phase).toBe("live");
     return { ...harness, voice, tracks };
   }
+
+  // Astra review pass 2, finding 19: the listener was added only once live, so leaving the screen while connecting
+  // was missed and the session ran on until its heartbeat ran out.
+  it("ends an attempt that is still connecting when bb leaves the screen", async () => {
+    platform.value = "mobile";
+    const asks = pendingMicrophone();
+    const { rpc, calls } = fakeRpc();
+    const voice = new VoiceController();
+    voice.attach(rpc);
+    voice.talk();
+    page.show("hidden");
+    await flush();
+    expect(voice.snapshot.phase).toBe("idle");
+    const { stream, track } = fakeStream();
+    asks[0]?.resolve(stream);
+    await flush();
+    expect(track.stopped).toBe(true);
+    expect(calls.filter((call) => call.method === "session.start")).toEqual([]);
+  });
+
+  it("pauses a session that connects while bb is already off the screen", async () => {
+    platform.value = "mobile";
+    const asks = pendingMicrophone();
+    const { rpc, calls } = fakeRpc();
+    const voice = new VoiceController();
+    voice.attach(rpc);
+    voice.talk();
+    // Hidden with no event this window heard (the web view was suspended as it left).
+    page.visibilityState = "hidden";
+    asks[0]?.resolve(fakeStream().stream);
+    await flush();
+    expect(voice.snapshot.phase).toBe("paused");
+    expect(calls.filter((call) => call.method === "session.pause")).toEqual([{ method: "session.pause", input: { sessionId: "vp_1", reason: "bb left the screen" } }]);
+  });
 
   it("pauses the session instead of ending it, and picks it up on a new leg when bb is back", async () => {
     const { voice, calls, tracks } = await live("mobile");

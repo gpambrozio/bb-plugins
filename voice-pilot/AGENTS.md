@@ -165,7 +165,11 @@ the voice.
   desktop app and a browser tab are unchanged: a hidden window keeps talking, and a lost call or heartbeat
   ends the session. Pause runs no hooks: the mobile app has none. A pause, a resume and a renewal each start a new
   call attempt (`generation`), and a call that lands for an older attempt is hung up instead of installed: two
-  quick trips off the screen once left a paid call nobody held (review pass 3).
+  quick trips off the screen once left a paid call nobody held (review pass 3). The app listens for the screen
+  from Talk on, and checks it again as the call connects, so a phone that left while connecting ends the attempt
+  or pauses at once (astra pass 2, finding 19). Every await of a Talk (the machine lookup included) is followed by
+  a check that the attempt is still current before `session.start`, which ends any other session: an End during
+  the lookup once still sent the start and cut another device's call (finding 18).
 - **The sideband primes once, on the first opening that takes** (`Call.primed`, not the retry count: a dropped
   first handshake once left a call with no tools and no greeting). A later reopening takes what was under way
   as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3).
