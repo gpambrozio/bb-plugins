@@ -653,8 +653,15 @@ export class VoiceTools {
   private async answerQuestion(args: Record<string, unknown>, askedAt: number): Promise<Result> {
     const found = await this.fresh(args);
     if ("error" in found) return fail(found.error);
-    const { pending, thread, drafts, wordsFrom } = found.entry;
+    const { pending, thread, drafts, wordsFrom, readAt } = found.entry;
     if (pending.kind !== "question") return fail(pending.kind === "approval" ? "That is an approval: use decide_request." : "That cannot be answered by voice; the user answers it in bb.");
+    const key = `${pending.threadId}/${pending.interactionId}`;
+    // The words go to the question read last: one read after this one and still waiting takes what was said
+    // since, so this one is read again before it takes an answer (astra review pass 2, finding 4).
+    const now = this.deps.clock.now();
+    if ([...this.read].some(([other, entry]) => other !== key && entry.readAt > readAt && now - entry.readAt <= READ_FRESH_MS)) {
+      return fail("Another question was read aloud after this one, so what the user said since answers that one. Read this one again with read_question, then take its answer.");
+    }
     const raw = Array.isArray(args.answers) ? (args.answers as unknown[]) : [];
     const picks: Pick[] = raw.map((item) => {
       const pick = (item ?? {}) as Record<string, unknown>;
@@ -671,8 +678,11 @@ export class VoiceTools {
     const words = await this.deps.words(Math.max(wordsFrom, this.consumedTo), askedAt);
     if (words === null) return fail("The user has not answered since it was read. Ask them, and wait for their answer.");
     const built = buildAnswers(pending.questions, picks, words, drafts, words);
-    if (!built.ok) return fail(built.error);
-    const key = `${pending.threadId}/${pending.interactionId}`;
+    if (!built.ok) {
+      // Words that were no plain choice are spent: the answer to asking again starts after them.
+      if (built.askAgain === true) this.read.set(key, { ...found.entry, wordsFrom: askedAt });
+      return fail(built.error);
+    }
     if (built.open.length > 0) {
       // bb takes every required answer in one go: keep these, and the next answer's words start now.
       this.consumedTo = askedAt;

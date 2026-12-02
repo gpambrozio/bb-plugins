@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { COMMAND_VOICE_MAX, PLAN_VOICE_MAX, buildAnswers, parsePending, readAloud, type SpokenQuestion } from "./questions";
+import { COMMAND_VOICE_MAX, PLAN_VOICE_MAX, buildAnswers, notAChoice, parsePending, readAloud, type SpokenQuestion } from "./questions";
 import { commandApproval, providerQuestion } from "./testing/fakes";
 
 /** A question from bb's Ask User Question plugin, as bb 0.50 lists it (a plugin form). */
@@ -220,5 +220,32 @@ describe("buildAnswers", () => {
       said: '1: "Call it Atlas."; 2: "Next Friday."',
       open: [],
     });
+  });
+});
+
+describe("notAChoice", () => {
+  const question: SpokenQuestion = {
+    id: "q",
+    prompt: "Ship it now?",
+    header: null,
+    multiSelect: false,
+    allowFreeText: false,
+    required: true,
+    options: [
+      { n: 1, value: "y", label: "Yes", description: null },
+      { n: 2, value: "n", label: "No", description: null },
+    ],
+  };
+  const [yes, no] = question.options;
+
+  it("takes an option whose label is a negation word when it is the one said", () => {
+    expect(notAChoice("No.", question, no === undefined ? [] : [no])).toBeNull();
+    expect(notAChoice("Yes, ship it.", question, yes === undefined ? [] : [yes])).toBeNull();
+  });
+
+  it("refuses a question, a negation, and words naming the other option too", () => {
+    expect(notAChoice("Which is safer?", question, yes === undefined ? [] : [yes])).toMatch(/asked something/u);
+    expect(notAChoice("never mind, I don't know", question, yes === undefined ? [] : [yes])).toMatch(/not a plain choice/u);
+    expect(notAChoice("yes or no, I can't decide", question, yes === undefined ? [] : [yes])).toMatch(/also name option 2, No/u);
   });
 });

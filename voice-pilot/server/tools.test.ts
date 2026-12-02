@@ -367,6 +367,37 @@ describe("bb's questions", () => {
     expect(await pick()).toMatchObject({ ok: true, answered: "SQLite" });
   });
 
+  // Astra review pass 2, finding 4: naming the options in a question counted as choosing one.
+  it("take no option from a question about them, a negation, or words that name another option too", async () => {
+    for (const words of ["What is the difference between Postgres and SQLite?", "what is the difference between postgres and sqlite", "Not Postgres.", "Postgres, or maybe SQLite"]) {
+      const { run, bb, say } = withQuestion();
+      await run("read_question", { thread_id: "thr_a" });
+      await say(words);
+      const first = await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["1"] }] });
+      expect(first, words).toMatchObject({ ok: false });
+      expect(bb.answers, words).toEqual([]);
+      // Asked again, the plain answer that follows is taken.
+      await say("SQLite.");
+      expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] }), words).toMatchObject({ ok: true, answered: "SQLite" });
+    }
+  });
+
+  it("give the words to the question read last: one read before it is read again first", async () => {
+    const { run, bb, say } = withQuestion();
+    bb.threads.set("thr_b", thread("thr_b", { title: "Release notes" }));
+    bb.pending.set("thr_b", [providerQuestion("thr_b", "int_qb")]);
+    await run("read_question", { thread_id: "thr_a" });
+    await run("read_question", { thread_id: "thr_b" });
+    await say("SQLite.");
+    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Another question was read aloud after this one"),
+    });
+    expect(bb.answers).toEqual([]);
+    expect(await run("answer_question", { thread_id: "thr_b", interaction_id: "int_qb", answers: [{ options: ["2"] }] })).toMatchObject({ ok: true });
+    expect(bb.answers.map((answer) => answer.threadId)).toEqual(["thr_b"]);
+  });
+
   it("never give one question's answer the words said for another", async () => {
     const { run, bb, say, clock } = setup();
     const ask = (id: string, prompt: string) => ({ id, prompt, allowFreeText: true, required: true, options: [] });

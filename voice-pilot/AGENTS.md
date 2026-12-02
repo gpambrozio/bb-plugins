@@ -45,7 +45,11 @@ the voice.
   its number, its label, or a word of its label no other option has); a free-text answer is what you said after
   the read, from the transcript (`UtteranceLog.between`), never text from the model. No answer without your
   words, and no answer takes words said before the last answer, decision or send (`consumedTo`): reading A,
-  answering B, then answering A once sent B's words to A too (review pass 3). The result says what was sent,
+  answering B, then answering A once sent B's words to A too (review pass 3). Naming is not choosing
+  (`notAChoice`): a question, a negation word that is no option's label, or words that also name an option not
+  picked are asked again, and the words looked at are spent (`askAgain` moves `wordsFrom`); "What is the
+  difference between Postgres and SQLite?" once picked either (astra pass 2, finding 4). Only the question read
+  last takes an answer: one read before another still waiting is read again first. The result says what was sent,
   and the instructions tell the voice to say it back. **One free-text answer per call**: a span of
   transcript has no boundary between two answers, so "Call it Atlas. Next Friday." once went to both
   "Project name?" and "Target date?" (review pass 1). A call that answers some questions is kept on the read

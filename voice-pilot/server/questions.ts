@@ -324,6 +324,31 @@ export function optionNamed(said: string, option: SpokenOption, question: Spoken
   return key.split(" ").some((word) => word.length >= 2 && !COMMON.has(word) && !others.has(word) && tokens.includes(word));
 }
 
+/** Words that make an answer something other than a plain choice: a negation, or asking about the options. */
+const NOT_A_CHOICE = new Set(
+  "no nope not don dont never neither nor instead rather except without what which how why difference between compare versus vs better explain".split(" "),
+);
+
+/**
+ * Why `heard` is not a plain choice of `chosen` for `question`, or null when it is. Naming an option is not
+ * choosing it: a question ("What is the difference between Postgres and SQLite?"), a negation ("not Postgres"),
+ * or words that name an option not picked as well are asked again (astra review pass 2, finding 4).
+ */
+export function notAChoice(heard: string, question: SpokenQuestion, chosen: readonly SpokenOption[]): string | null {
+  const quoted = `("${spoken(heard, 200)}")`;
+  if (heard.includes("?")) return `The user asked something ${quoted} rather than choosing. Answer them, then ask which option they want.`;
+  const labels = new Set(question.options.flatMap((option) => labelKey(option.label).split(" ")));
+  if (labelKey(heard).split(" ").some((word) => NOT_A_CHOICE.has(word) && !labels.has(word))) {
+    return `The user's words ${quoted} are not a plain choice: they ask about the options or say which not to take. Ask them which option they want.`;
+  }
+  const named = question.options.filter((option) => optionNamed(heard, option, question));
+  const extra = named.filter((option) => !chosen.includes(option));
+  if (extra.length > 0) {
+    return `The user's words ${quoted} also name ${extra.map((option) => `option ${option.n}, ${option.label}`).join(" and ")}. Ask them which option they want.`;
+  }
+  return null;
+}
+
 function findQuestion(questions: readonly SpokenQuestion[], ref: number | string | undefined): SpokenQuestion | null {
   if (ref === undefined) return questions.length === 1 ? (questions[0] ?? null) : null;
   if (typeof ref === "number" || /^\s*\d+\s*$/u.test(ref)) return questions[Number(ref) - 1] ?? null;
@@ -347,7 +372,7 @@ export function buildAnswers(
   prior: Answers = {},
   /** The user's words this answer was given in: when set, every option picked must be one they named. */
   heard?: string,
-): { ok: true; answers: Answers; said: string; open: SpokenQuestion[] } | { ok: false; error: string } {
+): { ok: true; answers: Answers; said: string; open: SpokenQuestion[] } | { ok: false; error: string; askAgain?: true } {
   if (picks.filter((pick) => pick.useSpokenWords === true).length > 1) {
     return {
       ok: false,
@@ -366,11 +391,15 @@ export function buildAnswers(
       const option = findOption(question, ref);
       if (option === null) return { ok: false, error: `"${String(ref)}" is not one of the options of "${question.prompt}". Read the options again.` };
       if (heard !== undefined && !optionNamed(heard, option, question)) {
-        return { ok: false, error: `The user's words since it was read ("${spoken(heard, 200)}") do not name option ${option.n}, ${option.label}. Ask them which option they mean.` };
+        return { ok: false, error: `The user's words since it was read ("${spoken(heard, 200)}") do not name option ${option.n}, ${option.label}. Ask them which option they mean.`, askAgain: true };
       }
       if (!chosen.includes(option)) chosen.push(option);
     }
     if (chosen.length > 1 && !question.multiSelect) return { ok: false, error: `"${question.prompt}" takes one option only.` };
+    if (heard !== undefined && chosen.length > 0) {
+      const problem = notAChoice(heard, question, chosen);
+      if (problem !== null) return { ok: false, error: problem, askAgain: true };
+    }
     let freeText: string | undefined;
     if (pick.useSpokenWords === true) {
       if (!question.allowFreeText) return { ok: false, error: `"${question.prompt}" takes one of its options, not your own words.` };
