@@ -14,8 +14,10 @@ subscription.
   sentence each (title, project, and whether one waits on you), at most five, well under twenty seconds,
   then waits for you. What it says is in the **Instructions** setting, which you can change.
 - **Catches you up in one call:** "what's going on?" reads the whole briefing (every root thread's opening
-  and latest messages, the agent's latest reply, sub-threads that need someone, project descriptions and
-  FirstMate's tasks), and "what did the login one say?" reads one thread in depth.
+  and latest messages, the agent's latest reply, sub-threads that need someone, and project descriptions),
+  and "what did the login one say?" reads one thread in depth. If you also use the optional
+  [FirstMate Crew](../firstmate-crew) plugin, installed and turned on, the briefing adds its task board's
+  tasks; without it that part is skipped, with nothing said about it.
 - **Reads everything in a reply,** not only its prose: the rows of a table, a card's figures, a list of
   steps, the links. Ask "which pull requests does it list?" and it answers from the table, in a sentence.
 - **Answers bb's questions.** "What's waiting on me?" finds every thread with a question or an approval
@@ -256,10 +258,12 @@ like a key, token, secret or password. Your OpenAI API key and the call's token 
 - In a browser tab, the browser may block a link the voice opens, as it blocks pop-ups that no tap started;
   the card then still says it opened it. A headless check opened them; bb's desktop app and mobile app have
   not been checked yet.
-- Checked live on the desktop (headless Chromium in a dev bb). The phone path is the same WebRTC code as
-  firstmate-voice's, checked in Safari; the bb mobile app's own web view has not been. The pause was checked
-  with a headless page passing for the mobile app, not on a phone: whether bb's mobile app lets the
-  microphone and the voice start again on return without a tap is not known yet; **Resume** is there for
+- Checked live on the desktop (headless Chromium in a dev bb). On a phone, the browser side of the call
+  (the microphone, the WebRTC connection to OpenAI and the voice's playback) is code that had already been
+  checked working in Safari before it came to this plugin; the bb mobile app's own web view has not been
+  checked. The pause was checked with a headless page passing for the mobile app, not on a phone: whether
+  bb's mobile app lets the microphone and the voice start again on return without a tap is not known yet;
+  **Resume** is there for
   when it does not.
 
 ## License
