@@ -102,7 +102,7 @@ describe("knowing bb's server on a port", () => {
     expect(server.seen[0]?.host).toBe(`127.0.0.1:${server.port}`);
   });
 
-  // The DoxBook's relay (bb 0.49.0 through bb Connect): the gate refuses /health with its own 401 page even
+  // A Connect machine's relay (bb 0.49.0): the gate refuses /health with its own 401 page even
   // with the machine's credential, and passes /api/v1/…, so a probe of /health found no relay there.
   it("is the relay through bb Connect's gate, which refuses /health", async () => {
     const relay = await serve({
@@ -175,7 +175,7 @@ describe("finding bb's relay for a hook", () => {
     });
   });
 
-  it("finds the relay among the DoxBook's real ports, with real probes", async () => {
+  it("finds the relay among a Connect machine's real ports, with real probes", async () => {
     const relay = await serve({ "/health": { status: 401, body: "<!doctype html>", type: "text/html" }, "/api/v1/system/attention": { status: 200, body: '{"hasAttention":false}' } });
     const broker = await serve({ status: 404, body: "" });
     const localApi = await serve({ "/health": { status: 200, body: "ok", type: "text/plain" } });

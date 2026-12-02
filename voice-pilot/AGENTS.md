@@ -249,7 +249,7 @@ choice and says it back, and ends on "goodbye"; it spends about a minute of voic
   `hook.sh` (755). It loaded the script, saved an edit (file changed, still 755), warned when a line was
   appended on disk behind it (file untouched) and Save anyway replaced it (still 755); a page reload restored
   the tab and it loaded again; with the dev bb's host daemon stopped (SIGSTOP), Save said "Could not reach
-  MacMini…" after 10 s, keeping the edit. Never point such a check at the owner's home folder.
+  <machine>…" after 10 s, keeping the edit. Never point such a check at the owner's home folder.
 - **Not checked live:** the badge's `✎` text in bb's list layout of the sidebar (the run's was the rail),
   several turns finishing together (unit-tested), a bb link opened from the voice
   (unit-tested), a link in a real browser tab or bb's mobile app, an approval by voice (unit-tested; needs

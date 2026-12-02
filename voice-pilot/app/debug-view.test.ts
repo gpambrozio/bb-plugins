@@ -59,7 +59,7 @@ describe("the session selector", () => {
   const item = (id: string, patch: Partial<DebugSessionItem> = {}): DebugSessionItem => ({ id, startedAt: at, lastAt: at + 40_000, endedAt: null, place: null, entries: 3, live: false, ...patch });
 
   it("names each session by when it started, how long it ran and where", () => {
-    expect(sessionLabel(item("vp_1", { place: "MacMini", endedAt: at + 12 * 60_000 }))).toBe("Nov 29, 14:02 · 12 min · MacMini");
+    expect(sessionLabel(item("vp_1", { place: "Studio Mac", endedAt: at + 12 * 60_000 }))).toBe("Nov 29, 14:02 · 12 min · Studio Mac");
     expect(sessionLabel(item("vp_2", { live: true }))).toBe("Live · Nov 29, 14:02 · 40 s");
     expect(sessionLength({ startedAt: 0, lastAt: 65 * 60_000, endedAt: null })).toBe("1 h 5 min");
     expect(sessionLength({ startedAt: 0, lastAt: 2 * 3_600_000, endedAt: null })).toBe("2 h");

@@ -44,13 +44,13 @@ describe("the kept debug logs", () => {
     const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
     const kept = store(bb);
     for (let i = 1; i <= DEBUG_KEEP_SESSIONS + 1; i += 1) {
-      const log = new DebugLog(`vp_${i}`, i * 1_000, () => i * 1_000 + 500, kept, "MacMini");
+      const log = new DebugLog(`vp_${i}`, i * 1_000, () => i * 1_000 + 500, kept, "Studio Mac");
       log.add("heard", "You said", `session ${i}`);
       log.end();
     }
     const sessions = kept.sessions();
     expect(sessions.map((session) => session.id)).toEqual(["vp_6", "vp_5", "vp_4", "vp_3", "vp_2"]);
-    expect(sessions[0]).toEqual({ id: "vp_6", startedAt: 6_000, lastAt: 6_500, endedAt: 6_500, place: "MacMini", entries: 1 });
+    expect(sessions[0]).toEqual({ id: "vp_6", startedAt: 6_000, lastAt: 6_500, endedAt: 6_500, place: "Studio Mac", entries: 1 });
     expect(kept.page("vp_1", 0)).toBeNull();
     const rows = bb.storage.database().prepare("SELECT COUNT(*) AS n FROM debug_entries WHERE session_id = 'vp_1'").get() as { n: number };
     expect(rows.n).toBe(0);
@@ -61,7 +61,7 @@ describe("the kept debug logs", () => {
     const clock = new FakeClock();
     const host = createFakePluginHost({ pluginId: "voice-pilot" });
     const { sessions, realtime } = voiceSessions(host.bb, clock);
-    const { sessionId } = await sessions.start("v=0 offer", null, "thr_a", false, "MacMini");
+    const { sessionId } = await sessions.start("v=0 offer", null, "thr_a", false, "Studio Mac");
     realtime.last.open();
     await settle();
     realtime.last.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_1", transcript: "What is running?" });
@@ -75,7 +75,7 @@ describe("the kept debug logs", () => {
     const next = reloaded as unknown as VoiceSessions;
     const listed = next.debugSessions();
     expect(listed).toHaveLength(1);
-    expect(listed[0]).toMatchObject({ id: sessionId, place: "MacMini", live: false, entries: before.length + 1 });
+    expect(listed[0]).toMatchObject({ id: sessionId, place: "Studio Mac", live: false, entries: before.length + 1 });
     expect(listed[0]?.endedAt).not.toBeNull();
     // With nothing picked, the latest is the kept one; it reads the same as before, ended by the reload.
     const after = allEntries((seq) => next.debugPage(seq));

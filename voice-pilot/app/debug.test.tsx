@@ -41,7 +41,7 @@ afterEach(() => {
 describe("the debug view's session selector", () => {
   const at = new Date(2026, 10, 29, 14, 2).getTime();
   const sessions = [
-    { id: "vp_live", startedAt: at + 3_600_000, lastAt: at + 3_640_000, endedAt: null, place: "MacMini", entries: 1, live: true },
+    { id: "vp_live", startedAt: at + 3_600_000, lastAt: at + 3_640_000, endedAt: null, place: "Studio Mac", entries: 1, live: true },
     { id: "vp_old", startedAt: at, lastAt: at + 12 * 60_000, endedAt: at + 12 * 60_000, place: "bb's phone app", entries: 1, live: false },
   ];
   const pages: Record<string, DebugPage> = {
@@ -65,7 +65,7 @@ describe("the debug view's session selector", () => {
     const asked: Array<{ afterSeq: number; sessionId?: string }> = [];
     renderSlot({ component: DebugLogView }, { active: true }, { rpc: kept(asked) });
     const select = (await screen.findByRole("combobox", { name: "Voice session" })) as HTMLSelectElement;
-    expect([...select.options].map((option) => option.text)).toEqual(["Live · Nov 29, 15:02 · 40 s · MacMini", "Nov 29, 14:02 · 12 min · bb's phone app"]);
+    expect([...select.options].map((option) => option.text)).toEqual(["Live · Nov 29, 15:02 · 40 s · Studio Mac", "Nov 29, 14:02 · 12 min · bb's phone app"]);
     expect(select.value).toBe("vp_live");
     expect(await screen.findByText("What is running now?")).toBeTruthy();
 

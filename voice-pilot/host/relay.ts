@@ -12,7 +12,7 @@
  *   that answers `GET /api/v1/system/attention` as bb's server does (`{"hasAttention":false}`, a read of one
  *   flag). Not `/health`, which the CLI checks on a local server: bb Connect's gate refuses it (401, its own
  *   page) even with the machine's credential, and passes only `/api/v1/…`, all the CLI calls through the
- *   relay (seen on the owner's DoxBook, bb 0.49.0, macOS 27.0.1). The daemon's local API and the broker
+ *   relay (seen on a Mac that reaches bb through Connect, bb 0.49.0). The daemon's local API and the broker
  *   answer that path 404. Exactly one port must answer.
  * - **When.** A session's first hook (`listening-started`) looks afresh; the others reuse what it found while
  *   the same daemon still listens on that port, which takes one `lsof` and no request through the relay. The
@@ -40,7 +40,7 @@ export const RELAY_LOOKUP_MS = 2_000;
 export const LSOF_TIMEOUT_MS = 1_000;
 /**
  * How long one port may take to answer. Through bb Connect the answer comes from the server across the
- * internet: 130 to 525 ms on the DoxBook, so 500 ms was too short.
+ * internet: 130 to 525 ms on a Mac that reaches bb through Connect, so 500 ms was too short.
  */
 export const PROBE_TIMEOUT_MS = 1_500;
 /** The path asked: one the bb Connect gate lets through, small, read-only, and bb's server's own. */
