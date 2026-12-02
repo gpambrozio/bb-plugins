@@ -12,6 +12,18 @@
   "bugs": {
     "url": "https://github.com/gpambrozio/bb-plugins/issues"
   },
+  "keywords": [
+    "voice",
+    "speech",
+    "hands-free",
+    "voice-control",
+    "realtime",
+    "openai",
+    "questions",
+    "approvals",
+    "briefing",
+    "hooks"
+  ],
   "type": "module",
   "engines": {
     "bb": ">=0.49",
@@ -42,13 +54,20 @@
   ],
   "bb": {
     "name": "Voice Pilot",
-    "description": "Run bb by voice: it greets you with what's running, answers bb's questions with your spoken choice, sends your messages and runs your hook scripts.",
+    "description": "Run bb by voice: hear what is running, answer its questions out loud, message threads and run your own hook scripts.",
     "branding": {
       "icon": "Mic"
     },
     "server": "./server.ts",
     "host": "./host.ts",
     "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "thread-content",
+    "secondaryCategories": [
+      "notifications",
+      "thread-management"
+    ]
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.5.0",

@@ -66,8 +66,14 @@ subscription.
 
 ## Install
 
-The plugin is not in the BB Community marketplace. Install it from this repository and follow its
-releases:
+From the BB Community marketplace, which lists it from its first release: find **Voice Pilot** under
+Plugins in bb, or run
+
+```bash
+bb plugin install voice-pilot@bb-community
+```
+
+Straight from this repository, following every new release:
 
 ```bash
 bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin voice-pilot --tag-prefix voice-pilot/
