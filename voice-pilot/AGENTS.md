@@ -93,7 +93,9 @@ the voice.
   `hooks.read` and `hooks.write` (app-only, `requireApp`) reach the host entry's `read` and `write`
   (`host/hook-file.ts`): `write` takes one of `HOOK_NAMES`, never a path, writes in place (a link stays a link)
   and puts the mode back, so an executable hook stays executable, and only when the file still has the hash
-  it was loaded with, else `conflict` (null when it is gone; nothing is created). A write the machine refuses
+  it was loaded with, else `conflict` (null when it is gone; nothing is created). Saves to one file run one at a
+  time, each reading, comparing and writing through one descriptor of the existing file: two windows saving the
+  same loaded text once both passed the check (review pass 3). A write the machine refuses
   is `failed` with its reason; a host call that throws or takes over `HOOK_EDIT_TIMEOUT_MS` is "Could not reach
   <machine>", so the two never mix. bb names its command line a client too, so an agent with `bb` can call
   `hooks.write`; it could already write any file on any machine with `bb file write --host`, so this adds no

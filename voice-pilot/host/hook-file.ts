@@ -4,9 +4,13 @@
  * from a caller. A save writes the file in place, so it keeps its permissions (an executable hook stays
  * executable) and a link stays a link, and puts the mode back explicitly as well. It writes only when the file
  * on disk still has the hash it was loaded with; otherwise it reports a conflict and writes nothing.
+ *
+ * Saves to one file run one at a time, and each reads, compares and writes through one open descriptor of the
+ * file that is already there (never created): two windows saving the same loaded text once both passed the
+ * check and one edit was lost, and a path looked up twice could be replaced in between (review pass 3).
  */
 import { createHash } from "node:crypto";
-import { chmod, readFile, stat, writeFile } from "node:fs/promises";
+import { open, readFile, stat, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -49,20 +53,44 @@ export async function readHookFile(home: string = homedir()): Promise<HookFileRe
   return { kind: "text", name, path: status.path, content, sha256: sha256(bytes), executable: status.executable };
 }
 
+/** The save under way to each file, so the next waits for it. */
+const saving = new Map<string, Promise<unknown>>();
+
 /** Saves `content` to hook file `name` when it still has `expectedSha256`; keeps its mode. */
-export async function writeHookFile(input: HookWrite, home: string = homedir()): Promise<HookWriteResult> {
+export function writeHookFile(input: HookWrite, home: string = homedir()): Promise<HookWriteResult> {
   const file = fileOf(input.name, home);
+  const before = saving.get(file) ?? Promise.resolve();
+  const run = before.then(() => writeNow(input, file));
+  const settled = run.catch(() => undefined);
+  saving.set(file, settled);
+  void settled.then(() => {
+    if (saving.get(file) === settled) saving.delete(file);
+  });
+  return run;
+}
+
+async function writeNow(input: HookWrite, file: string): Promise<HookWriteResult> {
+  let handle: FileHandle;
   try {
-    const current = await bytesOf(file);
-    const currentSha256 = current === null ? null : sha256(current);
+    // "r+" opens the file that is there, following a link to it, and never makes one.
+    handle = await open(file, "r+");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { outcome: "conflict", currentSha256: null };
+    return { outcome: "failed", reason: reasonOf(error) };
+  }
+  try {
+    const currentSha256 = sha256(await handle.readFile());
     if (currentSha256 !== input.expectedSha256) return { outcome: "conflict", currentSha256 };
-    const mode = (await stat(file)).mode & 0o7777;
+    const mode = (await handle.stat()).mode & 0o7777;
     const bytes = Buffer.from(input.content, "utf8");
-    await writeFile(file, bytes);
-    await chmod(file, mode);
+    await handle.truncate(0);
+    await handle.write(bytes, 0, bytes.length, 0);
+    await handle.chmod(mode);
     return { outcome: "written", sha256: sha256(bytes), executable: (mode & 0o111) !== 0 };
   } catch (error) {
     return { outcome: "failed", reason: reasonOf(error) };
+  } finally {
+    await handle.close().catch(() => undefined);
   }
 }
 

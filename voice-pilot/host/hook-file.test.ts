@@ -89,6 +89,19 @@ describe("saving the hook script from the editor", () => {
     expect(readFileSync(file, "utf8")).toBe("changed elsewhere");
   });
 
+  // Review pass 3: two windows saving the same loaded text both passed the check, and one edit was lost.
+  it("lets only one of two saves of the same loaded text through; the other is a conflict", async () => {
+    const at = home();
+    const file = put(at, "hook.sh", "as loaded");
+    const results = await Promise.all(
+      ["from window one", "from window two"].map((content) => writeHookFile({ name: "hook.sh", content, expectedSha256: sha("as loaded") }, at)),
+    );
+    expect(results.map((result) => result.outcome)).toEqual(["written", "conflict"]);
+    expect(results[1]).toEqual({ outcome: "conflict", currentSha256: sha("from window one") });
+    expect(readFileSync(file, "utf8")).toBe("from window one");
+    expect(modeOf(file)).toBe(0o755);
+  });
+
   it("writes nothing when the file is gone, and never creates one", async () => {
     const at = home();
     await expect(writeHookFile({ name: "hook.py", content: "mine", expectedSha256: sha("as loaded") }, at)).resolves.toEqual({ outcome: "conflict", currentSha256: null });
