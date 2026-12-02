@@ -309,8 +309,8 @@ Do not break these; each was paid for.
   the login shell once per load, before the first script, and stops waiting if the plugin stops.
 - **The tab's icon is the plugin's own SVG** (`icons/ship.svg`, declared in `bb.branding.experimental_icons`
   as `firstmate-crew/ship`): `experimental_tab` requires an icon, and bb's built-in set has no ship.
-  `bb.branding.icon` still names `Ship`, which bb draws as its generic bolt; changing it changes the
-  marketplace entry, so it waits for one.
+  `bb.branding.icon` still names `Ship`, which bb draws as its generic bolt. It is also the marketplace
+  listing's icon, so changing it changes the listing with the plugin's next release.
 - **The board is a thread tab, not a nav panel.** The first mate is a normal thread in bb's own chat; the
   Files view was dropped because its workspace is the home, which bb's file panel already opens.
 - **End archives.** Immediate when the task is in the backlog's Done; otherwise a confirmation, because

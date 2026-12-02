@@ -1,6 +1,14 @@
 {
   "name": "@gpambrozio/bb-plugin-screen-sharing",
   "version": "0.5.1",
+  "keywords": [
+    "vnc",
+    "remote-desktop",
+    "screen-share",
+    "macos",
+    "remote-control",
+    "multi-mac"
+  ],
   "license": "MIT",
   "author": "gpambrozio (https://github.com/gpambrozio)",
   "homepage": "https://github.com/gpambrozio/bb-plugins/tree/main/screen-sharing#readme",
@@ -54,6 +62,9 @@
     "server": "./server.ts",
     "host": "./host.ts",
     "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "utilities"
   },
   "dependencies": {
     "@novnc/novnc": "1.7.0",

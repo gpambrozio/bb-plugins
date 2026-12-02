@@ -9,6 +9,7 @@ function deps(overrides: Partial<ActionDeps> = {}) {
     history: { back: vi.fn(), forward: vi.fn() },
     reload: vi.fn(),
     runBbCommand: vi.fn(async () => ({ outcome: "finished" as const, exitCode: 0, output: "done" })),
+    openSidebarPage: vi.fn(async (pageId: string) => ({ outcome: "opened" as const, page: { id: pageId, label: "Terminals", pluginId: "terminals" } })),
     notify: notify as unknown as ActionDeps["notify"],
     ...overrides,
   };
@@ -47,6 +48,30 @@ describe("runAction", () => {
     const { id } = notify.message.mock.calls[0]?.[1] as { id: string };
     // The result takes the running notice's place.
     await vi.waitFor(() => expect(notify.success).toHaveBeenCalledWith("bb herald say hi", { id, description: "done" }));
+  });
+
+  it("opens a sidebar page, and says nothing when it opened", async () => {
+    const { deps: d, notify } = deps();
+    runAction({ kind: "openSidebarPage", pageId: "terminals/terminals" }, d, "Terminals");
+    expect(d.openSidebarPage).toHaveBeenCalledWith("terminals/terminals");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(notify.error).not.toHaveBeenCalled();
+  });
+
+  it("says plainly, by the button's name, when its sidebar page is gone", async () => {
+    const { deps: d, notify } = deps({ openSidebarPage: vi.fn(async () => ({ outcome: "missing" as const, pages: [] })) });
+    runAction({ kind: "openSidebarPage", pageId: "terminals/terminals" }, d, "Shell");
+    await vi.waitFor(() =>
+      expect(notify.error).toHaveBeenCalledWith("Shell: that page is no longer in bb's sidebar", {
+        description: "Its plugin may have been removed or turned off. Pick another page for this button in Duo Rail's settings.",
+      }),
+    );
+  });
+
+  it("reports a sidebar page that could not be asked for", async () => {
+    const { deps: d, notify } = deps({ openSidebarPage: vi.fn(async () => Promise.reject(new Error("boom"))) });
+    runAction({ kind: "openSidebarPage", pageId: "terminals/terminals" }, d, "Terminals");
+    await vi.waitFor(() => expect(notify.error).toHaveBeenCalledWith("Could not open Terminals", { description: "boom" }));
   });
 
   it("reports a bb command that could not start", async () => {

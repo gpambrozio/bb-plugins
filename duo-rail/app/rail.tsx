@@ -38,6 +38,7 @@ import { DebugReadout } from "./debug";
 import { PROBE_STYLE, useViewport } from "./insets";
 import { openThreadTarget } from "./open-thread";
 import { recentThreads } from "./recent";
+import { sidebarBridge } from "./sidebar-bridge";
 import { useStoredLayout } from "./stored-layout";
 
 /**
@@ -104,6 +105,7 @@ function useActionDeps(): ActionDeps {
       history: window.history,
       reload: () => window.location.reload(),
       runBbCommand: (args) => runBbCommand(sdk, args),
+      openSidebarPage: (pageId) => sidebarBridge.open(pageId),
       notify: toast,
     }),
     [navigate, sdk],
@@ -195,7 +197,7 @@ function MenuRows({ items }: { items: readonly MenuItem[] }) {
           row = thread === null ? <DisabledRow item={item} /> : <ThreadActionRows item={{ ...item, action }} thread={thread} />;
         else
           row = (
-            <DropdownMenuItem onSelect={() => runAction(action, deps)}>
+            <DropdownMenuItem onSelect={() => runAction(action, deps, item.label)}>
               <ActionIcon icon={item.icon} />
               {item.label}
             </DropdownMenuItem>
@@ -258,7 +260,7 @@ function RailItem({ button, size, side }: { button: RailButtonConfig; size: numb
     return <ThreadActionButton button={button} thread={thread} size={size} side={side} />;
   }
   return (
-    <RailButton label={button.label} size={size} onClick={() => runAction(action, deps)}>
+    <RailButton label={button.label} size={size} onClick={() => runAction(action, deps, button.label)}>
       <ActionIcon icon={button.icon} />
     </RailButton>
   );
@@ -288,6 +290,8 @@ export function DuoRail() {
     return () => {
       window.removeEventListener("pagehide", cancelBbRuns);
       cancelBbRuns();
+      // Unloaded: a sidebar page still being asked for must not open later.
+      sidebarBridge.cancelAll();
     };
   }, []);
   const showDebug = (settings.values?.[DEBUG_SETTING] ?? DEFAULT_SHOW_DEBUG) === true;

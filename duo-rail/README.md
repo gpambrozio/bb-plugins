@@ -71,7 +71,7 @@ bb plugin install "path:$PWD" --yes
 Settings → Plugins → Duo Rail → **Buttons**. Pick **Folded** or **Unfolded**, then add, remove and reorder
 buttons. A new button opens ready to edit; give it a symbol and an action, and a name if you like (read
 out by VoiceOver). Until you type a name of your own, a button is named after what you pick: the thread,
-the project, the thread-menu action or the command. **Save** stores the layout in Duo Rail's own storage
+the project, the sidebar page, the thread-menu action or the command. **Save** stores the layout in Duo Rail's own storage
 on the bb server, so every device you use bb on follows it. **Copy the … buttons** copies the other
 display's list; **Back to the default buttons** restores Back, New thread and More.
 
@@ -94,11 +94,23 @@ A button can:
 | Recent threads | A menu of your most recent threads (1 to 10). |
 | Open a thread | One thread you pick. |
 | Open a project | One project you pick. |
+| Open a sidebar page | A page from bb's sidebar: another plugin's, such as Terminals, or bb's own, such as Search threads, Skills or Automations. The editor lists the pages your sidebar has, and a new button is named after the page. If the page is gone when you press the button (its plugin removed or turned off), the button says so in a notice and stays where you are. |
 | Thread menu action | An action from bb's thread menu, bb's own (Pin, Mark as read, Archive, Copy link, …) or another plugin's, on the thread you are looking at. Greyed out where no thread is open. An action with choices opens them as a menu. |
 | Run a bb command | `bb <words…>` on the bb server's machine. The editor lists every command there is, each installed plugin's commands and subcommands and bb's own, and narrows the list as you type; add arguments after the one you pick. Its last lines come back as a notice. It is stopped after a minute, on the bb server's machine, even if the page closes first. |
 | Open a URL | A web address opens in bb's browser, as your bb settings say; an app link asks first. |
 | Reload bb | Reloads the page. |
 | Menu | A menu of its own items, each any of the above. More is one. |
+
+### The Duo Rail item in the sidebar's footer
+
+Duo Rail adds an item to bb's sidebar footer: a phone symbol named **Duo Rail**. bb lets a plugin open its
+sidebar pages only from inside the sidebar, so the rail and the editor go through this item. When a button
+opens a page, or the editor lists them, the item opens for an instant and closes again; you need not
+touch it, and it works with the sidebar drawer closed or the sidebar collapsed. You can hide it: right-click
+it (touch and hold on a phone) and choose **Hide from footer**. Sidebar-page buttons keep working
+when it is hidden. If bb's sidebar does not answer within two seconds, the button says so in a notice.
+
+![On the folded cover screen, with bb's sidebar drawer closed, a Terminals button opens the Terminals page, Back returns to the thread, and a Search threads button opens bb's thread search](docs/screenshots/duo-rail-sidebar-pages.gif)
 
 **Export** copies both displays' buttons to the clipboard as text; **Import…** takes such a text from
 another bb (Save keeps it). The server refuses a layout the rail could not draw, and says why.
@@ -110,8 +122,7 @@ for the gap you set, or the keyboard up), the rail hides rather than draw a cut-
 
 bb's SDK gives a plugin no way to reach these from the rail, so the editor does not offer them:
 
-- **Search** and **opening the sidebar**;
-- **bb's own pages** (Home, Automations, Settings, …) and other plugins' pages;
+- **opening the sidebar** itself, and bb's Settings;
 - **bb's command palette** and its commands, and keyboard shortcuts.
 
 The rail would have to press bb's own buttons or send bb's shortcuts, and both break when bb changes. Until

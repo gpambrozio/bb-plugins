@@ -68,7 +68,7 @@ describe("layoutProblem", () => {
     const buttons: RailButton[] = [
       back,
       { id: "f", label: "Forward", icon: "ArrowRight", action: { kind: "forward" } },
-      { id: "r", label: "Reload", icon: "ArrowReloadHorizontal", action: { kind: "reload" } },
+      { id: "s", label: "Terminals", icon: "Terminal", action: { kind: "openSidebarPage", pageId: "terminals/terminals" } },
       { id: "n", label: "New", icon: "nav:new-thread", action: { kind: "newThread", projectId: "p1" } },
       { id: "t", label: "Thread", icon: "MessageSquare", action: { kind: "openThread", threadId: "t1" } },
       { id: "p", label: "Project", icon: "Folder", action: { kind: "openProject", projectId: "p1" } },
@@ -83,6 +83,8 @@ describe("layoutProblem", () => {
             { id: "c", label: "Say hi", icon: "Mic", action: { kind: "bbCommand", args: ["herald", "say", "hi"] } },
             { id: "u", label: "Docs", icon: "Globe", action: { kind: "openUrl", url: "https://example.com" } },
             { id: "x", label: "Recent", icon: "Clock", action: { kind: "recentThreads", count: 3 } },
+            { id: "k", label: "Skills", icon: "PanelLeft", action: { kind: "openSidebarPage", pageId: "__bb__/skills" } },
+            { id: "r", label: "Reload", icon: "ArrowReloadHorizontal", action: { kind: "reload" } },
           ],
         },
       },
@@ -99,10 +101,27 @@ describe("layoutProblem", () => {
     ["an address with no scheme", [{ id: "u", label: "U", icon: "Globe", action: { kind: "openUrl", url: "example.com" } }]],
     ["a bb command with no words", [{ id: "c", label: "C", icon: "Terminal", action: { kind: "bbCommand", args: [] } }]],
     ["an open-thread with no thread", [{ id: "t", label: "T", icon: "MessageSquare", action: { kind: "openThread", threadId: "" } }]],
+    ["a sidebar page with no page", [{ id: "s", label: "S", icon: "PanelLeft", action: { kind: "openSidebarPage", pageId: "" } }]],
     ["too many recent threads", [{ id: "r", label: "R", icon: "Clock", action: { kind: "recentThreads", count: 11 } }]],
     ["an action bb does not have", [{ id: "s", label: "Search", icon: "Search", action: { kind: "search" } }]],
   ])("refuses %s", (_, buttons) => {
     expect(layoutProblem(withFolded(buttons))).not.toBeNull();
+  });
+
+  it("still reads a layout saved before sidebar pages were offered", () => {
+    // The owner's layout as Duo Rail 0.1.0 stored it: every kind it had, a menu among them.
+    const saved = withFolded([
+      back,
+      { id: "newThread", label: "FirstMate", icon: "Bot", action: { kind: "openThread", threadId: "thr_1" } },
+      { id: "newThread-2", label: "Archive", icon: "Archive", action: { kind: "threadAction", key: "bb--core/archive" } },
+      {
+        id: "more",
+        label: "More",
+        icon: "MoreHorizontal",
+        action: { kind: "menu", items: [{ id: "forward-3", label: "herald mute", icon: "Coffee", action: { kind: "bbCommand", args: ["herald", "mute"] } }] },
+      },
+    ]);
+    expect(parseLayout(saved)).toEqual({ layout: JSON.parse(saved), problem: null });
   });
 
   it("says where the problem is", () => {

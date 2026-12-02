@@ -107,15 +107,33 @@ export function newThreadWorkspaceFrom(
   return { ...base, environmentId: null, hostId: source.hostId, cwd: source.path };
 }
 
-/** One of bb's own skills, as `bb.sdk.skills.list` describes it. */
+/**
+ * One of bb's own skills, as `bb.sdk.skills.list` describes it. Which agents
+ * read it changed shape in bb 0.51 (get-bb/bb#7851): up to bb 0.50 a row has a
+ * single `provider`; from bb 0.51 it has a `providers` list, and a skill
+ * several agents read has no single `provider`. Read it through
+ * `providersOf`, never either field directly.
+ */
 export interface BbSkill {
   id: string;
   name: string;
   description: string | null;
   scope: string;
-  provider: string | null;
+  /** bb 0.50 and older: the one agent that reads it, or null for bb's own. */
+  provider?: string | null;
+  /** bb 0.51 and newer: every agent that reads it, or none for bb's own. */
+  providers?: readonly string[];
   pluginId: string | null;
   filePath: string;
+}
+
+/**
+ * The agents a row of bb's skill list belongs to, on any bb: its `providers`
+ * when it has them, else its single `provider`. None means bb's own skill.
+ */
+export function providersOf(skill: BbSkill): readonly string[] {
+  if (Array.isArray(skill.providers)) return skill.providers;
+  return typeof skill.provider === "string" ? [skill.provider] : [];
 }
 
 export interface SkillsPorts {
@@ -173,7 +191,7 @@ async function bbSkillRoute(ports: SkillsPorts, workspace: ThreadWorkspace): Pro
  * counted as the server's.
  */
 function isServerOwned(skill: BbSkill): boolean {
-  return skill.scope === "plugin" && skill.provider === null && skill.pluginId !== null;
+  return skill.scope === "plugin" && providersOf(skill).length === 0 && skill.pluginId !== null;
 }
 
 /** Marks an id taken from bb's skill list; its content is read through bb. */
@@ -190,18 +208,19 @@ const BB_SCOPES = new Set(["bb-builtin", "bb-user", "bb-project"]);
  *   `~/.bb/skills` and the workspace's `.bb/skills` — which bb injects into
  *   every thread;
  * - the thread's own provider's plugin skills (scope `plugin` with that
- *   provider), which bb finds where no resolver here looks: Codex's plugins
- *   under `~/.codex/plugins`.
+ *   provider among its providers), which bb finds where no resolver here
+ *   looks: Codex's plugins under `~/.codex/plugins`.
  *
  * The rest of bb's list is every provider's own roots (`provider-*`,
  * `shared-*`) for every provider; discovery reads those for the one provider
  * whose thread this is, in its order.
  */
 function sourceFor(skill: BbSkill, provider: string): Pick<SkillSource, "kind" | "label"> | null {
-  if (skill.scope === "plugin" && skill.provider === provider) {
+  const providers = providersOf(skill);
+  if (skill.scope === "plugin" && providers.includes(provider)) {
     return { kind: "plugin", label: skill.pluginId ?? "Plugins" };
   }
-  if (skill.provider !== null) return null;
+  if (providers.length > 0) return null;
   if (skill.scope === "plugin") return { kind: "bb", label: skill.pluginId === null ? "bb plugins" : `bb plugin · ${skill.pluginId}` };
   if (!BB_SCOPES.has(skill.scope)) return null;
   if (skill.scope === "bb-project") return { kind: "bb", label: "bb project" };

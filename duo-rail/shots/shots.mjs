@@ -8,7 +8,8 @@
 // and on an ordinary iPhone, no bb control sits in the unfolded strip, bb's sidebar drawer covers the
 // rail, a thread's right pane leaves it showing (folded and unfolded), its buttons navigate, and a
 // layout saved in the Buttons editor reaches the rail, with a thread-menu action and a `bb` command
-// that run.
+// that run, and buttons that open sidebar pages (Terminals, installed from this repository, and bb's
+// Search) through Duo Rail's item in bb's sidebar footer, hidden or not.
 
 /** The folded Duo's cover screen, in CSS px (= pt in bb's web view). */
 const COVER = { width: 466, height: 678 };
@@ -29,10 +30,15 @@ export const turns = [
 let threadId;
 let projectId;
 
+/** The Terminals plugin from this repository, for a sidebar page of another plugin's. */
+const TERMINALS_PLUGIN = new URL("../../terminals", import.meta.url).pathname;
+const FOOTER_ITEM = '[data-testid="plugin-sidebar-footer-item-duo-rail-sidebar-pages"]';
+
 export async function seed({ bb, seed }) {
   // bb's command-line tool, for the `bb` command button. The dev bb's HOME is a fake one under its own
   // root, so this links its launcher there and touches nothing of the owner's.
   bb.cli(["settings", "cli-command", "install"]);
+  seed.installPlugin(TERMINALS_PLUGIN);
   const project = seed.project("Acme Web", { "README.md": "# Acme Web\n" });
   projectId = project.id;
   await seed.thread({ projectId, title: "Update the changelog", prompt: "Add a changelog entry" });
@@ -582,4 +588,127 @@ export async function shoot({ bb, shots, VARIANTS }) {
     check((await page.locator('[data-testid="duo-rail"][data-covered]').count()) === 0 && (await tapReaches(page, "Back")), "a greyed-out button leaves the rail showing and taking taps");
     await shots.closePage(page);
   }
+
+  // Sidebar pages: the editor lists them through the footer item and names a button after its page; the
+  // rail opens them with bb's sidebar drawer closed, and with the item hidden from the footer; a page whose
+  // plugin is gone says so.
+  {
+    const page = await shots.page(VARIANTS.desktopLight, "/settings/plugins/duo-rail");
+    const editor = page.getByTestId("duo-rail-editor");
+    await editor.waitFor();
+    check((await page.locator(FOOTER_ITEM).getAttribute("aria-label")) === "Duo Rail" || (await page.locator(FOOTER_ITEM).textContent()).includes("Duo Rail"), "the sidebar footer has the Duo Rail item");
+    const buttons = editor.getByRole("list", { name: "Buttons" });
+    await editor.getByRole("button", { name: "Back to the default buttons" }).click();
+    await editor.getByRole("button", { name: "Add button" }).click();
+    let row = buttons.locator(":scope > li").last();
+    await row.getByLabel("Action").selectOption("openSidebarPage");
+    const pick = row.getByLabel("Sidebar page");
+    await page.waitForFunction((select) => select.options.length > 1, await pick.elementHandle(), { timeout: 5000 });
+    const offered = await pick.locator("option").allTextContents();
+    console.log(`  sidebar pages offered: ${offered.join(", ")}`);
+    const first = await pick.evaluate((select) => select.selectedOptions[0]?.textContent ?? "");
+    check(offered.includes("Terminals") && offered.some((label) => label.endsWith("(bb)")) && !first.endsWith("(bb)"), `the editor lists bb's sidebar pages, bb's own and plugins', and starts with the first plugin page (${first})`);
+    check((await row.getByLabel("Name", { exact: true }).inputValue()) === first, "a new sidebar-page button is named after its page");
+    await pick.selectOption({ label: "Terminals" });
+    check((await row.getByLabel("Name", { exact: true }).inputValue()) === "Terminals", "picking another page renames it after that page");
+    const pickSymbol = async (name) => {
+      await row.getByRole("button", { name: /^Symbol: / }).click();
+      await page.getByRole("radiogroup", { name: "Symbol", exact: true }).getByRole("radio", { name, exact: true }).click();
+    };
+    await pickSymbol("Terminal");
+    await buttons.getByRole("button", { name: "Edit Terminals" }).click();
+    const search = offered.find((label) => /^Search/.test(label));
+    check(search !== undefined, "bb's thread search is among the pages");
+    if (search !== undefined) {
+      await editor.getByRole("button", { name: "Add button" }).click();
+      row = buttons.locator(":scope > li").last();
+      await row.getByLabel("Action").selectOption("openSidebarPage");
+      await row.getByLabel("Sidebar page").selectOption({ label: search });
+      check((await row.getByLabel("Name", { exact: true }).inputValue()) === search.replace(/ \(bb\)$/, ""), "picking bb's Search names the button after it");
+      await row.getByRole("button", { name: /^Symbol: / }).click();
+      await page.getByRole("radiogroup", { name: "Symbol", exact: true }).getByRole("radio", { name: "Search", exact: true }).click();
+    }
+    await editor.getByRole("button", { name: "Save" }).click();
+    await editor.getByText("Saved.", { exact: false }).waitFor();
+    await shots.closePage(page);
+  }
+  const pressOnFolded = async (name) => {
+    const page = await shots.page({ ...VARIANTS.phoneLight, viewport: COVER }, threadPath());
+    await withInsets(page, DUO_RIGHT);
+    const rail = page.getByTestId("duo-rail");
+    await rail.waitFor();
+    await rail.getByRole("button", { name }).click();
+    await page.waitForTimeout(2500);
+    return page;
+  };
+  {
+    const page = await pressOnFolded("Terminals");
+    check(new URL(page.url()).pathname.startsWith("/plugins/terminals"), `with bb's drawer closed, the Terminals button opens the Terminals page (${new URL(page.url()).pathname})`);
+    check((await page.locator("[data-sonner-toast]").count()) === 0, "and says nothing when it worked");
+    await shots.closePage(page);
+  }
+  {
+    const page = await pressOnFolded("Search threads");
+    const searchBox = page.getByRole("dialog").getByRole("combobox").or(page.getByRole("dialog").getByRole("textbox"));
+    check((await searchBox.count()) > 0 && (await searchBox.first().isVisible()), "the Search threads button opens bb's thread search, a dialog with a search box");
+    await shots.closePage(page);
+  }
+  // The proof: on the folded screen, with bb's drawer closed, the rail opens Terminals and bb's search.
+  await shots.video(
+    "duo-rail-sidebar-pages",
+    { ...VARIANTS.phoneLight, viewport: COVER },
+    async (page) => {
+      await page.goto(new URL(threadPath(), page.url()).href, { waitUntil: "networkidle" });
+      await withInsets(page, DUO_RIGHT);
+      const rail = page.getByTestId("duo-rail");
+      await page.getByText("rejects addresses without a domain").waitFor();
+      await page.waitForTimeout(1500);
+      await rail.getByRole("button", { name: "Terminals" }).click();
+      await page.waitForURL(/\/plugins\/terminals/);
+      await page.waitForTimeout(2000);
+      await rail.getByRole("button", { name: "Back" }).click();
+      await page.getByText("rejects addresses without a domain").waitFor();
+      await page.waitForTimeout(1500);
+      await rail.getByRole("button", { name: "Search threads" }).click();
+      await page.waitForTimeout(2000);
+      // The first Escape leaves the search for bb's command palette, the second closes it.
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(1200);
+    },
+    { formats: ["gif"], gifWidth: 466, fps: 12 },
+  );
+
+  {
+    // Hidden from the footer, it still answers.
+    const desktop = await shots.page(VARIANTS.desktopLight, threadPath());
+    await desktop.locator(FOOTER_ITEM).click({ button: "right" });
+    await desktop.getByRole("menuitem", { name: "Hide from footer" }).click();
+    await desktop.waitForTimeout(500);
+    check((await desktop.locator(FOOTER_ITEM).count()) === 0, "the owner can hide the Duo Rail item from the footer");
+    await shots.closePage(desktop);
+    const page = await pressOnFolded("Terminals");
+    check(new URL(page.url()).pathname.startsWith("/plugins/terminals"), "with the item hidden, the Terminals button still opens the Terminals page");
+    await shots.closePage(page);
+  }
+  {
+    // Its plugin turned off, the page is gone from the sidebar: the button says so.
+    bb.cli(["plugin", "disable", "terminals"]);
+    const page = await pressOnFolded("Terminals");
+    const notice = page.locator("[data-sonner-toast]").filter({ hasText: "no longer in bb's sidebar" });
+    await notice.waitFor({ timeout: 5000 });
+    check(new URL(page.url()).pathname.startsWith("/projects/"), "a button whose page is gone stays where it is, and says why: " + (await notice.innerText()).replaceAll("\n", " "));
+    await shots.closePage(page);
+    bb.cli(["plugin", "enable", "terminals"]);
+  }
+}
+
+/** The folded rail's labels on a fresh page. */
+async function railLabelsOf(shots, VARIANTS) {
+  const page = await shots.page({ ...VARIANTS.phoneLight, viewport: COVER }, threadPath());
+  await withInsets(page, DUO_RIGHT);
+  await page.getByTestId("duo-rail").waitFor();
+  const labels = await railLabels(page);
+  await shots.closePage(page);
+  return labels;
 }

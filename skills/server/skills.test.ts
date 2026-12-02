@@ -10,6 +10,7 @@ import {
   bbSkillRouteFor,
   listSkills,
   newThreadWorkspaceFrom,
+  providersOf,
   readSkill,
   workspaceFrom,
   type BbSkill,
@@ -45,6 +46,15 @@ function bbSkill(overrides: Partial<BbSkill> & { name: string }): BbSkill {
     filePath: `/opt/bb/plugins/example-plugin/skills/${overrides.name}/SKILL.md`,
     ...overrides,
   };
+}
+
+/**
+ * A row as bb 0.51 and newer list it (get-bb/bb#7851): a `providers` list and
+ * no single `provider`.
+ */
+function bbSkill051(overrides: Partial<BbSkill> & { name: string; providers: readonly string[] }): BbSkill {
+  const { provider: _dropped, ...row } = bbSkill(overrides);
+  return row;
 }
 
 function command(name: string, source: ReportedCommand["source"] = "skill"): ReportedCommand {
@@ -502,5 +512,95 @@ describe("bb's rows for a new thread off the primary host", () => {
       throw new Error("bb is down");
     };
     await expect(listSkills(ports, THREAD)).rejects.toThrow("bb is down");
+  });
+});
+
+// bb 0.51 replaced a row's single `provider` with a `providers` list
+// (get-bb/bb#7851). A skill several agents read — a Claude Code plugin's skill
+// once the Grok Build CLI is installed, which reads Claude Code's plugins too —
+// has no single provider any more, and must still be that agents' skill, not
+// bb's own.
+describe("which agents read a skill, on bb 0.50 and on bb 0.51", () => {
+  test("reads the list when there is one, and the single provider otherwise", () => {
+    expect(providersOf(bbSkill({ name: "a", provider: "codex" }))).toEqual(["codex"]);
+    expect(providersOf(bbSkill({ name: "a", provider: null }))).toEqual([]);
+    expect(providersOf(bbSkill051({ name: "a", providers: ["claude-code", "grok"] }))).toEqual(["claude-code", "grok"]);
+    expect(providersOf(bbSkill051({ name: "a", providers: [] }))).toEqual([]);
+    expect(providersOf(bbSkill({ name: "a", provider: null, providers: ["claude-code", "grok"] }))).toEqual([
+      "claude-code",
+      "grok",
+    ]);
+    const { provider: _dropped, ...neither } = bbSkill({ name: "a" });
+    expect(providersOf(neither)).toEqual([]);
+  });
+
+  const grokInstalled = bbSkill051({
+    name: "superpowers:brainstorming",
+    providers: ["claude-code", "grok"],
+    pluginId: "superpowers",
+    filePath: "/home/me/.claude/plugins/cache/superpowers/skills/brainstorming/SKILL.md",
+  });
+  const bbOwn051 = bbSkill051({ name: "plugin-guide", providers: [] });
+
+  test("lists a plugin skill several agents read as the thread's agent's plugin, not bb's", async () => {
+    const { ports } = portsFor({ provider: "claude-code", bb: [grokInstalled, bbOwn051] });
+
+    const result = await listSkills(ports, THREAD);
+
+    expect(result.skills.map((skill) => [skill.name, skill.source.kind, skill.source.label])).toEqual([
+      ["plugin-guide", "bb", "bb plugin · example-plugin"],
+      ["superpowers:brainstorming", "plugin", "superpowers"],
+    ]);
+  });
+
+  test("leaves another agent's plugin skill out of a Codex thread, and refuses to read it", async () => {
+    const { ports, bbSkillContent } = portsFor({
+      provider: "codex",
+      bb: [grokInstalled, bbOwn051],
+      contents: { [grokInstalled.id]: "---\n---\nBrainstorm\n" },
+    });
+
+    const result = await listSkills(ports, THREAD);
+
+    expect(result.skills.map((skill) => skill.name)).toEqual(["plugin-guide"]);
+    await expect(readSkill(ports, THREAD, `bb:${grokInstalled.id}`)).rejects.toThrow(/not available/);
+    expect(bbSkillContent).not.toHaveBeenCalled();
+  });
+
+  test("treats a single agent in the list as the old single provider", async () => {
+    const codexPlugin = bbSkill051({ name: "slides:deck", providers: ["codex"], pluginId: "slides" });
+    const sharedRoot = bbSkill051({ name: "shared", scope: "shared-user", providers: ["claude-code", "codex"], pluginId: null });
+    const codexRoot = bbSkill051({ name: "codex-only", scope: "provider-user", providers: ["codex"], pluginId: null });
+
+    const codex = await listSkills(portsFor({ provider: "codex", bb: [codexPlugin, sharedRoot, codexRoot] }).ports, THREAD);
+    const claude = await listSkills(portsFor({ provider: "claude-code", bb: [codexPlugin, sharedRoot, codexRoot] }).ports, THREAD);
+
+    expect(codex.skills.map((skill) => [skill.name, skill.source.kind])).toEqual([["slides:deck", "plugin"]]);
+    expect(claude.skills).toEqual([]);
+  });
+
+  test("lists bb's own skills, with no agents, under bb's labels", async () => {
+    const { ports } = portsFor({
+      bb: [
+        bbSkill051({ name: "own-project", scope: "bb-project", providers: [], pluginId: null }),
+        bbSkill051({ name: "own-personal", scope: "bb-user", providers: [], pluginId: null }),
+        bbSkill051({ name: "own-builtin", scope: "bb-builtin", providers: [], pluginId: null }),
+      ],
+    });
+
+    const result = await listSkills(ports, THREAD);
+
+    expect(result.skills.map((skill) => skill.source.label)).toEqual(["bb built-in", "bb personal", "bb project"]);
+  });
+
+  test("does not count a plugin skill several agents read as bb's server's, off the primary host", async () => {
+    const { ports } = portsFor({
+      bb: [grokInstalled, bbOwn051],
+      workspace: async () => ({ provider: "claude-code", projectId: "proj_example", environmentId: null, hostId: "host_b", cwd }),
+    });
+
+    const result = await listSkills(ports, { newThread: { projectId: "proj_example", providerId: "claude-code", hostId: "host_b", environmentId: null } });
+
+    expect(result.skills.map((skill) => skill.name)).toEqual(["plugin-guide"]);
   });
 });

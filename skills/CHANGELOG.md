@@ -5,6 +5,16 @@ Notable changes to `skills`. The other plugins in this repository version separa
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.4.1
+
+### Fixed
+
+- **Skills are labelled and offered right on bb 0.51.** With bb 0.51 and the Grok Build CLI installed,
+  an agent's plugin skills that more than one agent can read (Claude Code's plugins, which Grok Build
+  reads too) were shown as bb plugin skills and listed in threads of every agent. They are listed
+  again under the plugin they come from, and only in threads of the agents that can use them. Older
+  bb versions behave as before.
+
 ## 0.4.0
 
 ### Added

@@ -15,6 +15,7 @@ import "@xterm/xterm/css/xterm.css";
 import { forwardLateImeInput } from "./bb-late-ime/terminal-late-ime-input";
 import { TerminalConnection, terminalSocketUrl, type ConnectionStatus, type SocketLike } from "./connection";
 import { TerminalSizing } from "./sizing";
+import { scrollTerminalByTouch, type TouchScrollHandle } from "./touch-scroll";
 import { ShellTracker, type FinishedCommand, type ShellPhase } from "../shared/shell-marks";
 import { currentFontFamily, currentTheme } from "./theme";
 import { rememberViewport, restoreViewport, type ViewportPlace } from "./viewport";
@@ -102,6 +103,8 @@ function create(terminalId: string, backend: TerminalsBackend): LiveTerminal & {
   let opened = false;
   /** Sends what an iOS keyboard inserts too late for xterm; set up once the terminal is open. */
   let lateImeInput: { dispose(): void } | null = null;
+  /** Lets a finger scroll it (xterm 6 scrolls on a wheel only); set up once the terminal is open. */
+  let touchScroll: TouchScrollHandle | null = null;
   /** Whether the page shows this terminal in this window now. */
   let shown = false;
 
@@ -173,6 +176,7 @@ function create(terminalId: string, backend: TerminalsBackend): LiveTerminal & {
       if (!opened) {
         term.open(element);
         lateImeInput = forwardLateImeInput(term);
+        touchScroll = scrollTerminalByTouch(term, element);
         opened = true;
       }
       fit();
@@ -182,6 +186,7 @@ function create(terminalId: string, backend: TerminalsBackend): LiveTerminal & {
     },
     detach() {
       shown = false;
+      touchScroll?.stop();
       if (opened) {
         savedPlace?.dispose();
         savedPlace = rememberViewport(term);
@@ -226,6 +231,7 @@ function create(terminalId: string, backend: TerminalsBackend): LiveTerminal & {
       tracker.dispose();
       connection.dispose();
       lateImeInput?.dispose();
+      touchScroll?.dispose();
       term.dispose();
       element.remove();
     },

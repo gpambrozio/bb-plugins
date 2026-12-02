@@ -54,6 +54,33 @@ const commandLine = {
 
 const projects = [{ id: "p1", name: "Acme Web" }];
 
+/** bb's sidebar as the footer disclosure sees it: two of bb's own pages and Terminals. */
+const SIDEBAR_PAGES = [
+  { id: "__bb__/new-thread", label: "New thread", pluginId: null },
+  { id: "__bb__/skills", label: "Skills", pluginId: null },
+  { id: "terminals/terminals", label: "Terminals", pluginId: "terminals" },
+].map((page) => ({
+  ...page,
+  icon: page.pluginId === null ? { kind: "host" as const, name: "skills" as const } : { kind: "plugin" as const, pluginId: page.pluginId, icon: null },
+  action: { kind: "open-skills" as const },
+  isDisabled: false,
+  isVisible: true,
+  isLoading: false,
+  shortcut: null,
+  badge: null,
+}));
+
+/** Draws Duo Rail's sidebar-footer disclosure, as bb does when it is opened, over `items`. */
+async function drawFooterDisclosure(items = SIDEBAR_PAGES) {
+  const app = await loadPluginApp(() => import("../app"));
+  const item = app.experimentalSidebarFooterItems.find((entry) => entry.id === "sidebar-pages");
+  if (item === undefined || item.kind !== "disclosure") throw new Error("no sidebar-footer disclosure registered");
+  const dismiss = vi.fn();
+  const slot = await renderSlot(item, { dismiss }, { sidebarNavigation: { items } });
+  return { slot, dismiss };
+}
+
+
 /** Renders the Buttons section over a fake server store that starts with `stored` (the default when omitted). */
 async function renderEditor(stored: { layout: Layout; problem?: string } = { layout: defaultLayout() }) {
   let server = { layout: stored.layout, problem: stored.problem ?? null };
@@ -150,6 +177,49 @@ describe("the button editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(layoutSet).toHaveBeenCalledOnce());
     expect(saved(layoutSet).folded.buttons.at(-1)).toEqual({ id: "newThread", label: "Acme", icon: "Star", action: { kind: "openProject", projectId: "p1" } });
+  });
+
+  it("offers bb's sidebar pages, asked through the footer, and names a new button after the page", async () => {
+    const { layoutSet } = await renderEditor();
+    const { dismiss } = await drawFooterDisclosure();
+    // The editor's question is answered and the disclosure closed again.
+    await vi.waitFor(() => expect(dismiss).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Add button" }));
+    const row = screen.getAllByRole("listitem", { name: "New thread" }).at(-1) as HTMLElement;
+    fireEvent.change(within(row).getByLabelText("Action"), { target: { value: "openSidebarPage" } });
+    // It starts with the first plugin page (bb's New thread comes first in the sidebar), named after it.
+    const pick = within(row).getByLabelText("Sidebar page") as HTMLSelectElement;
+    expect(pick.value).toBe("terminals/terminals");
+    expect((within(row).getByLabelText("Name") as HTMLInputElement).value).toBe("Terminals");
+    expect(Array.from(pick.options).map((option) => option.textContent)).toEqual(["New thread (bb)", "Skills (bb)", "Terminals"]);
+    fireEvent.change(pick, { target: { value: "__bb__/skills" } });
+    expect((within(row).getByLabelText("Name") as HTMLInputElement).value).toBe("Skills");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(layoutSet).toHaveBeenCalledOnce());
+    expect(saved(layoutSet).folded.buttons.at(-1)).toEqual({ id: "newThread", label: "Skills", icon: "PanelLeft", action: { kind: "openSidebarPage", pageId: "__bb__/skills" } });
+  });
+
+  it("says when a saved sidebar page is no longer in the sidebar", async () => {
+    const gone = { id: "gone", label: "Old page", icon: "PanelLeft", action: { kind: "openSidebarPage" as const, pageId: "removed/page" } };
+    await renderEditor({ layout: { ...defaultLayout(), folded: { buttons: [gone] } } });
+    await drawFooterDisclosure();
+    await screen.findByText("Opens a page that is no longer in the sidebar");
+    fireEvent.click(screen.getByRole("button", { name: "Edit Old page" }));
+    const pick = screen.getByLabelText("Sidebar page") as HTMLSelectElement;
+    expect(pick.value).toBe("removed/page");
+    expect(pick.selectedOptions[0]?.textContent).toBe("A page that is no longer in the sidebar");
+  });
+
+  it("says so, and offers to ask again, when bb's sidebar does not answer", async () => {
+    await renderEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Add button" }));
+    const row = screen.getAllByRole("listitem", { name: "New thread" }).at(-1) as HTMLElement;
+    fireEvent.change(within(row).getByLabelText("Action"), { target: { value: "openSidebarPage" } });
+    await within(row).findByText("bb's sidebar did not answer, so its pages could not be listed.", {}, { timeout: 3000 });
+    fireEvent.click(within(row).getByRole("button", { name: "Try again" }));
+    await drawFooterDisclosure();
+    await vi.waitFor(() => expect(within(row).queryByText(/did not answer/)).toBeNull());
+    expect(Array.from((within(row).getByLabelText("Sidebar page") as HTMLSelectElement).options).map((option) => option.textContent)).toContain("Terminals");
   });
 
   it("draws every dropdown's chevron as far from the right border as its text is from the left, clear of long text", async () => {

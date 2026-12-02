@@ -29,6 +29,7 @@ const names: Names = {
   thread: (id) => (id === "t1" ? "Fix the upload test" : undefined),
   project: (id) => (id === "p1" ? "Acme Web" : undefined),
   threadAction: (key) => (key === "bb--core/pin" ? "Pin" : undefined),
+  sidebarPage: (id) => (id === "terminals/terminals" ? "Terminals" : undefined),
 };
 
 const valid = (buttons: RailButton[]) => layoutProblem(JSON.stringify({ version: 1, folded: { buttons }, unfolded: { buttons: [] } }));
@@ -42,6 +43,7 @@ describe("the action picker", () => {
       "recentThreads",
       "openThread",
       "openProject",
+      "openSidebarPage",
       "threadAction",
       "bbCommand",
       "openUrl",
@@ -52,7 +54,7 @@ describe("the action picker", () => {
   });
 
   it("starts each action as a valid one when there is something to pick", () => {
-    const offers = { firstThreadId: "t1", firstProjectId: "p1", firstThreadActionKey: "bb--core/pin" };
+    const offers = { firstThreadId: "t1", firstProjectId: "p1", firstThreadActionKey: "bb--core/pin", firstSidebarPageId: "terminals/terminals" };
     const buttons = ACTION_CHOICES.filter((choice) => choice.kind !== "bbCommand").reduce<RailButton[]>((list, choice) => [...list, newButton(list, choice.kind, offers)], []);
     for (const button of buttons) expect(valid([button])).toBeNull();
   });
@@ -125,6 +127,9 @@ describe("describeAction", () => {
     [{ kind: "threadAction", key: "bb--core/pin" }, "Pin, on the open thread"],
     [{ kind: "bbCommand", args: ["herald", "say", "hi there"] }, "Runs bb herald say 'hi there'"],
     [{ kind: "recentThreads", count: 5 }, "The 5 most recent threads"],
+    [{ kind: "openSidebarPage", pageId: "terminals/terminals" }, "Opens Terminals"],
+    [{ kind: "openSidebarPage", pageId: "gone/gone" }, "Opens a page that is no longer in the sidebar"],
+    [{ kind: "openSidebarPage", pageId: "" }, "Opens a sidebar page (pick one)"],
     [{ kind: "menu", items: [{ id: "f", label: "Forward", icon: "ArrowRight", action: { kind: "forward" } }] }, "A menu: Forward"],
   ])("describes %j", (action, text) => {
     expect(describeAction(action, names)).toBe(text);
@@ -158,9 +163,19 @@ describe("names that follow the pick", () => {
     ["a new thread's project", { kind: "newThread", projectId: "p1" }, "New thread in Acme Web"],
     ["a thread-menu action", { kind: "threadAction", key: "bb--core/pin" }, "Pin"],
     ["an address", { kind: "openUrl", url: "https://docs.example.com/start" }, "docs.example.com"],
+    ["a sidebar page", { kind: "openSidebarPage", pageId: "terminals/terminals" }, "Terminals"],
   ])("names a button after %s", (_, action, label) => {
     const start = withKind<RailButton>({ id: "b", label: "Back", icon: "ArrowLeft", action: { kind: "back" } }, action.kind, {}, names);
     expect(withAction(start, action, names).label).toBe(label);
+  });
+
+  it("names a new sidebar-page button after the page it starts with", () => {
+    const page = withKind<RailButton>({ id: "b", label: "Back", icon: "ArrowLeft", action: { kind: "back" } }, "openSidebarPage", { firstSidebarPageId: "terminals/terminals" }, names);
+    expect(page).toMatchObject({ label: "Terminals", icon: "PanelLeft", action: { kind: "openSidebarPage", pageId: "terminals/terminals" } });
+    // Its name was the page's, so it follows a change of kind.
+    expect(withKind<RailButton>(page, "back", {}, names).label).toBe("Back");
+    // With no page to offer yet, it starts unpicked, under the kind's name.
+    expect(newMenuItem([], "openSidebarPage")).toMatchObject({ label: "Sidebar page", action: { kind: "openSidebarPage", pageId: "" } });
   });
 
   it("names a button after the action its new kind starts with", () => {
@@ -169,7 +184,7 @@ describe("names that follow the pick", () => {
   });
 
   it("fits a long name in the 40 characters a name may have", () => {
-    const long = { thread: () => "A".repeat(60), project: () => undefined, threadAction: () => undefined };
+    const long = { thread: () => "A".repeat(60), project: () => undefined, threadAction: () => undefined, sidebarPage: () => undefined };
     const label = withAction<RailButton>({ id: "t", label: "Thread", icon: "MessageSquare", action: { kind: "openThread", threadId: "" } }, { kind: "openThread", threadId: "t1" }, long).label;
     expect(label).toHaveLength(40);
     expect(label.endsWith("…")).toBe(true);

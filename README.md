@@ -36,7 +36,7 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.7.0' --plugin firstm
 The range has a floor and no ceiling: a caret range such as `^0.7.0` never offers 0.8.0, while `>=0.7.0`
 follows every release, and bb skips any that needs a newer bb than yours. Each plugin's README gives
 its floor.
-Plugins listed in the BB Community marketplace also install from bb's Plugins page, or with
+Every plugin is also listed in the BB Community marketplace: install it from bb's Plugins page, or with
 `bb plugin install <id>@bb-community`. Each plugin's README has its details.
 
 ## Releases
@@ -45,8 +45,8 @@ A plugin is released by merging a pull request that bumps its `version` and adds
 `## X.Y.Z` section to its `CHANGELOG.md`. After the merge, the
 [Release workflow](.github/workflows/release.yml) builds and tests the plugin, tags the commit that
 introduced the version `<id>/vX.Y.Z` and publishes a GitHub release with that changelog section as
-its notes. Installs that follow a compatible range, including the Community marketplace's entries,
-pick up the new version on their next update check.
+its notes. Installs that follow a compatible range, including the Community marketplace's, pick up
+the new version on their next update check, and the marketplace lists it within about 30 minutes.
 
 Every pull request must pass [Checks](.github/workflows/checks.yml): manifests that agree with each
 other, a version bump for every changelog change, and, per plugin, a production-only build the way bb

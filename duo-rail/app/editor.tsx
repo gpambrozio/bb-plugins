@@ -8,7 +8,7 @@ import {
   useRpc,
   useSdk,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 
 import { Button } from "../components/ui/button";
 import { Icon } from "../components/ui/icon";
@@ -54,6 +54,7 @@ import {
   type Offers,
 } from "./editor-model";
 import { CommandPicker } from "./command-picker";
+import { sidebarBridge, type SidebarPage } from "./sidebar-bridge";
 import { useStoredLayout } from "./stored-layout";
 import { ActionIcon } from "./rail";
 
@@ -93,15 +94,49 @@ interface Choices {
   threadActions: readonly { key: string; title: string }[];
   /** The installed plugins' commands; null while they load. */
   cliCommands: readonly { name: string; summary: string }[] | null;
+  sidebar: SidebarPages;
   offers: Offers;
   names: Names;
 }
 
-/** What the pickers offer: the owner's projects, threads, bb's thread-menu actions and plugin commands. */
+interface SidebarPages {
+  /** bb's sidebar pages, in the sidebar's order; null until the sidebar first answers. */
+  pages: readonly SidebarPage[] | null;
+  /** The sidebar did not answer the last time it was asked. */
+  unreachable: boolean;
+  retry(): void;
+}
+
+/** bb's sidebar pages, asked through the footer bridge each time the editor opens (sidebar-bridge.ts). */
+function useSidebarPages(): SidebarPages {
+  const [state, setState] = useState(() => {
+    const known = sidebarBridge.pages();
+    return { pages: known.length > 0 ? known : null, unreachable: false };
+  });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    void sidebarBridge.list().then((result) => {
+      if (!live || result.outcome === "cancelled") return;
+      setState((previous) => (result.outcome === "listed" ? { pages: result.pages, unreachable: false } : { pages: previous.pages, unreachable: true }));
+    });
+    return () => {
+      live = false;
+    };
+  }, [attempt]);
+  const retry = useCallback(() => setAttempt((count) => count + 1), []);
+  return useMemo(() => ({ ...state, retry }), [state, retry]);
+}
+
+/** A new sidebar-page action starts with the first plugin page (bb's own come first, New thread among them). */
+const firstSidebarPage = (pages: readonly SidebarPage[] | null) => (pages ?? []).find((page) => page.pluginId !== null) ?? pages?.[0];
+
+/** What the pickers offer: the owner's projects, threads, bb's thread-menu actions, plugin commands and sidebar pages. */
 function useChoices(): Choices {
   const sdk = useSdk();
   const { threads: sidebar } = experimental_useSidebarThreads();
   const registrations = experimental_useThreadActionRegistrations();
+  const sidebarPages = useSidebarPages();
   const [projects, setProjects] = useState<readonly { id: string; name: string }[]>([]);
   const [cliCommands, setCliCommands] = useState<readonly { name: string; summary: string }[] | null>(null);
   useEffect(() => {
@@ -135,14 +170,21 @@ function useChoices(): Choices {
       threads,
       threadActions,
       cliCommands,
-      offers: { firstThreadId: threads[0]?.id, firstProjectId: projects[0]?.id, firstThreadActionKey: threadActions[0]?.key },
+      sidebar: sidebarPages,
+      offers: {
+        firstThreadId: threads[0]?.id,
+        firstProjectId: projects[0]?.id,
+        firstThreadActionKey: threadActions[0]?.key,
+        firstSidebarPageId: firstSidebarPage(sidebarPages.pages)?.id,
+      },
       names: {
         thread: (id) => threads.find((thread) => thread.id === id)?.title,
         project: (id) => projects.find((project) => project.id === id)?.name,
         threadAction: (key) => threadActions.find((action) => action.key === key)?.title,
+        sidebarPage: (id) => sidebarPages.pages?.find((page) => page.id === id)?.label,
       },
     };
-  }, [sidebar, registrations, projects, cliCommands]);
+  }, [sidebar, registrations, projects, cliCommands, sidebarPages]);
 }
 
 function Field({ label, children, hint }: { label: string; children: (id: string) => ReactNode; hint?: string }) {
@@ -200,6 +242,36 @@ function CommandField({ args, cliCommands, onChange }: { args: readonly string[]
     >
       {(id) => <CommandPicker id={id} args={args} plugins={cliCommands} onChange={onChange} />}
     </Field>
+  );
+}
+
+function SidebarPageField({ pageId, sidebar, onChange }: { pageId: string; sidebar: SidebarPages; onChange(pageId: string): void }) {
+  const hint =
+    sidebar.pages === null && !sidebar.unreachable
+      ? "Listing bb's sidebar pages…"
+      : "A page from bb's sidebar: another plugin's, such as Terminals, or bb's own. Duo Rail reaches them through its item in the sidebar's footer, which you can hide.";
+  return (
+    <div className="flex flex-col gap-1">
+      <Field label="Sidebar page" hint={hint}>
+        {(id) => (
+          <PickOne
+            id={id}
+            value={pageId}
+            options={(sidebar.pages ?? []).map((page) => ({ value: page.id, label: page.pluginId === null ? `${page.label} (bb)` : page.label }))}
+            missing={sidebar.pages === null ? pageId : "A page that is no longer in the sidebar"}
+            onChange={onChange}
+          />
+        )}
+      </Field>
+      {sidebar.unreachable && (
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+          bb's sidebar did not answer, so its pages could not be listed.
+          <Button type="button" variant="ghost" size="sm" onClick={sidebar.retry}>
+            Try again
+          </Button>
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -275,6 +347,8 @@ function ActionFields({ action, choices, onChange }: { action: LeafAction; choic
           )}
         </Field>
       );
+    case "openSidebarPage":
+      return <SidebarPageField pageId={action.pageId} sidebar={choices.sidebar} onChange={(pageId) => onChange({ ...action, pageId })} />;
     case "bbCommand":
       return <CommandField args={action.args} cliCommands={choices.cliCommands} onChange={(args) => onChange({ ...action, args })} />;
     case "openUrl":
@@ -687,7 +761,7 @@ export function ButtonsEditor() {
         {display === "folded"
           ? "The buttons on the folded cover screen, top to bottom."
           : "The buttons on the unfolded display, top to bottom."}{" "}
-        Search, the sidebar, bb's own pages and the command palette are not offered: bb gives plugins no way to open them.
+        bb's sidebar drawer and its command palette are not offered: bb gives plugins no way to open them.
       </p>
       {stored.problem !== null && draft === null && (
         <p role="alert" className="text-xs text-destructive">

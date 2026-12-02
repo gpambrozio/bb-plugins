@@ -1,6 +1,16 @@
 {
   "name": "@gpambrozio/bb-plugin-github-board",
   "version": "0.6.1",
+  "keywords": [
+    "github",
+    "issues",
+    "pull-requests",
+    "discussions",
+    "kanban",
+    "ci-checks",
+    "labels",
+    "gh-cli"
+  ],
   "license": "MIT",
   "author": "gpambrozio (https://github.com/gpambrozio)",
   "homepage": "https://github.com/gpambrozio/bb-plugins/tree/main/github-board#readme",
@@ -44,6 +54,9 @@
     },
     "server": "./server.ts",
     "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "code-and-reviews"
   },
   "dependencies": {
     "@get-bb/plugin-sdk": "0.6.104",
