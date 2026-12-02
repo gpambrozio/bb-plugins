@@ -603,6 +603,38 @@ describe("the ten-minute check-in", () => {
   });
 });
 
+describe("the connection to OpenAI", () => {
+  // Review pass 3: a first handshake that dropped and a retry that opened sent nothing, so the call had no tools
+  // and no greeting; and a drop during a response left every later reply waiting on it.
+  it("sets the tools and greets on the first opening that takes, even after a failed first try", async () => {
+    const { sessions, realtime, clock } = await setup();
+    await sessions.start("v=0 offer");
+    realtime.last.drop();
+    await clock.advance(1_000);
+    expect(realtime.sidebands).toHaveLength(2);
+    realtime.last.open();
+    await settle();
+    expect(realtime.last.sent.map((event) => event.type)).toEqual(["session.update", "conversation.item.create", "response.create"]);
+  });
+
+  it("does not wait for a response the drop took with it", async () => {
+    const { sideband, realtime, clock } = await started();
+    await respond(sideband); // the greeting
+    sideband.emit({ type: "response.created", response: { id: "resp_lost", metadata: null } });
+    sideband.drop();
+    await clock.advance(1_000);
+    const again = realtime.last;
+    again.open();
+    await settle();
+    expect(again).not.toBe(sideband);
+    await clock.advance(500);
+    again.emit({ type: "input_audio_buffer.committed", item_id: "item_1" });
+    again.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_1", transcript: "What's going on?" });
+    await settle();
+    expect(again.ofType("response.create")).toHaveLength(1);
+  });
+});
+
 describe("a session always ends", () => {
   it("when the app stops saying it holds the call", async () => {
     const { clock, signals, sessionId } = await started();
@@ -691,6 +723,30 @@ describe("on the phone, a session leaving the screen", () => {
     await sessions.resume(sessionId, "v=0 back");
     expect(realtime.hungUp).toEqual(["rtc_1"]);
     expect(realtime.calls).toHaveLength(2);
+  });
+
+  // Review pass 3: off the screen and back twice while the first resume's call was being made made two calls
+  // for one session, and one was never hung up.
+  it("hangs up a resume's call that lands after a newer pause and resume, and keeps only the newest", async () => {
+    const { sessions, sessionId, realtime } = await started({ phone: true });
+    await sessions.pause(sessionId, "bb left the screen");
+    let release = () => undefined as void;
+    realtime.hold = new Promise<void>((resolve) => (release = resolve));
+    const first = sessions.resume(sessionId, "v=0 back once");
+    await settle();
+    await sessions.pause(sessionId, "bb left the screen again");
+    const second = sessions.resume(sessionId, "v=0 back twice");
+    await settle();
+    realtime.hold = null;
+    release();
+    await expect(first).rejects.toThrow(/newer call/u);
+    await expect(second).resolves.toMatchObject({ answerSdp: expect.any(String) });
+    expect(realtime.calls).toHaveLength(3);
+    const made = realtime.calls.map((call) => call.callId);
+    // The original and the first resume's call are hung up; the second is the session's.
+    expect(realtime.hungUp.sort()).toEqual([made[0], made[1]].sort());
+    await sessions.dispose();
+    expect(realtime.hungUp.sort()).toEqual([...made].sort());
   });
 
   it("ends as before on the desktop and in a browser tab", async () => {

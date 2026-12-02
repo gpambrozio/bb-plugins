@@ -156,7 +156,12 @@ the voice.
   `vp_resume` ("I'm back") and then tells the news. A phone suspended before the pause got out is paused when
   its heartbeat stops or its call goes; a pause that lasts `PAUSE_END_MS` (30 minutes) ends the session. The
   desktop app and a browser tab are unchanged: a hidden window keeps talking, and a lost call or heartbeat
-  ends the session. Pause runs no hooks: the mobile app has none.
+  ends the session. Pause runs no hooks: the mobile app has none. A pause, a resume and a renewal each start a new
+  call attempt (`generation`), and a call that lands for an older attempt is hung up instead of installed: two
+  quick trips off the screen once left a paid call nobody held (review pass 3).
+- **The sideband primes once, on the first opening that takes** (`Call.primed`, not the retry count: a dropped
+  first handshake once left a call with no tools and no greeting). A later reopening takes what was under way
+  as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3).
 - **"Mute" mutes, never ends.** `mute_microphone` publishes a `mute` signal; the window holding the call
   disables its microphone track as its Mute button does, and the voice says how to unmute (a tap: once muted,
   nothing said is heard, so there is no unmute by voice). The card says so too. A muted session is still

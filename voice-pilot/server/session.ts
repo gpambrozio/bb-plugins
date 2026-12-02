@@ -197,6 +197,8 @@ class Call {
   sideband: Sideband | null = null;
   open = false;
   retries = 0;
+  /** The tools and the greeting (or the recap) were sent: on the first opening that took, not the first try. */
+  primed = false;
   ending = false;
   readonly announcer: Announcer;
   /** When each response started, by id: a tool counts only your words said before the response that called it. */
@@ -277,6 +279,12 @@ export class VoiceSession {
   private call: Call | null = null;
   private retiring: Call | null = null;
   private ended = false;
+  /**
+   * Which call attempt is current: a pause, a resume and a renewal each start a new one, and a call made for an
+   * older attempt is hung up as it lands instead of installed. Two quick trips off and back on the phone's
+   * screen once left a paid call nobody held (review pass 3).
+   */
+  private generation = 0;
   private lastActivity: number;
   /**
    * The ten-minute check-in under way: its announcement on `call`, when it was queued, and when the question
@@ -360,7 +368,7 @@ export class VoiceSession {
   async start(sdp: string): Promise<string> {
     const { model, effort, voice, eagerness } = this.config;
     this.debug.add("session", "Listening started", `Model ${model}, reasoning ${effort}, voice ${voice}, turn taking ${eagerness}.`);
-    const answer = await this.openCall(sdp, "start");
+    const answer = await this.openCall(sdp, "start", this.generation);
     // Only once OpenAI has made the call: a start with no real offer or no credential runs no hook.
     this.hooks?.start();
     this.every(IDLE_CHECK_MS, () => this.checkIdle());
@@ -376,15 +384,17 @@ export class VoiceSession {
     if (this.ended) throw new Error("This voice session has ended.");
     if (this.pausedAt !== null) throw new Error("This voice session is paused.");
     const previous = this.call;
+    const generation = ++this.generation;
     this.debug.add("session", "The app sent a renewal offer");
     if (this.retiring !== null) {
-      // A second offer while one renewal is unconfirmed: that unconfirmed call goes, the original stays.
-      if (previous !== null) await this.hangup(previous);
+      // A second offer while one renewal is unconfirmed: that unconfirmed call goes, the original stays. One
+      // still being made is hung up as it lands (`generation`).
+      if (previous !== null && previous !== this.retiring) await this.hangup(previous);
     } else {
       if (previous !== null) previous.ending = true;
       this.retiring = previous;
     }
-    return this.openCall(sdp, "renew");
+    return this.openCall(sdp, "renew", generation);
   }
 
   /** The app's new leg connected: retire the old call and start the next hour. */
@@ -474,6 +484,8 @@ export class VoiceSession {
    */
   async pause(reason: string): Promise<boolean> {
     if (this.ended || !this.pausable) return false;
+    // A resume whose call is still being made: that call is hung up as it lands.
+    this.generation += 1;
     if (this.pausedAt !== null && this.call === null) return true;
     this.pausedAt ??= this.clock.now();
     // Back from the pause, the ten quiet minutes start over.
@@ -497,6 +509,7 @@ export class VoiceSession {
    */
   async resume(sdp: string): Promise<string> {
     if (this.ended) throw new Error("This voice session has ended.");
+    const generation = ++this.generation;
     const away = this.pausedAt === null ? null : this.clock.now() - this.pausedAt;
     // Paused until the new call is primed: news that comes meanwhile waits for it.
     this.pausedAt ??= this.clock.now();
@@ -505,7 +518,7 @@ export class VoiceSession {
     this.retiring = null;
     await Promise.all(calls.map((call) => this.hangup(call)));
     this.debug.add("session", `The app is back${away === null ? "" : ` after ${Math.round(away / 1000)} s`}: a new call picks the session up`);
-    const answer = await this.openCall(sdp, "resume");
+    const answer = await this.openCall(sdp, "resume", generation);
     this.lastAlive = this.clock.now();
     this.deps.publish({ sessionId: this.id, type: "state", state: "live" });
     return answer;
@@ -540,7 +553,7 @@ export class VoiceSession {
 
   // --- Calls -----------------------------------------------------------------------------------------
 
-  private async openCall(sdp: string, why: CallReason): Promise<string> {
+  private async openCall(sdp: string, why: CallReason, generation: number): Promise<string> {
     const session = callSession(this.config);
     let made: { callId: string; answerSdp: string; connection?: string };
     try {
@@ -554,9 +567,11 @@ export class VoiceSession {
     const over = made.connection === undefined ? "" : ` over the ${made.connection === "api-key" ? "OpenAI API key" : "ChatGPT subscription"}`;
     this.debug.add("briefing", `Call ${callId} made (${CALL_REASONS[why]})${over}, with this session`, JSON.stringify(rest, null, 2));
     this.debug.add("briefing", "Standing instructions", String(instructions));
-    if (this.ended) {
+    if (this.ended || generation !== this.generation) {
       void this.deps.realtime.hangup(callId).catch(() => undefined);
-      throw new Error("The voice session ended while the call was being made.");
+      if (this.ended) throw new Error("The voice session ended while the call was being made.");
+      this.debug.add("session", `Call ${callId} hung up as it was made: a pause, a resume or a renewal came after it was asked for`);
+      throw new Error("A newer call for this voice session was asked for while this one was being made.");
     }
     const call = new Call(callId, this);
     this.call = call;
@@ -581,8 +596,11 @@ export class VoiceSession {
     call.sideband = this.deps.realtime.openSideband(call.callId, {
       onOpen: () => {
         call.open = true;
-        if (call.retries === 0) void this.prime(call, why);
         call.retries = 0;
+        if (!call.primed) {
+          call.primed = true;
+          void this.prime(call, why);
+        } else this.reconnected(call);
       },
       onEvent: (event) => this.onEvent(call, event),
       onClose: ({ code, expected }) => {
@@ -603,6 +621,26 @@ export class VoiceSession {
         else void this.end("the connection to OpenAI was lost");
       },
     });
+  }
+
+  /**
+   * The sideband is back after a drop. Events sent meanwhile are lost, a response's end among them, which would
+   * leave every later reply waiting on it (review pass 3): what was under way is taken as over, a tool's answer
+   * still waiting gets its response, and an announcement cut off is said again.
+   */
+  private reconnected(call: Call): void {
+    this.debug.add("session", "The connection to OpenAI is back: what was under way when it dropped is taken as over");
+    call.activeResponses = 0;
+    call.askedAt = null;
+    call.userTalking = false;
+    call.awaitingWords = [];
+    call.announcer.refused();
+    call.announcer.audioEnded(true, null);
+    call.announcer.userSpeaking(false);
+    if (call.pendingCreate) {
+      call.pendingCreate = false;
+      call.respondToTool();
+    }
   }
 
   /** The sideband's first opening: the tools, then the running threads and the greeting (or a recap at a renewal). */
