@@ -65,7 +65,10 @@ the voice.
   read, write and network scopes (`scopeText`), and what approving for the session also grants (bb's
   `sessionGrant`); one too long to say whole, unreadable, or of a kind the voice cannot describe is approved in
   bb only ("get more permissions" was once read back for named write paths, review pass 3). `confirm_decision`
-  sends only if the request still has the detail and session grant that were read back.
+  sends only if the request still has the detail and session grant that were read back. A plan is read whole
+  when it reaches `read_question` (at most `PLAN_VOICE_MAX`, 1,200 characters, whitespace folded) and goes to bb
+  otherwise: a plan clipped at that length could once be approved with its last steps unheard (astra pass 2,
+  finding 17). The final read-back names the plan without repeating it, and the check compares the whole text.
 - **Messages and new threads go in the model's wording, with your request's words beside them.** Each
   carries, as an agent-only part framed as context and not instructions, the words of the request alone:
   what you said from the start of the last voice response before you last spoke (`requestStart`), never

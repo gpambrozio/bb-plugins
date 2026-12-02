@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { COMMAND_VOICE_MAX, buildAnswers, parsePending, readAloud, type SpokenQuestion } from "./questions";
+import { COMMAND_VOICE_MAX, PLAN_VOICE_MAX, buildAnswers, parsePending, readAloud, type SpokenQuestion } from "./questions";
 import { commandApproval, providerQuestion } from "./testing/fakes";
 
 /** A question from bb's Ask User Question plugin, as bb 0.50 lists it (a plugin form). */
@@ -120,7 +120,18 @@ describe("parsePending", () => {
     expect(said).not.toContain("printf");
   });
 
-  it("reads a plan approval with the plan's opening", () => {
+  // Astra review pass 2, finding 17: a long plan was clipped and could still be approved, its last steps unheard.
+  it("sends a plan too long to read whole to bb, leaving only deny by voice", () => {
+    const steps = Array.from({ length: 60 }, (_, index) => `${index + 1}. Step number ${index + 1}.`).join("\n");
+    const plan = { ...commandApproval("thr_a"), payload: { kind: "approval", availableDecisions: ["allow_once", "allow_for_session", "deny"], reason: null, subject: { kind: "plan", plan: `${steps}\n61. Drop the production database.`, planFilePath: null, itemId: "i" } } };
+    const parsed = parsePending(plan);
+    expect(parsed).toMatchObject({ kind: "approval", detail: null, decisions: ["deny"] });
+    expect(parsed?.kind === "approval" ? parsed.inBb : null).toMatch(/The plan is too long to read aloud in full .* Approve it in bb\./u);
+    const fits = { ...plan, payload: { ...plan.payload, subject: { ...plan.payload.subject, plan: "x".repeat(PLAN_VOICE_MAX) } } };
+    expect(parsePending(fits)).toMatchObject({ detail: "x".repeat(PLAN_VOICE_MAX), inBb: null });
+  });
+
+  it("reads a plan approval with the whole plan", () => {
     const plan = { ...commandApproval("thr_a"), payload: { kind: "approval", availableDecisions: ["allow_once", "deny"], reason: null, subject: { kind: "plan", plan: "1. Do it.\n2. Ship it.", planFilePath: null, itemId: "i" } } };
     expect(parsePending(plan)).toMatchObject({ kind: "approval", what: "go ahead with its plan", detail: "1. Do it. 2. Ship it." });
   });

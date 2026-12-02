@@ -125,6 +125,8 @@ const DECISIONS: readonly Decision[] = ["allow_once", "allow_for_session", "deny
  * approved in bb instead; the voice may still deny it.
  */
 export const COMMAND_VOICE_MAX = 300;
+/** The longest plan the voice reads out, whole, for an approval by voice; a longer one is approved in bb. */
+export const PLAN_VOICE_MAX = 1_200;
 
 const PermissionsSchema = z.object({
   fileSystem: z.object({ read: z.array(z.string()), write: z.array(z.string()) }).nullable().optional(),
@@ -182,8 +184,15 @@ function approvalWhat(subject: Record<string, unknown>): { what: string; detail:
       if (scope.length > COMMAND_VOICE_MAX) return { what, detail: null, inBb: tooLong("The list of permissions", scope) };
       return { what, detail: scope === "" ? null : scope, inBb: null };
     }
-    case "plan":
-      return { what: "go ahead with its plan", detail: text("plan") === null ? null : spoken(text("plan") ?? "", 1_200), inBb: null };
+    case "plan": {
+      // Read whole or not at all: a plan clipped for the voice could be approved with its last steps unheard
+      // (astra review pass 2, finding 17). The confirmation compares this whole text.
+      const plan = text("plan");
+      if (plan === null) return { what: "go ahead with its plan", detail: null, inBb: "bb did not say what the plan is, so it cannot be approved by voice. Approve it in bb." };
+      const whole = plan.replace(/\s+/gu, " ").trim();
+      if (whole.length > PLAN_VOICE_MAX) return { what: "go ahead with its plan", detail: null, inBb: tooLong("The plan", whole) };
+      return { what: "go ahead with its plan", detail: whole, inBb: null };
+    }
     case "tool_use": {
       const presentation = subject.presentation as { detail?: unknown } | undefined;
       const detail = typeof presentation?.detail === "string" ? presentation.detail.replace(/\s+/gu, " ").trim() : null;
