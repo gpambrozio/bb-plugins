@@ -234,6 +234,28 @@ function findOption(question: SpokenQuestion, pick: number | string): SpokenOpti
   return question.options.find((option) => labelKey(option.label) === key) ?? null;
 }
 
+const CARDINALS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+const ORDINALS = ["", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+/** Words of a label too common to tell an option by. */
+const COMMON = new Set("a an and as at be by for in is it of on or the to use with this that my your".split(" "));
+
+/**
+ * Whether the user's `said` words name `option` of `question`: its number ("2", "the second", "number two",
+ * or "two" alone), its whole label, or a word of its label that no other option has ("Postgres").
+ */
+export function optionNamed(said: string, option: SpokenOption, question: SpokenQuestion): boolean {
+  const heard = labelKey(said);
+  const tokens = heard.split(" ");
+  const n = option.n;
+  if (tokens.includes(String(n)) || tokens.includes(ORDINALS[n] ?? "-")) return true;
+  const cardinal = CARDINALS[n] ?? "-";
+  if (heard === cardinal || heard.includes(`number ${cardinal}`) || heard.includes(`option ${cardinal}`)) return true;
+  const key = labelKey(option.label);
+  if (key !== "" && ` ${heard} `.includes(` ${key} `)) return true;
+  const others = new Set(question.options.filter((other) => other !== option).flatMap((other) => labelKey(other.label).split(" ")));
+  return key.split(" ").some((word) => word.length >= 2 && !COMMON.has(word) && !others.has(word) && tokens.includes(word));
+}
+
 function findQuestion(questions: readonly SpokenQuestion[], ref: number | string | undefined): SpokenQuestion | null {
   if (ref === undefined) return questions.length === 1 ? (questions[0] ?? null) : null;
   if (typeof ref === "number" || /^\s*\d+\s*$/u.test(ref)) return questions[Number(ref) - 1] ?? null;
@@ -255,6 +277,8 @@ export function buildAnswers(
   picks: readonly Pick[],
   words: string | null,
   prior: Answers = {},
+  /** The user's words this answer was given in: when set, every option picked must be one they named. */
+  heard?: string,
 ): { ok: true; answers: Answers; said: string; open: SpokenQuestion[] } | { ok: false; error: string } {
   if (picks.filter((pick) => pick.useSpokenWords === true).length > 1) {
     return {
@@ -273,6 +297,9 @@ export function buildAnswers(
     for (const ref of pick.options ?? []) {
       const option = findOption(question, ref);
       if (option === null) return { ok: false, error: `"${String(ref)}" is not one of the options of "${question.prompt}". Read the options again.` };
+      if (heard !== undefined && !optionNamed(heard, option, question)) {
+        return { ok: false, error: `The user's words since it was read ("${spoken(heard, 200)}") do not name option ${option.n}, ${option.label}. Ask them which option they mean.` };
+      }
       if (!chosen.includes(option)) chosen.push(option);
     }
     if (chosen.length > 1 && !question.multiSelect) return { ok: false, error: `"${question.prompt}" takes one option only.` };

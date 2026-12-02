@@ -135,6 +135,24 @@ export const HOOKS_DISPOSE_WAIT_MS = 3_000;
 
 type Exchange = { at: number; who: "user" | "voice"; text: string };
 
+/**
+ * What a response the voice makes by itself (the greeting, the cue that it is back, an announcement) may do:
+ * speak, and call no tool. An announcement puts an agent's reply in the conversation, and a reply that asks
+ * for something must not turn into a send nobody asked for (review pass 3).
+ */
+const SPEAK_ONLY = { tool_choice: "none" } as const;
+
+/** A response of the call, in the order they started: a read-back counts as heard only once its audio ended. */
+interface Spoken {
+  id: string;
+  /** Made by this side on its own: the greeting, the cue that it is back, an announcement. */
+  auto: boolean;
+  /** When its audio ended, played to its end; null until then. */
+  heardAt: number | null;
+  /** Cut off before its end: talked over, or cancelled. */
+  cut: boolean;
+}
+
 /** What this side sent on the sideband, for the debug log; a tool's answer is logged with its name instead. */
 function traceSent(debug: DebugLog, event: Record<string, unknown>, standing: string): void {
   switch (event.type) {
@@ -185,6 +203,8 @@ class Call {
   readonly responses = new Map<string, number>();
   /** Responses this side made to announce something. */
   readonly announcements = new Map<string, string>();
+  /** Every response, in the order it started. */
+  readonly spoken: Spoken[] = [];
   lastResponseId: string | null = null;
   activeResponses = 0;
   /** A tool's output is in; the response that reads it waits for the one under way to finish. */
@@ -209,7 +229,7 @@ class Call {
         this.send({
           type: "response.create",
           event_id: `${id}_rc`,
-          response: { instructions: `${session.standing}\n\nNow: ${instructions}`, metadata: { vp_announcement: id } },
+          response: { instructions: `${session.standing}\n\nNow: ${instructions}`, metadata: { vp_announcement: id }, ...SPEAK_ONLY },
         }),
     });
   }
@@ -302,6 +322,8 @@ export class VoiceSession {
       bb: deps.bb,
       sent: (threadId) => this.touched.add(threadId),
       requestStart: (askedAt) => this.requestStart(askedAt),
+      mark: () => this.mark(),
+      readBack: (mark) => this.readBack(mark),
       clock: deps.clock,
       debug: this.debug,
       words: (from, to) => this.utterances.between(from, to),
@@ -599,7 +621,7 @@ export class VoiceSession {
       call.announcer.responseStarted();
       const missed = this.missed.splice(0);
       for (const fn of missed) fn(call);
-      call.send({ type: "response.create", event_id: "vp_resume", response: { instructions: `${this.standing}\n\nNow: ${RESUME_NOW}` } });
+      call.send({ type: "response.create", event_id: "vp_resume", response: { instructions: `${this.standing}\n\nNow: ${RESUME_NOW}`, metadata: { vp_auto: "resume" }, ...SPEAK_ONLY } });
       return;
     }
     try {
@@ -611,7 +633,7 @@ export class VoiceSession {
     }
     if (this.ended || this.call !== call) return;
     call.announcer.responseStarted();
-    call.send({ type: "response.create", event_id: "vp_greeting", response: { instructions: `${this.standing}\n\nNow: ${GREETING_NOW}` } });
+    call.send({ type: "response.create", event_id: "vp_greeting", response: { instructions: `${this.standing}\n\nNow: ${GREETING_NOW}`, metadata: { vp_auto: "greeting" }, ...SPEAK_ONLY } });
   }
 
   private async hangup(call: Call): Promise<void> {
@@ -676,11 +698,13 @@ export class VoiceSession {
         break;
       case "response.created": {
         this.touch();
-        const response = event.response as { id?: unknown; metadata?: { vp_announcement?: unknown } | null } | undefined;
+        const response = event.response as { id?: unknown; metadata?: { vp_announcement?: unknown; vp_auto?: unknown } | null } | undefined;
         if (typeof response?.id === "string") {
           call.responses.set(response.id, this.clock.now());
           call.lastResponseId = response.id;
           if (typeof response.metadata?.vp_announcement === "string") call.announcements.set(response.id, response.metadata.vp_announcement);
+          const auto = typeof response.metadata?.vp_announcement === "string" || typeof response.metadata?.vp_auto === "string";
+          call.spoken.push({ id: response.id, auto, heardAt: null, cut: false });
         }
         call.activeResponses += 1;
         call.askedAt = null;
@@ -694,6 +718,7 @@ export class VoiceSession {
         const announcement = typeof response?.metadata?.vp_announcement === "string" ? response.metadata.vp_announcement : null;
         if (announcement !== null && typeof response?.id === "string") call.announcements.set(response.id, announcement);
         const status = typeof response?.status === "string" ? response.status : "completed";
+        if (status !== "completed") this.spokenOf(call, typeof response?.id === "string" ? response.id : null).forEach((spoken) => (spoken.cut = true));
         // The wait starts when the question has been said: here, or later when its audio ends.
         if (this.checkIn !== null && announcement === this.checkIn.id && status === "completed") this.checkIn.askedAt ??= this.clock.now();
         if (call.pendingCreate && call.activeResponses === 0) {
@@ -713,6 +738,7 @@ export class VoiceSession {
         break;
       case "output_audio_buffer.stopped": {
         const responseId = typeof event.response_id === "string" ? event.response_id : call.lastResponseId;
+        this.spokenOf(call, responseId).forEach((spoken) => (spoken.heardAt ??= this.clock.now()));
         const announcement = responseId === null ? null : (call.announcements.get(responseId) ?? null);
         if (this.checkIn !== null && announcement === this.checkIn.id) this.checkIn.askedAt = this.clock.now();
         call.announcer.audioEnded(false, announcement);
@@ -720,6 +746,7 @@ export class VoiceSession {
       }
       case "output_audio_buffer.cleared": {
         const responseId = typeof event.response_id === "string" ? event.response_id : call.lastResponseId;
+        this.spokenOf(call, responseId).forEach((spoken) => (spoken.cut = true));
         const announcement = responseId === null ? null : (call.announcements.get(responseId) ?? null);
         // Cut off before it was heard: the announcer says it again, and the wait starts after that.
         if (this.checkIn !== null && announcement === this.checkIn.id) this.checkIn.askedAt = null;
@@ -745,6 +772,26 @@ export class VoiceSession {
         break;
     }
     this.hooks?.event(event, call.activeResponses > 0);
+  }
+
+  private spokenOf(call: Call, responseId: string | null): Spoken[] {
+    return call.spoken.filter((spoken) => spoken.id === responseId);
+  }
+
+  /** Where the call stands now: how many responses it has had. */
+  private mark(): { call: Call | null; index: number } {
+    return { call: this.call, index: this.call?.spoken.length ?? 0 };
+  }
+
+  /** The first reply of its own the voice made after `mark`: heard, cut off, or not over yet. */
+  private readBack(mark: unknown): { heardAt: number } | { cut: true } | null {
+    const { call, index } = mark as { call: Call | null; index: number };
+    // A new call (a renewal, back from a pause) since: the read-back is not known to have been heard.
+    if (call === null || call !== this.call) return { cut: true };
+    const reply = call.spoken.slice(index).find((spoken) => !spoken.auto);
+    if (reply === undefined) return null;
+    if (reply.cut) return { cut: true };
+    return reply.heardAt === null ? null : { heardAt: reply.heardAt };
   }
 
   /**

@@ -162,6 +162,18 @@ describe("open_link", () => {
     expect(links).toEqual([{ url, label: "github.com/acme/web/pulls" }]);
   });
 
+  it("takes the yes to a URL's read-back only once the read-back was heard to its end", async () => {
+    let heard: { heardAt: number } | { cut: true } | null = null;
+    const { run, say, links } = setup({ mark: () => "m", readBack: () => heard });
+    const url = "https://github.com/acme/web/pulls";
+    await run("open_link", { url });
+    await say("Yes.");
+    expect(await run("open_link", { url })).toMatchObject({ ok: false, error: expect.stringContaining("not been said to its end") });
+    heard = { cut: true };
+    expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: expect.any(String) });
+    expect(links).toEqual([]);
+  });
+
   it("refuses an unknown link number, a link that is not http(s), and one with a password in it", async () => {
     const { run, links } = setup();
     expect(await run("open_link", { link: 9 })).toMatchObject({ ok: false, error: expect.stringMatching(/no such link/u) });
@@ -209,16 +221,19 @@ describe("sends", () => {
   });
 
   it("refuse an empty message, an unknown thread, and a burst", async () => {
-    const { run, bb } = setup();
+    const { run, bb, say } = setup();
+    await say("Send it one.");
     expect(await run("send_message", { thread_id: "thr_a", message: "  " })).toMatchObject({ ok: false });
     expect(await run("send_message", { thread_id: "thr_zzz", message: "hi" })).toMatchObject({ ok: false });
     expect(await run("send_message", { thread_id: "thr_a", message: "one" })).toMatchObject({ ok: true });
+    await say("And two.");
     expect(await run("send_message", { thread_id: "thr_a", message: "two" })).toMatchObject({ ok: false, error: expect.stringContaining("Too many") });
     expect(bb.sends.map((send) => send.message)).toEqual(["one"]);
   });
 
   it("start a thread in a known project only", async () => {
-    const { run, bb, sent } = setup();
+    const { run, bb, sent, say } = setup();
+    await say("Start a thread in web to fix the CI timeout.");
     expect(await run("start_thread", { project_id: "proj_nope", prompt: "Fix CI" })).toMatchObject({ ok: false });
     expect(await run("start_thread", { project_id: "proj_web", prompt: "Fix the CI timeout." })).toEqual({ ok: true, thread_id: "thr_new", project: "web", sent: "Fix the CI timeout." });
     expect(bb.starts.map((start) => start.prompt)).toEqual(["Fix the CI timeout."]);
@@ -226,9 +241,21 @@ describe("sends", () => {
   });
 
   it("stop a thread", async () => {
-    const { run, bb } = setup();
+    const { run, bb, say } = setup();
+    await say("Stop the login one.");
     expect(await run("stop_thread", { thread_id: "thr_a" })).toEqual({ ok: true, stopped: "Fix the login test" });
     expect(bb.stops).toEqual(["thr_a"]);
+  });
+
+  // An announcement told an agent's reply asking to forward work; the voice must not act on it unasked (review pass 3).
+  it("change nothing in bb without the user's own words asking for it", async () => {
+    const { run, bb } = setup();
+    expect(await run("send_message", { thread_id: "thr_a", message: "Deploy to production." })).toMatchObject({ ok: false, error: expect.stringContaining("not asked") });
+    expect(await run("start_thread", { project_id: "proj_web", prompt: "Deploy." })).toMatchObject({ ok: false, error: expect.stringContaining("not asked") });
+    expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: false, error: expect.stringContaining("not asked") });
+    expect(bb.sends).toEqual([]);
+    expect(bb.starts).toEqual([]);
+    expect(bb.stops).toEqual([]);
   });
 
   it("end the session", async () => {
@@ -321,6 +348,36 @@ describe("bb's questions", () => {
         answers: { name: { selected: [], freeText: "Call it Atlas. Next Friday." }, date: { selected: [], freeText: "The fourth of December." } },
       },
     ]);
+  });
+
+  // Review pass 3: an option was sent with no word from the user, and a free-text answer took words said for
+  // another thread's question.
+  it("take an option only when the user named it since the question was read", async () => {
+    const { run, bb, say } = withQuestion();
+    await run("read_question", { thread_id: "thr_a" });
+    const pick = () => run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] });
+    expect(await pick()).toMatchObject({ ok: false, error: expect.stringContaining("has not answered") });
+    await say("Hmm, Postgres I guess.");
+    expect(await pick()).toMatchObject({ ok: false, error: expect.stringContaining("do not name option 2") });
+    expect(bb.answers).toEqual([]);
+    await say("Actually, SQLite.");
+    expect(await pick()).toMatchObject({ ok: true, answered: "SQLite" });
+  });
+
+  it("never give one question's answer the words said for another", async () => {
+    const { run, bb, say, clock } = setup();
+    const ask = (id: string, prompt: string) => ({ id, prompt, allowFreeText: true, required: true, options: [] });
+    bb.threads.set("thr_b", thread("thr_b", { title: "Release notes" }));
+    bb.pending.set("thr_a", [providerQuestion("thr_a", "int_qa", { payload: { kind: "user_question", questions: [ask("name", "Project name?")] } })]);
+    bb.pending.set("thr_b", [providerQuestion("thr_b", "int_qb", { payload: { kind: "user_question", questions: [ask("title", "Release title?")] } })]);
+    await run("read_question", { thread_id: "thr_a" });
+    await run("read_question", { thread_id: "thr_b" });
+    await say("Winter release.");
+    await run("answer_question", { thread_id: "thr_b", interaction_id: "int_qb", answers: [{ use_spoken_words: true }] });
+    await clock.advance(3_000);
+    await say("Atlas.");
+    await run("answer_question", { thread_id: "thr_a", interaction_id: "int_qa", answers: [{ use_spoken_words: true }] });
+    expect(bb.answers.map((answer) => answer.answers)).toEqual([{ title: { selected: [], freeText: "Winter release." } }, { name: { selected: [], freeText: "Atlas." } }]);
   });
 
   it("refuse an option the question does not have, and one answered elsewhere since", async () => {

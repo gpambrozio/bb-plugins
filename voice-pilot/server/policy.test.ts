@@ -8,7 +8,22 @@ describe("saidYes", () => {
     expect(saidYes(words)).toBe(true);
   });
 
-  it.each(["No.", "No, don't approve it", "Yes, but wait", "not yet", "I'm not sure", "Hold on", "deny it", "What does it do?", "", null])(
+  it.each([
+    "No.",
+    "No, don't approve it",
+    "Yes, but wait",
+    "not yet",
+    "I'm not sure",
+    "Hold on",
+    "deny it",
+    "What does it do?",
+    // A question about the yes is no yes (review pass 3), with or without its question mark.
+    "What happens if I say yes?",
+    "what happens if I say yes",
+    "yes I think it deletes the data",
+    "",
+    null,
+  ])(
     "does not take %j as a yes",
     (words) => {
       expect(saidYes(words)).toBe(false);

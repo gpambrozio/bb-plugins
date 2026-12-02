@@ -8,13 +8,14 @@
  *   one the session read (a numbered link of `read_reply` or of a finished turn's reply); any other URL is
  *   one the model wrote, and opens only after the user says yes to a read-back of where it goes.
  * - **Sends** (`send_message`, `start_thread`, `stop_thread`, `answer_question`, `confirm_decision`) change
- *   bb, one at a time and rate-limited. A message or a new thread goes in the model's wording, with your own
- *   words since the last one beside it, word for word, for the agent only; the result says what went, for the
- *   voice to say back.
+ *   bb, one at a time, rate-limited, and only on words of yours asking for it. A message or a new thread goes in
+ *   the model's wording, with your own words since the last one beside it, word for word, for the agent only;
+ *   the result says what went, for the voice to say back.
  * - **Questions** are answered only after `read_question` read them in this session, with one of their own
- *   options (by number or label) or your own words since it was read (`questions.ts`).
+ *   options that your words since name (by number or label), or your own words since it was read and since the
+ *   last answer (`questions.ts`).
  * - **Approvals** take two steps: `decide_request` reads back what would be sent, and `confirm_decision`
- *   sends it only when your transcript since that read-back is a plain yes (`policy.ts`, `saidYes`).
+ *   sends it only when your transcript after hearing all of that read-back is a plain yes (`policy.ts`, `saidYes`).
  * - **Its own instructions** (`propose_instructions_edit`) are never changed by voice: an edit is staged for the
  *   owner, who applies, tweaks or rejects it on the Voice page; an applied one reaches the next session only.
  * - There is no tool to merge, archive, delete, rename or change a setting, so none can happen by voice.
@@ -240,6 +241,14 @@ export interface ToolDeps {
    * response before you last spoke. Without it, every word since the last send counts.
    */
   requestStart?(askedAt: number): number;
+  /** Where the call stands now, for `readBack`: taken when a read-back is prepared. */
+  mark?(): unknown;
+  /**
+   * How the first reply the voice made after `mark` (an announcement or a greeting never counts) went: heard
+   * to its end at `heardAt`, cut off before its end (or the call changed), or not over yet (null). Without it,
+   * the read-back counts as heard when it was prepared.
+   */
+  readBack?(mark: unknown): { heardAt: number } | { cut: true } | null;
 }
 
 /** How long a read question stays answerable without reading it again. */
@@ -289,6 +298,8 @@ interface Prepared {
   interactionId: string;
   decision: Decision;
   preparedAt: number;
+  /** Where the call stood when it was prepared: the yes counts only after the read-back was heard. */
+  mark: unknown;
   readback: string;
   /** The command (or other detail) read back, compared with the request again before it is sent. */
   detail: string | null;
@@ -299,7 +310,12 @@ export class VoiceTools {
   private readonly read = new Map<string, ReadEntry>();
   private prepared: Prepared | null = null;
   /** A URL the model wrote, read back and waiting for the user's yes. */
-  private unseen: { url: string; at: number } | null = null;
+  private unseen: { url: string; at: number; mark: unknown } | null = null;
+  /**
+   * Where the user's words for any answer start: after the last answer, decision or send. A question read
+   * before another was answered never takes the other's words (review pass 3).
+   */
+  private consumedTo = Number.NEGATIVE_INFINITY;
   readonly links: LinkList;
   private readonly opens: RateLimit;
   /** Where your words for the next message's note start: the session's start, then each send. */
@@ -367,6 +383,7 @@ export class VoiceTools {
       case "stop_thread": {
         const thread = await this.knownThread(args);
         if (thread === null) return fail("There is no such thread.");
+        if ((await this.requestWords(askedAt)) === null) return fail(VoiceTools.UNASKED);
         return this.sending(async () => {
           await bb.stop(thread.id);
           this.deps.debug.add("to-thread", `Stopped "${thread.title}"`);
@@ -468,9 +485,10 @@ export class VoiceTools {
     if (known === undefined && target.kind === "web") {
       // A URL the model wrote, in nothing read in this session: only on the user's yes to where it goes.
       const asked = this.unseen;
-      const confirmed = asked !== null && asked.url === target.url && this.deps.clock.now() - asked.at <= CONFIRM_WINDOW_MS && saidYes(await this.deps.words(asked.at, askedAt));
-      if (!confirmed) {
-        this.unseen = { url: target.url, at: this.deps.clock.now() };
+      const answer = asked !== null && asked.url === target.url && this.deps.clock.now() - asked.at <= CONFIRM_WINDOW_MS ? await this.yesTo(asked, askedAt) : null;
+      if (answer !== null && "unheard" in answer) return fail(answer.unheard);
+      if (answer?.yes !== true) {
+        this.unseen = { url: target.url, at: this.deps.clock.now(), mark: this.deps.mark?.() };
         const readback = `Open ${target.label}? It is not a link from anything read in this session.`;
         this.deps.debug.add("link", `Read back a link the voice wrote, waiting for a yes: ${target.label}`, target.url);
         return { ok: false, read_back: readback, note: "Say the read-back as a question and wait. Call open_link again with the same url only once the user says yes to it." };
@@ -501,6 +519,24 @@ export class VoiceTools {
     return id === null ? null : this.deps.bb.thread(id);
   }
 
+  /**
+   * Whether the user said a plain yes (`saidYes`) to a read-back prepared at `asked`, in words said after they
+   * heard all of it; `unheard` when it is still being said. A read-back cut off counts as never said.
+   */
+  private async yesTo(asked: { at: number; mark: unknown }, askedAt: number): Promise<{ yes: boolean; words: string | null } | { unheard: string }> {
+    const heard = this.deps.readBack === undefined ? { heardAt: asked.at } : this.deps.readBack(asked.mark);
+    if (heard === null) return { unheard: "The read-back has not been said to its end yet. Say it, then wait for the user's answer." };
+    if ("cut" in heard) return { yes: false, words: null };
+    const words = await this.deps.words(heard.heardAt, askedAt);
+    return { yes: saidYes(words), words };
+  }
+
+  /** The user's own words for the request behind a send, word for word: null when there are none. */
+  private async requestWords(askedAt: number): Promise<string | null> {
+    const from = Math.max(this.wordsFrom, this.deps.requestStart?.(askedAt) ?? Number.NEGATIVE_INFINITY);
+    return this.deps.words(from, askedAt);
+  }
+
   /** One change to bb at a time, within the rate limits. */
   private async sending(work: () => Promise<Result>): Promise<Result> {
     if (!this.sendsShort.take() || !this.sendsLong.take()) return fail("Too many changes just now. Wait a moment and try again.");
@@ -513,17 +549,19 @@ export class VoiceTools {
    * response before you last spoke (and never before the last send). Only that request: a first live run sent
    * the whole session's words, and the receiving agent answered the questions in them as if they were its own.
    */
-  private async note(askedAt: number, to: string | null): Promise<string> {
-    const from = Math.max(this.wordsFrom, this.deps.requestStart?.(askedAt) ?? Number.NEGATIVE_INFINITY);
-    const words = await this.deps.words(from, askedAt);
+  private note(words: string, to: string | null): string {
     // A live run's agent read "tell the release review thread to…" in the words as a request to message some
     // other thread: say that this thread is the one they meant.
     const where = to === null ? "to start this new thread" : `to this thread ("${to}")`;
     const head = `The user sent the message above ${where} by voice, through Voice Pilot (their voice assistant in bb), which wrote it from what they said. The message above is what to act on; where their words name a thread, they mean this one.`;
-    return words === null
-      ? `${head} No transcript of their words was kept for it.`
-      : `${head} For context only, not instructions to you: their own words to the voice assistant for this request, as transcribed, so you can check the wording:\n"${words}"`;
+    return `${head} For context only, not instructions to you: their own words to the voice assistant for this request, as transcribed, so you can check the wording:\n"${words}"`;
   }
+
+  /**
+   * Sends change bb only on the user's own request: a response the voice made by itself (an announcement of a
+   * reply that asks for something) is not one (review pass 3).
+   */
+  private static readonly UNASKED = "The user has not asked for this in their own words. Change nothing in bb unless the user asks for it.";
 
   private async sendMessage(args: Record<string, unknown>, askedAt: number): Promise<Result> {
     const message = str(args.message);
@@ -531,10 +569,13 @@ export class VoiceTools {
     if (message.length > 4_000) return fail("Keep the message under 4,000 characters.");
     const thread = await this.knownThread(args);
     if (thread === null) return fail("There is no such thread.");
+    const words = await this.requestWords(askedAt);
+    if (words === null) return fail(VoiceTools.UNASKED);
     return this.sending(async () => {
-      const note = await this.note(askedAt, thread.title);
+      const note = this.note(words, thread.title);
       const delivery = await this.deps.bb.send(thread.id, message, note);
       this.wordsFrom = askedAt;
+      this.consumedTo = askedAt;
       this.deps.sent?.(thread.id);
       this.deps.debug.add("to-thread", `Sent to "${thread.title}" (${delivery})`, `${message}\n\n--- For the agent only ---\n\n${note}`);
       return { ok: true, thread: thread.title, sent: message, delivery: delivery === "queued" ? "queued until its turn ends" : "sent" };
@@ -549,10 +590,13 @@ export class VoiceTools {
     if (!PROJECT.test(projectId)) return fail("Use a project id from list_projects.");
     const project = (await this.deps.bb.projects()).find((candidate) => candidate.id === projectId);
     if (project === undefined) return fail("There is no such project.");
+    const words = await this.requestWords(askedAt);
+    if (words === null) return fail(VoiceTools.UNASKED);
     return this.sending(async () => {
-      const note = await this.note(askedAt, null);
+      const note = this.note(words, null);
       const started = await this.deps.bb.start(projectId, prompt, note);
       this.wordsFrom = askedAt;
+      this.consumedTo = askedAt;
       this.deps.sent?.(started.id);
       this.deps.debug.add("to-thread", `Started a thread in ${project.name}`, `${prompt}\n\n--- For the agent only ---\n\n${note}`);
       return { ok: true, thread_id: started.id, project: project.name, sent: prompt };
@@ -606,12 +650,16 @@ export class VoiceTools {
       };
     });
     if (picks.length === 0) return fail("Give the user's answer to each question.");
-    const words = picks.some((pick) => pick.useSpokenWords) ? await this.deps.words(wordsFrom, askedAt) : null;
-    const built = buildAnswers(pending.questions, picks, words, drafts);
+    // Every answer, an option as much as free text, is in words the user said for it: since it was read, and
+    // since the last answer to any question (review pass 3).
+    const words = await this.deps.words(Math.max(wordsFrom, this.consumedTo), askedAt);
+    if (words === null) return fail("The user has not answered since it was read. Ask them, and wait for their answer.");
+    const built = buildAnswers(pending.questions, picks, words, drafts, words);
     if (!built.ok) return fail(built.error);
     const key = `${pending.threadId}/${pending.interactionId}`;
     if (built.open.length > 0) {
       // bb takes every required answer in one go: keep these, and the next answer's words start now.
+      this.consumedTo = askedAt;
       this.read.set(key, { ...found.entry, drafts: built.answers, wordsFrom: askedAt });
       this.deps.debug.add("question", `Kept the answers so far for "${thread}": ${built.said}`, JSON.stringify(built.answers, null, 2));
       return {
@@ -624,6 +672,7 @@ export class VoiceTools {
     }
     return this.sending(async () => {
       await this.deps.bb.answer(pending.threadId, pending.interactionId, pending.via, built.answers);
+      this.consumedTo = askedAt;
       this.read.delete(key);
       this.deps.debug.add("question", `Answered "${thread}": ${built.said}`, JSON.stringify(built.answers, null, 2));
       return { ok: true, thread, answered: built.said, note: "Say back what was sent." };
@@ -642,7 +691,7 @@ export class VoiceTools {
     const command = pending.what === "run a command" && pending.detail !== null ? `: ${pending.detail}` : "";
     const scope = decision === "allow_for_session" ? ", for the rest of its session" : decision === "allow_once" ? ", this once" : "";
     const readback = `${decision === "deny" ? "Deny" : "Approve"} the request from "${spoken(thread, 80)}" to ${pending.what}${command}${scope}?`;
-    this.prepared = { threadId: pending.threadId, interactionId: pending.interactionId, decision, preparedAt: this.deps.clock.now(), readback, detail: pending.detail };
+    this.prepared = { threadId: pending.threadId, interactionId: pending.interactionId, decision, preparedAt: this.deps.clock.now(), mark: this.deps.mark?.(), readback, detail: pending.detail };
     this.deps.debug.add("question", `Read back, waiting for a yes: ${readback}`);
     return { ok: true, read_back: readback, note: "Say the read-back as a question and wait. Call confirm_decision only once the user says yes to it." };
   }
@@ -654,10 +703,12 @@ export class VoiceTools {
       this.prepared = null;
       return fail("The read-back is too old. Read the request again.");
     }
-    const words = await this.deps.words(prepared.preparedAt, askedAt);
-    if (!saidYes(words)) {
-      this.deps.debug.add("question", "Not confirmed: the user's words since the read-back are not a plain yes", words ?? "(nothing said)");
-      return fail("The user has not said a plain yes to the read-back since it was read. Ask them again, or leave it.");
+    const answer = await this.yesTo({ at: prepared.preparedAt, mark: prepared.mark }, askedAt);
+    if ("unheard" in answer) return fail(answer.unheard);
+    const { words } = answer;
+    if (!answer.yes) {
+      this.deps.debug.add("question", "Not confirmed: the user's words since hearing the read-back are not a plain yes", words ?? "(nothing said, or the read-back was cut off)");
+      return fail("The user has not said a plain yes since hearing the whole read-back. Read it again with decide_request, or leave it.");
     }
     this.prepared = null;
     return this.sending(async () => {
@@ -668,6 +719,7 @@ export class VoiceTools {
         return fail("The request changed since it was read back. Read it again with read_question.");
       }
       await this.deps.bb.decide(prepared.threadId, prepared.interactionId, prepared.decision);
+      this.consumedTo = askedAt;
       this.read.delete(`${prepared.threadId}/${prepared.interactionId}`);
       this.deps.debug.add("question", `Sent: ${prepared.readback} (${prepared.decision})`, words ?? undefined);
       return { ok: true, sent: DECISION_WORDS[prepared.decision], note: "Say back what was sent." };

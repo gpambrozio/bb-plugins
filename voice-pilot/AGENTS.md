@@ -41,8 +41,11 @@ the voice.
   generic "run a plugin command" tool: other plugins' commands can do all of these.
 - **A question is answered only with your spoken choice.** `answer_question` works only on an interaction
   `read_question` read in this session in the last ten minutes, still pending; an option must be one of the
-  question's own, by number or label (`buildAnswers`); a free-text answer is what you said after the read,
-  from the transcript (`UtteranceLog.between`), never text from the model. The result says what was sent,
+  question's own, by number or label (`buildAnswers`), and one your words since the read name (`optionNamed`:
+  its number, its label, or a word of its label no other option has); a free-text answer is what you said after
+  the read, from the transcript (`UtteranceLog.between`), never text from the model. No answer without your
+  words, and no answer takes words said before the last answer, decision or send (`consumedTo`): reading A,
+  answering B, then answering A once sent B's words to A too (review pass 3). The result says what was sent,
   and the instructions tell the voice to say it back. **One free-text answer per call**: a span of
   transcript has no boundary between two answers, so "Call it Atlas. Next Friday." once went to both
   "Project name?" and "Target date?" (review pass 1). A call that answers some questions is kept on the read
@@ -50,8 +53,11 @@ the voice.
   bb gets every answer at once when the last required one comes.
 - **An approval needs your yes to its read-back.** `decide_request` only prepares one decision (one the
   interaction offers) and answers the read-back; `confirm_decision` sends it only when your transcript
-  between the read-back and the confirming response is a plain yes (`saidYes`: a yes word and no no word),
-  within two minutes. The "approve it" that led to the read-back does not count. **The read-back is the
+  after you heard the whole read-back and before the confirming response is a plain yes (`saidYes`: a yes word,
+  no no word, no question, nothing but yes words and the few that go with them), within two minutes. The window
+  opens when the read-back's audio ends (`readBack`: the first response after it was prepared that is not the
+  voice's own); one you talked over, or a new call since, takes no yes. "What happens if I say yes?" once passed
+  (review pass 3). The "approve it" that led to the read-back does not count. **The read-back is the
   whole command, never a cut of it**: a command is kept whole (only whitespace folded), and one longer than
   `COMMAND_VOICE_MAX` (300 characters) cannot be approved by voice at all (`inBb`; the voice sends the owner to
   bb and may still deny it), because a cut-off end (`…; rm -rf ./data`) would be approved unheard (review pass
@@ -61,10 +67,13 @@ the voice.
   what you said from the start of the last voice response before you last spoke (`requestStart`), never
   before the last send. The first live run sent every word since the session began, and the thread's agent
   answered "what's waiting on me?" and the question's answer as if they were addressed to it, then went on
-  role-playing the voice in its later turns (`session.test.ts`, "the note beside a message"). The result says
-  what was sent. Sends are `queue-if-active`, so a spoken message never steers a running turn.
+  role-playing the voice in its later turns (`session.test.ts`, "the note beside a message"). A send (and a stop)
+  with no words of yours for it is refused (`UNASKED`). The result says what was sent. Sends are `queue-if-active`, so a spoken message never steers a running turn.
 - **The rules are not editable.** The **Instructions** setting (greeting included) is the owner's;
   `RULES` always follows it. They are a second line only: the tools and the transcript checks are the first.
+- **What the voice says by itself calls no tool.** The greeting, the cue that it is back and every announcement
+  are `response.create`s with `tool_choice: "none"` (`SPEAK_ONLY`): an announcement puts an agent's reply in
+  the conversation, and a reply asking to forward work must not become a send (review pass 3).
 - **It speaks first.** The sideband's first opening sets the tools, puts the running threads in as an item
   and asks for the greeting, before any word from the microphone. A renewal says nothing.
 - **No other plugin opens or steers a session,** and the credential never reaches the app or any log:

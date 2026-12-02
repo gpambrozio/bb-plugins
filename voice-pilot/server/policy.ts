@@ -133,17 +133,32 @@ export function isNoise(text: string | null): boolean {
   return words.every((word) => FILLER.test(word));
 }
 
-const YES = /\b(yes|yeah|yep|yup|approve|approved|allow|allowed|confirm|confirmed|go ahead|do it|send it|sure|ok|okay|correct|affirmative)\b/iu;
+const YES = /\b(yes|yeah|yep|yup|approve|approved|allow|allowed|confirm|confirmed|go ahead|do it|send it|open it|sure|ok|okay|correct|affirmative|absolutely|definitely)\b/iu;
 const NO = /\b(no|nope|not|don't|dont|do not|cancel|stop|wait|hold on|deny|denied|never|negative)\b/iu;
+/**
+ * Every word a plain yes may hold: the yes words and the few that go with them ("yes, go ahead and do it,
+ * please"). A word outside it ("what happens if I say yes") makes the words something other than a yes.
+ */
+const YES_ONLY = new Set(
+  (
+    "yes yeah yep yup ya yah approve approved allow allowed confirm confirmed sure ok okay correct affirmative absolutely definitely " +
+    "go ahead do it send open please that's thats right fine alright all good sounds and then just so oh well thanks thank you"
+  ).split(" "),
+);
+/** A plain yes is short. */
+const YES_MAX_WORDS = 8;
 
 /**
- * Whether `words` are a plain yes: one of the yes words and none of the no words, so "yes, approve it"
- * passes and "no, don't approve it", "yes, but wait" and "not yet" do not. On your transcript only.
+ * Whether `words` are a plain, standalone yes: a yes word, no no word, no question, and nothing but yes words
+ * and the few that go with them. "yes, approve it" and "go ahead" pass; "no, don't approve it", "yes, but
+ * wait", "not yet" and "what happens if I say yes?" do not. On your transcript only.
  */
 export function saidYes(words: string | null): boolean {
   if (words === null) return false;
-  const text = words.replace(/[’']/gu, "'");
-  return YES.test(text) && !NO.test(text);
+  const text = words.replace(/[’']/gu, "'").toLowerCase();
+  if (text.includes("?") || !YES.test(text) || NO.test(text)) return false;
+  const tokens = text.split(/[^\p{L}\p{N}']+/u).filter((word) => word !== "");
+  return tokens.length <= YES_MAX_WORDS && tokens.every((word) => YES_ONLY.has(word));
 }
 
 /** At most `limit` uses in any `windowMs`. */

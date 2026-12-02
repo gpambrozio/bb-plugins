@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { RULES, ownInstructions } from "./instructions";
 import { PromptEdits } from "./prompt-edits";
 import { ALIVE_TIMEOUT_MS, CHECK_IN_WAIT_MS, GOODBYE_MS, IDLE_CHECK_MS, IDLE_END_MS, PAUSE_END_MS, VoiceSessions, WORDS_WAIT_MS, type AnnounceLevel, type SessionSignal } from "./session";
-import { FakeBb, FakeClock, FakeRealtime, quietLog, settle, thread, type FakeSideband } from "./testing/fakes";
+import { FakeBb, FakeClock, FakeRealtime, commandApproval, quietLog, settle, thread, type FakeSideband } from "./testing/fakes";
 
 async function setup(options: { announce?: AnnounceLevel; instructions?: string } = {}) {
   const realtime = new FakeRealtime();
@@ -185,6 +185,75 @@ describe("tools on the sideband", () => {
   });
 });
 
+describe("responses the voice makes by itself", () => {
+  // An announcement holds an agent's reply, which may ask for anything: such a response may speak, and call
+  // no tool (review pass 3).
+  it("call no tools: the greeting, the cue that it is back and every announcement", async () => {
+    const { sessions, sideband } = await started();
+    await respond(sideband);
+    sessions.news("failed", "thr_a");
+    await settle();
+    const created = sideband.ofType("response.create") as { event_id: string; response?: { tool_choice?: unknown } }[];
+    expect(created.map((event) => event.event_id)).toEqual(["vp_greeting", expect.stringMatching(/^vp_ann_/u)]);
+    for (const event of created) expect(event.response?.tool_choice).toBe("none");
+  });
+});
+
+describe("an approval by voice", () => {
+  async function approving() {
+    const harness = await started();
+    harness.bb.pending.set("thr_a", [commandApproval("thr_a")]);
+    await respond(harness.sideband); // the greeting
+    await respond(harness.sideband, { tool: { name: "read_question", args: { thread_id: "thr_a" } } });
+    await respond(harness.sideband);
+    await hear(harness, "u1", "Approve it.");
+    await respond(harness.sideband, { tool: { name: "decide_request", args: { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" } } });
+    return harness;
+  }
+  async function hear({ sideband, clock }: { sideband: FakeSideband; clock: FakeClock }, id: string, text: string) {
+    await clock.advance(1_000);
+    sideband.emit({ type: "input_audio_buffer.committed", item_id: id });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: id, transcript: text });
+    await settle();
+  }
+  /** The response that says the read-back; its audio plays to its end unless `cut`. */
+  async function readBack({ sideband, clock }: { sideband: FakeSideband; clock: FakeClock }, during?: () => Promise<void>, cut = false) {
+    sideband.emit({ type: "response.created", response: { id: "resp_readback", metadata: null } });
+    sideband.emit({ type: "output_audio_buffer.started", response_id: "resp_readback" });
+    await clock.advance(2_000);
+    await during?.();
+    sideband.emit({ type: "response.done", response: { id: "resp_readback", status: cut ? "cancelled" : "completed", metadata: null } });
+    sideband.emit({ type: cut ? "output_audio_buffer.cleared" : "output_audio_buffer.stopped", response_id: "resp_readback" });
+    await settle();
+  }
+  const confirm = (sideband: FakeSideband) => respond(sideband, { tool: { name: "confirm_decision" } });
+
+  // A yes said over the read-back, before it was heard to its end, is no yes to it (review pass 3).
+  it("takes a yes only once the read-back has been heard to its end", async () => {
+    const harness = await approving();
+    await readBack(harness, () => hear(harness, "u2", "Yes."));
+    await confirm(harness.sideband);
+    expect(harness.bb.decisions).toEqual([]);
+    await hear(harness, "u3", "Yes.");
+    await confirm(harness.sideband);
+    expect(harness.bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }]);
+  });
+
+  it("takes no yes to a read-back the user cut off, nor a question about it", async () => {
+    const harness = await approving();
+    await readBack(harness, undefined, true);
+    await hear(harness, "u2", "Yes.");
+    await confirm(harness.sideband);
+    expect(harness.bb.decisions).toEqual([]);
+
+    const again = await approving();
+    await readBack(again);
+    await hear(again, "u2", "What happens if I say yes?");
+    await confirm(again.sideband);
+    expect(again.bb.decisions).toEqual([]);
+  });
+});
+
 describe("the note beside a message", () => {
   /** The user says `text`: committed and transcribed a moment later. */
   async function say(sideband: FakeSideband, clock: { advance(ms: number): Promise<void> }, id: string, text: string) {
@@ -226,7 +295,7 @@ describe("announcements", () => {
   }
 
   const announcements = (sideband: FakeSideband) =>
-    sideband.ofType("response.create").filter((event) => (event.response as { metadata?: unknown } | undefined)?.metadata !== undefined);
+    sideband.ofType("response.create").filter((event) => (event.response as { metadata?: { vp_announcement?: unknown } } | undefined)?.metadata?.vp_announcement !== undefined);
 
   it("say a thread now waiting on the user at the next gap, once per question", async () => {
     const { sessions, sideband } = await quiet();
@@ -248,10 +317,13 @@ describe("announcements", () => {
   });
 
   it("say a finished turn only for a thread messaged by voice, unless set to all root threads", async () => {
-    const { sessions, sideband, bb } = await quiet();
+    const { sessions, sideband, bb, clock } = await quiet();
     sessions.news("finished", "thr_a");
     await settle();
     expect(announcements(sideband)).toHaveLength(0);
+    await clock.advance(1_000);
+    sideband.emit({ type: "input_audio_buffer.committed", item_id: "item_go" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_go", transcript: "Tell it to go on." });
     await respond(sideband, { tool: { name: "send_message", args: { thread_id: "thr_a", message: "Go on." } } });
     expect(bb.sends).toHaveLength(1);
     await respond(sideband);
@@ -409,7 +481,7 @@ describe("turns", () => {
     sideband.emit({ type: "input_audio_buffer.speech_started" });
     sideband.emit({ type: "input_audio_buffer.speech_stopped" });
     await settle();
-    const announced = () => sideband.ofType("response.create").filter((event) => (event.response as { metadata?: unknown } | undefined)?.metadata !== undefined);
+    const announced = () => sideband.ofType("response.create").filter((event) => (event.response as { metadata?: { vp_announcement?: unknown } } | undefined)?.metadata?.vp_announcement !== undefined);
     expect(announced()).toHaveLength(0);
     await clock.advance(WORDS_WAIT_MS + 10);
     await settle();
