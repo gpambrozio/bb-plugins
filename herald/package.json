@@ -1,6 +1,16 @@
 {
   "name": "@gpambrozio/bb-plugin-herald",
   "version": "0.13.1",
+  "keywords": [
+    "speech",
+    "text-to-speech",
+    "voice",
+    "announcements",
+    "alerts",
+    "attention",
+    "questions",
+    "permissions"
+  ],
   "license": "MIT",
   "author": "gpambrozio (https://github.com/gpambrozio)",
   "homepage": "https://github.com/gpambrozio/bb-plugins/tree/main/herald#readme",
@@ -54,6 +64,9 @@
     "server": "./server.ts",
     "host": "./host.ts",
     "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "notifications"
   },
   "dependencies": {
     "@get-bb/plugin-sdk": "0.6.104",

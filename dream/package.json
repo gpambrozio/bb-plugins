@@ -1,6 +1,17 @@
 {
   "name": "@gpambrozio/bb-plugin-dream",
   "version": "0.1.0",
+  "keywords": [
+    "memory",
+    "claude-code",
+    "auto-dream",
+    "consolidation",
+    "memory-md",
+    "overnight",
+    "schedule",
+    "dry-run",
+    "backups"
+  ],
   "license": "MIT",
   "author": "gpambrozio (https://github.com/gpambrozio)",
   "homepage": "https://github.com/gpambrozio/bb-plugins/tree/main/dream#readme",
@@ -52,6 +63,9 @@
     "server": "./server.ts",
     "host": "./host.ts",
     "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "memory-and-context"
   },
   "dependencies": {
     "@radix-ui/react-checkbox": "^1.4.1",

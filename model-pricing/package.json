@@ -1,6 +1,18 @@
 {
   "name": "@gpambrozio/bb-plugin-model-pricing",
   "version": "0.1.1",
+  "keywords": [
+    "price-comparison",
+    "cost",
+    "tokens",
+    "llm",
+    "anthropic",
+    "openai",
+    "openrouter",
+    "fireworks",
+    "ollama",
+    "models-dev"
+  ],
   "license": "MIT",
   "author": "gpambrozio (https://github.com/gpambrozio)",
   "homepage": "https://github.com/gpambrozio/bb-plugins/tree/main/model-pricing#readme",
@@ -45,6 +57,9 @@
     },
     "server": "./server.ts",
     "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "token-usage-and-limits"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.3.0",

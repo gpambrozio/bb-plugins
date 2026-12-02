@@ -1,6 +1,15 @@
 {
   "name": "@gpambrozio/bb-plugin-terminals",
   "version": "0.5.1",
+  "keywords": [
+    "shell",
+    "tabs",
+    "remote-shell",
+    "multi-machine",
+    "xterm",
+    "console",
+    "pty"
+  ],
   "license": "MIT",
   "author": "gpambrozio (https://github.com/gpambrozio)",
   "homepage": "https://github.com/gpambrozio/bb-plugins/tree/main/terminals#readme",
@@ -46,6 +55,12 @@
     },
     "server": "./server.ts",
     "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "command-line",
+    "secondaryCategories": [
+      "utilities"
+    ]
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

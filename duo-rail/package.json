@@ -1,6 +1,18 @@
 {
   "name": "@gpambrozio/bb-plugin-duo-rail",
   "version": "0.2.0",
+  "keywords": [
+    "iphone",
+    "iphone-duo",
+    "foldable",
+    "phone",
+    "mobile",
+    "ios",
+    "buttons",
+    "shortcuts",
+    "toolbar",
+    "navigation"
+  ],
   "license": "MIT",
   "author": "gpambrozio (https://github.com/gpambrozio)",
   "homepage": "https://github.com/gpambrozio/bb-plugins/tree/main/duo-rail#readme",
@@ -45,6 +57,12 @@
     },
     "server": "./server.ts",
     "app": "./app.tsx"
+  },
+  "bbMarketplace": {
+    "category": "themes-and-appearance",
+    "secondaryCategories": [
+      "thread-management"
+    ]
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.5.0",
