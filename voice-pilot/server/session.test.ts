@@ -616,6 +616,22 @@ describe("the ten-minute check-in", () => {
     expect(ended()).toMatchObject({ reason: "quiet for ten minutes" });
   });
 
+  // Astra review, finding 14: every speech start reset the ten minutes, so a room's noise kept a session open.
+  it("is not put off by noise: only words and the voice's replies start the ten minutes over", async () => {
+    const { pass, checkIns, sideband } = await quietSession();
+    for (let minute = 1; minute <= 10; minute += 1) {
+      await pass(60_000);
+      sideband.emit({ type: "input_audio_buffer.speech_started" });
+      sideband.emit({ type: "input_audio_buffer.speech_stopped" });
+      sideband.emit({ type: "input_audio_buffer.committed", item_id: `item_cough_${minute}` });
+      sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: `item_cough_${minute}`, transcript: "Hmm." });
+      await settle();
+    }
+    expect(sideband.ofType("response.create").filter((event) => (event.response as { metadata?: { vp_announcement?: unknown } } | undefined)?.metadata?.vp_announcement === undefined)).toHaveLength(1);
+    await pass(IDLE_CHECK_MS);
+    expect(checkIns()).toHaveLength(1);
+  });
+
   it("drops a check-in not yet asked when the user speaks first", async () => {
     const { pass, checkIns, sideband } = await quietSession();
     sideband.emit({ type: "output_audio_buffer.started" });

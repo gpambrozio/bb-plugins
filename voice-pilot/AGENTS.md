@@ -182,7 +182,9 @@ the voice.
   `CHECK_IN_WAIT_MS` (25 s, fixed: not a setting) of the question's audio ending end it with the old reason,
   "quiet for ten minutes", which owners' hooks may match. A check-in still unasked after `CHECK_IN_STUCK_MS`
   ends the session too, a pause drops it (the minutes start over on resume), and a renewal re-asks on the new
-  call.
+  call. The minutes start over on the user's transcribed words and on the voice's responses, never on a speech
+  start: a cough or room noise starts speech too, and repeated noise once kept a session open for good (astra
+  review, finding 14).
 - **The window holding the call is the one the voice drives.** `open_thread` publishes an `open` signal with
   the session id; only the controller holding that session navigates. The window reports the thread on its
   screen at Talk, on every heartbeat and when it changes, for `current_thread`.

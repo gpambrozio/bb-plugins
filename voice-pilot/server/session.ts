@@ -10,7 +10,7 @@
  * - **Renewal at the cap.** OpenAI ends a session at 60 minutes. At 57 the app is asked for a new offer, a
  *   second call is made with the same config, seeded with a recap, and the first call is hung up once the
  *   app's new leg connected.
- * - **The ten-minute check-in.** After ten minutes with no speech, no response and no announcement, the voice
+ * - **The ten-minute check-in.** After ten minutes with no words (noise is not words), no response and no announcement, the voice
  *   asks whether to keep listening, as an announcement: at the next gap, never over you or over its own reply.
  *   Your words after it (any real words: "yes", "go on") keep the session, and the ten minutes start over; a
  *   stop or a no is the model's `end_session`, as at any time; no words within `CHECK_IN_WAIT_MS` of the
@@ -731,7 +731,7 @@ export class VoiceSession {
     this.trace(call, event);
     switch (event.type) {
       case "input_audio_buffer.speech_started":
-        this.touch();
+        // Not activity yet: a cough starts speech too. Words reset the ten minutes once transcribed.
         call.userTalking = true;
         call.announcer.userSpeaking(true);
         break;
