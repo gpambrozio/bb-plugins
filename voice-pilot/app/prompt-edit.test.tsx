@@ -140,6 +140,24 @@ describe("the review card", () => {
     await waitFor(() => expect(applied).toEqual([{ id: "edit_2", reviewed: NOW }]));
   });
 
+  it("never carries a tweak over to the next edit, even when no edit waited in between", async () => {
+    const { rpc, state, applied } = server(edit());
+    const view = renderSlot({ component: PromptEditCard }, {}, { rpc });
+    fireEvent.click(await screen.findByRole("button", { name: "Tweak" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: `${NOW}\n\nCall the user Samantha.` } });
+    // Another window rejects edit_1, and the voice stages edit_2 after.
+    state.staged = null;
+    await view.experimental_invalidateRpc([PROMPT_EDIT_TAG]);
+    await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+    state.staged = edit({ id: "edit_2", proposed: `${NOW}\n\nBe short.`, summary: "Be short" });
+    await view.experimental_invalidateRpc([PROMPT_EDIT_TAG]);
+    await screen.findByText("Be short");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Apply tweak" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(applied).toEqual([{ id: "edit_2", reviewed: NOW }]));
+  });
+
   it("redraws the diff when the instructions change, and applies against what it shows", async () => {
     const { rpc, state, applied } = server(edit());
     const view = renderSlot({ component: PromptEditCard }, {}, { rpc });

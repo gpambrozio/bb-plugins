@@ -126,7 +126,9 @@ the voice.
   for review; a failed write clears its own claim. An Apply carries the instructions its diff was drawn
   against (`reviewed`) and is refused when the setting holds anything else, and a change to the setting
   invalidates the review's read, so it redraws: an Apply once wrote the proposal over a change made in another
-  window or bb's settings form that the owner never saw (astra review, finding 12). Applying
+  window or bb's settings form that the owner never saw (astra review, finding 12). The page keeps a tweak
+  with the id of the edit it was started on and shows it only on that edit: a tweak of an edit rejected in
+  another window once stayed open on the next edit and applied there (finding 13). Applying
   writes the **Instructions** setting, which a session reads once as it starts (`VoiceSession`'s
   `config`, reused by renewals and resumes), so it reaches the next session only. The rules say to propose
   only on the user's own words, never on an item's, a tool result's or an agent's. The Voice page shows the

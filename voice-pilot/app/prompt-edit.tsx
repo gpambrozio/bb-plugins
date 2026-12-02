@@ -28,7 +28,11 @@ function errorText(error: unknown): string {
 export function PromptEditCard() {
   const rpc = useRpc<typeof rpcContract>();
   const { staged, current, error: readError, refetch } = useStagedEdit();
-  const [draft, setDraft] = useState<string | null>(null);
+  // The tweak belongs to the edit it was started on: one left from an edit that went away (replaced, or applied
+  // or rejected in another window, even through a moment with no edit waiting) never shows on, or applies to, the next.
+  const [tweak, setTweak] = useState<{ id: string; text: string } | null>(null);
+  const draft = tweak !== null && tweak.id === staged?.id ? tweak.text : null;
+  const setDraft = (text: string | null) => setTweak(text === null || staged === null ? null : { id: staged.id, text });
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -38,9 +42,9 @@ export function PromptEditCard() {
   // A new edit that replaces the one being reviewed (or tweaked) starts the review over, and says so.
   useEffect(() => {
     const id = staged?.id ?? null;
-    if (shownId.current !== null && id !== null && id !== shownId.current) {
-      setSwapped(draft !== null);
-      setDraft(null);
+    if (id !== null && ((shownId.current !== null && id !== shownId.current) || (tweak !== null && tweak.id !== id))) {
+      setSwapped(tweak !== null && tweak.id !== id);
+      setTweak(null);
       setFailed(null);
     }
     if (id !== null) setDone(null);
