@@ -226,7 +226,9 @@ the voice.
   (bb closes the file at dispose) stops storing that session with one warning and never ends the call. The
   live session reads from memory, every other from the store, so a reload's new copy shows the old copy's
   session as soon as it has ended. Every text is `scrub`bed before memory or disk: keep `scrub` widening
-  rather than adding a second filter at the store.
+  rather than adding a second filter at the store. A JSON text is scrubbed string by string before it is printed
+  (`scrubText`): printed first, a quoted value's quotes are escaped and the text rules miss them, which let a
+  quoted password in a `read_reply` answer reach the kept log (astra pass 2, finding 10).
 - **Settings button:** the debug view's *Settings* pushes bb's internal `/settings/plugins/voice-pilot` route
   (`app/open-settings.ts`, as `firstmate-crew` does). A moved route lands on bb's not-found page without
   failing, so the Voice hooks section, drawn only on that page, marks it shown on mount; when it has not

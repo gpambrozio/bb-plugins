@@ -18,9 +18,9 @@ function store(bb: BbPluginApi, warnings: string[] = []): DebugStore {
 }
 
 /** The voice sessions as `server.ts` wires them, over the fake host's database. */
-function voiceSessions(bb: BbPluginApi, clock: FakeClock, realtime = new FakeRealtime()) {
+function voiceSessions(bb: BbPluginApi, clock: FakeClock, realtime = new FakeRealtime(), fakeBb = new FakeBb()) {
   const sessions = new VoiceSessions(
-    { realtime, bb: new FakeBb(), clock, log: quietLog(), publish: () => undefined },
+    { realtime, bb: fakeBb, clock, log: quietLog(), publish: () => undefined },
     async () => ({ model: "gpt-realtime-2.1", effort: "low", voice: "marin", eagerness: "auto" as const, instructions: "", announce: "talked-to" as const }),
     store(bb),
   );
@@ -139,6 +139,29 @@ describe("the kept debug logs", () => {
     expect(log.page(0).entries.map((entry) => entry.text)).toEqual(["one", "two"]);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/^The debug log of voice session vp_1 is no longer saved: /u);
+  });
+
+  // Astra review pass 2, finding 10: a quoted value in a tool's answer is JSON-escaped (\") before it is logged,
+  // and one passed the text rules into the kept log.
+  it("store no quoted secret from a real tool answer, in any row of the session", async () => {
+    const clock = new FakeClock();
+    const host = createFakePluginHost({ pluginId: "voice-pilot" });
+    const fakeBb = new FakeBb();
+    const marker = "marker-7f3a9c";
+    fakeBb.replies.set("thr_a", `Deployed with PASSWORD="${marker}-double" and API_KEY='${marker}-single', then ran mysql --password "${marker}-option".`);
+    const { sessions, realtime } = voiceSessions(host.bb, clock, new FakeRealtime(), fakeBb);
+    const { sessionId } = await sessions.start("v=0 offer", null, "thr_a", false, null);
+    const sideband = realtime.last;
+    sideband.open();
+    await settle();
+    sideband.emit({ type: "response.created", response: { id: "resp_1", metadata: null } });
+    sideband.emit({ type: "response.function_call_arguments.done", response_id: "resp_1", call_id: "call_1", name: "read_reply", arguments: JSON.stringify({ thread_id: "thr_a" }) });
+    sideband.emit({ type: "response.done", response: { id: "resp_1", status: "completed", metadata: null } });
+    await settle();
+    const rows = host.bb.storage.database().prepare("SELECT * FROM debug_entries WHERE session_id = ?").all(sessionId) as Array<{ kind: string }>;
+    expect(rows.some((row) => row.kind === "tool-result")).toBe(true);
+    expect(JSON.stringify(rows)).not.toContain(marker);
+    expect(JSON.stringify(allEntries((after) => sessions.debugPage(after, sessionId)))).not.toContain(marker);
   });
 
   it("store nothing secret", () => {

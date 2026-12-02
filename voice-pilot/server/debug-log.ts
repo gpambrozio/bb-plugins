@@ -118,6 +118,31 @@ export function scrub(text: string): string {
     .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*=\s*)(?!\[redacted\])[^\s"'&]+`, "giu"), "$1[redacted]");
 }
 
+/** `value` with every string in it scrubbed, keys included. */
+function scrubDeep(value: unknown): unknown {
+  if (typeof value === "string") return scrub(value);
+  if (Array.isArray(value)) return value.map(scrubDeep);
+  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), scrubDeep(item)]));
+  return value;
+}
+
+/**
+ * `text` scrubbed. A JSON text (a tool's answer, its arguments) is scrubbed string by string before it is
+ * printed again: once printed, a quoted value's quotes are escaped (`PASSWORD=\"…\"`), which the text rules
+ * do not read as quotes, and one such value once reached the kept log (astra review pass 2, finding 10).
+ */
+export function scrubText(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      return scrub(JSON.stringify(scrubDeep(JSON.parse(trimmed)), null, 2));
+    } catch {
+      // Not JSON: scrubbed as text.
+    }
+  }
+  return scrub(text);
+}
+
 export class DebugLog {
   private readonly entries: DebugEntry[] = [];
   private seq = 0;
@@ -158,7 +183,7 @@ export class DebugLog {
     this.seq += 1;
     const entry: DebugEntry = { seq: this.seq, at: this.now(), kind, title: scrub(title).slice(0, 300) };
     if (text !== undefined && text !== "") {
-      const clean = scrub(text);
+      const clean = scrubText(text);
       entry.text = clean.length > DEBUG_MAX_TEXT ? `${clean.slice(0, DEBUG_MAX_TEXT)}… (${clean.length - DEBUG_MAX_TEXT} more characters cut)` : clean;
     }
     this.entries.push(entry);
