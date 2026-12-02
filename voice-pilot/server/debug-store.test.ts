@@ -123,6 +123,7 @@ describe("the kept debug logs", () => {
     expect(memory[0]).toMatchObject({ kind: "briefing", text: "Be brief." });
     expect(memory.at(-1)?.title).toBe(`Reply ${count - 1}`);
     expect(kept.page("vp_big", 0)?.dropped).toBe(log.page(0).dropped);
+    expect(kept.page("vp_big", 0)?.keptFrom).toEqual(log.page(0).keptFrom);
     expect(log.page(0).dropped).toBeGreaterThan(count / 2 - 2);
   });
 

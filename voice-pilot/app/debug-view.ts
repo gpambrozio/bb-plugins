@@ -39,7 +39,9 @@ export function mergePage(state: DebugState, page: DebugPage): { state: DebugSta
   if (page.entries.length === 0 && page.dropped === state.dropped && page.live === state.live) return { state, reread: false };
   const last = nextSeq(state);
   const added = page.entries.filter((entry) => entry.seq > last);
-  return { state: { ...state, entries: [...state.entries, ...added], dropped: page.dropped, live: page.live }, reread: false };
+  // What the server's cap dropped goes here too, so an open view stays within the caps (astra review, finding 15).
+  const kept = [...state.entries, ...added].filter((entry) => entry.seq >= (entry.kind === "briefing" ? page.keptFrom.briefing : page.keptFrom.other));
+  return { state: { ...state, entries: kept, dropped: page.dropped, live: page.live }, reread: false };
 }
 
 /** How long a session ran (or has run so far): "40 s", "12 min", "1 h 5 min". */

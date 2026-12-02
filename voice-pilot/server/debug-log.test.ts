@@ -30,6 +30,8 @@ describe("the debug log", () => {
     expect(all[0]?.kind).toBe("briefing");
     expect(all[1]?.title).toBe("Turn 6");
     expect(log.page(0).dropped).toBe(6);
+    // The briefing is seq 1, the turns from 2: the first six turns went.
+    expect(log.page(0).keptFrom).toEqual({ briefing: 1, other: 8 });
   });
 
   it("cuts a very long text and says by how much", () => {

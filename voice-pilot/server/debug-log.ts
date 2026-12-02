@@ -68,8 +68,29 @@ export interface DebugPage {
   more: boolean;
   /** How many entries the cap has dropped so far. */
   dropped: number;
+  /**
+   * The oldest seq still kept, of the briefings and of the other entries: the cap drops each kind oldest first,
+   * so a reader drops anything older it still shows (`app/debug-view.ts`, `mergePage`). Past the last seq when
+   * none of that kind is kept.
+   */
+  keptFrom: KeptFrom;
   /** The session is still going here, so its log can grow. */
   live: boolean;
+}
+
+export interface KeptFrom {
+  briefing: number;
+  other: number;
+}
+
+/** `KeptFrom` for the entries kept, `next` (the seq after the last) for a kind with none. */
+export function keptFrom(kept: readonly Pick<DebugEntry, "seq" | "kind">[], next: number): KeptFrom {
+  const from: KeptFrom = { briefing: next, other: next };
+  for (const entry of kept) {
+    const key = entry.kind === "briefing" ? "briefing" : "other";
+    from[key] = Math.min(from[key], entry.seq);
+  }
+  return from;
 }
 
 /** A field or variable whose name says it holds a secret. */
@@ -169,6 +190,7 @@ export class DebugLog {
       entries: after.slice(0, DEBUG_PAGE_ENTRIES),
       more: after.length > DEBUG_PAGE_ENTRIES,
       dropped: this.dropped,
+      keptFrom: keptFrom(this.entries, this.seq + 1),
       live: this.live,
     };
   }
@@ -184,6 +206,7 @@ export const DebugPageSchema = z.object({
   entries: z.array(z.object({ seq: z.number(), at: z.number(), kind: z.enum(DEBUG_KINDS), title: z.string(), text: z.string().optional() })),
   more: z.boolean(),
   dropped: z.number(),
+  keptFrom: z.object({ briefing: z.number(), other: z.number() }),
   live: z.boolean(),
 });
 
@@ -202,4 +225,4 @@ export const DebugSessionsSchema = z.object({
 });
 
 /** The page before any session. */
-export const EMPTY_DEBUG_PAGE: DebugPage = { sessionId: null, startedAt: null, entries: [], more: false, dropped: 0, live: false };
+export const EMPTY_DEBUG_PAGE: DebugPage = { sessionId: null, startedAt: null, entries: [], more: false, dropped: 0, keptFrom: { briefing: 0, other: 0 }, live: false };

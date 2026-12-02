@@ -148,7 +148,14 @@ export class DebugStore implements DebugSink {
       .prepare("SELECT seq, at, kind, title, text FROM debug_entries WHERE session_id = ? AND seq > ? ORDER BY seq LIMIT ?")
       .all(sessionId, afterSeq, DEBUG_PAGE_ENTRIES + 1) as EntryRow[];
     const entries = rows.slice(0, DEBUG_PAGE_ENTRIES).map(toEntry);
-    return { sessionId, startedAt: session.started_at, entries, more: rows.length > DEBUG_PAGE_ENTRIES, dropped: session.dropped, live: false };
+    const floors = this.db
+      .prepare(
+        "SELECT MIN(CASE WHEN kind = 'briefing' THEN seq END) AS briefing, MIN(CASE WHEN kind <> 'briefing' THEN seq END) AS other, MAX(seq) AS last FROM debug_entries WHERE session_id = ?",
+      )
+      .get(sessionId) as { briefing: number | null; other: number | null; last: number | null };
+    const next = (floors.last ?? 0) + 1;
+    const kept = { briefing: floors.briefing ?? next, other: floors.other ?? next };
+    return { sessionId, startedAt: session.started_at, entries, more: rows.length > DEBUG_PAGE_ENTRIES, dropped: session.dropped, keptFrom: kept, live: false };
   }
 
   private write(sessionId: string, run: () => void): void {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { DebugEntry, DebugPage } from "../server/debug-log";
+import { DEBUG_MAX_ENTRIES, DebugLog, type DebugEntry, type DebugPage } from "../server/debug-log";
 import {
   DEBUG_OPEN_WAIT_MS,
   DEBUG_TAB,
@@ -20,7 +20,7 @@ import {
 } from "./debug-view";
 
 const entry = (seq: number, overrides: Partial<DebugEntry> = {}): DebugEntry => ({ seq, at: 1_000 + seq * 100, kind: "heard", title: `Entry ${seq}`, ...overrides });
-const page = (sessionId: string | null, entries: DebugEntry[], more = false, live = true): DebugPage => ({ sessionId, startedAt: 1_000, entries, more, dropped: 0, live });
+const page = (sessionId: string | null, entries: DebugEntry[], more = false, live = true): DebugPage => ({ sessionId, startedAt: 1_000, entries, more, dropped: 0, keptFrom: { briefing: 0, other: 0 }, live });
 
 describe("the debug view's state", () => {
   it("takes a first session's page whole, then adds only what is new", () => {
@@ -29,6 +29,29 @@ describe("the debug view's state", () => {
     expect(nextSeq(state)).toBe(2);
     ({ state } = mergePage(state, page("vp_1", [entry(2), entry(3)])));
     expect(state.entries.map((item) => item.seq)).toEqual([1, 2, 3]);
+  });
+
+  // Astra review, finding 15: an open view kept every entry the server's cap had dropped, past the caps.
+  it("drops what the server's cap dropped, so an open view stays within the caps", () => {
+    const log = new DebugLog("vp_1", 0, () => 0);
+    log.add("briefing", "Standing instructions", "Be brief.");
+    let state = EMPTY_DEBUG;
+    const read = () => {
+      for (;;) {
+        const next = log.page(nextSeq(state));
+        state = mergePage(state, next).state;
+        if (!next.more) break;
+      }
+    };
+    for (let i = 0; i < DEBUG_MAX_ENTRIES + 50; i += 1) {
+      log.add("turn", `Turn ${i}`);
+      if (i % 100 === 0) read();
+    }
+    read();
+    expect(state.entries).toHaveLength(DEBUG_MAX_ENTRIES);
+    expect(state.entries[0]?.kind).toBe("briefing");
+    expect(state.entries[1]?.title).toBe("Turn 51");
+    expect(state.dropped).toBe(51);
   });
 
   it("starts over when listening starts again, reading the new session from its start", () => {

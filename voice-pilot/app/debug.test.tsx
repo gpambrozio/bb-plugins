@@ -21,7 +21,7 @@ type Rpc = PluginRpcTestHandlers<typeof rpcContract>;
 
 function rpc(): Rpc {
   return {
-    "debug.log": async () => ({ sessionId: null, startedAt: null, entries: [], more: false, dropped: 0, live: false }),
+    "debug.log": async () => ({ sessionId: null, startedAt: null, entries: [], more: false, dropped: 0, keptFrom: { briefing: 0, other: 0 }, live: false }),
     "debug.sessions": async () => ({ sessions: [] }),
     "hooks.status": async () => ({ machines: [] }),
   } as Partial<Rpc> as Rpc;
@@ -45,8 +45,8 @@ describe("the debug view's session selector", () => {
     { id: "vp_old", startedAt: at, lastAt: at + 12 * 60_000, endedAt: at + 12 * 60_000, place: "bb's phone app", entries: 1, live: false },
   ];
   const pages: Record<string, DebugPage> = {
-    vp_live: { sessionId: "vp_live", startedAt: at + 3_600_000, entries: [{ seq: 1, at: at + 3_610_000, kind: "heard", title: "You said", text: "What is running now?" }], more: false, dropped: 0, live: true },
-    vp_old: { sessionId: "vp_old", startedAt: at, entries: [{ seq: 1, at: at + 1_000, kind: "heard", title: "You said", text: "Yesterday's question" }], more: false, dropped: 0, live: false },
+    vp_live: { sessionId: "vp_live", startedAt: at + 3_600_000, entries: [{ seq: 1, at: at + 3_610_000, kind: "heard", title: "You said", text: "What is running now?" }], more: false, dropped: 0, keptFrom: { briefing: 0, other: 0 }, live: true },
+    vp_old: { sessionId: "vp_old", startedAt: at, entries: [{ seq: 1, at: at + 1_000, kind: "heard", title: "You said", text: "Yesterday's question" }], more: false, dropped: 0, keptFrom: { briefing: 0, other: 0 }, live: false },
   };
 
   function kept(asked: Array<{ afterSeq: number; sessionId?: string }>): Rpc {

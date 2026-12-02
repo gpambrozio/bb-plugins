@@ -216,7 +216,9 @@ the voice.
 - **Kept debug logs:** each entry is written as it is added to `bb.storage.database()` (`debug-store.ts`,
   append-only `DEBUG_MIGRATIONS`); a session's start deletes all but the newest `DEBUG_KEEP_SESSIONS` (5).
   `DebugLog` enforces both caps (2,000 entries, `DEBUG_MAX_SESSION_CHARS` = 1,000,000 characters, briefings
-  kept) and drops the same seqs from the store, so a kept session reads as the live one did. A failed write
+  kept) and drops the same seqs from the store, so a kept session reads as the live one did. Each page says
+  the oldest seq still kept of the briefings and of the rest (`keptFrom`), and an open view drops what is older
+  (`mergePage`): it once kept every entry the cap had dropped, past the caps (astra review, finding 15). A failed write
   (bb closes the file at dispose) stops storing that session with one warning and never ends the call. The
   live session reads from memory, every other from the store, so a reload's new copy shows the old copy's
   session as soon as it has ended. Every text is `scrub`bed before memory or disk: keep `scrub` widening
