@@ -55,6 +55,8 @@ export const CHECK_IN_STUCK_MS = 2 * 60_000;
 export const IDLE_CHECK_MS = 15_000;
 /** A session the app has not said it holds for this long ends (the app says so every `ALIVE_EVERY_MS`). */
 export const ALIVE_TIMEOUT_MS = 50_000;
+/** How long the voice's mute waits for the window to say its microphone is off. */
+export const MUTE_ACK_MS = 5_000;
 /** After end_session, long enough for the goodbye to be heard. */
 export const GOODBYE_MS = 2_500;
 const SIDEBAND_RETRIES = 2;
@@ -310,6 +312,8 @@ export class VoiceSession {
   private pausedAt: number | null = null;
   /** News that came while paused, to be put to the next call when the app comes back. */
   private missed: ((call: Call) => void)[] = [];
+  /** The voice's mute, waiting for the window to say its microphone is off. */
+  private muting: { done(ok: boolean): void } | null = null;
 
   constructor(
     readonly id: string,
@@ -340,7 +344,7 @@ export class VoiceSession {
         this.deps.publish({ sessionId: this.id, type: "open", threadId, ...(label === undefined ? {} : { label }) });
       },
       openLink: (url, label) => this.deps.publish({ sessionId: this.id, type: "open-link", url, label }),
-      mute: () => this.deps.publish({ sessionId: this.id, type: "mute" }),
+      mute: () => this.mute(),
       ...(deps.stageInstructions === undefined ? {} : { stageInstructions: deps.stageInstructions }),
       links: this.links,
       focused: () => this.focusedThread,
@@ -408,10 +412,40 @@ export class VoiceSession {
     await this.hangup(retiring);
   }
 
-  /** The app still holds the call; `threadId` is the thread on its screen now, if any. */
-  alive(threadId?: string | null): void {
+  /** The app still holds the call; `threadId` is the thread on its screen now, if any, and `muted` its microphone. */
+  alive(threadId?: string | null, muted?: boolean): void {
     this.lastAlive = this.clock.now();
     if (threadId !== undefined) this.focusedThread = threadId;
+    // A mute the window missed (bb's link was down when it was said) is said again.
+    if (muted === false && this.muting !== null) this.deps.publish({ sessionId: this.id, type: "mute" });
+    this.muted(muted);
+  }
+
+  /**
+   * Asks the window holding the call to mute, as its Mute button does; answers whether it said its microphone
+   * is off within `MUTE_ACK_MS`. The signal is not kept, so a window that missed it during a reconnect kept
+   * its microphone on while the voice said it was muted (review pass 3).
+   */
+  private mute(): Promise<boolean> {
+    this.muting?.done(false);
+    return new Promise((resolve) => {
+      const entry = {
+        done: (ok: boolean) => {
+          if (this.muting !== entry) return;
+          this.muting = null;
+          this.clock.clearTimeout(timer);
+          resolve(ok);
+        },
+      };
+      const timer = this.clock.setTimeout(() => entry.done(false), MUTE_ACK_MS);
+      this.muting = entry;
+      this.deps.publish({ sessionId: this.id, type: "mute" });
+    });
+  }
+
+  /** The window said whether its microphone is off. */
+  muted(value: boolean | undefined): void {
+    if (value === true) this.muting?.done(true);
   }
 
   /** The thread on the screen of the window holding the call changed. */
@@ -535,6 +569,7 @@ export class VoiceSession {
   async end(reason: string): Promise<void> {
     if (this.ended) return;
     this.ended = true;
+    this.muting?.done(false);
     // Not awaited: a hook never holds the call up. `VoiceSessions.dispose` waits for it, briefly.
     void this.hooks?.end(reason);
     for (const timer of this.timers) this.clock.clearTimeout(timer);
@@ -1170,10 +1205,15 @@ export class VoiceSessions {
   }
 
   /** The app's heartbeat, with the thread on its screen; answers whether its session is still the live one. */
-  alive(sessionId: string, threadId?: string | null): boolean {
+  alive(sessionId: string, threadId?: string | null, muted?: boolean): boolean {
     if (this.live?.id !== sessionId) return false;
-    this.live.alive(threadId);
+    this.live.alive(threadId, muted);
     return true;
+  }
+
+  /** The window answered the voice's mute. */
+  muted(sessionId: string, muted: boolean): void {
+    if (this.live?.id === sessionId) this.live.muted(muted);
   }
 
   focus(sessionId: string, threadId: string | null): void {

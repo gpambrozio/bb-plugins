@@ -49,7 +49,10 @@ export const rpcContract = defineRpcContract({
   "session.pause": { input: z.object({ sessionId: z.string(), reason: z.string().max(80) }), output: z.object({ paused: z.boolean() }) },
   /** The phone is back: a new offer for the paused session's next call. */
   "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp }), output: z.object({ answerSdp: z.string() }) },
-  "session.alive": { input: z.object({ sessionId: z.string(), threadId: ThreadId.optional() }), output: z.object({ live: z.boolean() }) },
+  /** The app still holds the call: the thread on its screen, and whether its microphone is muted. */
+  "session.alive": { input: z.object({ sessionId: z.string(), threadId: ThreadId.optional(), muted: z.boolean().optional() }), output: z.object({ live: z.boolean() }) },
+  /** The window answered the voice's mute: whether its microphone track is now disabled. */
+  "session.muted": { input: z.object({ sessionId: z.string(), muted: z.boolean() }), output: z.null() },
   /** The thread on the screen of the window holding the call changed. */
   "session.focus": { input: z.object({ sessionId: z.string(), threadId: ThreadId }), output: z.null() },
   "session.current": { input: z.object({}), output: z.object({ sessionId: z.string().nullable() }) },

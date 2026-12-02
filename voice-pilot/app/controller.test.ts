@@ -485,11 +485,13 @@ describe("bb's mobile app leaving the screen", () => {
     expect(voice.snapshot.phase).toBe("idle");
   });
 
-  it("mutes when the voice is asked to, as Mute does, and never unmutes", async () => {
-    const { voice, tracks } = await live("desktop");
+  it("mutes when the voice is asked to, as Mute does, says so to the server, and never unmutes", async () => {
+    const { voice, tracks, calls } = await live("desktop");
     voice.onSignal({ sessionId: "vp_1", type: "mute" });
     expect(voice.snapshot.muted).toBe(true);
     expect(tracks[0]?.enabled).toBe(false);
+    // The server waits for this before the voice says the user is muted (review pass 3).
+    expect(calls.filter((call) => call.method === "session.muted").map((call) => call.input)).toEqual([{ sessionId: "vp_1", muted: true }]);
     voice.onSignal({ sessionId: "vp_1", type: "mute" });
     expect(voice.snapshot.muted).toBe(true);
     voice.onSignal({ sessionId: "vp_other", type: "mute" });

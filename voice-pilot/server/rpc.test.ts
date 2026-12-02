@@ -75,6 +75,7 @@ describe("the session RPCs", () => {
     await expect(handlers["session.resume"]({ sessionId: "vp_1", sdp: "v=0 offer" }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["session.alive"]({ sessionId: "vp_1" }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["session.focus"]({ sessionId: "vp_1", threadId: null }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(handlers["session.muted"]({ sessionId: "vp_1", muted: true }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["session.current"]({}, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["debug.log"]({ afterSeq: 0 }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["debug.log"]({ afterSeq: 0, sessionId: "vp_0" }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });

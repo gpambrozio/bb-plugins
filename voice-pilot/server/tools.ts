@@ -230,8 +230,8 @@ export interface ToolDeps {
   focused(): string | null;
   /** Ends the session once the goodbye has been heard. */
   end(): void;
-  /** Mutes the microphone of the window holding the call, as its Mute button does. */
-  mute?(): void;
+  /** Mutes the microphone of the window holding the call, as its Mute button does; answers whether it said so. */
+  mute?(): Promise<boolean>;
   /** Stages an edit of the instructions for the owner's review; never applies it. */
   stageInstructions?(request: StageRequest): Promise<StageResult>;
   /** A message went to this thread, or it was started: its finished turn is news. */
@@ -409,7 +409,10 @@ export class VoiceTools {
         return { ok: true };
       case "mute_microphone":
         if (this.deps.mute === undefined) return fail("The microphone cannot be muted from here.");
-        this.deps.mute();
+        if (!(await this.deps.mute())) {
+          this.deps.debug.add("error", "The window holding the call did not confirm the mute");
+          return fail("The window holding the call did not confirm the mute, so the microphone may still be on. Tell the user to tap Mute on the Voice Pilot card or the Voice page.");
+        }
         this.deps.debug.add("session", "Muted the microphone, as the user asked");
         return {
           ok: true,

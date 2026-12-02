@@ -68,7 +68,7 @@ export function promptHandlers(prompts: Pick<PromptEdits, "read" | "apply" | "re
 }
 
 export function sessionHandlers(
-  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "alive" | "focus" | "current" | "debugPage" | "debugSessions">,
+  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "alive" | "muted" | "focus" | "current" | "debugPage" | "debugSessions">,
   hooks: HooksRpcPort,
 ): Omit<ExperimentalPluginRpcHandlersWithContext<typeof rpcContract>, PromptMethods> {
   return {
@@ -102,9 +102,14 @@ export function sessionHandlers(
       requireApp(ctx?.experimental_caller);
       return sessions.resume(sessionId, sdp);
     },
-    "session.alive": async ({ sessionId, threadId }, ctx) => {
+    "session.alive": async ({ sessionId, threadId, muted }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      return { live: sessions.alive(sessionId, threadId) };
+      return { live: sessions.alive(sessionId, threadId, muted) };
+    },
+    "session.muted": async ({ sessionId, muted }, ctx) => {
+      requireApp(ctx?.experimental_caller);
+      sessions.muted(sessionId, muted);
+      return null;
     },
     "session.focus": async ({ sessionId, threadId }, ctx) => {
       requireApp(ctx?.experimental_caller);

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { RULES, ownInstructions } from "./instructions";
 import { PromptEdits } from "./prompt-edits";
-import { ALIVE_TIMEOUT_MS, CHECK_IN_WAIT_MS, GOODBYE_MS, IDLE_CHECK_MS, IDLE_END_MS, PAUSE_END_MS, VoiceSessions, WORDS_WAIT_MS, type AnnounceLevel, type SessionSignal } from "./session";
+import { ALIVE_TIMEOUT_MS, CHECK_IN_WAIT_MS, GOODBYE_MS, MUTE_ACK_MS, IDLE_CHECK_MS, IDLE_END_MS, PAUSE_END_MS, VoiceSessions, WORDS_WAIT_MS, type AnnounceLevel, type SessionSignal } from "./session";
 import { FakeBb, FakeClock, FakeRealtime, commandApproval, quietLog, settle, thread, type FakeSideband } from "./testing/fakes";
 
 async function setup(options: { announce?: AnnounceLevel; instructions?: string } = {}) {
@@ -28,6 +28,12 @@ async function started(options: Parameters<typeof setup>[0] & { phone?: boolean 
   sideband.open();
   await settle();
   return { ...harness, sessionId, sideband };
+}
+
+/** The last tool answer put in the conversation. */
+function toolAnswer(sideband: FakeSideband): unknown {
+  const outputs = sideband.ofType("conversation.item.create").map((event) => event.item as { type?: string; output?: string }).filter((item) => item.type === "function_call_output");
+  return JSON.parse(outputs.at(-1)?.output ?? "null");
 }
 
 let responses = 0;
@@ -150,13 +156,33 @@ describe("tools on the sideband", () => {
   });
 
   it("mute the microphone of the window holding the call, and keep the session up", async () => {
-    const { sideband, signals, sessionId, clock } = await started();
+    const { sideband, signals, sessionId, clock, sessions } = await started();
     await respond(sideband, { tool: { name: "mute_microphone" } });
     expect(signals).toContainEqual({ sessionId, type: "mute" });
+    sessions.muted(sessionId, true);
+    await settle();
+    expect(toolAnswer(sideband)).toMatchObject({ ok: true, muted: true });
     await clock.advance(GOODBYE_MS);
     expect(signals.some((signal) => signal.type === "state" && signal.state === "ended")).toBe(false);
     // The voice reads the tool's answer: that they are muted, and how to unmute.
     expect(sideband.ofType("response.create").at(-1)).toMatchObject({ event_id: expect.stringMatching(/^vp_tool_/u) });
+  });
+
+  // Review pass 3: the mute signal is not kept, so a window that missed it kept its microphone on while the voice
+  // said it was muted.
+  it("say the microphone is muted only once the window says so, and say the mute again to a window that missed it", async () => {
+    const { sideband, signals, sessionId, clock, sessions } = await started();
+    await respond(sideband, { tool: { name: "mute_microphone" } });
+    // A heartbeat from a window still unmuted: the mute is said again.
+    sessions.alive(sessionId, undefined, false);
+    expect(signals.filter((signal) => signal.type === "mute")).toHaveLength(2);
+    sessions.alive(sessionId, undefined, true);
+    await settle();
+    expect(toolAnswer(sideband)).toMatchObject({ ok: true, muted: true });
+
+    await respond(sideband, { tool: { name: "mute_microphone" } });
+    await clock.advance(MUTE_ACK_MS);
+    expect(toolAnswer(sideband)).toMatchObject({ ok: false, error: expect.stringContaining("did not confirm the mute") });
   });
 
   it("know the thread on screen from the app's heartbeat", async () => {

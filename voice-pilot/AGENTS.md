@@ -163,7 +163,9 @@ the voice.
   first handshake once left a call with no tools and no greeting). A later reopening takes what was under way
   as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3).
 - **"Mute" mutes, never ends.** `mute_microphone` publishes a `mute` signal; the window holding the call
-  disables its microphone track as its Mute button does, and the voice says how to unmute (a tap: once muted,
+  disables its microphone track as its Mute button does and answers `session.muted`, and only then does the voice
+  say so (`MUTE_ACK_MS`; a heartbeat still unmuted while it waits gets the signal again, and no answer is a
+  failure the voice reports: a missed signal once left the microphone on, review pass 3). It says how to unmute (a tap: once muted,
   nothing said is heard, so there is no unmute by voice). The card says so too. A muted session is still
   asked at ten quiet minutes, and ends when nobody unmutes to answer.
 - **Ten quiet minutes ask; they do not end.** `checkingIn` (from the idle check) queues `CHECK_IN_NOW` as an

@@ -261,7 +261,7 @@ export class VoiceController {
     const sessionId = this.sessionId;
     if (sessionId === null || this.rpc === null) return;
     try {
-      const { live } = await this.rpc.call("session.alive", { sessionId, threadId: this.focusedThread });
+      const { live } = await this.rpc.call("session.alive", { sessionId, threadId: this.focusedThread, muted: this.state.muted });
       if (!live && this.sessionId === sessionId) this.teardown("The voice session ended.");
     } catch {
       // A missed beat is not an end; the server ends a session it stops hearing from.
@@ -319,8 +319,11 @@ export class VoiceController {
       }
       this.set({ opened: { label: signal.label, ok } });
     } else if (signal.type === "mute") {
-      // The voice was asked to mute: the same mute as the Mute button, and never an unmute.
+      // The voice was asked to mute: the same mute as the Mute button, and never an unmute. The server waits to
+      // hear the microphone is off before the voice says so.
       if (this.state.phase === "live" && !this.state.muted) this.toggleMute();
+      const muted = this.state.phase === "live" && this.state.muted;
+      void this.rpc?.call("session.muted", { sessionId: signal.sessionId, muted }).catch(() => null);
     } else if (signal.state === "paused") this.pause(signal.reason ?? "paused", false);
     else if (signal.state === "ended") this.teardown(signal.reason === undefined ? "The voice session ended." : `Voice ended: ${signal.reason}.`);
   }

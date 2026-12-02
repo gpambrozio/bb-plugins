@@ -26,7 +26,10 @@ function setup(extra: Partial<ToolDeps> = {}) {
     openLink: (url, label) => links.push({ url, label }),
     focused: () => focused,
     end: () => (ended += 1),
-    mute: () => (muted += 1),
+    mute: async () => {
+      muted += 1;
+      return true;
+    },
     sent: (id) => sent.push(id),
     ...extra,
   });
