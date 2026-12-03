@@ -156,6 +156,8 @@ interface Spoken {
   heardAt: number | null;
   /** Cut off before its end: talked over, or cancelled. */
   cut: boolean;
+  /** What it said, as its audio transcripts have it; null until one comes. */
+  said: string | null;
 }
 
 /** What this side sent on the sideband, for the debug log; a tool's answer is logged with its name instead. */
@@ -800,7 +802,7 @@ export class VoiceSession {
           call.lastResponseId = response.id;
           if (typeof response.metadata?.vp_announcement === "string") call.announcements.set(response.id, response.metadata.vp_announcement);
           const auto = typeof response.metadata?.vp_announcement === "string" || typeof response.metadata?.vp_auto === "string";
-          call.spoken.push({ id: response.id, startedAt: this.clock.now(), auto, heardAt: null, cut: false });
+          call.spoken.push({ id: response.id, startedAt: this.clock.now(), auto, heardAt: null, cut: false, said: null });
         }
         call.activeResponses += 1;
         call.askedAt = null;
@@ -827,7 +829,12 @@ export class VoiceSession {
         break;
       }
       case "response.output_audio_transcript.done":
-        if (typeof event.transcript === "string") this.remember("voice", event.transcript);
+        if (typeof event.transcript === "string") {
+          this.remember("voice", event.transcript);
+          // What a read-back's reply said, checked before a yes to it counts (astra review pass 4, finding 2).
+          const transcript = event.transcript;
+          this.spokenOf(call, typeof event.response_id === "string" ? event.response_id : null).forEach((spoken) => (spoken.said = spoken.said === null ? transcript : `${spoken.said} ${transcript}`));
+        }
         break;
       case "output_audio_buffer.started":
         call.announcer.audio(true);
@@ -882,9 +889,9 @@ export class VoiceSession {
   /**
    * The first reply of its own the voice made after `mark`: heard, cut off, or not over yet. `until` is when the
    * voice next began to speak after it (null while it has not): words after that answer what it said then, not
-   * the read-back (astra review pass 2, finding 2).
+   * the read-back (astra review pass 2, finding 2). `said` is its transcript, checked against the read-back.
    */
-  private readBack(mark: unknown): { heardAt: number; until: number | null } | { cut: true } | null {
+  private readBack(mark: unknown): { heardAt: number; until: number | null; said: string | null } | { cut: true } | null {
     const { call, index } = mark as { call: Call | null; index: number };
     // A new call (a renewal, back from a pause) since: the read-back is not known to have been heard.
     if (call === null || call !== this.call) return { cut: true };
@@ -893,7 +900,7 @@ export class VoiceSession {
     if (reply === undefined) return null;
     if (reply.cut) return { cut: true };
     if (reply.heardAt === null) return null;
-    return { heardAt: reply.heardAt, until: call.spoken[at + 1]?.startedAt ?? null };
+    return { heardAt: reply.heardAt, until: call.spoken[at + 1]?.startedAt ?? null, said: reply.said };
   }
 
   /**

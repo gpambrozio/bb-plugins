@@ -155,7 +155,7 @@ describe("open_link", () => {
   it("opens a URL the model wrote only after the user says yes to its read-back", async () => {
     const { run, say, links } = setup();
     const url = "https://github.com/acme/web/pulls";
-    expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: "Open github.com/acme/web/pulls? It is not a link from anything read in this session." });
+    expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: "It is not a link from anything read in this session. Open github.com/acme/web/pulls?" });
     expect(links).toEqual([]);
     await say("hmm, not sure");
     expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: expect.any(String) });
@@ -166,7 +166,7 @@ describe("open_link", () => {
   });
 
   it("takes the yes to a URL's read-back only once the read-back was heard to its end", async () => {
-    let heard: { heardAt: number; until: number | null } | { cut: true } | null = null;
+    let heard: { heardAt: number; until: number | null; said: string | null } | { cut: true } | null = null;
     const { run, say, links } = setup({ mark: () => "m", readBack: () => heard });
     const url = "https://github.com/acme/web/pulls";
     await run("open_link", { url });
@@ -464,7 +464,7 @@ describe("approvals", () => {
     await run("read_question", { thread_id: "thr_a" });
     await say("Approve it.");
     const prepared = await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
-    expect(prepared).toMatchObject({ ok: true, read_back: 'Approve the request from "Fix the login test" to run a command: npm test, this once?' });
+    expect(prepared).toMatchObject({ ok: true, read_back: '"Fix the login test" asks to run a command in /w: npm test.\nApprove it, this once?' });
     // The "approve it" that led here was said before the read-back: it is no yes to it.
     expect(await run("confirm_decision")).toMatchObject({ ok: false });
     expect(bb.decisions).toEqual([]);
@@ -514,7 +514,7 @@ describe("approvals", () => {
     const prepared = await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
     expect(prepared).toMatchObject({
       ok: true,
-      read_back: 'Approve the request from "Fix the login test" to go ahead with its plan: 1. Add the test. 2. Run it. 3. Drop the staging database, this once?',
+      read_back: '"Fix the login test" asks to go ahead with its plan: 1. Add the test. 2. Run it. 3. Drop the staging database.\nApprove it, this once?',
     });
     await say("Yes.");
     expect(await run("confirm_decision")).toMatchObject({ ok: true });
@@ -558,6 +558,47 @@ describe("approvals", () => {
     expect(bb.decisions).toEqual([]);
   });
 
+  // Astra review pass 4, finding 17: tidying the plan's end turned a closing "../.." into "../", and the
+  // question ran on in the plan's last sentence.
+  it("read a plan back word for word, and ask in a sentence of its own", async () => {
+    const { run, bb, say } = setup();
+    const plan = "1. Build the bundle.\n2. Copy the generated files to ../..";
+    bb.pending.set("thr_a", [
+      { ...commandApproval("thr_a"), payload: { kind: "approval", availableDecisions: ["allow_once", "deny"], reason: null, subject: { kind: "plan", plan, planFilePath: null, itemId: "i" } } },
+    ]);
+    const read = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { read_aloud: string }[] };
+    expect(read.waiting[0]?.read_aloud).toContain("Copy the generated files to ../..");
+    await say("Approve it.");
+    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" })).toMatchObject({
+      read_back: '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to ../..\nApprove it, this once?',
+    });
+  });
+
+  // Astra review pass 4, finding 27: "npm run migrate" read back the same in staging and in production, and a
+  // change of directory alone after the read-back was sent. The directory is read back, and any change to bb's
+  // request since, in a field read back or not, is read back again rather than sent.
+  it("read a command back with where it runs, and send nothing when any of the request changed since", async () => {
+    const { run, bb, say, clock } = setup();
+    const migrate = (change: Record<string, unknown>) => {
+      const approval = commandApproval("thr_a", "int_a1", undefined, "npm run migrate") as { payload: { subject: Record<string, unknown> } };
+      return { ...approval, payload: { ...approval.payload, subject: { ...approval.payload.subject, ...change } } };
+    };
+    for (const change of [{ cwd: "/srv/app/production" }, { actions: [{ type: "unknown", command: "npm run migrate -- --all" }] }]) {
+      bb.pending.set("thr_a", [migrate({ cwd: "/srv/app/staging" })]);
+      const read = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { read_aloud: string }[] };
+      expect(read.waiting[0]?.read_aloud).toContain("run a command in /srv/app/staging: npm run migrate.");
+      await say("Approve it.");
+      expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" })).toMatchObject({
+        read_back: '"Fix the login test" asks to run a command in /srv/app/staging: npm run migrate.\nApprove it, this once?',
+      });
+      bb.pending.set("thr_a", [migrate({ cwd: "/srv/app/staging", ...change })]);
+      await say("Yes.");
+      expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("changed since it was read back") });
+      expect(bb.decisions).toEqual([]);
+      await clock.advance(60_000);
+    }
+  });
+
   it("read back the whole command, its last part included", async () => {
     const { run, bb, say } = setup();
     const command = `printf '%s' ${"word ".repeat(50).trim()}; rm -rf ./important-data`;
@@ -565,7 +606,7 @@ describe("approvals", () => {
     const read = await run("read_question", { thread_id: "thr_a" });
     expect(JSON.stringify(read)).toContain("rm -rf ./important-data");
     const prepared = await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
-    expect(prepared).toMatchObject({ ok: true, read_back: `Approve the request from "Fix the login test" to run a command: ${command}, this once?` });
+    expect(prepared).toMatchObject({ ok: true, read_back: `"Fix the login test" asks to run a command in /w: ${command}.\nApprove it, this once?` });
     await say("Yes.");
     expect(await run("confirm_decision")).toMatchObject({ ok: true });
     expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }]);
@@ -590,7 +631,7 @@ describe("approvals", () => {
     // Denying it unheard is safe, and still takes a read-back and a yes.
     expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "deny" })).toMatchObject({
       ok: true,
-      read_back: 'Deny the request from "Fix the login test" to run a command?',
+      read_back: '"Fix the login test" asks to run a command in /w.\nDeny it?',
     });
     await say("Yes.");
     expect(await run("confirm_decision")).toMatchObject({ ok: true, sent: "deny it" });
@@ -613,7 +654,7 @@ describe("approvals", () => {
     bb.pending.set("thr_a", [change(["/w"])]);
     await run("read_question", { thread_id: "thr_a" });
     expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_for_session" })).toMatchObject({
-      read_back: 'Approve the request from "Fix the login test" to change files: write /w/src, for the rest of its session, which also lets it write /w?',
+      read_back: '"Fix the login test" asks to change files: write /w/src.\nApprove it for the rest of its session, which also lets it write /w?',
     });
     // The grant widened after the read-back: not what the user heard.
     bb.pending.set("thr_a", [change(["/"])]);

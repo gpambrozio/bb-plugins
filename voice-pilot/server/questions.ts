@@ -56,6 +56,16 @@ export type Pending =
        * for, the plan's opening: read back with the decision, and compared again before it is sent.
        */
       detail: string | null;
+      /**
+       * Where it runs: a command's working directory, read with it ("npm run migrate" is not the same request in
+       * staging and in production, astra review pass 4, finding 27); null when bb gives none.
+       */
+      place: string | null;
+      /**
+       * bb's whole request, every field in a fixed order: compared before a decision is sent, so a change to any of
+       * it since the read-back (the directory alone, say) is read back again rather than approved.
+       */
+      fingerprint: string;
       /** What approving it for the rest of its session also grants (bb's `sessionGrant`); null for nothing more. */
       sessionScope: string | null;
       reason: string | null;
@@ -157,7 +167,7 @@ function tooLong(what: string, text: string): string {
   return `${what} is too long to read aloud in full (${text.length} characters), so it cannot be approved by voice. Approve it in bb.`;
 }
 
-function approvalWhat(subject: Record<string, unknown>): { what: string; detail: string | null; inBb: string | null } {
+function approvalWhat(subject: Record<string, unknown>): { what: string; detail: string | null; inBb: string | null; place?: string } {
   const text = (key: string) => (typeof subject[key] === "string" ? (subject[key] as string) : null);
   switch (subject.kind) {
     case "command": {
@@ -165,10 +175,13 @@ function approvalWhat(subject: Record<string, unknown>): { what: string; detail:
       if (command === null) return { what: "run a command", detail: null, inBb: "bb did not say which command it is, so it cannot be approved by voice. Approve it in bb." };
       // Whitespace only is folded (a newline reads as a space): every character of the command is kept.
       const whole = command.replace(/\s+/gu, " ").trim();
-      if (whole.length > COMMAND_VOICE_MAX) {
-        return { what: "run a command", detail: null, inBb: `The command is too long to read aloud in full (${whole.length} characters), so it cannot be approved by voice. Approve it in bb.` };
+      const cwd = text("cwd")?.replace(/\s+/gu, " ").trim() ?? "";
+      const place = cwd === "" ? {} : { place: cwd };
+      if (whole.length + cwd.length > COMMAND_VOICE_MAX) {
+        const said = cwd === "" ? "The command is" : "The command and where it runs are";
+        return { what: "run a command", detail: null, ...place, inBb: `${said} too long to read aloud in full (${whole.length + cwd.length} characters), so it cannot be approved by voice. Approve it in bb.` };
       }
-      return { what: "run a command", detail: whole, inBb: null };
+      return { what: "run a command", detail: whole, ...place, inBb: null };
     }
     case "file_change": {
       const scope = text("writeScope");
@@ -206,6 +219,18 @@ function approvalWhat(subject: Record<string, unknown>): { what: string; detail:
   }
 }
 
+/** `value` as JSON with every object's keys sorted, so the same request always reads the same. */
+export function canonicalJson(value: unknown): string {
+  const sorted = (item: unknown): unknown => {
+    if (Array.isArray(item)) return item.map(sorted);
+    if (typeof item === "object" && item !== null) {
+      return Object.fromEntries(Object.keys(item).sort().map((key) => [key, sorted((item as Record<string, unknown>)[key])]));
+    }
+    return item;
+  };
+  return JSON.stringify(sorted(value));
+}
+
 /** One of bb's pending interactions as the voice handles it; null when it is no longer pending. */
 export function parsePending(interaction: unknown): Pending | null {
   const base = Base.safeParse(interaction);
@@ -222,7 +247,7 @@ export function parsePending(interaction: unknown): Pending | null {
   const approval = Approval.safeParse(interaction);
   if (approval.success) {
     const { subject } = approval.data.payload;
-    const { what, detail, inBb } = approvalWhat(subject);
+    const { what, detail, inBb, place } = approvalWhat(subject);
     // What a session-long approval grants beyond this request: said with it, or that choice is not offered.
     const session = scopeText(subject.sessionGrant);
     const sessionScope = session === null || session === "" ? null : session;
@@ -230,7 +255,7 @@ export function parsePending(interaction: unknown): Pending | null {
     const offered = DECISIONS.filter((decision) => approval.data.payload.availableDecisions.includes(decision) && (decision !== "allow_for_session" || sessionOk));
     const decisions = inBb === null ? offered : offered.filter((decision) => decision === "deny");
     const reason = approval.data.payload.reason ?? null;
-    return { kind: "approval", interactionId, threadId, subject: subject.kind, what, detail, sessionScope, reason: reason === null ? null : spoken(reason, 300), decisions, inBb };
+    return { kind: "approval", interactionId, threadId, subject: subject.kind, what, detail, place: place ?? null, fingerprint: canonicalJson(subject), sessionScope, reason: reason === null ? null : spoken(reason, 300), decisions, inBb };
   }
   const titled = Titled.safeParse(interaction);
   return { kind: "other", interactionId, threadId, title: titled.success ? spoken(titled.data.payload.title ?? titled.data.payload.kind, 200) : "a request" };
@@ -241,6 +266,16 @@ export const DECISION_WORDS: Record<Decision, string> = {
   allow_for_session: "approve it for the rest of the session",
   deny: "deny it",
 };
+
+/**
+ * "<thread> asks to <what> in <place>: <detail>." with the detail word for word, a full stop added only when it
+ * ends in none: a plan's closing "../.." once lost a dot to tidying (astra review pass 4, finding 17).
+ */
+export function approvalSentence(pending: Extract<Pending, { kind: "approval" }>, thread: string): string {
+  const where = pending.place === null ? "" : ` in ${pending.place}`;
+  if (pending.detail === null) return `${thread} asks to ${pending.what}${where}.`;
+  return `${thread} asks to ${pending.what}${where}: ${pending.detail}${/[.!?]$/u.test(pending.detail) ? "" : "."}`;
+}
 
 /** What the voice reads aloud of one pending interaction, in a thread named `thread`. */
 export function readAloud(pending: Pending, thread: string): string {
@@ -259,16 +294,15 @@ export function readAloud(pending: Pending, thread: string): string {
         .join("\n");
     case "approval": {
       const bare = (text: string) => text.replace(/[\s.!?:;,]+$/u, "");
-      const detail = pending.detail === null ? "" : `: ${bare(pending.detail)}`;
       const reason = pending.reason === null ? "" : ` Its reason: ${bare(pending.reason)}.`;
       const choices = pending.decisions
         .map((decision) => (decision === "allow_for_session" && pending.sessionScope !== null ? `${DECISION_WORDS[decision]}, which also lets it ${pending.sessionScope}` : DECISION_WORDS[decision]))
         .join(", or ");
       if (pending.inBb !== null) {
         const deny = pending.decisions.includes("deny") ? " You can deny it here." : "";
-        return `${thread} asks to ${pending.what}${detail}.${reason} ${pending.inBb}${deny}`;
+        return `${approvalSentence(pending, thread)}${reason} ${pending.inBb}${deny}`;
       }
-      return `${thread} asks to ${pending.what}${detail}.${reason} You can ${choices}.`;
+      return `${approvalSentence(pending, thread)}${reason} You can ${choices}.`;
     }
     case "other":
       return `${thread} is waiting on "${pending.title}", which cannot be answered by voice. Answer it in bb.`;

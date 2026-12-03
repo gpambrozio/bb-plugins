@@ -242,10 +242,15 @@ describe("an approval by voice", () => {
     sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: id, transcript: text });
     await settle();
   }
-  /** The response that says the read-back; its audio plays to its end unless `cut`. */
-  async function readBack({ sideband, clock }: { sideband: FakeSideband; clock: FakeClock }, during?: () => Promise<void>, cut = false) {
+  /**
+   * The response that says the read-back (the last tool answer's `read_back`, or `said`); its audio plays to its
+   * end unless `cut`.
+   */
+  async function readBack({ sideband, clock }: { sideband: FakeSideband; clock: FakeClock }, during?: () => Promise<void>, cut = false, said?: string) {
+    const transcript = said ?? (toolAnswer(sideband) as { read_back?: string } | null)?.read_back ?? "";
     sideband.emit({ type: "response.created", response: { id: "resp_readback", metadata: null } });
     sideband.emit({ type: "output_audio_buffer.started", response_id: "resp_readback" });
+    sideband.emit({ type: "response.output_audio_transcript.done", response_id: "resp_readback", item_id: "item_readback", output_index: 0, content_index: 0, transcript: `Okay. ${transcript}` });
     await clock.advance(2_000);
     await during?.();
     sideband.emit({ type: "response.done", response: { id: "resp_readback", status: cut ? "cancelled" : "completed", metadata: null } });
@@ -332,6 +337,49 @@ describe("an approval by voice", () => {
     await hear(harness, "u2", "Yes.");
     await confirm(harness.sideband);
     expect(harness.bb.decisions).toEqual([]);
+  });
+
+  // Astra review pass 4, finding 2: the reply after decide_request asked "Would you like me to read the plan
+  // again?", and the yes to that approved the request. The yes counts only when that reply ended with the
+  // read-back, all of it, word for word: not another question, not the read-back with a question after it, not
+  // one that leaves out the scope or the command.
+  it("takes no yes when the reply after the read-back was prepared said something other than the read-back, last", async () => {
+    const prepared = '"Fix the login test" asks to run a command in /w: npm test.\nApprove it, this once?';
+    for (const said of [
+      "Would you like me to read the plan again?",
+      `${prepared} Or should I read it again first?`,
+      '"Fix the login test" asks to run a command in /w: npm test. Approve it?',
+      '"Fix the login test" asks to run a command. Approve it, this once?',
+    ]) {
+      const harness = await approving();
+      expect(toolAnswer(harness.sideband)).toMatchObject({ read_back: prepared });
+      await readBack(harness, undefined, false, said);
+      await hear(harness, "u2", "Yes.");
+      await confirm(harness.sideband);
+      expect(harness.bb.decisions).toEqual([]);
+      expect(toolAnswer(harness.sideband)).toMatchObject({ ok: false, error: expect.stringContaining("did not end with the read-back") });
+      // That decision waits no more: it is prepared and said again.
+      await confirm(harness.sideband);
+      expect(toolAnswer(harness.sideband)).toMatchObject({ ok: false, error: expect.stringContaining("nothing to confirm") });
+    }
+    // Said word for word, after a word of its own, and the yes counts.
+    const harness = await approving();
+    await readBack(harness, undefined, false, `Sure. ${prepared}`);
+    await hear(harness, "u2", "Yes.");
+    await confirm(harness.sideband);
+    expect(harness.bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }]);
+  });
+
+  it("opens a link the voice wrote only when the reply before the yes ended with its read-back", async () => {
+    const url = "https://example.com/release";
+    const harness = await started();
+    await respond(harness.sideband); // the greeting
+    await respond(harness.sideband, { tool: { name: "open_link", args: { url } } });
+    await readBack(harness, undefined, false, "Shall I read the release notes first?");
+    await hear(harness, "u1", "Yes.");
+    await respond(harness.sideband, { tool: { name: "open_link", args: { url } } });
+    expect(toolAnswer(harness.sideband)).toMatchObject({ ok: false, error: expect.stringContaining("did not end with the read-back") });
+    expect(harness.signals.filter((signal) => signal.type === "open-link")).toEqual([]);
   });
 });
 
