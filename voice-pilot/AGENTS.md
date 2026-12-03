@@ -18,8 +18,9 @@ the voice.
 | `server.ts` | Wiring: settings, the app's RPCs (behind `server/rpc.ts`'s client-only gate), thread events → announcements, `onDispose`. |
 | `server/session.ts` | One live session (`VoiceSessions`, whose starts run one at a time so two Talks at once never leave an untracked call, and which a disposal mid-start reaches): the call, the sideband, the greeting at start, event dispatch, tools, announcements, renewal at the hour's cap, the pause and resume on the phone, the ten-minute check-in, the app's heartbeat and the thread on its screen. |
 | `server/tools.ts` | The tool list and `VoiceTools`, which runs each call: reads, sends, questions, approvals (two steps), links, `end_session`. |
-| `server/rich.ts`, `server/links.ts`, `app/links.ts` | A reply in full for the voice: bb's ```ui blocks parsed and flattened, links numbered for the session (balanced parentheses, nested ones too, stay in an address, bare or in Markdown: an OData `$filter=startswith(tolower(Name),…)` once ended at its first ")", astra pass 4, finding 21); what `open_link` may open; a link to this bb's own thread. |
+| `server/rich.ts`, `server/links.ts`, `app/links.ts` | A reply in full for the voice: bb's ```ui blocks parsed and flattened, links numbered for the session (balanced parentheses, nested ones too, stay in an address, bare or in Markdown: an OData `$filter=startswith(tolower(Name),…)` once ended at its first ")", astra pass 4, finding 21, and an apostrophe inside them stays too, while quotes around a link stay out, astra pass 5); what `open_link` may open; a link to this bb's own thread. |
 | `server/questions.ts` | bb's pending interactions as the voice reads and answers them: parse, read aloud, build answers. |
+| `server/spoken-form.ts` | The spoken form of what a yes approves (a command, a path, a plan, a link): every character that matters, and letter case, said as a word; none when it could be heard as another. |
 | `server/policy.ts` | Your words from the transcript (`UtteranceLog`), `saidYes`, rate limits, one send at a time. |
 | `server/bb-port.ts` | `BbPort`, everything the tools do in bb, and its implementation over `bb.sdk`. |
 | `server/greeting.ts`, `server/instructions.ts` | The running threads for the greeting; the editable instructions' default and the fixed rules after them. |
@@ -61,7 +62,12 @@ the voice.
   call naming two, or a later one, is refused, and naming a later one spends the words), and the result gives the
   `next_question` to read; an optional one is asked too and skipped only on the user's word (`skip`, kept in
   `skipped`). One "the second one" said to the database question once answered the unasked environment question
-  too (astra pass 4, finding 25).
+  too (astra pass 4, finding 25). A skip needs the user's plain word to skip (`notASkip`: a skip word, no question,
+  no hedge, no option named): a clarifying question once skipped and sent the form (astra pass 5, finding 29).
+  **`read_question` reads, and marks read, one item at a time**: the first of the thread, or the one its
+  `interaction_id` names, with the others listed in `also_waiting`; only the item read last takes an answer or a
+  decision (`fresh`). Marking every item of the thread let "the second one" said to one question answer an unread
+  form beside it (astra pass 5, finding 30).
 - **An approval needs your yes to its read-back.** `decide_request` only prepares one decision (one the
   interaction offers) and answers the read-back; `confirm_decision` sends it only when your transcript
   after you heard the whole read-back and before the confirming response is a plain yes (`saidYes`: a yes word,
@@ -77,6 +83,14 @@ the voice.
   "Would you like me to read the plan again?" instead once took the yes as approval (astra pass 4, finding 2). A
   read-back that was not said that way is over, and is prepared again. The read-back ends with its question, in a
   sentence of its own ("Approve it, this once?"), and the instructions tell the voice to say it exactly and last.
+  **What a yes approves is said in a spoken form** (`server/spoken-form.ts`): a command, its directory and a link
+  the voice wrote say every character that matters as a word ("cp dot env backup") and letter case as "capital" or
+  "all caps"; a plan, the paths a change may write, permissions and a tool's description keep their words and spell
+  any token with a path, a flag or a file name in it, after Markdown's own marks are left out. The comparison
+  ignores only case and the punctuation at word ends, which the spoken form never needs: when it dropped a word's
+  dots, "cp env backup" approved `cp .env backup` and "../" a plan ending in `../..` (astra pass 5, finding 2).
+  One whose spoken form could be heard as another (a literal "dot" in a command, a character with no name) is
+  approved in bb, and such a link is not opened by voice.
   One read-back waits
   at a time, a link's (`unseen`) or an approval's (`prepared`): preparing one drops the other, and reading
   another question drops both. A yes, once used, confirms nothing else (`consumedTo`). The "approve it" that led to the read-back does not count. **The read-back is the
@@ -281,7 +295,10 @@ the voice.
   `scrub` reads escaped quotes and unquoted `password: value` too (astra pass 3). A credential header's whole
   value goes, whatever its scheme or case (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`), and
   so does a Basic credential in a URL (`user:…@`) or a curl `-u`: an HTTP trace's `Authorization: Basic …` once
-  reached the kept log (astra pass 4, finding 26).
+  reached the kept log (astra pass 4, finding 26). The value runs to the end of the line, quotes and all, or to
+  the quote that opened the header (`-H "Cookie: …"`), and anything under a secret- or credential-named key of
+  structured data goes whatever it holds (`redactAll`): a quoted `Set-Cookie` value and a JSON `Cookie` header
+  once reached it (astra pass 5).
 - **Settings button:** the debug view's *Settings* pushes bb's internal `/settings/plugins/voice-pilot` route
   (`app/open-settings.ts`, as `firstmate-crew` does). A moved route lands on bb's not-found page without
   failing, so the Voice hooks section, drawn only on that page, marks it shown on mount; when it has not
