@@ -405,6 +405,13 @@ describe("bb's questions", () => {
     expect(await answer([{ question: 1, skip: true }])).toMatchObject({ ok: false, error: expect.stringContaining("cannot be skipped") });
     await say("Postgres.");
     expect(await answer([{ question: 1, options: ["1"] }])).toMatchObject({ ok: true, next_question: expect.stringContaining("You may skip it.") });
+    // Astra review pass 5, finding 29: a clarifying question was taken as a skip and sent the form. A skip takes
+    // the user's plain word to skip; a question, a hedge, an option named or no skip word keeps the form open.
+    for (const words of ["What's the difference between staging and production?", "Maybe skip it, or staging.", "Skip it, staging is fine.", "Okay."]) {
+      await say(words);
+      expect(await answer([{ question: 2, skip: true }]), words).toMatchObject({ ok: false, error: expect.stringContaining("not a plain request to skip") });
+      expect(bb.answers, words).toEqual([]);
+    }
     await say("Skip that one.");
     expect(await answer([{ question: 2, skip: true }])).toMatchObject({ ok: true, answered: "1: Postgres" });
     expect(bb.answers.map((sent) => sent.answers)).toEqual([{ db: { selected: ["db0"] } }]);

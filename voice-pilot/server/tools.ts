@@ -30,7 +30,7 @@ import { RateLimit, SendGate, saidYes } from "./policy";
 import type { StageRequest, StageResult } from "./prompt-edits";
 import { errorText, type Clock } from "./ports";
 import { LinkList, linksIn, parts, readableReply } from "./rich";
-import { DECISION_WORDS, approvalSentence, buildAnswers, findQuestion, nextQuestion, parsePending, questionAloud, readAloud, spoken, type Answers, type Decision, type Pending, type Pick } from "./questions";
+import { DECISION_WORDS, approvalSentence, buildAnswers, findQuestion, nextQuestion, notASkip, parsePending, questionAloud, readAloud, spoken, type Answers, type Decision, type Pending, type Pick } from "./questions";
 
 export interface ToolSpec {
   name: string;
@@ -764,6 +764,13 @@ export class VoiceTools {
       }
       if (pick.skip === true) {
         if (active.required) return fail(`Question ${number} needs an answer: it cannot be skipped.`);
+        // Skipped only on the user's plain word to skip it; anything else keeps the form open (astra review pass 5,
+        // finding 29), and those words are spent.
+        const notSkip = notASkip(words, active);
+        if (notSkip !== null) {
+          spend();
+          return fail(notSkip);
+        }
         skippedNow = [...skipped, active.id];
         built = buildAnswers(pending.questions, [], words, drafts);
       } else {

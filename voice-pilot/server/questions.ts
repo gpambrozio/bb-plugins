@@ -404,6 +404,28 @@ export function notAChoice(heard: string, question: SpokenQuestion, chosen: read
   return null;
 }
 
+/** Words that ask to leave a question unanswered. */
+const SKIP_WORDS = ["skip", "skip it", "pass", "leave it", "leave that", "leave this", "leave it blank", "no answer", "not needed", "don t care", "dont care", "doesn t matter", "none", "nothing"];
+/** Words that make a skip something else: asking about the question, or hedging. */
+const NOT_A_SKIP = new Set("what which how why difference between compare versus vs explain or either maybe perhaps probably possibly guess unsure might dunno whichever".split(" "));
+
+/**
+ * Why `heard` is not a plain request to skip `question`, or null when it is: a skip word ("skip", "pass", "leave it",
+ * "no answer"…), no question, no hedge, and no option of the question named. A clarifying question once skipped an
+ * optional question on the model's word (astra review pass 5, finding 29).
+ */
+export function notASkip(heard: string, question: SpokenQuestion): string | null {
+  const quoted = `("${spoken(heard, 200)}")`;
+  const key = ` ${labelKey(heard)} `;
+  const words = labelKey(heard).split(" ");
+  const asksToSkip = SKIP_WORDS.some((phrase) => key.includes(` ${phrase} `));
+  const named = question.options.filter((option) => optionNamed(heard, option, question));
+  if (heard.includes("?") || !asksToSkip || words.some((word) => NOT_A_SKIP.has(word)) || named.length > 0) {
+    return `The user's words ${quoted} are not a plain request to skip "${spoken(question.prompt, 120)}". Ask them whether to skip it, or what their answer is.`;
+  }
+  return null;
+}
+
 export function findQuestion(questions: readonly SpokenQuestion[], ref: number | string | undefined): SpokenQuestion | null {
   if (ref === undefined) return questions.length === 1 ? (questions[0] ?? null) : null;
   if (typeof ref === "number" || /^\s*\d+\s*$/u.test(ref)) return questions[Number(ref) - 1] ?? null;
