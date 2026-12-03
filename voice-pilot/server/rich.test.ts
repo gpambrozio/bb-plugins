@@ -74,6 +74,14 @@ describe("readableReply", () => {
     expect(text).toBe("See the widget [link 1] and docs [link 2] and (image: a chart).");
   });
 
+  // Astra review pass 4, finding 21: nested parentheses ended the address at the first ")", plain and Markdown.
+  it("keeps nested balanced parentheses in an address, bare or in a Markdown link", () => {
+    const odata = "https://api.example.com/odata/People?$filter=startswith(tolower(Name),%27a%27)&$top=5";
+    const { text, links } = readableReply(`Bare: ${odata}. Linked: [the people](${odata}) and ![chart](https://example.com/c_(a_(b)).png) (${odata}).`);
+    expect(links.map((link) => link.url)).toEqual([odata]);
+    expect(text).toBe("Bare: [link 1]. Linked: the people [link 1] and (image: chart) ([link 1]).");
+  });
+
   it("keeps the prose, flattens the ui block and numbers every link once", () => {
     const reply = [
       "## Status",

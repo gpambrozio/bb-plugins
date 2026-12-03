@@ -209,11 +209,30 @@ export class LinkList {
   }
 }
 
+/** How deep parentheses may nest inside an address and still be read as part of it. */
+const PAREN_DEPTH = 6;
+
 /**
- * A bare address in text: balanced parentheses stay in it (`Widget_(v2)`), an unbalanced ")" or trailing
- * punctuation does not ("(see https://x.org/a)."). Its end was once cut at the first ")" (astra pass 3, finding 21).
+ * Characters of `char` (a regex character class with no parentheses) and parentheses balanced inside them, nested
+ * up to `PAREN_DEPTH` deep: an OData `$filter=startswith(tolower(Name),'a')` once ended at its first ")"
+ * (astra review pass 4, finding 21).
  */
-const URL_IN_TEXT = /\bhttps?:\/\/(?:[^\s<>"'`()[\]]|\([^\s<>"'`()[\]]*\))+/gu;
+function balancedRun(char: string): string {
+  let group = String.raw`\(${char}*\)`;
+  for (let depth = 1; depth < PAREN_DEPTH; depth += 1) group = String.raw`\((?:${char}|${group})*\)`;
+  return String.raw`(?:${char}|${group})`;
+}
+
+/**
+ * A bare address in text: balanced parentheses stay in it (`Widget_(v2)`, nested ones too), an unbalanced ")" or
+ * trailing punctuation does not ("(see https://x.org/a)."). Its end was once cut at the first ")" (astra pass 3,
+ * finding 21).
+ */
+const URL_IN_TEXT = new RegExp(String.raw`\bhttps?:\/\/${balancedRun("[^\\s<>\"'`()[\\]]")}+`, "gu");
+/** A Markdown link's destination and an image's: parentheses balanced inside, as CommonMark allows. */
+const MD_DESTINATION = balancedRun(String.raw`[^()\s]`);
+const MD_LINK = new RegExp(String.raw`\[([^\]]+)\]\((https?:\/\/${MD_DESTINATION}+)(?:\s+"[^"]*")?\)`, "gu");
+const MD_IMAGE = new RegExp(String.raw`!\[([^\]]*)\]\(${balancedRun("[^()]")}*\)`, "gu");
 const URL_TRAIL = /[.,;:!?]+$/u;
 const THREAD_MENTION = /@thread:(thr_[A-Za-z0-9]+)(?:#msg=(\d+))?/gu;
 
@@ -388,13 +407,14 @@ export function readableReply(markdown: string, links: LinkList = new LinkList()
   );
   text = text
     .replace(/<!--[\s\S]*?-->/gu, "")
-    .replace(/!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/gu, (_all, alt: string) => (alt.trim() === "" ? "" : `(image: ${alt.trim()})`))
+    .replace(MD_IMAGE, (_all, alt: string) => (alt.trim() === "" ? "" : `(image: ${alt.trim()})`))
     .replace(/\[([^\]]+)\]\((@thread:thr_[A-Za-z0-9]+(?:#msg=\d+)?)\)/gu, (_all, label: string, mention: string) => {
       const [, id, msg] = /@thread:(thr_[A-Za-z0-9]+)(?:#msg=(\d+))?/u.exec(mention) ?? [];
       return `${label} ${links.ref(threadLink(id ?? "", msg), label)}`;
     })
-    // A destination may hold balanced parentheses (`Widget_(v2)`), as CommonMark allows; it once ended at the first ")".
-    .replace(/\[([^\]]+)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/gu, (_all, label: string, url: string) => `${label} ${links.ref(url, label)}`)
+    // A destination may hold balanced parentheses (`Widget_(v2)`, nested too), as CommonMark allows; it once ended at
+    // the first ")".
+    .replace(MD_LINK, (_all, label: string, url: string) => `${label} ${links.ref(url, label)}`)
     .replace(/<(https?:\/\/[^>\s]+)>/gu, (_all, url: string) => links.ref(url));
   text = linked(text, links)
     .replace(/(\*\*|__|~~)(.+?)\1/gu, "$2")
