@@ -58,6 +58,12 @@ const saving = new Map<string, Promise<unknown>>();
 
 /** Saves `content` to hook file `name` when it still has `expectedSha256`; keeps its mode. */
 export function writeHookFile(input: HookWrite, home: string = homedir()): Promise<HookWriteResult> {
+  // The limit the editor loads by is bytes on disk, not characters: a save past it would report success and then
+  // not load again (astra review pass 3, finding 24). Nothing is touched; the draft stays open.
+  const bytes = Buffer.byteLength(input.content, "utf8");
+  if (bytes > HOOK_EDIT_MAX) {
+    return Promise.resolve({ outcome: "failed", reason: `It would be ${Math.ceil(bytes / 1024)} KB, and the editor takes at most ${HOOK_EDIT_MAX / 1024} KB. Nothing was saved.` });
+  }
   const file = fileOf(input.name, home);
   const before = saving.get(file) ?? Promise.resolve();
   const run = before.then(() => writeNow(input, file));

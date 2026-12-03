@@ -105,7 +105,9 @@ the voice.
   and puts the mode back, so an executable hook stays executable, and only when the file still has the hash
   it was loaded with, else `conflict` (null when it is gone; nothing is created). Saves to one file run one at a
   time, each reading, comparing and writing through one descriptor of the existing file: two windows saving the
-  same loaded text once both passed the check (review pass 3). A write the machine refuses
+  same loaded text once both passed the check (review pass 3). Text over `HOOK_EDIT_MAX` in UTF-8 bytes (the
+  limit the editor loads by) is `failed` before anything is touched: counted in characters, two-byte text once
+  saved and then would not load (astra pass 3, finding 24). A write the machine refuses
   is `failed` with its reason; a host call that throws or takes over `HOOK_EDIT_TIMEOUT_MS` is "Could not reach
   <machine>", so the two never mix. bb names its command line a client too, so an agent with `bb` can call
   `hooks.write`; it could already write any file on any machine with `bb file write --host`, so this adds no

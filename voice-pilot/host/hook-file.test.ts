@@ -64,6 +64,22 @@ describe("saving the hook script from the editor", () => {
     expect(modeOf(file)).toBe(0o750);
   });
 
+  // Astra review pass 3, finding 24: the limit was checked in characters; two-byte text past it saved, then
+  // would not load again.
+  it("refuses text whose bytes are over the limit the editor loads by, leaving the file as it was", async () => {
+    const at = home();
+    const file = put(at, "hook.sh", "#!/bin/sh\n");
+    const content = `#!/bin/sh\n# ${"é".repeat(140_000)}\n`;
+    expect(content.length).toBeLessThan(HOOK_EDIT_MAX);
+    const result = await writeHookFile({ name: "hook.sh", content, expectedSha256: sha("#!/bin/sh\n") }, at);
+    expect(result).toMatchObject({ outcome: "failed", reason: expect.stringContaining("Nothing was saved") });
+    expect(readFileSync(file, "utf8")).toBe("#!/bin/sh\n");
+    // Under the limit in bytes, it saves and loads again.
+    const fits = `#!/bin/sh\n# ${"é".repeat(100_000)}\n`;
+    expect(await writeHookFile({ name: "hook.sh", content: fits, expectedSha256: sha("#!/bin/sh\n") }, at)).toMatchObject({ outcome: "written" });
+    expect(await readHookFile(at)).toMatchObject({ kind: "text", content: fits });
+  });
+
   it("keeps a file that is not executable as it is", async () => {
     const at = home();
     const file = put(at, "hook", "a", 0o640);
