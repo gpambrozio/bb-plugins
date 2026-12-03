@@ -26,12 +26,15 @@ subscription.
   picks for you: an option must be one of the question's own, and an answer in your own words is your
   words from the transcript, not the model's. With several questions it asks them one at a time, keeps each
   answer, and answers in bb once all are answered.
-- **Approvals need your yes.** A command, a file change, a permission or a plan is read out; when you say
-  to approve or deny it, the voice reads back exactly what it will send ("*Fix CI* asks to run a command in
-  tilde slash code slash app: npm test. Approve it, this once?", every dot, slash and capital said as a
-  word) and sends it only once you say yes to that read-back. The yes is checked on your transcript, not
-  the model's word. A command too long to read aloud in full (over 300
-  characters) is never read in part: the voice says to approve it in bb, and can only deny it.
+- **Approvals need your yes.** A file change, a permission, a plan or a tool request is read out; when you
+  say to approve or deny it, the voice reads back exactly what it will send ("*Fix CI* asks to change files:
+  write quote tilde slash code slash app unquote. Approve it, this once?", every dot, slash and capital said
+  as a word, each path between "quote" and "unquote") and sends it only once you say yes to that read-back.
+  The yes is checked on your transcript, not the model's word. What cannot be read so that every character
+  is heard (a path with a space in it, a block of code, something too long to read in full) is approved in bb.
+- **Commands are approved in bb, never by voice.** A shell command is read out with the folder it runs in,
+  and you can deny it by voice; to approve it, the voice sends you to bb's own approval screen. Where a
+  command's words start and end, and its line breaks, cannot be heard.
 - **Does what you ask in bb:** sends a message to a thread's agent (queued behind its running turn, never
   cutting in), starts a thread in a project with that project's defaults, stops a thread, shows a thread on
   screen, finds a thread by topic. Messages go in the voice's wording, with your own words beside them for
