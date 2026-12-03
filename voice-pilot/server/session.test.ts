@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { RULES, ownInstructions } from "./instructions";
 import { PromptEdits } from "./prompt-edits";
 import { ALIVE_TIMEOUT_MS, CHECK_IN_WAIT_MS, GOODBYE_MS, MUTE_ACK_MS, IDLE_CHECK_MS, IDLE_END_MS, PAUSE_END_MS, VoiceSessions, WORDS_WAIT_MS, type AnnounceLevel, type SessionSignal } from "./session";
-import { FakeBb, FakeClock, FakeRealtime, commandApproval, quietLog, settle, thread, type FakeSideband } from "./testing/fakes";
+import { FakeBb, FakeClock, FakeRealtime, fileChangeApproval, quietLog, settle, thread, type FakeSideband } from "./testing/fakes";
 
 async function setup(options: { announce?: AnnounceLevel; instructions?: string } = {}) {
   const realtime = new FakeRealtime();
@@ -228,7 +228,7 @@ describe("responses the voice makes by itself", () => {
 describe("an approval by voice", () => {
   async function approving() {
     const harness = await started();
-    harness.bb.pending.set("thr_a", [commandApproval("thr_a")]);
+    harness.bb.pending.set("thr_a", [fileChangeApproval("thr_a")]);
     await respond(harness.sideband); // the greeting
     await respond(harness.sideband, { tool: { name: "read_question", args: { thread_id: "thr_a" } } });
     await respond(harness.sideband);
@@ -344,12 +344,12 @@ describe("an approval by voice", () => {
   // read-back, all of it, word for word: not another question, not the read-back with a question after it, not
   // one that leaves out the scope or the command.
   it("takes no yes when the reply after the read-back was prepared said something other than the read-back, last", async () => {
-    const prepared = '"Fix the login test" asks to run a command in slash w: npm test.\nApprove it, this once?';
+    const prepared = '"Fix the login test" asks to change files: write quote slash w slash src unquote.\nApprove it, this once?';
     for (const said of [
       "Would you like me to read the plan again?",
       `${prepared} Or should I read it again first?`,
-      '"Fix the login test" asks to run a command in slash w: npm test. Approve it?',
-      '"Fix the login test" asks to run a command. Approve it, this once?',
+      '"Fix the login test" asks to change files: write quote slash w slash src unquote. Approve it?',
+      '"Fix the login test" asks to change files. Approve it, this once?',
     ]) {
       const harness = await approving();
       expect(toolAnswer(harness.sideband)).toMatchObject({ read_back: prepared });
@@ -376,14 +376,16 @@ describe("an approval by voice", () => {
   it("takes no yes after a read-back that left out or mangled a character of what is approved", async () => {
     const plan = { kind: "plan", plan: "1. Build the bundle.\n2. Copy the generated files to ../..", planFilePath: null, itemId: "i" };
     const change = { kind: "file_change", itemId: "i", writeScope: "/w/.ssh", sessionGrant: null };
-    const cases: Array<{ subject?: Record<string, unknown>; command?: string; wrong: string[]; right: string }> = [
+    // Astra review pass 6, finding 2: spelled bare, `src/ *.ts` read back as `src/*.ts` did. Quoted, each is heard.
+    const boundary = { kind: "plan", plan: "Run `git add src/ *.ts`.", planFilePath: null, itemId: "i" };
+    const cases: Array<{ subject: Record<string, unknown>; wrong: string[]; right: string }> = [
       {
-        command: "cp .env backup",
+        subject: boundary,
         wrong: [
-          '"Fix the login test" asks to run a command in slash w: cp env backup.\nApprove it, this once?',
-          '"Fix the login test" asks to run a command in /w: cp .env backup.\nApprove it, this once?',
+          '"Fix the login test" asks to go ahead with its plan: Run git add quote src slash star dot ts unquote.\nApprove it, this once?',
+          '"Fix the login test" asks to go ahead with its plan: Run git add src slash star dot ts.\nApprove it, this once?',
         ],
-        right: '"Fix the login test" asks to run a command in slash w: cp dot env backup.\nApprove it, this once?',
+        right: '"Fix the login test" asks to go ahead with its plan: Run git add quote src slash unquote quote star dot ts unquote.\nApprove it, this once?',
       },
       {
         subject: plan,
@@ -391,19 +393,19 @@ describe("an approval by voice", () => {
           '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to dot dot slash.\nApprove it, this once?',
           '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to ../...\nApprove it, this once?',
         ],
-        right: '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to dot dot slash dot dot.\nApprove it, this once?',
+        right: '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to quote dot dot slash dot dot unquote.\nApprove it, this once?',
       },
       {
         subject: change,
-        wrong: ['"Fix the login test" asks to change files: write /w/.ssh.\nApprove it, this once?', '"Fix the login test" asks to change files: write slash w slash ssh.\nApprove it, this once?'],
-        right: '"Fix the login test" asks to change files: write slash w slash dot ssh.\nApprove it, this once?',
+        wrong: ['"Fix the login test" asks to change files: write /w/.ssh.\nApprove it, this once?', '"Fix the login test" asks to change files: write quote slash w slash ssh unquote.\nApprove it, this once?'],
+        right: '"Fix the login test" asks to change files: write quote slash w slash dot ssh unquote.\nApprove it, this once?',
       },
     ];
-    for (const { subject, command, wrong, right } of cases) {
+    for (const { subject, wrong, right } of cases) {
       for (const said of [...wrong, right]) {
         const harness = await started();
-        const approval = commandApproval("thr_a", "int_a1", ["allow_once", "deny"], command ?? "npm test") as { payload: Record<string, unknown> };
-        harness.bb.pending.set("thr_a", [subject === undefined ? approval : { ...approval, payload: { ...approval.payload, subject } }]);
+        const approval = fileChangeApproval("thr_a", "int_a1", ["allow_once", "deny"]) as { payload: Record<string, unknown> };
+        harness.bb.pending.set("thr_a", [{ ...approval, payload: { ...approval.payload, subject } }]);
         await respond(harness.sideband); // the greeting
         await respond(harness.sideband, { tool: { name: "read_question", args: { thread_id: "thr_a" } } });
         await respond(harness.sideband);

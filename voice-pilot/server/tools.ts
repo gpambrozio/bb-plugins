@@ -164,7 +164,7 @@ export const TOOLS: readonly ToolSpec[] = [
   },
   {
     name: "decide_request",
-    description: "Step one of answering an approval read with read_question (a command, a file change, a permission, a plan). Answers a read-back to say to the user; nothing is sent until they say yes to it and you call confirm_decision.",
+    description: "Step one of answering an approval read with read_question (a file change, a permission, a plan, a tool; a command only to deny it, since commands are approved in bb's own approval screen). Answers a read-back to say to the user; nothing is sent until they say yes to it and you call confirm_decision.",
     parameters: {
       type: "object",
       properties: {

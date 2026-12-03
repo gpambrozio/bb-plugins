@@ -65,8 +65,8 @@ describe("parsePending", () => {
       fingerprint: expect.stringContaining('"cwd":"/w"'),
       sessionScope: null,
       reason: "To run the tests",
-      decisions: ["allow_once", "deny"],
-      inBb: null,
+      decisions: ["deny"],
+      inBb: "A command is approved only in bb's own approval screen, never by voice.",
     });
   });
 
@@ -81,19 +81,19 @@ describe("parsePending", () => {
     const permissions = { fileSystem: { read: ["/src"], write: ["/src/out", "/tmp/cache"] }, network: { enabled: true } };
     expect(parsePending(approval({ kind: "permission_grant", toolName: "Bash", permissions }))).toMatchObject({
       what: "get more permissions for Bash",
-      // A path's neighbouring ";" is said too: nothing that touches a path is left for the listener to guess.
-      detail: "read slash src semicolon write slash src slash out and slash tmp slash cache semicolon network access",
+      // Each path quoted, so where one ends and the next starts is heard.
+      detail: "read quote slash src unquote; write quote slash src slash out unquote and quote slash tmp slash cache unquote; network access",
       inBb: null,
     });
     expect(parsePending(approval({ kind: "file_change", writeScope: "/src/app", sessionGrant: { fileSystem: { read: [], write: ["/"] }, network: null } }))).toMatchObject({
-      detail: "write slash src slash app",
-      sessionScope: "write slash",
+      detail: "write quote slash src slash app unquote",
+      sessionScope: "write quote slash unquote",
       decisions: ["allow_once", "allow_for_session", "deny"],
     });
     const pending = parsePending(approval({ kind: "file_change", writeScope: "/src/app", sessionGrant: { fileSystem: { read: [], write: ["/"] }, network: null } }));
-    expect(pending === null ? "" : readAloud(pending, "It")).toContain("approve it for the rest of the session, which also lets it write slash");
+    expect(pending === null ? "" : readAloud(pending, "It")).toContain("approve it for the rest of the session, which also lets it write quote slash unquote");
     // Too long to say whole, unreadable, or of a kind the voice cannot describe: approved in bb, never by voice.
-    const many = { fileSystem: { read: [], write: Array.from({ length: 40 }, (_, i) => `/data/folder-${i}`) }, network: null };
+    const many = { fileSystem: { read: [], write: Array.from({ length: 60 }, (_, i) => `/data/folder-${i}`) }, network: null };
     for (const subject of [{ kind: "permission_grant", toolName: null, permissions: many }, { kind: "permission_grant", toolName: null, permissions: { fileSystem: "everything" } }, { kind: "browser_takeover" }]) {
       expect(parsePending(approval(subject))).toMatchObject({ decisions: ["deny"], inBb: expect.stringContaining("Approve it in bb") });
     }
@@ -101,7 +101,35 @@ describe("parsePending", () => {
     expect(parsePending(approval({ kind: "file_change", writeScope: "/src", sessionGrant: many }))).toMatchObject({ decisions: ["allow_once", "deny"] });
   });
 
-  it("keeps a command whole, and sends one too long to read aloud whole to bb, never cut", () => {
+  // Astra review pass 6, finding 2: what a listener cannot hear (a space inside a path, heard as the gap between two;
+  // a line break or a run of spaces in what a tool would do; code laid out over lines in a plan) is approved in bb.
+  it("sends to bb what has a boundary a listener cannot hear", () => {
+    const approval = (subject: Record<string, unknown>) => ({
+      id: "int_a1",
+      threadId: "thr_a",
+      status: "pending",
+      payload: { kind: "approval", availableDecisions: ["allow_once", "allow_for_session", "deny"], reason: null, subject: { itemId: "i1", ...subject } },
+    });
+    const spaced = { fileSystem: { read: [], write: ["/w/my src"] }, network: null };
+    for (const subject of [
+      { kind: "file_change", writeScope: "/w/my src" },
+      { kind: "permission_grant", toolName: null, permissions: spaced },
+      { kind: "tool_use", tool: "shell", presentation: { detail: "rm -rf build\nnpm ci" } },
+      { kind: "tool_use", tool: "shell", presentation: { detail: "echo 'a  b'" } },
+      { kind: "plan", plan: "1. Run:\n```\nrm -rf build\nnpm ci\n```" },
+    ]) {
+      expect(parsePending(approval(subject)), JSON.stringify(subject)).toMatchObject({ decisions: ["deny"], detail: null, inBb: expect.stringContaining("Approve it in bb") });
+    }
+    // A session grant that cannot be said is not offered by voice; this once still is.
+    expect(parsePending(approval({ kind: "file_change", writeScope: "/w/src", sessionGrant: spaced }))).toMatchObject({ decisions: ["allow_once", "deny"], sessionScope: null });
+    // The same with nothing unheard is said, each path quoted.
+    expect(parsePending(approval({ kind: "tool_use", tool: "shell", presentation: { detail: "git add src/ *.ts" } }))).toMatchObject({
+      detail: "git add quote src slash unquote quote star dot ts unquote",
+      inBb: null,
+    });
+  });
+
+  it("keeps a command whole, and reads one too long to read aloud whole without it, never cut", () => {
     const withCommand = (command: string) => commandApproval("thr_a", "int_a1", undefined, command);
     // The consequential part at the very end of the longest command the voice reads, with where it runs ("/w").
     const tail = "; rm -rf ./important-data";
@@ -109,20 +137,19 @@ describe("parsePending", () => {
     expect(longest.length + "/w".length).toBe(COMMAND_VOICE_MAX);
     expect(parsePending(withCommand(longest))).toMatchObject({
       detail: `printf ${"a".repeat(COMMAND_VOICE_MAX - "/w".length - "printf ".length - tail.length)} semicolon rm dash rf dot slash important dash data`,
-      inBb: null,
-      decisions: ["allow_once", "allow_for_session", "deny"],
+      decisions: ["deny"],
     });
-    // Only whitespace is folded; every other character is said.
+    // Every character but whitespace is said.
     expect(parsePending(withCommand("npm test \\\n  && git push"))).toMatchObject({ detail: "npm test backslash ampersand ampersand git push" });
 
     const long = `printf '%s\\n' ${Array.from({ length: 60 }, (_, i) => `arg${i}`).join(" ")}; rm -rf ./important-data`;
     expect(long.length).toBeGreaterThan(COMMAND_VOICE_MAX);
     const pending = parsePending(withCommand(long));
-    expect(pending).toMatchObject({ kind: "approval", detail: null, decisions: ["deny"], inBb: expect.stringContaining("Approve it in bb") });
+    expect(pending).toMatchObject({ kind: "approval", detail: null, decisions: ["deny"], inBb: expect.stringContaining("bb's own approval screen") });
     if (pending === null) throw new Error("none");
     const said = readAloud(pending, '"Fix it"');
     expect(said).toBe(
-      `"Fix it" asks to run a command in slash w. Its reason: To run the tests. The command and where it runs are too long to read aloud in full (${long.length + 2} characters), so it cannot be approved by voice. Approve it in bb. You can deny it here.`,
+      `"Fix it" asks to run a command in slash w. Its reason: To run the tests. The command and where it runs are too long to read aloud in full (${long.length + 2} characters). A command is approved only in bb's own approval screen, never by voice. You can deny it here.`,
     );
     expect(said).not.toContain("printf");
   });
@@ -159,10 +186,19 @@ describe("readAloud", () => {
   });
 
   it("says what an approval asks and the choices it offers", () => {
+    const plan = { ...commandApproval("thr_a"), payload: { kind: "approval", availableDecisions: ["allow_once", "allow_for_session", "deny"], reason: null, subject: { kind: "plan", plan: "Ship it.", planFilePath: null, itemId: "i" } } };
+    const planned = parsePending(plan);
+    if (planned === null) throw new Error("none");
+    expect(readAloud(planned, '"Fix it"')).toBe('"Fix it" asks to go ahead with its plan: Ship it. You can approve it this once, or approve it for the rest of the session, or deny it.');
+  });
+
+  // Astra review pass 6, finding 2: `git add src/*.ts` and `git add src/ *.ts` read back the same, and a yes approved
+  // the broader one. A command is read, with where it runs, to be denied; approving it is bb's.
+  it("reads a command with where it runs, and offers only to deny it", () => {
     const pending = parsePending(commandApproval("thr_a"));
     if (pending === null) throw new Error("none");
     expect(readAloud(pending, '"Fix it"')).toBe(
-      '"Fix it" asks to run a command in slash w: npm test. Its reason: To run the tests. You can approve it this once, or approve it for the rest of the session, or deny it.',
+      '"Fix it" asks to run a command in slash w: npm test. Its reason: To run the tests. A command is approved only in bb\'s own approval screen, never by voice. You can deny it here.',
     );
   });
 });

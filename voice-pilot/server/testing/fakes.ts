@@ -188,6 +188,19 @@ export function commandApproval(threadId: string, id = "int_a1", decisions = ["a
   };
 }
 
+/**
+ * An approval for a file change, as bb lists it: the kind a yes by voice approves (a command is approved in bb's own
+ * approval screen only).
+ */
+export function fileChangeApproval(threadId: string, id = "int_a1", decisions = ["allow_once", "allow_for_session", "deny"], writeScope = "/w/src"): Record<string, unknown> {
+  return {
+    id,
+    threadId,
+    status: "pending",
+    payload: { kind: "approval", availableDecisions: decisions, reason: "To fix the test", subject: { kind: "file_change", writeScope, itemId: "i1", sessionGrant: null } },
+  };
+}
+
 export class FakeBb implements BbPort {
   threads = new Map<string, ThreadInfo>([["thr_a", thread("thr_a", { title: "Fix the login test" })]]);
   projectList = [
