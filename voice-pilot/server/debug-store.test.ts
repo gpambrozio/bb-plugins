@@ -164,6 +164,48 @@ describe("the kept debug logs", () => {
     expect(JSON.stringify(allEntries((after) => sessions.debugPage(after, sessionId)))).not.toContain(marker);
   });
 
+  // Astra review pass 3, finding 10: an answer past the tool output cap was logged as a cut of its own JSON text,
+  // where the escaped quotes hid a quoted password; and `password: value` passed as it was.
+  /** A session that reads `reply` with read_reply, and every row it stored. */
+  async function readReplyRows(reply: string) {
+    const clock = new FakeClock();
+    const host = createFakePluginHost({ pluginId: "voice-pilot" });
+    const fakeBb = new FakeBb();
+    fakeBb.replies.set("thr_a", reply);
+    const { sessions, realtime } = voiceSessions(host.bb, clock, new FakeRealtime(), fakeBb);
+    const { sessionId } = await sessions.start("v=0 offer", null, "thr_a", false, null);
+    const sideband = realtime.last;
+    sideband.open();
+    await settle();
+    sideband.emit({ type: "response.created", response: { id: "resp_1", metadata: null } });
+    sideband.emit({ type: "response.function_call_arguments.done", response_id: "resp_1", call_id: "call_1", name: "read_reply", arguments: JSON.stringify({ thread_id: "thr_a" }) });
+    sideband.emit({ type: "response.done", response: { id: "resp_1", status: "completed", metadata: null } });
+    await settle();
+    const sent = sideband.ofType("conversation.item.create").map((event) => JSON.stringify(event));
+    const rows = host.bb.storage.database().prepare("SELECT * FROM debug_entries WHERE session_id = ?").all(sessionId) as Array<{ kind: string }>;
+    return { sent, rows };
+  }
+  const artifact = (n: number) => `[artifact ${n}](https://example.com/artifacts/${"a".repeat(1_500)}${n})`;
+
+  // Astra review pass 3, finding 10: an answer past the tool output cap was logged as a cut of its own JSON text,
+  // where the escaped quotes hid a quoted password. Two guards close it, each alone: the log takes the answer
+  // itself, scrubbed value by value before any cut, and the scrub reads escaped quotes.
+  it("store no quoted secret from a tool answer past the output cap, in any row of the session", async () => {
+    const marker = "marker-4b2e81";
+    const { sent, rows } = await readReplyRows([`Deployed with PASSWORD="${marker}".`, artifact(1), artifact(2), artifact(3), "Done."].join("\n"));
+    // The answer was over the cap, so the model got a cut copy.
+    expect(sent.some((event) => event.includes("cut short"))).toBe(true);
+    expect(rows.map((row) => row.kind)).toContain("tool-result");
+    expect(JSON.stringify(rows)).not.toContain(marker);
+  });
+
+  it("store no unquoted YAML secret, in the context row or the tool answer", async () => {
+    const marker = "marker-9d31c0";
+    const { rows } = await readReplyRows(["config.yml:", `  password: ${marker}-yaml`, `  db_token:${marker}-tight`, "Authorization: Bearer abc.def", "Done."].join("\n"));
+    expect(rows.map((row) => row.kind)).toEqual(expect.arrayContaining(["context", "tool-result"]));
+    expect(JSON.stringify(rows)).not.toContain(marker);
+  });;
+
   // Astra review pass 3, finding 23: an entry added after its session was dropped stayed in the database.
   it("keep nothing a dropped session writes late, and sweep what an older copy left", () => {
     const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });

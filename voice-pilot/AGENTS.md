@@ -249,7 +249,9 @@ the voice.
   session as soon as it has ended. Every text is `scrub`bed before memory or disk: keep `scrub` widening
   rather than adding a second filter at the store. A JSON text is scrubbed string by string before it is printed
   (`scrubText`): printed first, a quoted value's quotes are escaped and the text rules miss them, which let a
-  quoted password in a `read_reply` answer reach the kept log (astra pass 2, finding 10).
+  quoted password in a `read_reply` answer reach the kept log (astra pass 2, finding 10). A tool's answer is
+  logged from the answer itself, never from the copy cut for the model (that copy holds it as escaped text), and
+  `scrub` reads escaped quotes and unquoted `password: value` too (astra pass 3).
 - **Settings button:** the debug view's *Settings* pushes bb's internal `/settings/plugins/voice-pilot` route
   (`app/open-settings.ts`, as `firstmate-crew` does). A moved route lands on bb's not-found page without
   failing, so the Voice hooks section, drawn only on that page, marks it shown on mount; when it has not

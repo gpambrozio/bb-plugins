@@ -188,15 +188,6 @@ function traceSent(debug: DebugLog, event: Record<string, unknown>, standing: st
   }
 }
 
-/** JSON laid out to read, or the text as it was. */
-function prettyJson(text: string): string {
-  try {
-    return JSON.stringify(JSON.parse(text), null, 2);
-  } catch {
-    return text;
-  }
-}
-
 /** One Realtime call within a session: its sideband and everything tied to the call's own conversation. */
 class Call {
   sideband: Sideband | null = null;
@@ -1080,7 +1071,9 @@ export class VoiceSession {
     let text = JSON.stringify(output);
     if (text.length > TOOL_OUTPUT_MAX) text = JSON.stringify({ ok: true, note: "cut short", data: text.slice(0, TOOL_OUTPUT_MAX) });
     this.deps.log.info(`Voice session ${this.id}: tool ${name} answered.`);
-    this.debug.add("tool-result", `Tool answer: ${name}`, prettyJson(text));
+    // The debug copy is the answer itself, scrubbed value by value before any cut: the cut copy above holds the
+    // answer as escaped text, which the scrub could not read (astra review pass 3, finding 10).
+    this.debug.add("tool-result", `Tool answer: ${name}`, JSON.stringify(output, null, 2));
     call.send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output: text } });
     if (name !== "end_session") call.respondToTool();
   }

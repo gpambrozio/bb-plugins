@@ -98,11 +98,14 @@ const SECRET_NAME = String.raw`[A-Za-z0-9_-]*(?:api[_-]?key|apikey|token|secret|
 
 /** A quoted value, in double or single quotes, escapes kept inside. */
 const QUOTED = String.raw`(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*')`;
+/** A value in escaped quotes, as it reads once printed inside a JSON string: `\"…\"`. */
+const ESCAPED_QUOTED = String.raw`\\"(?:[^"\\]|\\[^"])*?\\"`;
 
 /**
  * Removes anything credential-shaped: bearer headers, JWTs, `ek_` secrets, OpenAI, GitHub, Slack, AWS and
  * Google keys, and the values of secret-named JSON fields, `NAME=value` and `NAME: value` assignments (quoted
- * or not: `PASSWORD="…"` once passed untouched, review pass 3), `--name value` options and URL parameters.
+ * or not, or in escaped quotes: `PASSWORD="…"` once passed untouched, review pass 3, and `password: value` and a
+ * JSON-escaped one in astra pass 3), `--name value` options and URL parameters.
  */
 export function scrub(text: string): string {
   return redact(text)
@@ -113,9 +116,11 @@ export function scrub(text: string): string {
     .replace(/\bAIza[0-9A-Za-z_-]{35}/gu, "AIza[redacted]")
     .replace(new RegExp(String.raw`("${SECRET_NAME}"\s*:\s*)"(?:[^"\\]|\\.)*"`, "giu"), '$1"[redacted]"')
     .replace(new RegExp(String.raw`([?&]${SECRET_NAME}=)[^&#\s"']+`, "giu"), "$1[redacted]")
-    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*[=:]\s*)${QUOTED}`, "giu"), "$1[redacted]")
-    .replace(new RegExp(String.raw`(--${SECRET_NAME}[=\s]+)(?:${QUOTED}|[^\s"']+)`, "giu"), "$1[redacted]")
-    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*=\s*)(?!\[redacted\])[^\s"'&]+`, "giu"), "$1[redacted]");
+    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*[=:]\s*)(?:${ESCAPED_QUOTED}|${QUOTED})`, "giu"), "$1[redacted]")
+    .replace(new RegExp(String.raw`(--${SECRET_NAME}[=\s]+)(?:${ESCAPED_QUOTED}|${QUOTED}|[^\s"']+)`, "giu"), "$1[redacted]")
+    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*=\s*)(?!\[redacted\])[^\s"'&]+`, "giu"), "$1[redacted]")
+    // `password: value`, as YAML and config files write it unquoted (astra review pass 3, finding 10).
+    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*:\s*)(?!\[redacted\]|["'\\]|(?:Bearer|Basic|Token)\s)[^\s"'&,;]+`, "giu"), "$1[redacted]");
 }
 
 /** `value` with every string in it scrubbed, keys included. */
