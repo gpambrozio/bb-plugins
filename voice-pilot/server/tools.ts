@@ -493,6 +493,10 @@ export class VoiceTools {
       const asked = this.unseen;
       const answer = asked !== null && asked.url === target.url && this.deps.clock.now() - asked.at <= CONFIRM_WINDOW_MS ? await this.yesTo(asked, askedAt) : null;
       if (answer !== null && "unheard" in answer) return fail(answer.unheard);
+      if (answer !== null && "expired" in answer) {
+        this.unseen = null;
+        return fail(answer.expired);
+      }
       if (answer?.yes !== true) {
         // One read-back waits for a yes at a time, a link's or an approval's: a yes goes to the last one said.
         this.prepared = null;
@@ -533,10 +537,16 @@ export class VoiceTools {
    * Whether the user said a plain yes (`saidYes`) to a read-back prepared at `asked`, in words said after they
    * heard all of it; `unheard` when it is still being said. A read-back cut off counts as never said.
    */
-  private async yesTo(asked: { at: number; mark: unknown }, askedAt: number): Promise<{ yes: boolean; words: string | null } | { unheard: string }> {
+  private async yesTo(asked: { at: number; mark: unknown }, askedAt: number): Promise<{ yes: boolean; words: string | null } | { unheard: string } | { expired: string }> {
     const heard = this.deps.readBack === undefined ? { heardAt: asked.at, until: null } : this.deps.readBack(asked.mark);
     if (heard === null) return { unheard: "The read-back has not been said to its end yet. Say it, then wait for the user's answer." };
     if ("cut" in heard) return { yes: false, words: null };
+    // Only the voice's next response, the one to the answer, may act on it: once that response has gone by
+    // unused, the user may have said more ("actually no, wait"), and a yes before it once approved all the same
+    // (astra review pass 3, finding 2). The read-back is over; it is said again to decide.
+    if (heard.until !== null && askedAt > heard.until) {
+      return { expired: "The answer to that read-back was not acted on when it came, and the user may have said more since. Read it back again and wait for their answer." };
+    }
     // The yes is to this read-back only: said after all of it was heard, before the voice said anything else
     // (another question it asked after takes the words said after it), and in words no other answer used.
     const to = Math.min(askedAt, heard.until ?? askedAt);
@@ -747,6 +757,11 @@ export class VoiceTools {
     }
     const answer = await this.yesTo({ at: prepared.preparedAt, mark: prepared.mark }, askedAt);
     if ("unheard" in answer) return fail(answer.unheard);
+    if ("expired" in answer) {
+      this.prepared = null;
+      this.deps.debug.add("question", "Not confirmed: the response to the user's answer went by without acting on it", prepared.readback);
+      return fail(`${answer.expired} Use decide_request.`);
+    }
     const { words } = answer;
     if (!answer.yes) {
       this.deps.debug.add("question", "Not confirmed: the user's words since hearing the read-back are not a plain yes", words ?? "(nothing said, or the read-back was cut off)");

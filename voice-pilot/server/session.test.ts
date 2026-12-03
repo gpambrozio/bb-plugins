@@ -284,6 +284,46 @@ describe("an approval by voice", () => {
 
   // Astra review pass 2, finding 2: the voice offered to read a new question after the read-back, and the
   // user's yes to that offer approved the request.
+  // Astra review pass 3, finding 2: "Yes", a follow-up from the voice, then "actually no, wait": a later
+  // confirm_decision still took the yes.
+  it("acts on a yes only in the response to it: a withdrawal after it leaves nothing to confirm", async () => {
+    const harness = await approving();
+    await readBack(harness);
+    await hear(harness, "u2", "Yes.");
+    await respond(harness.sideband); // the voice asks a follow-up instead of confirming
+    await hear(harness, "u3", "Actually no, wait.");
+    await confirm(harness.sideband);
+    expect(harness.bb.decisions).toEqual([]);
+    expect(toolAnswer(harness.sideband)).toMatchObject({ ok: false, error: expect.stringContaining("not acted on when it came") });
+    // The decision waits no more: a confirm now has nothing to send.
+    await confirm(harness.sideband);
+    expect(toolAnswer(harness.sideband)).toMatchObject({ ok: false, error: expect.stringContaining("nothing to confirm") });
+    expect(harness.bb.decisions).toEqual([]);
+  });
+
+  it("opens a link the voice wrote only in the response to the yes", async () => {
+    const harness = await started();
+    await respond(harness.sideband); // the greeting
+    const url = "https://example.com/release";
+    await respond(harness.sideband, { tool: { name: "open_link", args: { url } } });
+    await readBack(harness);
+    await hear(harness, "u1", "Yes.");
+    await respond(harness.sideband);
+    await hear(harness, "u2", "Hold on.");
+    await respond(harness.sideband, { tool: { name: "open_link", args: { url } } });
+    expect(toolAnswer(harness.sideband)).toMatchObject({ ok: false, error: expect.stringContaining("not acted on when it came") });
+    expect(harness.signals.filter((signal) => signal.type === "open-link")).toEqual([]);
+
+    // Acted on in the response to the yes, it opens.
+    const again = await started();
+    await respond(again.sideband);
+    await respond(again.sideband, { tool: { name: "open_link", args: { url } } });
+    await readBack(again);
+    await hear(again, "u1", "Yes.");
+    await respond(again.sideband, { tool: { name: "open_link", args: { url } } });
+    expect(again.signals.filter((signal) => signal.type === "open-link")).toHaveLength(1);
+  });
+
   it("takes no yes said after the voice spoke again, to something else", async () => {
     const harness = await approving();
     await readBack(harness);
