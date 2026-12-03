@@ -225,15 +225,13 @@ describe("responses the voice makes by itself", () => {
   });
 });
 
-describe("an approval by voice", () => {
-  async function approving() {
+describe("a link the voice wrote", () => {
+  const url = "https://example.com/release";
+  /** A session whose voice asked to open `url`, a link in nothing read, and was answered its read-back. */
+  async function asking() {
     const harness = await started();
-    harness.bb.pending.set("thr_a", [fileChangeApproval("thr_a")]);
     await respond(harness.sideband); // the greeting
-    await respond(harness.sideband, { tool: { name: "read_question", args: { thread_id: "thr_a" } } });
-    await respond(harness.sideband);
-    await hear(harness, "u1", "Approve it.");
-    await respond(harness.sideband, { tool: { name: "decide_request", args: { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" } } });
+    await respond(harness.sideband, { tool: { name: "open_link", args: { url } } });
     return harness;
   }
   async function hear({ sideband, clock }: { sideband: FakeSideband; clock: FakeClock }, id: string, text: string) {
@@ -257,53 +255,45 @@ describe("an approval by voice", () => {
     sideband.emit({ type: cut ? "output_audio_buffer.cleared" : "output_audio_buffer.stopped", response_id: "resp_readback" });
     await settle();
   }
-  const confirm = (sideband: FakeSideband) => respond(sideband, { tool: { name: "confirm_decision" } });
+  const open = (sideband: FakeSideband) => respond(sideband, { tool: { name: "open_link", args: { url } } });
+  const opened = (harness: { signals: { type: string }[] }) => harness.signals.filter((signal) => signal.type === "open-link");
 
   // A yes said over the read-back, before it was heard to its end, is no yes to it (review pass 3).
-  it("takes a yes only once the read-back has been heard to its end", async () => {
-    const harness = await approving();
+  it("opens only on a yes said once the read-back has been heard to its end", async () => {
+    const harness = await asking();
     await readBack(harness, () => hear(harness, "u2", "Yes."));
-    await confirm(harness.sideband);
-    expect(harness.bb.decisions).toEqual([]);
-    // The voice has spoken since (its answer to the refused confirm): the read-back is said again.
-    await respond(harness.sideband, { tool: { name: "decide_request", args: { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" } } });
+    await open(harness.sideband);
+    expect(opened(harness)).toEqual([]);
+    // The refused open answered the read-back again: said again, and heard to its end, the yes counts.
+    expect(toolAnswer(harness.sideband)).toMatchObject({ read_back: expect.stringContaining("Open https colon") });
     await readBack(harness);
     await hear(harness, "u3", "Yes.");
-    await confirm(harness.sideband);
-    expect(harness.bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }]);
+    await open(harness.sideband);
+    expect(opened(harness)).toHaveLength(1);
   });
 
-  it("takes no yes to a read-back the user cut off, nor a question about it", async () => {
-    const harness = await approving();
+  it("does not open on a yes to a read-back the user cut off, nor on a question about it", async () => {
+    const harness = await asking();
     await readBack(harness, undefined, true);
     await hear(harness, "u2", "Yes.");
-    await confirm(harness.sideband);
-    expect(harness.bb.decisions).toEqual([]);
+    await open(harness.sideband);
+    expect(opened(harness)).toEqual([]);
 
-    const again = await approving();
+    const again = await asking();
     await readBack(again);
     await hear(again, "u2", "What happens if I say yes?");
-    await confirm(again.sideband);
-    expect(again.bb.decisions).toEqual([]);
+    await open(again.sideband);
+    expect(opened(again)).toEqual([]);
   });
 
-  // Astra review pass 2, finding 2: the voice offered to read a new question after the read-back, and the
-  // user's yes to that offer approved the request.
-  // Astra review pass 3, finding 2: "Yes", a follow-up from the voice, then "actually no, wait": a later
-  // confirm_decision still took the yes.
-  it("acts on a yes only in the response to it: a withdrawal after it leaves nothing to confirm", async () => {
-    const harness = await approving();
+  it("does not open on a yes said after the voice spoke again, to something else", async () => {
+    const harness = await asking();
     await readBack(harness);
+    // An announcement after the read-back: "Another thread waits on you. Shall I read it?"
+    await respond(harness.sideband, { metadata: { vp_announcement: "ann_1" } });
     await hear(harness, "u2", "Yes.");
-    await respond(harness.sideband); // the voice asks a follow-up instead of confirming
-    await hear(harness, "u3", "Actually no, wait.");
-    await confirm(harness.sideband);
-    expect(harness.bb.decisions).toEqual([]);
-    expect(toolAnswer(harness.sideband)).toMatchObject({ ok: false, error: expect.stringContaining("not acted on when it came") });
-    // The decision waits no more: a confirm now has nothing to send.
-    await confirm(harness.sideband);
-    expect(toolAnswer(harness.sideband)).toMatchObject({ ok: false, error: expect.stringContaining("nothing to confirm") });
-    expect(harness.bb.decisions).toEqual([]);
+    await open(harness.sideband);
+    expect(opened(harness)).toEqual([]);
   });
 
   it("opens a link the voice wrote only in the response to the yes", async () => {
@@ -327,97 +317,6 @@ describe("an approval by voice", () => {
     await hear(again, "u1", "Yes.");
     await respond(again.sideband, { tool: { name: "open_link", args: { url } } });
     expect(again.signals.filter((signal) => signal.type === "open-link")).toHaveLength(1);
-  });
-
-  it("takes no yes said after the voice spoke again, to something else", async () => {
-    const harness = await approving();
-    await readBack(harness);
-    // An announcement after the read-back: "Another thread waits on you. Shall I read it?"
-    await respond(harness.sideband, { metadata: { vp_announcement: "ann_1" } });
-    await hear(harness, "u2", "Yes.");
-    await confirm(harness.sideband);
-    expect(harness.bb.decisions).toEqual([]);
-  });
-
-  // Astra review pass 4, finding 2: the reply after decide_request asked "Would you like me to read the plan
-  // again?", and the yes to that approved the request. The yes counts only when that reply ended with the
-  // read-back, all of it, word for word: not another question, not the read-back with a question after it, not
-  // one that leaves out the scope or the command.
-  it("takes no yes when the reply after the read-back was prepared said something other than the read-back, last", async () => {
-    const prepared = '"Fix the login test" asks to change files: write quote slash w slash src unquote.\nApprove it, this once?';
-    for (const said of [
-      "Would you like me to read the plan again?",
-      `${prepared} Or should I read it again first?`,
-      '"Fix the login test" asks to change files: write quote slash w slash src unquote. Approve it?',
-      '"Fix the login test" asks to change files. Approve it, this once?',
-    ]) {
-      const harness = await approving();
-      expect(toolAnswer(harness.sideband)).toMatchObject({ read_back: prepared });
-      await readBack(harness, undefined, false, said);
-      await hear(harness, "u2", "Yes.");
-      await confirm(harness.sideband);
-      expect(harness.bb.decisions).toEqual([]);
-      expect(toolAnswer(harness.sideband)).toMatchObject({ ok: false, error: expect.stringContaining("did not end with the read-back") });
-      // That decision waits no more: it is prepared and said again.
-      await confirm(harness.sideband);
-      expect(toolAnswer(harness.sideband)).toMatchObject({ ok: false, error: expect.stringContaining("nothing to confirm") });
-    }
-    // Said word for word, after a word of its own, and the yes counts.
-    const harness = await approving();
-    await readBack(harness, undefined, false, `Sure. ${prepared}`);
-    await hear(harness, "u2", "Yes.");
-    await confirm(harness.sideband);
-    expect(harness.bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }]);
-  });
-
-  // Astra review pass 5, finding 2: the comparison dropped the punctuation at each word's ends, so a reply that
-  // said "cp env backup" approved `cp .env backup`, and "../" a plan ending in `../..`. The read-back says every
-  // character that matters as a word, and a reply that said the characters, or left one out, is no read-back.
-  it("takes no yes after a read-back that left out or mangled a character of what is approved", async () => {
-    const plan = { kind: "plan", plan: "1. Build the bundle.\n2. Copy the generated files to ../..", planFilePath: null, itemId: "i" };
-    const change = { kind: "file_change", itemId: "i", writeScope: "/w/.ssh", sessionGrant: null };
-    // Astra review pass 6, finding 2: spelled bare, `src/ *.ts` read back as `src/*.ts` did. Quoted, each is heard.
-    const boundary = { kind: "plan", plan: "Run `git add src/ *.ts`.", planFilePath: null, itemId: "i" };
-    const cases: Array<{ subject: Record<string, unknown>; wrong: string[]; right: string }> = [
-      {
-        subject: boundary,
-        wrong: [
-          '"Fix the login test" asks to go ahead with its plan: Run git add quote src slash star dot ts unquote.\nApprove it, this once?',
-          '"Fix the login test" asks to go ahead with its plan: Run git add src slash star dot ts.\nApprove it, this once?',
-        ],
-        right: '"Fix the login test" asks to go ahead with its plan: Run git add quote src slash unquote quote star dot ts unquote.\nApprove it, this once?',
-      },
-      {
-        subject: plan,
-        wrong: [
-          '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to dot dot slash.\nApprove it, this once?',
-          '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to ../...\nApprove it, this once?',
-        ],
-        right: '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to quote dot dot slash dot dot unquote.\nApprove it, this once?',
-      },
-      {
-        subject: change,
-        wrong: ['"Fix the login test" asks to change files: write /w/.ssh.\nApprove it, this once?', '"Fix the login test" asks to change files: write quote slash w slash ssh unquote.\nApprove it, this once?'],
-        right: '"Fix the login test" asks to change files: write quote slash w slash dot ssh unquote.\nApprove it, this once?',
-      },
-    ];
-    for (const { subject, wrong, right } of cases) {
-      for (const said of [...wrong, right]) {
-        const harness = await started();
-        const approval = fileChangeApproval("thr_a", "int_a1", ["allow_once", "deny"]) as { payload: Record<string, unknown> };
-        harness.bb.pending.set("thr_a", [{ ...approval, payload: { ...approval.payload, subject } }]);
-        await respond(harness.sideband); // the greeting
-        await respond(harness.sideband, { tool: { name: "read_question", args: { thread_id: "thr_a" } } });
-        await respond(harness.sideband);
-        await hear(harness, "u1", "Approve it.");
-        await respond(harness.sideband, { tool: { name: "decide_request", args: { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" } } });
-        expect(toolAnswer(harness.sideband)).toMatchObject({ read_back: right });
-        await readBack(harness, undefined, false, said);
-        await hear(harness, "u2", "Yes.");
-        await confirm(harness.sideband);
-        expect(harness.bb.decisions, said).toEqual(said === right ? [{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }] : []);
-      }
-    }
   });
 
   it("opens a link the voice wrote only after its address was read back with every character said", async () => {

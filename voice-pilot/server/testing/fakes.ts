@@ -188,11 +188,8 @@ export function commandApproval(threadId: string, id = "int_a1", decisions = ["a
   };
 }
 
-/**
- * An approval for a file change, as bb lists it: the kind a yes by voice approves (a command is approved in bb's own
- * approval screen only).
- */
-export function fileChangeApproval(threadId: string, id = "int_a1", decisions = ["allow_once", "allow_for_session", "deny"], writeScope = "/w/src"): Record<string, unknown> {
+/** An approval for a file change, as bb lists it (Claude Code's edits name no write scope: `null`). */
+export function fileChangeApproval(threadId: string, id = "int_a1", decisions = ["allow_once", "allow_for_session", "deny"], writeScope: string | null = "/w/src"): Record<string, unknown> {
   return {
     id,
     threadId,

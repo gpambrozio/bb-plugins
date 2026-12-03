@@ -7,8 +7,8 @@
  *   `ask-user-question`, the questions in `payload.data`), answered with `threads.interactions.respond({
  *   value: { answers } })`: the same `answers` shape, read from bb 0.50's bundled plugin.
  * - **An approval** (a command, a file change, a permission, a plan, a tool), decided with
- *   `resolve({ resolution: { decision } })` from the decisions it offers — only after a read-back and your yes. A
- *   command is read aloud and may be denied by voice; approving one is bb's own approval screen's (`COMMAND_IN_BB`).
+ *   `resolve({ resolution: { decision: "deny" } })`: read aloud, and denied by voice on your word, never approved
+ *   (`APPROVE_IN_BB`).
  *
  * Anything else (another plugin's form, a provider's custom request) is read by its title only, and you
  * answer it in bb. Nothing here trusts the model: an option is one of the question's own, picked by its
@@ -19,7 +19,6 @@
  */
 import { z } from "zod";
 
-import { spokenForm, spokenPath, type SpokenForm } from "./spoken-form";
 
 export const ASK_USER_QUESTION_PLUGIN = "ask-user-question";
 
@@ -54,28 +53,13 @@ export type Pending =
       what: string;
       /** What bb's subject is: `command`, `file_change`, `permission_grant`, `plan`, `tool_use`. */
       subject: string;
-      /**
-       * In its spoken form (`spoken-form.ts`): the command (always whole: see `COMMAND_VOICE_MAX`), the path it may
-       * write, the permissions it asks for, the whole plan, what a tool would do; read back with the decision.
-       */
+      /** What it asks, as bb gives it: the command, the path it may write, the permissions, the plan, what a tool does. */
       detail: string | null;
-      /**
-       * Where it runs: a command's working directory, read with it ("npm run migrate" is not the same request in
-       * staging and in production, astra review pass 4, finding 27); null when bb gives none.
-       */
+      /** Where it runs: a command's working directory; null when bb gives none. */
       place: string | null;
-      /**
-       * bb's whole request, every field in a fixed order: compared before a decision is sent, so a change to any of
-       * it since the read-back (the directory alone, say) is read back again rather than approved.
-       */
-      fingerprint: string;
-      /** What approving it for the rest of its session also grants (bb's `sessionGrant`); null for nothing more. */
-      sessionScope: string | null;
       reason: string | null;
-      /** The decisions the voice may send: never an approval when `inBb` is set. */
-      decisions: Decision[];
-      /** Why only bb can approve it (a command too long to read aloud whole); null when the voice can. */
-      inBb: string | null;
+      /** Whether bb offers to deny it: the one decision the voice may send. */
+      canDeny: boolean;
     }
   | { kind: "other"; interactionId: string; threadId: string; title: string };
 
@@ -130,148 +114,60 @@ function questionsOf(data: z.infer<typeof QuestionsSchema>): SpokenQuestion[] {
   }));
 }
 
-const DECISIONS: readonly Decision[] = ["allow_once", "allow_for_session", "deny"];
-
 /**
- * The longest command the voice reads aloud. A longer one is never cut for speech: the cut-off part could be the
- * one that matters (`…; rm -rf ./data`). A command is never approved by voice anyway (see `COMMAND_IN_BB`).
+ * What the voice says of every approval: approving is done in bb's own approval screen, never by voice. A yes by
+ * voice once approved what the listener could not tell apart by ear: `git add src/*.ts` from `git add src/ *.ts`, a
+ * plan's `git add .` from `git add`, an edit from an edit of another file (astra review passes 5 to 7, findings 2,
+ * 33 and 34). The voice reads what it asks and may deny it.
  */
-export const COMMAND_VOICE_MAX = 300;
-/** The longest plan the voice reads out, whole, for an approval by voice; a longer one is approved in bb. */
-export const PLAN_VOICE_MAX = 1_200;
+export const APPROVE_IN_BB = "Approving it is done in bb's own approval screen, not by voice.";
 
-/**
- * Why a command is never approved by voice. A shell command's meaning hangs on where its words start and end
- * (`git add src/*.ts` and `git add src/ *.ts` stage different files) and on its line breaks, which a listener
- * cannot hear: once both read back the same, and a yes approved the broader one (astra review pass 6, finding 2).
- * The voice reads it, with where it runs, and may deny it.
- */
-export const COMMAND_IN_BB = "A command is approved only in bb's own approval screen, never by voice.";
+/** The longest detail read aloud of an approval: read only to be denied, so a longer one is cut, and says so. */
+export const DETAIL_VOICE_MAX = 400;
 
 const PermissionsSchema = z.object({
   fileSystem: z.object({ read: z.array(z.string()), write: z.array(z.string()) }).nullable().optional(),
   network: z.object({ enabled: z.boolean().nullable() }).nullable().optional(),
 });
 
-/**
- * Permissions as the voice says them, each path spelled and quoted (`spokenPath`): "read quote slash a unquote;
- * write quote slash b unquote and quote slash c unquote; network access". `said` is "" for none. `unclear` says
- * why they cannot be said so that a yes approves what was heard: unreadable, or a path with a space in it (heard
- * as two) or a character with no spoken name.
- */
-export function scopeText(permissions: unknown): { said: string } | { unclear: string } {
-  if (permissions === null || permissions === undefined) return { said: "" };
+/** Permissions in plain words ("read /a; write /b and /c; network access"); null when there are none, or unreadable. */
+function scopeText(permissions: unknown): string | null {
   const parsed = PermissionsSchema.safeParse(permissions);
-  if (!parsed.success) return { unclear: "bb's request does not say plainly which permissions" };
+  if (!parsed.success) return null;
   const { fileSystem, network } = parsed.data;
-  const paths = [...(fileSystem?.read ?? []), ...(fileSystem?.write ?? [])];
-  const unsaid = paths.find((path) => spokenPath(path) === null);
-  if (unsaid !== undefined) return { unclear: `the path "${unsaid}" cannot be read aloud so that every character and where it ends are clear` };
-  const list = (list: string[]) => list.map((path) => spokenPath(path)).join(" and ");
-  return {
-    said: [
-      fileSystem !== null && fileSystem !== undefined && fileSystem.read.length > 0 ? `read ${list(fileSystem.read)}` : null,
-      fileSystem !== null && fileSystem !== undefined && fileSystem.write.length > 0 ? `write ${list(fileSystem.write)}` : null,
-      network?.enabled === true ? "network access" : null,
-    ]
-      .filter((part) => part !== null)
-      .join("; "),
-  };
+  const text = [
+    fileSystem !== null && fileSystem !== undefined && fileSystem.read.length > 0 ? `read ${fileSystem.read.join(" and ")}` : null,
+    fileSystem !== null && fileSystem !== undefined && fileSystem.write.length > 0 ? `write ${fileSystem.write.join(" and ")}` : null,
+    network?.enabled === true ? "network access" : null,
+  ]
+    .filter((part) => part !== null)
+    .join("; ");
+  return text === "" ? null : text;
 }
 
-/** Why a permission too long to say whole cannot be approved by voice. */
-function tooLong(what: string, text: string): string {
-  return `${what} is too long to read aloud in full (${text.length} characters), so it cannot be approved by voice. Approve it in bb.`;
-}
-
-/** Why a request that cannot be said unambiguously cannot be approved by voice. */
-function unclearInBb(why: string): string {
-  return `It cannot be read aloud so that every character is clear (${why}), so it cannot be approved by voice. Approve it in bb.`;
-}
-
-/** Whitespace a listener cannot hear: a line break, a tab, or a run of spaces. */
-const UNHEARD_SPACE = /[^\S ]| {2}/u;
-
-/**
- * What `subject` asks, in plain words, with its detail and its place already in their spoken forms
- * (`spoken-form.ts`): a command and its directory every character (read to be denied only), the paths a change may
- * write and the permissions it asks for spelled and quoted path by path, a plan and a tool's description as prose
- * with their code spelled and quoted. `inBb` says why a yes cannot be given by voice; the detail is still read when
- * it can be said.
- */
-function approvalWhat(subject: Record<string, unknown>): { what: string; detail: string | null; inBb: string | null; place: string | null } {
-  const text = (key: string) => (typeof subject[key] === "string" ? (subject[key] as string) : null);
-  const said = (form: SpokenForm) => ("spoken" in form ? form.spoken : null);
+/** What `subject` asks, in plain words, with its detail and where it runs when bb gives them. */
+function approvalWhat(subject: Record<string, unknown>): { what: string; detail: string | null; place: string | null } {
+  const text = (key: string) => (typeof subject[key] === "string" && (subject[key] as string).trim() !== "" ? (subject[key] as string) : null);
   switch (subject.kind) {
-    case "command": {
-      const what = "run a command";
-      const cwd = text("cwd")?.trim() ?? "";
-      const place = cwd === "" ? null : said(spokenForm(cwd, "code"));
-      const command = text("command");
-      if (command === null) return { what, detail: null, place, inBb: `bb did not say which command it is. ${COMMAND_IN_BB}` };
-      const whole = command.trim();
-      if (whole.length + cwd.length > COMMAND_VOICE_MAX) {
-        const which = cwd === "" ? "The command is" : "The command and where it runs are";
-        return { what, detail: null, place, inBb: `${which} too long to read aloud in full (${whole.length + cwd.length} characters). ${COMMAND_IN_BB}` };
-      }
-      return { what, detail: said(spokenForm(whole, "code")), place, inBb: COMMAND_IN_BB };
-    }
+    case "command":
+      // Where it runs, read with it: "npm run migrate" is not the same request in staging and in production (astra
+      // review pass 4, finding 27).
+      return { what: "run a command", detail: text("command"), place: text("cwd") };
     case "file_change": {
-      const what = "change files";
       const scope = text("writeScope");
-      if (scope === null) return { what, detail: null, place: null, inBb: null };
-      if (scope.length > COMMAND_VOICE_MAX) return { what, detail: null, place: null, inBb: tooLong("Where it may write", scope) };
-      // One path, quoted: a space inside it would be heard as the gap between two (astra review pass 6, finding 2).
-      const path = spokenPath(scope.trim());
-      if (path === null) return { what, detail: null, place: null, inBb: unclearInBb(`the path "${scope}" has a space or a character with no spoken name`) };
-      return { what, detail: `write ${path}`, place: null, inBb: null };
+      return { what: "change files", detail: scope === null ? null : `write ${scope}`, place: null };
     }
-    case "permission_grant": {
-      const what = `get more permissions${text("toolName") === null ? "" : ` for ${text("toolName")}`}`;
-      // The permissions are the point of the request: ones that cannot be said whole are approved in bb.
-      const scope = scopeText(subject.permissions);
-      if ("unclear" in scope) return { what, detail: null, place: null, inBb: `${scope.unclear[0]?.toUpperCase()}${scope.unclear.slice(1)}, so it cannot be approved by voice. Approve it in bb.` };
-      if (scope.said.length > COMMAND_VOICE_MAX * 2) return { what, detail: null, place: null, inBb: tooLong("The list of permissions", scope.said) };
-      return { what, detail: scope.said === "" ? null : scope.said, place: null, inBb: null };
-    }
-    case "plan": {
-      // Read whole or not at all: a plan clipped for the voice could be approved with its last steps unheard
-      // (astra review pass 2, finding 17). The confirmation compares this whole text.
-      const what = "go ahead with its plan";
-      const plan = text("plan");
-      if (plan === null) return { what, detail: null, place: null, inBb: "bb did not say what the plan is, so it cannot be approved by voice. Approve it in bb." };
-      const whole = plan.replace(/\s+/gu, " ").trim();
-      if (whole.length > PLAN_VOICE_MAX) return { what, detail: null, place: null, inBb: tooLong("The plan", whole) };
-      const form = spokenForm(plan, "prose");
-      return "spoken" in form ? { what, detail: form.spoken, place: null, inBb: null } : { what, detail: null, place: null, inBb: unclearInBb(form.ambiguous) };
-    }
+    case "permission_grant":
+      return { what: `get more permissions${text("toolName") === null ? "" : ` for ${text("toolName")}`}`, detail: scopeText(subject.permissions), place: null };
+    case "plan":
+      return { what: "go ahead with its plan", detail: text("plan"), place: null };
     case "tool_use": {
-      const what = `use the tool ${text("tool") ?? "it names"}`;
       const presentation = subject.presentation as { detail?: unknown } | undefined;
-      const raw = typeof presentation?.detail === "string" ? presentation.detail.trim() : "";
-      if (raw === "") return { what, detail: null, place: null, inBb: null };
-      if (raw.length > COMMAND_VOICE_MAX) return { what, detail: null, place: null, inBb: tooLong("What the tool would do", raw) };
-      // A tool's description can be a command in all but name: line breaks and runs of spaces in it are not heard.
-      if (UNHEARD_SPACE.test(raw)) return { what, detail: null, place: null, inBb: unclearInBb("it has line breaks or runs of spaces, which cannot be heard") };
-      const form = spokenForm(raw, "prose");
-      return "spoken" in form ? { what, detail: form.spoken, place: null, inBb: null } : { what, detail: null, place: null, inBb: unclearInBb(form.ambiguous) };
+      return { what: `use the tool ${text("tool") ?? "it names"}`, detail: typeof presentation?.detail === "string" && presentation.detail.trim() !== "" ? presentation.detail : null, place: null };
     }
     default:
-      // Nothing to read back faithfully: bb's own approval screen shows what it is.
-      return { what: "do something bb asks you to approve", detail: null, place: null, inBb: "The voice cannot tell what this request would allow, so it cannot be approved by voice. Approve it in bb." };
+      return { what: "do something bb asks you to approve", detail: null, place: null };
   }
-}
-
-/** `value` as JSON with every object's keys sorted, so the same request always reads the same. */
-export function canonicalJson(value: unknown): string {
-  const sorted = (item: unknown): unknown => {
-    if (Array.isArray(item)) return item.map(sorted);
-    if (typeof item === "object" && item !== null) {
-      return Object.fromEntries(Object.keys(item).sort().map((key) => [key, sorted((item as Record<string, unknown>)[key])]));
-    }
-    return item;
-  };
-  return JSON.stringify(sorted(value));
 }
 
 /** One of bb's pending interactions as the voice handles it; null when it is no longer pending. */
@@ -289,37 +185,22 @@ export function parsePending(interaction: unknown): Pending | null {
   }
   const approval = Approval.safeParse(interaction);
   if (approval.success) {
-    const { subject } = approval.data.payload;
-    // Read aloud and read back in its spoken form, every character that matters said as a word: one that cannot be
-    // said unambiguously is approved in bb (astra review passes 5 and 6, finding 2).
-    const { what, detail, place, inBb } = approvalWhat(subject);
-    // What a session-long approval grants beyond this request: said with it, or that choice is not offered.
-    const session = scopeText(subject.sessionGrant);
-    const sessionScope = "said" in session && session.said !== "" ? session.said : null;
-    const sessionOk = "said" in session && session.said.length <= COMMAND_VOICE_MAX * 2;
-    const offered = DECISIONS.filter((decision) => approval.data.payload.availableDecisions.includes(decision) && (decision !== "allow_for_session" || sessionOk));
-    const decisions = inBb === null ? offered : offered.filter((decision) => decision === "deny");
-    const reason = approval.data.payload.reason ?? null;
-    return { kind: "approval", interactionId, threadId, subject: subject.kind, what, detail, place, fingerprint: canonicalJson(subject), sessionScope, reason: reason === null ? null : spoken(reason, 300), decisions, inBb };
+    const { subject, availableDecisions, reason } = approval.data.payload;
+    const { what, detail, place } = approvalWhat(subject);
+    return {
+      kind: "approval",
+      interactionId,
+      threadId,
+      subject: typeof subject.kind === "string" ? subject.kind : "unknown",
+      what,
+      detail: detail === null ? null : spoken(detail, DETAIL_VOICE_MAX),
+      place: place === null ? null : spoken(place, 200),
+      reason: reason === null || reason === undefined ? null : spoken(reason, 300),
+      canDeny: availableDecisions.includes("deny"),
+    };
   }
   const titled = Titled.safeParse(interaction);
   return { kind: "other", interactionId, threadId, title: titled.success ? spoken(titled.data.payload.title ?? titled.data.payload.kind, 200) : "a request" };
-}
-
-export const DECISION_WORDS: Record<Decision, string> = {
-  allow_once: "approve it this once",
-  allow_for_session: "approve it for the rest of the session",
-  deny: "deny it",
-};
-
-/**
- * "<thread> asks to <what> in <place>: <detail>." with the detail word for word, a full stop added only when it
- * ends in none: a plan's closing "../.." once lost a dot to tidying (astra review pass 4, finding 17).
- */
-export function approvalSentence(pending: Extract<Pending, { kind: "approval" }>, thread: string): string {
-  const where = pending.place === null ? "" : ` in ${pending.place}`;
-  if (pending.detail === null) return `${thread} asks to ${pending.what}${where}.`;
-  return `${thread} asks to ${pending.what}${where}: ${pending.detail}${/[.!?]$/u.test(pending.detail) ? "" : "."}`;
 }
 
 /** What the voice reads aloud of one pending interaction, in a thread named `thread`. */
@@ -333,15 +214,11 @@ export function readAloud(pending: Pending, thread: string, done: ReadonlySet<st
     }
     case "approval": {
       const bare = (text: string) => text.replace(/[\s.!?:;,]+$/u, "");
+      const where = pending.place === null ? "" : ` in ${pending.place}`;
+      const detail = pending.detail === null ? "" : `: ${bare(pending.detail)}`;
       const reason = pending.reason === null ? "" : ` Its reason: ${bare(pending.reason)}.`;
-      const choices = pending.decisions
-        .map((decision) => (decision === "allow_for_session" && pending.sessionScope !== null ? `${DECISION_WORDS[decision]}, which also lets it ${pending.sessionScope}` : DECISION_WORDS[decision]))
-        .join(", or ");
-      if (pending.inBb !== null) {
-        const deny = pending.decisions.includes("deny") ? " You can deny it here." : "";
-        return `${approvalSentence(pending, thread)}${reason} ${pending.inBb}${deny}`;
-      }
-      return `${approvalSentence(pending, thread)}${reason} You can ${choices}.`;
+      const deny = pending.canDeny ? " You can deny it here." : "";
+      return `${thread} asks to ${pending.what}${where}${detail}.${reason} ${APPROVE_IN_BB}${deny}`;
     }
     case "other":
       return `${thread} is waiting on "${pending.title}", which cannot be answered by voice. Answer it in bb.`;

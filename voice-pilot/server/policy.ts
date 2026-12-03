@@ -6,8 +6,9 @@
  *   what you said after the question was read aloud, word for word; a message or a new thread carries the
  *   words of your request (`requestStart` in `tools.ts`), word for word, as a note for the agent beside the
  *   model's wording.
- * - **A yes is yours.** An approval is sent only once you have said yes after hearing it read back
- *   (`saidYes`), checked on your transcript, not on the model's say-so.
+ * - **A yes is yours.** A link the model wrote opens only once you have said yes after hearing it read back
+ *   (`saidYes`), checked on your transcript, not on the model's say-so. An approval is never given by voice; a
+ *   deny is sent only on your words asking for one (`askedToDeny`).
  * - **One send at a time,** and rate limits on sends, so a confused model cannot flood a thread.
  */
 import type { Clock } from "./ports";
@@ -159,6 +160,19 @@ export function saidYes(words: string | null): boolean {
   if (text.includes("?") || !YES.test(text) || NO.test(text)) return false;
   const tokens = text.split(/[^\p{L}\p{N}']+/u).filter((word) => word !== "");
   return tokens.length <= YES_MAX_WORDS && tokens.every((word) => YES_ONLY.has(word));
+}
+
+const DENY = /\b(deny|denied|reject|refuse|decline|block)\b/iu;
+const NOT_DENY = /\b(don't|dont|do not|not|never|no need to|shouldn't|wouldn't)\s+(?:\w+\s+)?(deny|reject|refuse|decline|block)\b/iu;
+
+/**
+ * Whether `words` ask to deny what was read: a deny word ("deny it", "reject that"), not negated ("don't deny it"),
+ * and no question ("what happens if I deny it?"). On your transcript only.
+ */
+export function askedToDeny(words: string | null): boolean {
+  if (words === null) return false;
+  const text = words.replace(/[’']/gu, "'").toLowerCase();
+  return !text.includes("?") && DENY.test(text) && !NOT_DENY.test(text);
 }
 
 /** At most `limit` uses in any `windowMs`. */

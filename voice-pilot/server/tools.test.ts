@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DebugLog } from "./debug-log";
 import { UtteranceLog } from "./policy";
 import { PromptEdits } from "./prompt-edits";
-import { CONFIRM_WINDOW_MS, TOOLS, VoiceTools, type ToolDeps } from "./tools";
+import { TOOLS, VoiceTools, type ToolDeps } from "./tools";
 import { FakeBb, FakeClock, commandApproval, fileChangeApproval, providerQuestion, thread } from "./testing/fakes";
 
 function setup(extra: Partial<ToolDeps> = {}) {
@@ -54,8 +54,10 @@ describe("the tool list", () => {
     const names = TOOLS.map((tool) => tool.name);
     expect(names.filter((name) => /merge|archive|delete|remove|rename|setting|permission|publish|plugin_command|cli/iu.test(name))).toEqual([]);
     expect(names).toEqual(
-      expect.arrayContaining(["get_briefing", "read_question", "answer_question", "decide_request", "confirm_decision", "send_message", "end_session"]),
+      expect.arrayContaining(["get_briefing", "read_question", "answer_question", "deny_request", "send_message", "end_session"]),
     );
+    // Astra review passes 5 to 7: nothing is approved by voice, so no tool approves (findings 2, 33 and 34).
+    expect(names.filter((name) => /approve|decide|confirm|allow/iu.test(name))).toEqual([]);
   });
 });
 
@@ -457,7 +459,7 @@ describe("bb's questions", () => {
     await say("The second one.");
     // The siblings were not read: neither takes an answer or a decision.
     expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_p1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: false, error: expect.stringContaining("Read it with read_question first") });
-    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a9", decision: "allow_once" })).toMatchObject({ ok: false, error: expect.stringContaining("Read it with read_question first") });
+    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a9" })).toMatchObject({ ok: false, error: expect.stringContaining("Read it with read_question first") });
     expect(bb.answers).toEqual([]);
     // Read on its own, the form is the one that takes the next words, and the database question waits to be read again.
     const next = (await run("read_question", { thread_id: "thr_a", interaction_id: "int_p1" })) as { waiting: { read_aloud: string }[] };
@@ -568,239 +570,68 @@ describe("bb's questions", () => {
 });
 
 describe("approvals", () => {
-  function withApproval() {
+  function withApproval(approval: Record<string, unknown> = commandApproval("thr_a")) {
     const harness = setup();
-    harness.bb.pending.set("thr_a", [fileChangeApproval("thr_a")]);
+    harness.bb.pending.set("thr_a", [approval]);
     return harness;
   }
+  const plan = (text: string) => ({
+    ...commandApproval("thr_a"),
+    payload: { kind: "approval", availableDecisions: ["allow_once", "allow_for_session", "deny"], reason: null, subject: { kind: "plan", plan: text, planFilePath: null, itemId: "i" } },
+  });
+  const shell = { ...commandApproval("thr_a"), payload: { kind: "approval", availableDecisions: ["allow_once", "deny"], reason: null, subject: { kind: "tool_use", tool: "shell", presentation: { detail: "git add src/ *.ts" }, itemId: "i" } } };
 
-  it("are read back and sent only after the user says yes to the read-back", async () => {
+  // Astra review passes 5 to 7, findings 2, 33 and 34: a yes by voice approved what the listener could not tell apart
+  // by ear (`git add src/*.ts` from `git add src/ *.ts`, a plan's `git add .`, a shell tool's command, an edit of
+  // one file or another). Every approval is read, and approving it is done in bb.
+  it("are read aloud, every kind, as approved in bb's own approval screen", async () => {
+    for (const approval of [commandApproval("thr_a"), fileChangeApproval("thr_a", "int_a1", undefined, null), plan("Run `git add .` before committing."), shell]) {
+      const { run } = withApproval(approval);
+      const read = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { read_aloud: string }[] };
+      expect(read.waiting[0]?.read_aloud).toContain("Approving it is done in bb's own approval screen, not by voice. You can deny it here.");
+    }
+  });
+
+  it("are denied on the user's words asking for it, at once", async () => {
     const { run, bb, say } = withApproval();
     await run("read_question", { thread_id: "thr_a" });
-    await say("Approve it.");
-    const prepared = await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
-    expect(prepared).toMatchObject({ ok: true, read_back: '"Fix the login test" asks to change files: write quote slash w slash src unquote.\nApprove it, this once?' });
-    // The "approve it" that led here was said before the read-back: it is no yes to it.
-    expect(await run("confirm_decision")).toMatchObject({ ok: false });
-    expect(bb.decisions).toEqual([]);
-    await say("Yes.");
-    expect(await run("confirm_decision")).toEqual({ ok: true, sent: "approve it this once", note: "Say back what was sent." });
-    expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }]);
+    await say("Deny it.");
+    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toEqual({ ok: true, thread: "Fix the login test", sent: "deny it", note: "Say back what was sent." });
+    expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "deny" }]);
+    // Denied, it is no longer read: a second deny needs a new read.
+    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false });
   });
 
-  // Astra review pass 2, finding 2: a link's read-back and an approval's had separate pending state, so a yes to
-  // the link's read-back also approved the request read back before it.
-  it("wait for one yes at a time: a link read back after it takes the approval's place", async () => {
-    const { run, bb, say, links } = withApproval();
-    await run("read_question", { thread_id: "thr_a" });
-    await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
-    const url = "https://github.com/acme/web/pulls";
-    expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: expect.any(String) });
-    await say("Yes.");
-    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("nothing to confirm") });
-    expect(bb.decisions).toEqual([]);
-    expect(await run("open_link", { url })).toMatchObject({ ok: true });
-    expect(links).toHaveLength(1);
-  });
-
-  it("drop a read-back waiting for its yes when another question is read", async () => {
-    const { run, bb, say } = withApproval();
-    await run("read_question", { thread_id: "thr_a" });
-    await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
-    await run("read_question", { thread_id: "thr_a" });
-    await say("Yes.");
-    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("nothing to confirm") });
-    expect(bb.decisions).toEqual([]);
-  });
-
-  // Astra review pass 3, finding 17: a plan's final read-back named it only, so a plan whose reading was cut off,
-  // or that changed since, was approved unheard.
-  it("read a plan whole in the read-back the yes answers, as the plan is now", async () => {
-    const { run, bb, say, clock } = setup();
-    const plan = (text: string) => ({
-      ...commandApproval("thr_a"),
-      payload: { kind: "approval", availableDecisions: ["allow_once", "deny"], reason: null, subject: { kind: "plan", plan: text, planFilePath: null, itemId: "i" } },
-    });
-    bb.pending.set("thr_a", [plan("1. Add the test.\n2. Run it.")]);
-    await run("read_question", { thread_id: "thr_a" });
-    // The plan changes before the decision is read back.
-    bb.pending.set("thr_a", [plan("1. Add the test.\n2. Run it.\n3. Drop the staging database.")]);
-    await say("Approve it.");
-    const prepared = await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
-    expect(prepared).toMatchObject({
-      ok: true,
-      read_back: '"Fix the login test" asks to go ahead with its plan: 1. Add the test. 2. Run it. 3. Drop the staging database.\nApprove it, this once?',
-    });
-    await say("Yes.");
-    expect(await run("confirm_decision")).toMatchObject({ ok: true });
-    // A plan that changes again after its read-back is not sent.
-    await clock.advance(60_000);
-    bb.pending.set("thr_a", [plan("1. Add the test.")]);
-    await run("read_question", { thread_id: "thr_a" });
-    await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
-    bb.pending.set("thr_a", [plan("1. Add the test.\n2. Push to main.")]);
-    await say("Yes.");
-    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("changed since it was read back") });
-  });
-
-  it("are not sent on a no, a maybe or silence", async () => {
-    for (const words of ["No, wait.", "Yes, but not yet.", null]) {
+  it("are not denied without the user's words asking for it", async () => {
+    for (const words of [null, "What does it do?", "Don't deny it.", "Approve it.", "Yes.", "What happens if I deny it?"]) {
       const { run, bb, say } = withApproval();
       await run("read_question", { thread_id: "thr_a" });
-      await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
       if (words !== null) await say(words);
-      expect(await run("confirm_decision")).toMatchObject({ ok: false });
+      expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" }), String(words)).toMatchObject({ ok: false });
       expect(bb.decisions).toEqual([]);
     }
   });
 
-  it("offer only the decisions bb offers, and need a read first", async () => {
-    const { run, bb } = setup();
-    bb.pending.set("thr_a", [fileChangeApproval("thr_a", "int_a1", ["allow_once", "deny"])]);
-    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" })).toMatchObject({ ok: false });
+  it("need a read first, and a deny bb offers", async () => {
+    const { run, bb, say } = withApproval(commandApproval("thr_a", "int_a1", ["allow_once"]));
+    await say("Deny it.");
+    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("read_question") });
     await run("read_question", { thread_id: "thr_a" });
-    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_for_session" })).toMatchObject({ ok: false });
-    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("nothing to confirm") });
-  });
-
-  it("expire when the yes comes too late", async () => {
-    const { run, bb, say, clock } = withApproval();
-    await run("read_question", { thread_id: "thr_a" });
-    await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "deny" });
-    await clock.advance(CONFIRM_WINDOW_MS + 1);
-    await say("Yes.");
-    expect(await run("confirm_decision")).toMatchObject({ ok: false });
+    await say("Deny it.");
+    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("does not offer to deny") });
     expect(bb.decisions).toEqual([]);
   });
 
-  // Astra review pass 4, finding 17: tidying the plan's end turned a closing "../.." into "../", and the
-  // question ran on in the plan's last sentence.
-  it("read a plan back word for word, and ask in a sentence of its own", async () => {
-    const { run, bb, say } = setup();
-    const plan = "1. Build the bundle.\n2. Copy the generated files to ../..";
-    bb.pending.set("thr_a", [
-      { ...commandApproval("thr_a"), payload: { kind: "approval", availableDecisions: ["allow_once", "deny"], reason: null, subject: { kind: "plan", plan, planFilePath: null, itemId: "i" } } },
-    ]);
-    const read = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { read_aloud: string }[] };
-    expect(read.waiting[0]?.read_aloud).toContain("Copy the generated files to quote dot dot slash dot dot unquote.");
-    await say("Approve it.");
-    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" })).toMatchObject({
-      read_back: '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to quote dot dot slash dot dot unquote.\nApprove it, this once?',
-    });
-  });
-
-  // Astra review pass 6, finding 2: `git add src/*.ts` and `git add src/ *.ts` read back the same, and a yes approved
-  // the broader one; a command's line breaks cannot be heard either. A command is read, with where it runs (astra
-  // review pass 4, finding 27), and may be denied by voice; approving it is bb's own approval screen's.
-  it("read a command with where it runs, and take only a deny for it, never an approval", async () => {
-    const { run, bb, say } = setup();
-    bb.pending.set("thr_a", [commandApproval("thr_a", "int_a1", undefined, "git add src/ *.ts")]);
-    const read = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { read_aloud: string }[] };
-    expect(read.waiting[0]?.read_aloud).toBe(
-      '"Fix the login test" asks to run a command in slash w: git add src slash star dot ts. Its reason: To run the tests. A command is approved only in bb\'s own approval screen, never by voice. You can deny it here.',
-    );
-    await say("Approve it.");
-    for (const decision of ["allow_once", "allow_for_session"]) {
-      expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision })).toMatchObject({ ok: false, error: expect.stringContaining("bb's own approval screen") });
-    }
-    await say("Yes.");
-    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("nothing to confirm") });
-    expect(bb.decisions).toEqual([]);
-    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "deny" })).toMatchObject({
-      ok: true,
-      read_back: '"Fix the login test" asks to run a command in slash w: git add src slash star dot ts.\nDeny it?',
-    });
-    await say("Yes.");
-    expect(await run("confirm_decision")).toMatchObject({ ok: true, sent: "deny it" });
-    expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "deny" }]);
-  });
-
-  it("read a command too long to read aloud whole without it, never cut, and take only a deny", async () => {
-    const { run, bb, say } = setup();
-    // Over 400 characters of harmless arguments, then the part that matters.
-    const command = `printf '%s\\n' ${Array.from({ length: 70 }, (_, i) => `arg${i}`).join(" ")}; rm -rf ./important-data`;
-    expect(command.length).toBeGreaterThan(400);
-    bb.pending.set("thr_a", [commandApproval("thr_a", "int_a1", undefined, command)]);
-    const read = await run("read_question", { thread_id: "thr_a" });
-    const said = (read as { waiting: { read_aloud: string }[] }).waiting[0]?.read_aloud ?? "";
-    expect(said).toContain("too long to read aloud in full");
-    expect(said).not.toContain("printf");
-    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" })).toMatchObject({ ok: false });
-    // Denying it unheard is safe, and still takes a read-back and a yes.
-    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "deny" })).toMatchObject({
-      ok: true,
-      read_back: '"Fix the login test" asks to run a command in slash w.\nDeny it?',
-    });
-    await say("Yes.");
-    expect(await run("confirm_decision")).toMatchObject({ ok: true, sent: "deny it" });
-    expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "deny" }]);
-  });
-
-  // Astra review pass 4, finding 27, and pass 6, finding 2: any change to bb's request since its read-back, in a
-  // field read back or not, is read back again rather than sent; a path with a space is heard as two, so a change
-  // that may write one is approved in bb.
-  it("send nothing when the request changed since its read-back, and send a path with a space to bb", async () => {
-    const { run, bb, say } = setup();
-    bb.pending.set("thr_a", [fileChangeApproval("thr_a", "int_a1", undefined, "/srv/app/staging")]);
-    await run("read_question", { thread_id: "thr_a" });
-    await say("Approve it.");
-    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" })).toMatchObject({
-      read_back: '"Fix the login test" asks to change files: write quote slash srv slash app slash staging unquote.\nApprove it, this once?',
-    });
-    // A field the voice does not read changes.
-    const changed = fileChangeApproval("thr_a", "int_a1", undefined, "/srv/app/staging") as { payload: { subject: Record<string, unknown> } };
-    bb.pending.set("thr_a", [{ ...changed, payload: { ...changed.payload, subject: { ...changed.payload.subject, itemId: "i2" } } }]);
-    await say("Yes.");
-    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("changed since it was read back") });
-    expect(bb.decisions).toEqual([]);
-
-    bb.pending.set("thr_a", [fileChangeApproval("thr_a", "int_a1", undefined, "/srv/app/my staging")]);
-    const read = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { read_aloud: string }[] };
-    expect(read.waiting[0]?.read_aloud).toContain("Approve it in bb.");
-    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" })).toMatchObject({ ok: false, error: expect.stringContaining("Approve it in bb") });
-  });
-
-  it("read back the files a change may write and what approving for the session also grants, and send only that", async () => {
-    const { run, bb, say } = setup();
-    const change = (write: string[]) => ({
-      id: "int_a1",
-      threadId: "thr_a",
-      status: "pending",
-      payload: {
-        kind: "approval",
-        availableDecisions: ["allow_once", "allow_for_session", "deny"],
-        reason: null,
-        subject: { kind: "file_change", itemId: "i1", writeScope: "/w/src", sessionGrant: { fileSystem: { read: [], write }, network: null } },
-      },
-    });
-    bb.pending.set("thr_a", [change(["/w"])]);
-    await run("read_question", { thread_id: "thr_a" });
-    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_for_session" })).toMatchObject({
-      read_back: '"Fix the login test" asks to change files: write quote slash w slash src unquote.\nApprove it for the rest of its session, which also lets it write quote slash w unquote?',
-    });
-    // The grant widened after the read-back: not what the user heard.
-    bb.pending.set("thr_a", [change(["/"])]);
-    await say("Yes.");
-    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("changed") });
-    expect(bb.decisions).toEqual([]);
-  });
-
-  it("are not sent when the request changed after the read-back", async () => {
+  it("cannot be answered as a question, nor a question denied as an approval", async () => {
     const { run, bb, say } = withApproval();
-    await run("read_question", { thread_id: "thr_a" });
-    await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
-    bb.pending.set("thr_a", [fileChangeApproval("thr_a", "int_a1", undefined, "/w")]);
-    await say("Yes.");
-    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("changed") });
-    expect(bb.decisions).toEqual([]);
-  });
-
-  it("cannot be answered as a question, nor a question decided as an approval", async () => {
-    const { run, bb } = withApproval();
     bb.pending.set("thr_a", [commandApproval("thr_a"), providerQuestion("thr_a")]);
     await run("read_question", { thread_id: "thr_a" });
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_a1", answers: [{ options: [1] }] })).toMatchObject({ ok: false });
-    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_q1", decision: "allow_once" })).toMatchObject({ ok: false });
+    await say("The first one.");
+    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_a1", answers: [{ options: [1] }] })).toMatchObject({ ok: false, error: expect.stringContaining("approved only in bb") });
+    await run("read_question", { thread_id: "thr_a", interaction_id: "int_q1" });
+    await say("Deny it.");
+    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_q1" })).toMatchObject({ ok: false });
+    expect(bb.decisions).toEqual([]);
   });
 });
 

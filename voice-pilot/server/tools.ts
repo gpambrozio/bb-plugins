@@ -7,15 +7,17 @@
  * - **Moves** (`open_thread`, `open_link`) change only what this window shows. A link opens only when it is
  *   one the session read (a numbered link of `read_reply` or of a finished turn's reply); any other URL is
  *   one the model wrote, and opens only after the user says yes to a read-back of where it goes.
- * - **Sends** (`send_message`, `start_thread`, `stop_thread`, `answer_question`, `confirm_decision`) change
+ * - **Sends** (`send_message`, `start_thread`, `stop_thread`, `answer_question`, `deny_request`) change
  *   bb, one at a time, rate-limited, and only on words of yours asking for it. A message or a new thread goes in
  *   the model's wording, with your own words since the last one beside it, word for word, for the agent only;
  *   the result says what went, for the voice to say back.
  * - **Questions** are answered only after `read_question` read them in this session, with one of their own
  *   options that your words since name (by number or label), or your own words since it was read and since the
  *   last answer (`questions.ts`).
- * - **Approvals** take two steps: `decide_request` reads back what would be sent, and `confirm_decision`
- *   sends it only when your transcript after hearing all of that read-back is a plain yes (`policy.ts`, `saidYes`).
+ * - **Approvals are bb's.** Every one is read aloud and approved only in bb's own approval screen: by ear a
+ *   listener cannot tell `git add src/*.ts` from `git add src/ *.ts`, nor an edit of one file from another (astra
+ *   review passes 5 to 7). `deny_request` denies one read in this session, on your words asking for it
+ *   (`policy.ts`, `askedToDeny`).
  * - **Its own instructions** (`propose_instructions_edit`) are never changed by voice: an edit is staged for the
  *   owner, who applies, tweaks or rejects it on the Voice page; an applied one reaches the next session only.
  * - There is no tool to merge, archive, delete, rename or change a setting, so none can happen by voice.
@@ -26,12 +28,12 @@ import type { BbPort, ThreadInfo } from "./bb-port";
 import { linkLabel, linkTarget, type LinkTarget } from "./links";
 import { PromptChangeSchema, SUMMARY_MAX } from "../shared/prompt-edit";
 import type { DebugLog } from "./debug-log";
-import { RateLimit, SendGate, saidYes } from "./policy";
+import { RateLimit, SendGate, askedToDeny, saidYes } from "./policy";
 import type { StageRequest, StageResult } from "./prompt-edits";
 import { errorText, type Clock } from "./ports";
 import { LinkList, linksIn, parts, readableReply } from "./rich";
 import { spokenForm } from "./spoken-form";
-import { DECISION_WORDS, approvalSentence, buildAnswers, findQuestion, nextQuestion, notASkip, parsePending, questionAloud, readAloud, spoken, type Answers, type Decision, type Pending, type Pick } from "./questions";
+import { buildAnswers, findQuestion, nextQuestion, notASkip, parsePending, questionAloud, readAloud, spoken, type Answers, type Pending, type Pick } from "./questions";
 
 export interface ToolSpec {
   name: string;
@@ -163,23 +165,15 @@ export const TOOLS: readonly ToolSpec[] = [
     },
   },
   {
-    name: "decide_request",
-    description: "Step one of answering an approval read with read_question (a file change, a permission, a plan, a tool; a command only to deny it, since commands are approved in bb's own approval screen). Answers a read-back to say to the user; nothing is sent until they say yes to it and you call confirm_decision.",
+    name: "deny_request",
+    description:
+      "Denies an approval read with read_question, when the user asks you to deny it (\"deny it\", \"reject that\"). Sent at once, on their words. Nothing is ever approved by voice: approving is done in bb's own approval screen, so say so when the user asks to approve.",
     parameters: {
       type: "object",
-      properties: {
-        thread_id: THREAD_ID,
-        interaction_id: INTERACTION_ID,
-        decision: { type: "string", enum: ["allow_once", "allow_for_session", "deny"] },
-      },
-      required: ["thread_id", "interaction_id", "decision"],
+      properties: { thread_id: THREAD_ID, interaction_id: INTERACTION_ID },
+      required: ["thread_id", "interaction_id"],
       additionalProperties: false,
     },
-  },
-  {
-    name: "confirm_decision",
-    description: "Step two: sends the decision decide_request read back, once the user has said yes to that read-back. Refused when they did not.",
-    parameters: NONE,
   },
   { name: "end_session", description: "Ends this voice session, when the user says goodbye or asks you to stop listening. Not for a mute: that is mute_microphone.", parameters: NONE },
   {
@@ -328,22 +322,9 @@ interface ReadEntry {
   wordsFrom: number;
 }
 
-interface Prepared {
-  threadId: string;
-  interactionId: string;
-  decision: Decision;
-  preparedAt: number;
-  /** Where the call stood when it was prepared: the yes counts only after the read-back was heard. */
-  mark: unknown;
-  readback: string;
-  /** bb's whole request as it was read back, compared with the request again before it is sent. */
-  fingerprint: string;
-}
-
-/** One session's tools: what was read, what waits for a yes, and the limits on sends. */
+/** One session's tools: what was read, a link that waits for a yes, and the limits on sends. */
 export class VoiceTools {
   private readonly read = new Map<string, ReadEntry>();
-  private prepared: Prepared | null = null;
   /** A URL the model wrote, read back and waiting for the user's yes. */
   private unseen: { url: string; at: number; mark: unknown; readback: string } | null = null;
   /**
@@ -433,10 +414,8 @@ export class VoiceTools {
         return this.readQuestion(args);
       case "answer_question":
         return this.answerQuestion(args, askedAt);
-      case "decide_request":
-        return this.decideRequest(args);
-      case "confirm_decision":
-        return this.confirmDecision(askedAt);
+      case "deny_request":
+        return this.denyRequest(args, askedAt);
       case "end_session":
         this.deps.end();
         return { ok: true };
@@ -530,13 +509,11 @@ export class VoiceTools {
         return fail("expired" in answer ? answer.expired : answer.unsaid);
       }
       if (answer?.yes !== true) {
-        // One read-back waits for a yes at a time, a link's or an approval's: a yes goes to the last one said.
-        this.prepared = null;
         // The question last, alone: what the yes answers is what the voice said last (astra review pass 4, finding 2).
         // The whole address in its spoken form, every dot and slash said (astra review pass 5, finding 2): the card's
         // short label once read two addresses that differ in scheme and host the same, and cut a long one with an
         // ellipsis (astra review pass 6, finding 31).
-        const label = spokenForm(target.url, "code");
+        const label = spokenForm(target.url);
         if ("ambiguous" in label) return fail(`That address cannot be read aloud so that every character is clear (${label.ambiguous}), so it cannot be opened by voice.`);
         const readback = `It is not a link from anything read in this session. Open ${label.spoken}?`;
         this.unseen = { url: target.url, at: this.deps.clock.now(), mark: this.deps.mark?.(), readback };
@@ -681,8 +658,7 @@ export class VoiceTools {
     const entry = asked === "" ? pending[0] : pending.find((item) => item.interactionId === asked);
     if (entry === undefined) return fail(`That one no longer waits. Waiting now: ${pending.map((item) => item.interactionId).join(", ")}.`);
     const readAt = this.deps.clock.now();
-    // Another question read aloud: a read-back still waiting for its yes is over; read it back again to decide.
-    this.prepared = null;
+    // Another question read aloud: a link's read-back still waiting for its yes is over.
     this.unseen = null;
     // Only the one read aloud is marked read, so only it takes what the user says next: marking every item of the
     // thread let "the second one" said to one question answer another that was never read (astra review pass 5,
@@ -730,7 +706,7 @@ export class VoiceTools {
     const found = await this.fresh(args);
     if ("error" in found) return fail(found.error);
     const { pending, thread, drafts, skipped, wordsFrom } = found.entry;
-    if (pending.kind !== "question") return fail(pending.kind === "approval" ? "That is an approval: use decide_request." : "That cannot be answered by voice; the user answers it in bb.");
+    if (pending.kind !== "question") return fail(pending.kind === "approval" ? "That is an approval: it is approved only in bb, and denied with deny_request." : "That cannot be answered by voice; the user answers it in bb.");
     const key = `${pending.threadId}/${pending.interactionId}`;
     const raw = Array.isArray(args.answers) ? (args.answers as unknown[]) : [];
     const picks: Pick[] = raw.map((item) => {
@@ -817,72 +793,21 @@ export class VoiceTools {
     });
   }
 
-  private async decideRequest(args: Record<string, unknown>): Promise<Result> {
+  private async denyRequest(args: Record<string, unknown>, askedAt: number): Promise<Result> {
     const found = await this.fresh(args);
     if ("error" in found) return fail(found.error);
-    const { pending, thread } = found.entry;
+    const { pending, thread, wordsFrom } = found.entry;
     if (pending.kind !== "approval") return fail(pending.kind === "question" ? "That is a question: use answer_question." : "That cannot be answered by voice; the user answers it in bb.");
-    const decision = str(args.decision) as Decision;
-    if (pending.inBb !== null && decision !== "deny") return fail(`${pending.inBb} Say so to the user.`);
-    if (!pending.decisions.includes(decision)) return fail(`It offers only: ${pending.decisions.map((option) => DECISION_WORDS[option]).join(", ")}.`);
-    // The whole subject, never cut and word for word: a yes approves all of it, so all of it is in the read-back
-    // whose playback is checked, a plan too (at most `PLAN_VOICE_MAX`), as it is now: a plan whose first reading
-    // was cut off, or that changed since, was once approved after a read-back that named it only (astra review
-    // pass 3, finding 17). A command says where it runs (astra review pass 4, finding 27). The question comes
-    // last, in a sentence of its own, with what a session-long approval also grants.
-    const session = pending.sessionScope === null ? "" : `, which also lets it ${pending.sessionScope}`;
-    const question = decision === "deny" ? "Deny it?" : decision === "allow_once" ? "Approve it, this once?" : `Approve it for the rest of its session${session}?`;
-    const readback = `${approvalSentence(pending, `"${spoken(thread, 80)}"`)}\n${question}`;
-    this.unseen = null;
-    this.prepared = {
-      threadId: pending.threadId,
-      interactionId: pending.interactionId,
-      decision,
-      preparedAt: this.deps.clock.now(),
-      mark: this.deps.mark?.(),
-      readback,
-      fingerprint: pending.fingerprint,
-    };
-    this.deps.debug.add("question", `Read back, waiting for a yes: ${readback}`);
-    return { ok: true, read_back: readback, note: READ_BACK_NOTE("confirm_decision") };
-  }
-
-  private async confirmDecision(askedAt: number): Promise<Result> {
-    const prepared = this.prepared;
-    if (prepared === null) return fail("There is nothing to confirm. Use decide_request first.");
-    if (this.deps.clock.now() - prepared.preparedAt > CONFIRM_WINDOW_MS) {
-      this.prepared = null;
-      return fail("The read-back is too old. Read the request again.");
-    }
-    const answer = await this.yesTo({ at: prepared.preparedAt, mark: prepared.mark, readback: prepared.readback }, askedAt);
-    if ("unheard" in answer) return fail(answer.unheard);
-    if ("expired" in answer || "unsaid" in answer) {
-      this.prepared = null;
-      const why = "expired" in answer ? "the response to the user's answer went by without acting on it" : "the reply after it did not end with the read-back";
-      this.deps.debug.add("question", `Not confirmed: ${why}`, prepared.readback);
-      return fail(`${"expired" in answer ? answer.expired : answer.unsaid} Use decide_request.`);
-    }
-    const { words } = answer;
-    if (!answer.yes) {
-      this.deps.debug.add("question", "Not confirmed: the user's words since hearing the read-back are not a plain yes", words ?? "(nothing said, or the read-back was cut off)");
-      return fail("The user has not said a plain yes since hearing the whole read-back. Read it again with decide_request, or leave it.");
-    }
-    this.prepared = null;
-    // The yes is used, whatever bb answers: it confirms nothing else.
-    this.consumedTo = askedAt;
+    if (!pending.canDeny) return fail("bb does not offer to deny it. It is decided in bb.");
+    // On the user's own words since it was read, asking to deny it: never on the model's say-so.
+    const words = await this.deps.words(Math.max(wordsFrom, this.consumedTo), askedAt);
+    if (!askedToDeny(words)) return fail("The user has not asked to deny it since it was read. Deny it only when they ask; approving it is done in bb.");
     return this.sending(async () => {
-      const now = (await this.deps.bb.interactions(prepared.threadId)).map(parsePending).find((pending) => pending?.interactionId === prepared.interactionId) ?? null;
-      if (now === null) return fail("It no longer waits: it was answered elsewhere or withdrawn.");
-      // What is sent is what was read back: the same request, every field of it (its directory alone once changed
-      // unnoticed, astra review pass 4, finding 27), still one the voice may decide this way.
-      if (now.kind !== "approval" || now.fingerprint !== prepared.fingerprint || !now.decisions.includes(prepared.decision)) {
-        return fail("The request changed since it was read back. Read it again with read_question.");
-      }
-      await this.deps.bb.decide(prepared.threadId, prepared.interactionId, prepared.decision);
+      await this.deps.bb.decide(pending.threadId, pending.interactionId, "deny");
       this.consumedTo = askedAt;
-      this.read.delete(`${prepared.threadId}/${prepared.interactionId}`);
-      this.deps.debug.add("question", `Sent: ${prepared.readback} (${prepared.decision})`, words ?? undefined);
-      return { ok: true, sent: DECISION_WORDS[prepared.decision], note: "Say back what was sent." };
+      this.read.delete(`${pending.threadId}/${pending.interactionId}`);
+      this.deps.debug.add("question", `Denied what "${thread}" asked`, words ?? undefined);
+      return { ok: true, thread, sent: "deny it", note: "Say back what was sent." };
     });
   }
 }
