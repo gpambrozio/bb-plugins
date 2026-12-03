@@ -67,6 +67,13 @@
     "secondaryCategories": [
       "notifications",
       "thread-management"
+    ],
+    "screenshots": [
+      "./docs/marketplace/1-voice-page.png",
+      "./docs/marketplace/2-voice-page-dark.png",
+      "./docs/marketplace/3-talk-in-thread-header.png",
+      "./docs/marketplace/4-settings.png",
+      "./docs/marketplace/5-voice-hooks.png"
     ]
   },
   "dependencies": {
