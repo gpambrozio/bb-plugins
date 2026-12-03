@@ -17,10 +17,10 @@ the voice.
 | --- | --- |
 | `server.ts` | Wiring: settings, the app's RPCs (behind `server/rpc.ts`'s client-only gate), thread events → announcements, `onDispose`. |
 | `server/session.ts` | One live session (`VoiceSessions`, whose starts run one at a time so two Talks at once never leave an untracked call, and which a disposal mid-start reaches): the call, the sideband, the greeting at start, event dispatch, tools, announcements, renewal at the hour's cap, the pause and resume on the phone, the ten-minute check-in, the app's heartbeat and the thread on its screen. |
-| `server/tools.ts` | The tool list and `VoiceTools`, which runs each call: reads, sends, questions, approvals (two steps), links, `end_session`. |
+| `server/tools.ts` | The tool list and `VoiceTools`, which runs each call: reads, sends, questions, denying an approval, links, `end_session`. |
 | `server/rich.ts`, `server/links.ts`, `app/links.ts` | A reply in full for the voice: bb's ```ui blocks parsed and flattened, links numbered for the session (balanced parentheses, nested ones too, stay in an address, bare or in Markdown: an OData `$filter=startswith(tolower(Name),…)` once ended at its first ")", astra pass 4, finding 21, and an apostrophe inside them stays too, while quotes around a link stay out, astra pass 5; an apostrophe between two of a bare link's characters stays as well, `/wiki/Flannery_O'Connor` once ended at `O`, astra pass 6, finding 21); what `open_link` may open; a link to this bb's own thread. |
 | `server/questions.ts` | bb's pending interactions as the voice reads and answers them: parse, read aloud, build answers. |
-| `server/spoken-form.ts` | The spoken form of what a yes approves (a path, a plan, a link; a command, read only to be denied): every character that matters, and letter case, said as a word, spelled code in prose and each path between "quote" and "unquote"; none when it could be heard as another. |
+| `server/spoken-form.ts` | The spoken form of a web address the voice wrote, read back for a yes before it opens: every character that matters, and letter case, said as a word; none when it could be heard as another. |
 | `server/policy.ts` | Your words from the transcript (`UtteranceLog`), `saidYes`, rate limits, one send at a time. |
 | `server/bb-port.ts` | `BbPort`, everything the tools do in bb, and its implementation over `bb.sdk`. |
 | `server/greeting.ts`, `server/instructions.ts` | The running threads for the greeting; the editable instructions' default and the fixed rules after them. |
@@ -63,64 +63,26 @@ the voice.
   `next_question` to read; an optional one is asked too and skipped only on the user's word (`skip`, kept in
   `skipped`). One "the second one" said to the database question once answered the unasked environment question
   too (astra pass 4, finding 25). A skip needs the user's plain word to skip (`notASkip`): the whole utterance, fillers aside, is one of
-  `SKIP_UTTERANCES` ("skip it", "pass", "no answer"), with no question. A clarifying question once skipped and sent
-  the form (astra pass 5, finding 29), and so did "Don't skip it", when a skip word anywhere counted (astra pass 6).
+  `SKIP_UTTERANCES` ("skip this question", "pass", "leave it blank"), with no question and no option of the
+  question named. A clarifying question once skipped and sent the form (astra pass 5, finding 29), so did "Don't
+  skip it", when a skip word anywhere counted (astra pass 6), and so did "None" said to a question that offers None
+  (astra pass 7): "none", "nothing" and "no answer" are no skip words, and a named option wins.
   **`read_question` reads, and marks read, one item at a time**: the first of the thread, or the one its
   `interaction_id` names, with the others listed in `also_waiting`; only the item read last takes an answer or a
-  decision (`fresh`). Marking every item of the thread let "the second one" said to one question answer an unread
+  deny (`fresh`). Marking every item of the thread let "the second one" said to one question answer an unread
   form beside it (astra pass 5, finding 30).
-- **An approval needs your yes to its read-back.** `decide_request` only prepares one decision (one the
-  interaction offers) and answers the read-back; `confirm_decision` sends it only when your transcript
-  after you heard the whole read-back and before the confirming response is a plain yes (`saidYes`: a yes word,
-  no no word, no question, nothing but yes words and the few that go with them), within two minutes. The window
-  opens when the read-back's audio ends (`readBack`: the first response after it was prepared that is not the
-  voice's own); one you talked over, or a new call since, takes no yes. "What happens if I say yes?" once passed
-  (review pass 3). The window closes when the voice next starts to speak (`until`): a yes to the offer an
-  announcement made after the read-back once approved the request (astra pass 2, finding 2). And only that next
-  response may act on the answer: a confirm (or a link's open) from any later one finds the read-back over and
-  drops it, since "Yes", a follow-up, then "actually no, wait" once still approved (astra pass 3). And that
-  reply's transcript must end with the whole read-back, word for word (`endsWithReadBack`: case, quotes and the
-  punctuation around words aside; a session records each response's transcript as `said`): a reply that asked
-  "Would you like me to read the plan again?" instead once took the yes as approval (astra pass 4, finding 2). A
-  read-back that was not said that way is over, and is prepared again. The read-back ends with its question, in a
-  sentence of its own ("Approve it, this once?"), and the instructions tell the voice to say it exactly and last.
-  **What a yes approves is said in a spoken form** (`server/spoken-form.ts`): a link the voice wrote and a command's
-  directory say every character that matters as a word ("dot env") and letter case as "capital" or "all caps"; a
-  plan and a tool's description keep their words and spell any token with a path, a flag or a file name in it
-  between "quote" and "unquote", after Markdown's own marks are left out; the path a change may write and each
-  path of a permission or a session grant are said the same way, one quoted path each (`spokenPath`). The
-  comparison ignores only case and the punctuation at word ends, which the spoken form never needs: when it
-  dropped a word's dots, "cp env backup" approved `cp .env backup` and "../" a plan ending in `../..` (astra pass 5,
-  finding 2). The quotes mark where each token starts and ends: spelled bare, `src/*.ts` and `src/ *.ts` read the
-  same (astra pass 6, finding 2). What a listener cannot hear has no spoken form and is approved in bb: a path with
-  whitespace in it, a fenced or indented code block, a run of spaces inside code, a tool description over lines
-  or with a run of spaces (`UNHEARD_SPACE`), a literal "quote" or "unquote" in prose, a literal "dot" beside
-  something spelled, a character with no name, a word whose case cannot be split into parts (a word of mixed
-  scripts, `東京App`, once sent the case splitter round for ever, astra pass 6, finding 32; it splits where case turns). Such a link is not opened by voice, and a session grant that
-  cannot be said takes "for the session" off what the voice offers.
-  **A command is never approved by voice** (`COMMAND_IN_BB`): a shell command's word boundaries and line breaks
-  cannot be heard, and `git add src/ *.ts` once read back as `git add src/*.ts` and was approved (astra pass 6,
-  finding 2). It is read, with where it runs, and only `deny` is offered by voice; the voice says plainly that
-  approving it is done in bb's approval screen.
-  One read-back waits
-  at a time, a link's (`unseen`) or an approval's (`prepared`): preparing one drops the other, and reading
-  another question drops both. A yes, once used, confirms nothing else (`consumedTo`). The "approve it" that led to the read-back does not count. **The read-back is the
-  whole command, never a cut of it**: a command is read whole, and one longer than `COMMAND_VOICE_MAX` (300
-  characters) is read without it, because a cut-off end (`…; rm -rf ./data`) would be denied or approved unheard
-  (review pass 1). The same holds for what else a yes approves: the paths a file change may write, a permission request's
-  read, write and network scopes (`scopeText`, each path quoted), and what approving for the session also grants (bb's
-  `sessionGrant`); one too long to say whole, unreadable, or of a kind the voice cannot describe is approved in
-  bb only ("get more permissions" was once read back for named write paths, review pass 3). A command is read
-  with where it runs (bb's `cwd`, as `place`, counted in `COMMAND_VOICE_MAX`): `npm run migrate` once read back
-  the same in staging and in production (astra pass 4, finding 27). `confirm_decision` sends only if bb's whole
-  request is as it was when read back (`fingerprint`, every field with its keys sorted), so a change to any part
-  of it, the directory alone included, is read again rather than sent (same finding). A plan is read whole
-  when it reaches `read_question` (at most `PLAN_VOICE_MAX`, 1,200 characters, whitespace folded) and goes to bb
-  otherwise: a plan clipped at that length could once be approved with its last steps unheard (astra pass 2,
-  finding 17). The read-back the yes answers holds the whole plan as it is then, and the check compares the whole
-  text: a read-back that named the plan only once approved one whose reading was cut off, or that changed since
-  (astra pass 3). The detail is read word for word (`approvalSentence`, a full stop added only when it ends in
-  none): tidying once turned a plan's closing `../..` into `../` (astra pass 4, finding 17).
+- **Nothing is approved by voice.** Every approval bb asks for (a command, a file change, a plan, a tool, a
+  permission grant, and with them what approving for the session grants) is read aloud as faithfully as it can be
+  (`approvalWhat`: what it asks, its detail, where a command runs, its reason; a detail over `DETAIL_VOICE_MAX`
+  is cut and says so) and ends with "Approving it is done in bb's own approval screen, not by voice"
+  (`APPROVE_IN_BB`). There is no tool that approves: `deny_request` denies one item read in this session (`fresh`),
+  only when bb offers a deny, and only on the user's words since it was read asking to deny it (`askedToDeny`: a
+  deny word, not negated, no question). Six review passes tried to make a yes by voice approve exactly what was
+  heard, and each found a request a listener could not tell apart by ear: `cp .env backup` read as `cp env backup`
+  (astra pass 5, finding 2), `git add src/ *.ts` as `git add src/*.ts` (pass 6, finding 2), a plan's `git add .`
+  heard without its dot (pass 7, finding 2), a shell command sent as a generic tool (pass 7, finding 33), and a
+  Claude Code edit that names no file (pass 7, finding 34). Do not bring voice approval back: its read-backs were
+  the hole, not the way they were spelled.
 - **Messages and new threads go in the model's wording, with your request's words beside them.** Each
   carries, as an agent-only part framed as context and not instructions, the words of the request alone:
   what you said from the start of the last voice response before you last spoke (`requestStart`), never
@@ -198,13 +160,29 @@ the voice.
 - **A link opens only from what the session read, or on the user's yes.** `open_link` takes a link number
   from `read_reply` or a finished turn's reply (the session's `LinkList`), or a URL that is one of those. Any
   other URL is one the model wrote: it answers a read-back ("It is not a link from anything read in this
-  session. Open https colon slash slash github dot com …?", said from the whole address, never the card's short
-  label: `https://www.example.org/docs` and `http://example.org/docs` once read back the same, astra pass 6,
-  finding 31) and opens only when the reply after it ended with that read-back and the user's
-  transcript after it is a plain yes
-  (`saidYes`), within two minutes. Only http(s) without a user name or password, and `@thread:` mentions,
-  which open as threads. The window opens it (`useBbNavigate().openUrl`, or `toThread` for a link to its own
-  bb's thread) and the card says what it opened.
+  session. Open https colon slash slash github dot com …?") and opens only on the user's yes to it. Only http(s)
+  without a user name or password, and `@thread:` mentions, which open as threads. The window opens it
+  (`useBbNavigate().openUrl`, or `toThread` for a link to its own bb's thread) and the card says what it opened.
+  What that yes takes, each part paid for when it served approvals too:
+  - **The address is said in its spoken form** (`server/spoken-form.ts`): every character that matters as a word
+    ("dot", "slash", "dash") and letter case as "capital" or "all caps", from the whole address, never the card's
+    short label (`https://www.example.org/docs` and `http://example.org/docs` once read back the same, astra pass
+    6, finding 31). The comparison ignores only case and the punctuation at word ends, which the spoken form never
+    needs: when it dropped a word's dots, "cp env backup" passed for `cp .env backup` (astra pass 5, finding 2). An
+    address whose spoken form could be heard as another (a literal "dot" in it, a character with no name) is not
+    opened by voice; a word of mixed scripts splits where its case turns (`東京App` once sent the splitter round
+    for ever, astra pass 6, finding 32).
+  - **The yes is said after the whole read-back was heard** (`saidYes`: a yes word, no no word, no question,
+    nothing but yes words), checked on the transcript. The window opens when the read-back's audio ends
+    (`readBack`: the first response after it was prepared that is not the voice's own announcement); a read-back
+    cut off counts as never said, and a yes said over it is no yes.
+  - **Only the voice's next response may act on it**, before the voice says anything else: a yes to an
+    announcement made after the read-back once counted (astra pass 2, finding 2), and "Yes", a follow-up, then
+    "actually no, wait" once still did (astra pass 3).
+  - **That reply ended with the whole read-back, word for word** (`endsWithReadBack`): a reply that asked "Would
+    you like me to read it again?" instead once took the yes (astra pass 4, finding 2). A read-back not said that
+    way is over, and is prepared again. A yes, once used, confirms nothing else (`consumedTo`), and reading a
+    question drops a read-back waiting for its yes. Within two minutes (`CONFIRM_WINDOW_MS`).
 - **A finished turn is told from its reply.** The reply (the idle event's `lastAssistantText`, else bb's
   latest reply) goes in the conversation in full, flattened, as a `[voice-pilot-news]` item marked as
   information, then the model says in a sentence what the agent did. Finished turns queued together are
@@ -280,8 +258,8 @@ the voice.
   is resolved with `threads.interactions.resolve({ resolution: { kind: "user_answer", answers } })`; bb's
   bundled *Ask User Question* plugin's form (`origin.pluginId` `ask-user-question`, questions in
   `payload.data`) is answered with `threads.interactions.respond({ value: { answers } })`, the same
-  `answers` shape (read from bb 0.50's bundle). Approvals take `resolve({ resolution: { decision,
-  grantedPermissions: null } })`. Any other form is named and left to bb.
+  `answers` shape (read from bb 0.50's bundle). An approval is denied with `resolve({ resolution: { decision:
+  "deny", grantedPermissions: null } })`; nothing approves one by voice. Any other form is named and left to bb.
 - **Announcements:** a thread waiting on you (once per interaction), a failed thread, and a finished turn of
   a thread you messaged by voice; *all* adds every root thread's finished turn. Hidden threads never.
 - **Greeting length:** at most five threads named, one short sentence each, the rest as a count; the
@@ -309,7 +287,9 @@ the voice.
   so does a Basic credential in a URL (`user:…@`) or a curl `-u`: an HTTP trace's `Authorization: Basic …` once
   reached the kept log (astra pass 4, finding 26). The value runs to the end of the line, quotes and all, or to
   the quote that opened the header (`-H "Cookie: …"`), and anything under a secret- or credential-named key of
-  structured data goes whatever it holds (`redactAll`): a quoted `Set-Cookie` value and a JSON `Cookie` header
+  structured data goes whatever it holds (`redactAll`), JSON inside a text too (`scrubEmbedded`: a reply sits as a
+  string in a tool's answer, and a capture's `request.cookies` there kept its session value, astra pass 7, finding
+  26): a quoted `Set-Cookie` value and a JSON `Cookie` header
   once reached it (astra pass 5). A name/value record (`{ name, value }`, as a browser capture or HAR lists
   headers) whose name is a credential loses its value, structured or printed (`isSecretRecord`): a `Cookie`
   record once reached both the context and tool-result rows (astra pass 6, finding 26).
@@ -373,7 +353,7 @@ choice and says it back, and ends on "goodbye"; it spends about a minute of voic
   <machine>…" after 10 s, keeping the edit. Never point such a check at the owner's home folder.
 - **Not checked live:** the badge's `✎` text in bb's list layout of the sidebar (the run's was the rail),
   several turns finishing together (unit-tested), a bb link opened from the voice
-  (unit-tested), a link in a real browser tab or bb's mobile app, an approval by voice (unit-tested; needs
+  (unit-tested), a link in a real browser tab or bb's mobile app, a deny by voice (unit-tested; needs
   a provider that asks), the API-key connection, a real microphone and speaker, bb's desktop app (the hooks
   were driven by the rewrite above) and the phone: a real suspension of bb's mobile app (whether its web view
   lets a microphone be asked for again, and audio play, on return without a tap; Resume is the fallback),

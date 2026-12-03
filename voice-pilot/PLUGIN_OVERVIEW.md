@@ -8,8 +8,8 @@ one waiting on you, in a few seconds, then listens.
 - Ask it to open a link from a reply: a web page in a new tab, or a thread in bb.
 - Ask "what's waiting on me?": it reads each question with its numbered options, and answers with the choice
   you say, in bb, then tells you what it sent.
-- Approve or deny a file change, a permission or a plan: it reads back exactly what it will send, and sends it
-  only after you say yes. A shell command is read out and can be denied by voice, but it is approved only in bb.
+- Hear what an approval asks (a command, a file change, a plan, a permission) and deny it by voice. Approving is
+  done in bb's own approval screen, never by voice.
 - Send a message to a thread's agent, start a thread in a project, stop a thread, or show one on screen.
 - Hear when a thread starts waiting on you, fails, or finishes after you messaged it, with what its agent did.
 - Tell it how to behave from now on ("call me Sam"): it proposes an edit of its own instructions, and the

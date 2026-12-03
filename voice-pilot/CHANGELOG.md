@@ -7,9 +7,8 @@
   listens.
 - Ask what's going on, what a thread said, or what waits on you. It reads bb's questions aloud with their
   options and answers them with the choice you say, then tells you what it sent.
-- Approvals (a file change, a permission, a plan) are read out; one is sent only after you say yes to a
-  read-back of exactly what will be sent. Anything that cannot be read so that every character is heard is
-  approved in bb. A shell command is read out and can be denied by voice, but is approved only in bb.
+- Approvals (a command, a file change, a plan, a permission) are read out, and you can deny one by voice.
+  Approving is done in bb's own approval screen, never by voice.
 - With several questions in one, the voice asks them one at a time and sends all the answers together, so
   each answer in your own words goes to its own question.
 - Send a message to a thread, start a thread in a project, stop a thread or show one on screen, by voice.
