@@ -66,24 +66,33 @@ export const HOOK_EDITOR_ID = "hook-editor";
  * path alone, A's editor once said "on B" while it saved to A (astra review pass 2, finding 20).
  */
 const opened = new Map<string, string>();
-/** The last script opened at each path, for an editor bb did not tell its machine. */
-const lastAt = new Map<string, string>();
+/** The machines a script at each path was opened on, for an editor bb did not tell its machine. */
+const hostsAt = new Map<string, Set<string>>();
 
 const key = (hostId: string, path: string) => `${hostId}\u0000${path}`;
 
 /** Notes the machine of a script being opened, for its editor. */
 export function rememberEditorMachine(target: HookFileTarget, machine: string): void {
   opened.set(key(target.hostId, target.path), machine);
-  lastAt.set(target.path, target.hostId);
+  const hosts = hostsAt.get(target.path) ?? new Set<string>();
+  hosts.add(target.hostId);
+  hostsAt.set(target.path, hosts);
 }
 
 /**
- * The machine an editor saves to and its name: `hostId` (bb's word for where the file is), or the last machine
- * a script at `path` was opened on when bb did not say. The name is only ever the one noted for that machine.
+ * The machine an editor saves to and its name: `hostId` (bb's word for where the file is), or, when bb did not
+ * say, the one machine a script at `path` was opened on. A path opened on more than one machine is `ambiguous`:
+ * following the last one opened once moved a tab's loads and saves to another machine (astra review pass 3,
+ * finding 20). The editor takes its answer once, as it opens, and keeps it.
  */
-export function editorMachine(path: string, hostId: string | null = null): { hostId: string; machine: string } | undefined {
-  const host = hostId ?? lastAt.get(path);
-  if (host === undefined) return undefined;
+export function editorMachine(path: string, hostId: string | null = null): { hostId: string; machine: string } | { ambiguous: true } | undefined {
+  let host = hostId;
+  if (host === null) {
+    const hosts = [...(hostsAt.get(path) ?? [])];
+    if (hosts.length > 1) return { ambiguous: true };
+    host = hosts[0] ?? null;
+  }
+  if (host === null) return undefined;
   return { hostId: host, machine: opened.get(key(host, path)) ?? "its machine" };
 }
 

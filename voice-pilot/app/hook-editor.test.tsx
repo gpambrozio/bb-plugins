@@ -146,9 +146,10 @@ describe("the hook editor", () => {
   // Astra review pass 2, finding 20: the same path on two machines; A's editor named B while saving to A.
   it("names the machine it saves to when the same script was opened on two machines", async () => {
     const { rpc, sent } = machine([text("#!/bin/sh\n")], [{ outcome: "written", sha256: "c".repeat(64), executable: true }]);
-    rememberEditorMachine({ kind: "host", hostId: "host_studio", path: PATH }, "Studio");
-    rememberEditorMachine({ kind: "host", hostId: "host_laptop", path: PATH }, "Laptop");
-    renderSlot({ component: HookEditor }, { path: PATH, source: SOURCE, Original: () => null }, { rpc });
+    const path = "/Users/two/.config/voice-pilot/hook.sh";
+    rememberEditorMachine({ kind: "host", hostId: "host_studio", path }, "Studio");
+    rememberEditorMachine({ kind: "host", hostId: "host_laptop", path }, "Laptop");
+    renderSlot({ component: HookEditor }, { path, source: SOURCE, Original: () => null }, { rpc });
     const box = await screen.findByRole("textbox", { name: "Hook script" });
     expect(screen.getByText(/hook\.sh on Studio/u)).toBeTruthy();
     expect(screen.queryByText(/on Laptop/u)).toBeNull();
@@ -156,5 +157,28 @@ describe("the hook editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText(savedText("Studio", true));
     expect(sent.write.map((write) => write.hostId)).toEqual(["host_studio"]);
+  });
+
+  // Astra review pass 3, finding 20: a tab bb gave no machine followed the last machine the path was opened on.
+  it("keeps the machine a tab with no machine from bb opened with, and refuses to guess between two", async () => {
+    const path = "/Users/three/.config/voice-pilot/hook.sh";
+    const { rpc, sent } = machine([text("#!/bin/sh\n")], [{ outcome: "written", sha256: "c".repeat(64), executable: true }]);
+    const { experimental_hostId: _unused, ...withoutHost } = SOURCE;
+    rememberEditorMachine({ kind: "host", hostId: "host_studio", path }, "Studio");
+    const view = renderSlot({ component: HookEditor }, { path, source: withoutHost, Original: () => null }, { rpc });
+    const box = await screen.findByRole("textbox", { name: "Hook script" });
+    // The same path opened on another machine, then this tab drawn again.
+    rememberEditorMachine({ kind: "host", hostId: "host_laptop", path }, "Laptop");
+    view.rerender(<HookEditor path={path} source={withoutHost} Original={() => null} />);
+    fireEvent.change(box, { target: { value: "#!/bin/sh\necho new\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText(savedText("Studio", true));
+    expect(sent.read).toEqual(["host_studio"]);
+    expect(sent.write.map((write) => write.hostId)).toEqual(["host_studio"]);
+    cleanup();
+    // A tab opened now cannot tell which of the two it is.
+    renderSlot({ component: HookEditor }, { path, source: withoutHost, Original: () => null }, { rpc });
+    await screen.findByText(/opened on more than one/u);
+    expect(sent.read).toEqual(["host_studio"]);
   });
 });

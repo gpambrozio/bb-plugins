@@ -33,10 +33,13 @@ export const GONE_TEXT = "The file is no longer there: it was removed or renamed
 
 export function HookEditor({ path, source }: PluginFileOpenerProps) {
   const rpc = useRpc<typeof rpcContract>();
-  // The name shown and the machine saved to come from one target.
-  const known = editorMachine(path, source.experimental_hostId ?? null);
-  const hostId = known?.hostId ?? null;
-  const machine = known?.machine ?? "its machine";
+  // The name shown and the machine saved to come from one target, taken as the tab opens and kept: a script
+  // at the same path opened on another machine later never moves this tab there.
+  const [known] = useState(() => editorMachine(path, source.experimental_hostId ?? null));
+  const ambiguous = known !== undefined && "ambiguous" in known;
+  const target = known === undefined || "ambiguous" in known ? undefined : known;
+  const hostId = target?.hostId ?? null;
+  const machine = target?.machine ?? "its machine";
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -46,7 +49,10 @@ export function HookEditor({ path, source }: PluginFileOpenerProps) {
 
   const load = useCallback(async () => {
     if (hostId === null) {
-      setState({ kind: "error", message: "bb did not say which machine this file is on. Open it again from Voice Pilot's settings." });
+      const message = ambiguous
+        ? "bb did not say which machine this file is on, and a script at this path was opened on more than one. Open it again from Voice Pilot's settings."
+        : "bb did not say which machine this file is on. Open it again from Voice Pilot's settings.";
+      setState({ kind: "error", message });
       return;
     }
     setState({ kind: "loading" });
@@ -61,7 +67,7 @@ export function HookEditor({ path, source }: PluginFileOpenerProps) {
     } catch (error) {
       setState({ kind: "error", message: errorText(error) });
     }
-  }, [rpc, hostId]);
+  }, [rpc, hostId, ambiguous]);
 
   useEffect(() => {
     void load();

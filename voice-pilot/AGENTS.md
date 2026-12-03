@@ -113,7 +113,9 @@ the voice.
   `hooks.write`; it could already write any file on any machine with `bb file write --host`, so this adds no
   reach. The editor (`app/hook-editor.tsx`) is a `fileOpener` with no extensions, opened by name
   (`opener: "hook-editor"`) in bb's file panel; it takes the machine from bb's `source.experimental_hostId`
-  (bb restored the tab with it after a page reload) or from the window's note of what it opened. An older bb
+  (bb restored the tab with it after a page reload) or from the window's note of what it opened, kept by machine
+  and path and taken once as the tab opens; a path opened on two machines, with no machine from bb, is opened
+  again from settings rather than guessed (astra pass 2 and 3, finding 20). An older bb
   without file openers registers none, and the settings' button then opens bb's own preview.
 - **Why not bb's File Editor.** bb 0.50.1 picks a plugin file opener by extension, and `opener` names only the
   calling plugin's own, so an extension-less file opens in bb's read-only preview. A `hook.sh` does open in
