@@ -134,7 +134,7 @@ export function createActionsService(ports: ActionsPorts) {
       const status = known.get(action.name) ?? "idle";
       if (previous !== undefined && status === "running") {
         if (Object.keys(kept).length !== Object.keys(runs).length) await ports.saveRuns(threadId, kept);
-        return { terminalId: previous, outcome: "focused" };
+        return { terminalId: previous, outcome: "focused", closeOnSuccess: action.closeOnSuccess };
       }
       if (previous !== undefined && status === "finished") {
         // Its terminal only shows how it ended; the new run takes its place.
@@ -142,7 +142,7 @@ export function createActionsService(ports: ActionsPorts) {
       }
       const terminal = await ports.createTerminal({ threadId, title: action.name, argv: actionArgv(loaded.workspace.path, action) });
       await ports.saveRuns(threadId, { ...kept, [action.name]: terminal.id });
-      return { terminalId: terminal.id, outcome: status === "finished" ? "restarted" : "started" };
+      return { terminalId: terminal.id, outcome: status === "finished" ? "restarted" : "started", closeOnSuccess: action.closeOnSuccess };
     });
   }
 

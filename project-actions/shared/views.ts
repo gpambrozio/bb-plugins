@@ -14,6 +14,8 @@ export const ActionSchema = z.object({
   /** Relative to the workspace root, normalised (`web/app`); null for the root itself. */
   cwd: z.string().nullable(),
   description: z.string().nullable(),
+  /** Close the action's terminal by itself when the command exits with status 0. */
+  closeOnSuccess: z.boolean(),
 });
 export type Action = z.infer<typeof ActionSchema>;
 
@@ -50,6 +52,8 @@ export const RunOutcomeSchema = z.object({
   terminalId: z.string(),
   /** started: a new terminal; focused: the action was still running there; restarted: its last run had finished. */
   outcome: z.enum(["started", "focused", "restarted"]),
+  /** The action closes its terminal when it succeeds, so a terminal already gone when the app opens it had succeeded. */
+  closeOnSuccess: z.boolean(),
 });
 export type RunOutcome = z.infer<typeof RunOutcomeSchema>;
 

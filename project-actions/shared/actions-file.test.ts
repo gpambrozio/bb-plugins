@@ -16,8 +16,8 @@ describe("parseActionsFile", () => {
     expect(parsed).toEqual({
       ok: true,
       actions: [
-        { name: "Dev server", command: "npm run dev", cwd: null, description: "Vite on port 5173" },
-        { name: "Storybook", command: "npm run storybook", cwd: "packages/ui", description: null },
+        { name: "Dev server", command: "npm run dev", cwd: null, description: "Vite on port 5173", closeOnSuccess: false },
+        { name: "Storybook", command: "npm run storybook", cwd: "packages/ui", description: null, closeOnSuccess: false },
       ],
       schema: null,
     });
@@ -29,7 +29,7 @@ describe("parseActionsFile", () => {
 
   it("trims names and commands", () => {
     const parsed = parseActionsFile(file([{ name: "  Test  ", command: "  npm test\n" }]));
-    expect(parsed).toEqual({ ok: true, actions: [{ name: "Test", command: "npm test", cwd: null, description: null }], schema: null });
+    expect(parsed).toEqual({ ok: true, actions: [{ name: "Test", command: "npm test", cwd: null, description: null, closeOnSuccess: false }], schema: null });
   });
 
   it("gives a syntax error's line and column", () => {
@@ -66,7 +66,7 @@ describe("parseActionsFile", () => {
     ["a $schema that is not text", '{ "$schema": 1, "actions": [] }', '"$schema" must be a string', "$schema"],
     ["an unknown top-level field", '{ "actions": [], "tasks": [] }', 'Unknown field "tasks"; the file has only "actions"', "tasks"],
     ["an action that is not an object", '{ "actions": ["npm test"] }', "Each action must be an object", "actions[0]"],
-    ["a misspelt field", file([{ name: "a", comand: "b" }]), 'Unknown field "comand"; an action has name, command, cwd and description', "actions[0].comand"],
+    ["a misspelt field", file([{ name: "a", comand: "b" }]), 'Unknown field "comand"; an action has name, command, cwd, description and closeOnSuccess', "actions[0].comand"],
     ["an empty name", file([{ name: " ", command: "b" }]), '"name" must not be empty', "actions[0].name"],
     ["an empty command", file([{ name: "a", command: "" }]), '"command" must not be empty', "actions[0].command"],
     ["a long name", file([{ name: "x".repeat(81), command: "b" }]), '"name" is longer than 80 characters', "actions[0].name"],
@@ -75,6 +75,29 @@ describe("parseActionsFile", () => {
     ["a cwd that leaves the project", file([{ name: "a", command: "b", cwd: "web/../../x" }]), '"cwd" must stay inside the project (no ..)', "actions[0].cwd"],
   ])("refuses %s", (_label, text, message, path) => {
     expect(parseActionsFile(text)).toMatchObject({ ok: false, problem: { message, path } });
+  });
+
+  it("leaves closeOnSuccess off unless the action sets it to true", () => {
+    const parsed = parseActionsFile(
+      file([
+        { name: "Dev", command: "npm run dev" },
+        { name: "Build", command: "npm run build", closeOnSuccess: true },
+        { name: "Lint", command: "npm run lint", closeOnSuccess: false },
+      ]),
+    );
+    expect(parsed).toMatchObject({ ok: true, actions: [{ closeOnSuccess: false }, { closeOnSuccess: true }, { closeOnSuccess: false }] });
+  });
+
+  it.each([
+    ["a string", "true"],
+    ["a number", 1],
+    ["null", null],
+  ])("refuses a closeOnSuccess that is %s", (_label, value) => {
+    const text = '{\n  "actions": [\n    { "name": "Build", "command": "npm run build", "closeOnSuccess": ' + JSON.stringify(value) + " }\n  ]\n}";
+    expect(parseActionsFile(text)).toEqual({
+      ok: false,
+      problem: { message: '"closeOnSuccess" must be true or false', line: 3, column: 52, path: "actions[0].closeOnSuccess" },
+    });
   });
 
   it("keeps a command's line breaks", () => {
@@ -141,7 +164,7 @@ describe("the parser's import", () => {
 });
 
 describe("serializeActionsFile", () => {
-  const fields = (name: string, command: string, cwd = "", description = "") => ({ name, command, cwd, description });
+  const fields = (name: string, command: string, cwd = "", description = "", closeOnSuccess = false) => ({ name, command, cwd, description, closeOnSuccess });
 
   it("writes 2-space JSON with a trailing newline, fields in order, empty optional fields left out", () => {
     const text = serializeActionsFile([fields(" Dev server ", "npm run dev", "", "Vite"), fields("Storybook", "npm run storybook", "packages/ui")]);
@@ -166,15 +189,36 @@ describe("serializeActionsFile", () => {
     const text = serializeActionsFile([fields("Test", "npm test", "web", "Unit tests")], "https://example.com/actions.schema.json");
     expect(text.startsWith('{\n  "$schema": "https://example.com/actions.schema.json",\n  "actions"')).toBe(true);
     const parsed = parseActionsFile(text);
-    expect(parsed).toEqual({ ok: true, schema: "https://example.com/actions.schema.json", actions: [{ name: "Test", command: "npm test", cwd: "web", description: "Unit tests" }] });
+    expect(parsed).toEqual({ ok: true, schema: "https://example.com/actions.schema.json", actions: [{ name: "Test", command: "npm test", cwd: "web", description: "Unit tests", closeOnSuccess: false }] });
   });
 
   it("writes the same bytes again for a file it wrote", () => {
     const once = serializeActionsFile([fields("A", "echo a"), fields("B", "echo b", "x")]);
     const parsed = parseActionsFile(once);
     if (!parsed.ok) throw new Error("did not parse");
-    const again = serializeActionsFile(parsed.actions.map((action) => fields(action.name, action.command, action.cwd ?? "", action.description ?? "")));
+    const again = serializeActionsFile(parsed.actions.map((action) => fields(action.name, action.command, action.cwd ?? "", action.description ?? "", action.closeOnSuccess)));
     expect(again).toBe(once);
+  });
+
+  it("writes closeOnSuccess last and only when it is on", () => {
+    const text = serializeActionsFile([fields("Build", "npm run build", "web", "Once", true), fields("Dev", "npm run dev")]);
+    expect(text).toBe(`{
+  "actions": [
+    {
+      "name": "Build",
+      "command": "npm run build",
+      "cwd": "web",
+      "description": "Once",
+      "closeOnSuccess": true
+    },
+    {
+      "name": "Dev",
+      "command": "npm run dev"
+    }
+  ]
+}
+`);
+    expect(parseActionsFile(text)).toMatchObject({ ok: true, actions: [{ name: "Build", closeOnSuccess: true }, { name: "Dev", closeOnSuccess: false }] });
   });
 
   it("writes an empty list for no actions", () => {

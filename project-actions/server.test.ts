@@ -71,7 +71,7 @@ describe("project-actions server", () => {
     const { harness } = await start();
     expect(await harness.callRpc("list", { threadId: "thr_1" })).toEqual({
       state: "ready",
-      actions: [{ name: "Dev server", command: "npm run dev", cwd: "web", description: null, status: "idle" }],
+      actions: [{ name: "Dev server", command: "npm run dev", cwd: "web", description: null, closeOnSuccess: false, status: "idle" }],
     });
     expect(harness.sdk.callsTo("files.read")).toEqual([[{ hostId: "air", rootPath: "/Users/me/wt/feature", path: "/Users/me/wt/feature/.bb/actions.json" }]]);
   });
@@ -83,18 +83,18 @@ describe("project-actions server", () => {
 
   it("starts the action in a terminal of the thread, titled with its name, and shows it again while it runs", async () => {
     const { harness, sessions } = await start();
-    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_1", outcome: "started" });
+    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_1", outcome: "started", closeOnSuccess: false });
     const [[create]] = harness.sdk.callsTo("terminals.create") as [[Record<string, unknown> & { start: { mode: string; argv: string[] } }]];
     expect(create).toMatchObject({ scope: { kind: "thread", threadId: "thr_1" }, title: "Dev server", cols: 120, rows: 32 });
     expect(create.start.mode).toBe("argv");
     expect(create.start.argv.slice(3, 8)).toEqual(["bb-project-actions", "/Users/me/wt/feature", "./web", "npm run dev", "Dev server"]);
 
-    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_1", outcome: "focused" });
+    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_1", outcome: "focused", closeOnSuccess: false });
     expect(await harness.callRpc("list", { threadId: "thr_1" })).toMatchObject({ actions: [{ status: "running" }] });
 
     sessions.get("term_1")!.tail = `done${FINISHED_MARKER}`;
     expect(await harness.callRpc("list", { threadId: "thr_1" })).toMatchObject({ actions: [{ status: "finished" }] });
-    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_2", outcome: "restarted" });
+    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_2", outcome: "restarted", closeOnSuccess: false });
     expect(harness.sdk.callsTo("terminals.close")).toEqual([[{ terminalId: "term_1", mode: "force" }]]);
   });
 

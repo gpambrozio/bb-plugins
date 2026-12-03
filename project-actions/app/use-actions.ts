@@ -37,10 +37,12 @@ export function useProjectActions(threadId: string) {
   const run = useCallback(
     async (name: string) => {
       try {
-        const { terminalId } = await rpc.call("run", { threadId, name });
+        const { terminalId, closeOnSuccess } = await rpc.call("run", { threadId, name });
         const shown = await navigate.experimental_openTerminal({ terminalId });
-        // bb refuses an exited terminal: the action ended before it could be shown.
-        if (!shown) toast.error(`"${name}" started, but bb could not show its terminal. Open it from the thread's terminal panel.`);
+        // bb refuses an exited terminal: the action ended before it could be shown. One that closes on
+        // success and is already gone succeeded (a failure would still be waiting for Enter).
+        if (!shown && closeOnSuccess) toast.success(`"${name}" finished successfully.`);
+        else if (!shown) toast.error(`"${name}" started, but bb could not show its terminal. Open it from the thread's terminal panel.`);
       } catch (error) {
         toast.error(`"${name}" did not start`, { description: message(error) });
       }

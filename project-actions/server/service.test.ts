@@ -76,8 +76,8 @@ describe("list", () => {
     expect(await service.list("thr_1")).toEqual({
       state: "ready",
       actions: [
-        { name: "Dev server", command: "npm run dev", cwd: null, description: "Vite", status: "idle" },
-        { name: "Test", command: "npm test", cwd: "web", description: null, status: "idle" },
+        { name: "Dev server", command: "npm run dev", cwd: null, description: "Vite", closeOnSuccess: false, status: "idle" },
+        { name: "Test", command: "npm test", cwd: "web", description: null, closeOnSuccess: false, status: "idle" },
       ],
     });
     expect(reads).toEqual([{ hostId: "mini", path: "/work/repo", relativePath: ".bb/actions.json" }]);
@@ -107,32 +107,40 @@ describe("list", () => {
 describe("run", () => {
   it("starts a terminal in the thread, titled with the action's name, running it in its folder", async () => {
     const { service, created, runs } = setup();
-    expect(await service.run("thr_1", "Test")).toEqual({ terminalId: "term_1", outcome: "started" });
+    expect(await service.run("thr_1", "Test")).toEqual({ terminalId: "term_1", outcome: "started", closeOnSuccess: false });
     expect(created).toHaveLength(1);
     expect(created[0]).toMatchObject({ threadId: "thr_1", title: "Test" });
     expect(created[0]!.argv.slice(3, 8)).toEqual(["bb-project-actions", "/work/repo", "./web", "npm test", "Test"]);
     expect(runs.get("thr_1")).toEqual({ Test: "term_1" });
   });
 
+  it("starts an action that closes on success with that option, and says so", async () => {
+    const { service, created } = setup({
+      file: text(JSON.stringify({ actions: [{ name: "Build", command: "npm run build", closeOnSuccess: true }] })),
+    });
+    expect(await service.run("thr_1", "Build")).toEqual({ terminalId: "term_1", outcome: "started", closeOnSuccess: true });
+    expect(created[0]!.argv.at(-1)).toBe("close-on-success");
+  });
+
   it("shows the terminal of an action that is still running instead of starting another", async () => {
     const { service, created } = setup();
     await service.run("thr_1", "Dev server");
-    expect(await service.run("thr_1", "Dev server")).toEqual({ terminalId: "term_1", outcome: "focused" });
+    expect(await service.run("thr_1", "Dev server")).toEqual({ terminalId: "term_1", outcome: "focused", closeOnSuccess: false });
     expect(created).toHaveLength(1);
   });
 
   it("starts one terminal for two runs at once", async () => {
     const { service, created } = setup();
     const [first, second] = await Promise.all([service.run("thr_1", "Dev server"), service.run("thr_1", "Dev server")]);
-    expect(first).toEqual({ terminalId: "term_1", outcome: "started" });
-    expect(second).toEqual({ terminalId: "term_1", outcome: "focused" });
+    expect(first).toEqual({ terminalId: "term_1", outcome: "started", closeOnSuccess: false });
+    expect(second).toEqual({ terminalId: "term_1", outcome: "focused", closeOnSuccess: false });
     expect(created).toHaveLength(1);
   });
 
   it("keeps threads apart", async () => {
     const { service, created } = setup();
     await service.run("thr_1", "Dev server");
-    expect(await service.run("thr_2", "Dev server")).toEqual({ terminalId: "term_2", outcome: "started" });
+    expect(await service.run("thr_2", "Dev server")).toEqual({ terminalId: "term_2", outcome: "started", closeOnSuccess: false });
     expect(created.map((input) => input.threadId)).toEqual(["thr_1", "thr_2"]);
   });
 
@@ -140,7 +148,7 @@ describe("run", () => {
     const { service, terminals, closed, runs } = setup();
     await service.run("thr_1", "Test");
     terminals.set("term_1", { status: "running", tail: `3 passed${FINISHED_MARKER}` });
-    expect(await service.run("thr_1", "Test")).toEqual({ terminalId: "term_2", outcome: "restarted" });
+    expect(await service.run("thr_1", "Test")).toEqual({ terminalId: "term_2", outcome: "restarted", closeOnSuccess: false });
     expect(closed).toEqual(["term_1"]);
     expect(runs.get("thr_1")).toEqual({ Test: "term_2" });
   });
@@ -151,7 +159,7 @@ describe("run", () => {
     await service.run("thr_1", "Dev server");
     terminals.set("term_1", { status: "exited", tail: "" });
     terminals.delete("term_2");
-    expect(await service.run("thr_1", "Test")).toEqual({ terminalId: "term_3", outcome: "started" });
+    expect(await service.run("thr_1", "Test")).toEqual({ terminalId: "term_3", outcome: "started", closeOnSuccess: false });
     expect(closed).toEqual([]);
     expect(runs.get("thr_1")).toEqual({ Test: "term_3" });
   });
@@ -187,7 +195,7 @@ describe("run", () => {
     const { service, setFile } = setup({ file: { kind: "missing" } });
     await expect(service.run("thr_1", "Test")).rejects.toThrow();
     setFile(text(ACTIONS));
-    expect(await service.run("thr_1", "Test")).toEqual({ terminalId: "term_1", outcome: "started" });
+    expect(await service.run("thr_1", "Test")).toEqual({ terminalId: "term_1", outcome: "started", closeOnSuccess: false });
   });
 });
 

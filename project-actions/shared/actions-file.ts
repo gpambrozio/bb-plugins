@@ -45,9 +45,9 @@ const SYNTAX_MESSAGES: Partial<Record<ParseErrorCode, string>> = {
   16: "Invalid character in a string",
 };
 
-const ACTION_KEYS = new Set(["name", "command", "cwd", "description"]);
+const ACTION_KEYS = new Set(["name", "command", "cwd", "description", "closeOnSuccess"]);
 const FILE_KEYS = new Set(["$schema", "actions"]);
-/** The order an action's fields are written in. */
+/** The order an action's text fields are written in; `closeOnSuccess` comes after them. */
 const FIELD_ORDER = ["name", "command", "cwd", "description"] as const;
 
 /** `actions[1].name` from `["actions", 1, "name"]`. */
@@ -121,7 +121,7 @@ function validate(value: unknown): { actions: Action[]; schema: string | null } 
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw new ValueError("Each action must be an object", at);
     const action = entry as Record<string, unknown>;
     for (const key of Object.keys(action)) {
-      if (!ACTION_KEYS.has(key)) throw new ValueError(`Unknown field "${key}"; an action has name, command, cwd and description`, [...at, key]);
+      if (!ACTION_KEYS.has(key)) throw new ValueError(`Unknown field "${key}"; an action has name, command, cwd, description and closeOnSuccess`, [...at, key]);
     }
     if (!("name" in action)) throw new ValueError('Missing "name"', at);
     if (!("command" in action)) throw new ValueError('Missing "command"', at);
@@ -139,7 +139,9 @@ function validate(value: unknown): { actions: Action[]; schema: string | null } 
       cwd = normalised.cwd;
     }
     const description = "description" in action ? requireString(action.description, [...at, "description"], LIMITS.description, '"description"') : null;
-    return { name, command, cwd, description };
+    if ("closeOnSuccess" in action && typeof action.closeOnSuccess !== "boolean") throw new ValueError('"closeOnSuccess" must be true or false', [...at, "closeOnSuccess"]);
+    const closeOnSuccess = action.closeOnSuccess === true;
+    return { name, command, cwd, description, closeOnSuccess };
   });
   return { actions, schema };
 }
@@ -184,26 +186,28 @@ export function parseActionsFile(text: string): ParsedActionsFile {
   }
 }
 
-/** One action as the editor holds it: every field as typed, an empty optional field left out. */
+/** One action as the editor holds it: every text field as typed, an empty optional field left out. */
 export interface ActionFields {
   name: string;
   command: string;
   cwd: string;
   description: string;
+  closeOnSuccess: boolean;
 }
 
 /**
  * The file the editor writes: 2-space JSON with a trailing newline, `$schema` first when the file had
- * one, each action's fields in a fixed order, values trimmed and empty optional fields left out. A
- * file the editor saves twice is byte-for-byte the same.
+ * one, each action's fields in a fixed order, values trimmed and empty optional fields left out
+ * (`closeOnSuccess` only when true). A file the editor saves twice is byte-for-byte the same.
  */
 export function serializeActionsFile(actions: readonly ActionFields[], schema: string | null = null): string {
   const entries = actions.map((action) => {
-    const entry: Record<string, string> = {};
+    const entry: Record<string, string | boolean> = {};
     for (const field of FIELD_ORDER) {
       const value = action[field].trim();
       if (value !== "" || field === "name" || field === "command") entry[field] = value;
     }
+    if (action.closeOnSuccess) entry.closeOnSuccess = true;
     return entry;
   });
   const file = schema === null ? { actions: entries } : { $schema: schema, actions: entries };

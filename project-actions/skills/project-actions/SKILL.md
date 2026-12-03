@@ -19,7 +19,8 @@ can see. Edit the file directly (below) rather than through the plugin's `save` 
   "actions": [
     { "name": "Dev server", "command": "npm run dev", "description": "Vite on http://localhost:5173" },
     { "name": "Run tests", "command": "npm test" },
-    { "name": "Storybook", "command": "npm run storybook", "cwd": "packages/ui" }
+    { "name": "Storybook", "command": "npm run storybook", "cwd": "packages/ui" },
+    { "name": "Seed database", "command": "./scripts/seed.sh", "closeOnSuccess": true }
   ]
 }
 ```
@@ -31,14 +32,17 @@ can see. Edit the file directly (below) rather than through the plugin's `save` 
 - `cwd` (optional): one line, a folder relative to the repository root; no absolute paths, no `..`,
   and a symlink out of the repository is refused when the action starts.
 - `description` (optional): one line, shown under the name instead of the command.
+- `closeOnSuccess` (optional, `true` or `false`, default `false`): `true` closes the action's terminal by
+  itself when the command exits with code 0. A failure or a Ctrl+C keeps it open. Suits one-off scripts,
+  not a dev server. Write it only when `true`.
 - At most 100 actions. An optional `$schema` key is allowed; any other key is an error.
 
 Rules: strict JSON (no comments, no trailing commas). Commit the file like any other: each worktree reads
 its own branch's copy, and the menu re-reads it every time it opens, so no reload is needed.
 
 Write it as the plugin's editor does, so the user's edits there and yours produce the same bytes: 2-space
-indentation, a trailing newline, each action's keys in the order name, command, cwd, description, empty
-optional keys left out, and `$schema` (if any) first. The user can also edit the file in a form: **Edit
+indentation, a trailing newline, each action's keys in the order name, command, cwd, description,
+closeOnSuccess, empty optional keys (and a `false` closeOnSuccess) left out, and `$schema` (if any) first. The user can also edit the file in a form: **Edit
 actions…** at the bottom of the menu opens it beside the thread. It saves into the worktree without
 committing.
 
@@ -49,4 +53,5 @@ Check the file parses (`node -e 'JSON.parse(require("fs").readFileSync(".bb/acti
 menu reports a problem, it names the line, the column and the action (`actions[1].command`).
 
 Actions run on macOS and Linux machines only. A finished action's terminal stays open until Enter is
-pressed or the action is picked again, which starts a fresh run.
+pressed or the action is picked again, which starts a fresh run, unless the action has `closeOnSuccess`
+and succeeded.

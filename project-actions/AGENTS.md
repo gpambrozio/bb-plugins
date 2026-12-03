@@ -108,6 +108,18 @@ looks for it in the terminal's last 4 KB (`terminals.output` with `tailBytes`). 
 shows its terminal; picking a finished one closes its terminal and starts again; picking one whose terminal
 is gone starts again.
 
+**Closing on success is the wrapper's exit, nothing else.** An action with `closeOnSuccess: true` gets
+`close-on-success` as the wrapper's `${11}` (an empty string otherwise), and a command that ends with
+status 0 makes the wrapper `exit 0` before the line and the wait. The terminal ends with it, and bb drops
+an exited terminal from the thread's panel, so the tab closes (seen live in the shots' dev bb, bb 0.50.1);
+the server has nothing to do, and the run record is dropped as for any ended terminal. Every other ending
+waits for Enter as before: a non-zero status, a signal (128 + n), Ctrl+C (130 from the prefix's trap), a
+refused folder (1). What the wrapper sees is the shell's status, so two cases close although the user
+pressed Ctrl+C: a program that catches SIGINT and exits 0 when zsh `exec`s it as the command's last
+program, and fish's Ctrl+C during `config.fish` (exit 0, see above). The README says the first. When the
+command is done before the app opens its terminal, `experimental_openTerminal` refuses it, so `run`
+answers `closeOnSuccess` and the app says the action finished instead of reporting a failure.
+
 **Which terminal is an action's** is the plugin's own record, `runs:<threadId>` in `bb.storage.kv` (action
 name → terminal id), not the terminal's title: the user can rename a tab, or open one with the same name.
 Runs whose terminals have ended are dropped from the record on the next run. Runs are serialized per
@@ -152,7 +164,7 @@ file the next time it opens.
 
 **The form writes one canonical file.** `serializeActionsFile`: 2-space JSON, a trailing newline,
 `$schema` first when the file had one, each action's fields in the order name, command, cwd, description,
-values trimmed, empty optional fields left out. Since the parser refuses unknown keys, nothing a valid file
+closeOnSuccess, values trimmed, empty optional fields (and a false `closeOnSuccess`) left out. Since the parser refuses unknown keys, nothing a valid file
 can hold is lost. A hand-formatted file is reformatted on its first save from the form; the JSON view
 saves the text exactly as typed. A file the form cannot hold (a syntax error, say) opens in the JSON view,
 and the Form view stays off until it parses. Only a command may span lines: the form's Command is a text area that grows

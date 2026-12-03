@@ -12,9 +12,12 @@ import { FORMAT_URL, type ActionsList, type RunOutcome } from "../shared/views";
 import { ActionsHeaderButton, type HeaderActionProps } from "./actions-menu";
 import { EDITOR_TAB } from "./tabs";
 
-const toasts = vi.hoisted(() => ({ error: [] as { message: string; description?: string }[] }));
+const toasts = vi.hoisted(() => ({ error: [] as { message: string; description?: string }[], success: [] as string[] }));
 vi.mock("sonner", () => ({
-  toast: { error: (message: string, options?: { description?: string }) => void toasts.error.push({ message, description: options?.description }) },
+  toast: {
+    error: (message: string, options?: { description?: string }) => void toasts.error.push({ message, description: options?.description }),
+    success: (message: string) => void toasts.success.push(message),
+  },
 }));
 
 beforeAll(() => {
@@ -38,6 +41,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   toasts.error.length = 0;
+  toasts.success.length = 0;
 });
 
 afterEach(() => cleanup());
@@ -45,9 +49,9 @@ afterEach(() => cleanup());
 const READY: ActionsList = {
   state: "ready",
   actions: [
-    { name: "Dev server", command: "npm run dev", cwd: null, description: "Vite on :5173", status: "running" },
-    { name: "Run tests", command: "npm test", cwd: "web", description: null, status: "idle" },
-    { name: "Lint", command: "npm run lint", cwd: null, description: null, status: "finished" },
+    { name: "Dev server", command: "npm run dev", cwd: null, description: "Vite on :5173", closeOnSuccess: false, status: "running" },
+    { name: "Run tests", command: "npm test", cwd: "web", description: null, closeOnSuccess: false, status: "idle" },
+    { name: "Lint", command: "npm run lint", cwd: null, description: null, closeOnSuccess: false, status: "finished" },
   ],
 };
 
@@ -60,7 +64,7 @@ function render(options: { list?: () => Promise<ActionsList>; run?: (input: { th
     },
     run: async (input) => {
       calls.push({ method: "run", input });
-      return (options.run ?? (async () => ({ terminalId: "term_1", outcome: "started" as const })))(input);
+      return (options.run ?? (async () => ({ terminalId: "term_1", outcome: "started" as const, closeOnSuccess: false })))(input);
     },
     read: async () => ({ state: "unavailable", message: "not used here" }),
     save: async () => ({ outcome: "conflict" }),
@@ -90,7 +94,7 @@ describe("the Project actions menu", () => {
   });
 
   it("runs a picked action and shows its terminal in bb's terminal panel", async () => {
-    const { calls, rendered } = render({ run: async () => ({ terminalId: "term_9", outcome: "started" }) });
+    const { calls, rendered } = render({ run: async () => ({ terminalId: "term_9", outcome: "started", closeOnSuccess: false }) });
     const menu = await openMenu();
     fireEvent.click(await within(menu).findByRole("menuitem", { name: /Run tests/ }));
     await waitFor(() => expect(rendered.inspection.navigateCalls).toEqual([{ method: "experimental_openTerminal", options: { terminalId: "term_9" } }]));
@@ -114,6 +118,14 @@ describe("the Project actions menu", () => {
     const menu = await openMenu();
     fireEvent.click(await within(menu).findByRole("menuitem", { name: /Lint/ }));
     await waitFor(() => expect(toasts.error[0]?.message).toMatch(/bb could not show its terminal/));
+  });
+
+  it("says an action that closes on success finished when its terminal is already gone", async () => {
+    render({ openTerminal: () => false, run: async () => ({ terminalId: "term_1", outcome: "started", closeOnSuccess: true }) });
+    const menu = await openMenu();
+    fireEvent.click(await within(menu).findByRole("menuitem", { name: /Lint/ }));
+    await waitFor(() => expect(toasts.success).toEqual(['"Lint" finished successfully.']));
+    expect(toasts.error).toEqual([]);
   });
 
   it("explains how to add actions when the project has no actions file", async () => {
