@@ -230,6 +230,15 @@ describe("the kept debug logs", () => {
     expect(JSON.stringify(rows)).not.toContain("marker-5e0a1");
   });
 
+  // Astra review pass 6, finding 26: a browser capture's header record named "Cookie" kept its value in the context
+  // and tool-result rows.
+  it("store no cookie from a browser capture's header records, in any row of the session", async () => {
+    const capture = { log: { entries: [{ request: { method: "GET", url: "https://app.example.com/", headers: [{ name: "Cookie", value: "session=marker-7a11c3" }, { name: "Accept", value: "text/html" }] } }] } };
+    const { rows } = await readReplyRows(["The capture:", JSON.stringify(capture, null, 2), "Done."].join("\n"));
+    expect(rows.map((row) => row.kind)).toEqual(expect.arrayContaining(["context", "tool-result"]));
+    expect(JSON.stringify(rows)).not.toContain("marker-7a11c3");
+  });
+
   // Astra review pass 3, finding 23: an entry added after its session was dropped stayed in the database.
   it("keep nothing a dropped session writes late, and sweep what an older copy left", () => {
     const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });

@@ -49,6 +49,29 @@ describe("the debug log", () => {
     expect(JSON.stringify(log.page(0))).not.toMatch(/abc123|0123456789abcdef/u);
   });
 
+  // Astra review pass 6, finding 26: a browser capture lists headers as name/value records, and a "Cookie" record's
+  // value was kept: each key was looked at alone. A record whose name is a credential's loses its value.
+  it("keeps no value of a name/value record named for a credential, structured or printed", () => {
+    const har = {
+      request: {
+        headers: [
+          { name: "Cookie", value: "session=rec0rd-a" },
+          { name: "Accept", value: "*/*" },
+          { value: "Bearer rec0rd-b", name: "authorization" },
+        ],
+        cookies: [{ name: "sid", value: "rec0rd-c" }],
+        queryString: [{ name: "api_key", value: "rec0rd-d" }],
+      },
+    };
+    const structured = scrubText(JSON.stringify(har));
+    expect(structured).not.toContain("rec0rd");
+    expect(structured).toContain("*/*");
+    // Cut short, so no longer JSON: the text rules catch the record either way round.
+    const printed = scrub(`${JSON.stringify(har).slice(0, -12)}`);
+    expect(printed).not.toContain("rec0rd-a");
+    expect(printed).not.toContain("rec0rd-b");
+  });
+
   // Astra review pass 5, finding 26: a quoted Set-Cookie value ended the header's match at its first quote, and a
   // JSON "Cookie" field was no secret-named field. A credential header's value is taken whole, quoted or not, and
   // anything under a credential-named key goes, whatever it holds.

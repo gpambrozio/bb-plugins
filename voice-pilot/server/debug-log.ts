@@ -120,6 +120,11 @@ const QUOTED_CREDENTIAL_HEADER = new RegExp(String.raw`(\\?["'])(${CREDENTIAL_HE
  */
 const CREDENTIAL_HEADER = new RegExp(String.raw`(?<![\w"'\\-])(${CREDENTIAL_HEADER_NAME})(\s*[:=]\s*)(?:[^\r\n\\]|\\(?![nr]))+`, "giu");
 
+const RECORD_NAME_TEXT = String.raw`"(?:name|key|header|field)"\s*:\s*"(?:${SECRET_NAME}|${CREDENTIAL_HEADER_NAME})"`;
+const RECORD_VALUE_TEXT = String.raw`"(?:value|values|content)"\s*:\s*`;
+const SECRET_RECORD_NAME_FIRST = new RegExp(String.raw`(${RECORD_NAME_TEXT}\s*,\s*${RECORD_VALUE_TEXT})"(?:[^"\\]|\\.)*"`, "giu");
+const SECRET_RECORD_VALUE_FIRST = new RegExp(String.raw`(${RECORD_VALUE_TEXT})"(?:[^"\\]|\\.)*"(\s*,\s*${RECORD_NAME_TEXT})`, "giu");
+
 /**
  * Removes anything credential-shaped: bearer headers, JWTs, `ek_` secrets, OpenAI, GitHub, Slack, AWS and
  * Google keys, and the values of secret-named JSON fields, `NAME=value` and `NAME: value` assignments (quoted
@@ -134,6 +139,9 @@ export function scrub(text: string): string {
     .replace(/\b(AKIA|ASIA)[0-9A-Z]{16}\b/gu, "$1[redacted]")
     .replace(/\bAIza[0-9A-Za-z_-]{35}/gu, "AIza[redacted]")
     .replace(new RegExp(String.raw`("${SECRET_NAME}"\s*:\s*)"(?:[^"\\]|\\.)*"`, "giu"), '$1"[redacted]"')
+    // A header record printed as text, its name before or after its value: `"name": "Cookie", "value": "…"`.
+    .replace(SECRET_RECORD_NAME_FIRST, '$1"[redacted]"')
+    .replace(SECRET_RECORD_VALUE_FIRST, '$1"[redacted]"$2')
     .replace(new RegExp(String.raw`([?&]${SECRET_NAME}=)[^&#\s"']+`, "giu"), "$1[redacted]")
     .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*[=:]\s*)(?:${ESCAPED_QUOTED}|${QUOTED})`, "giu"), "$1[redacted]")
     .replace(new RegExp(String.raw`(--${SECRET_NAME}[=\s]+)(?:${ESCAPED_QUOTED}|${QUOTED}|[^\s"']+)`, "giu"), "$1[redacted]")
@@ -155,9 +163,23 @@ function scrubDeep(value: unknown): unknown {
   if (typeof value === "string") return scrub(value);
   if (Array.isArray(value)) return value.map(scrubDeep);
   if (typeof value === "object" && value !== null) {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), SECRET_KEY.test(key) || CREDENTIAL_KEY.test(key) ? redactAll(item) : scrubDeep(item)]));
+    // A header record (`{ name: "Cookie", value: "…" }`, as a browser's network capture lists headers and cookies):
+    // its value goes when its name is a credential's (astra review pass 6, finding 26).
+    const secretRecord = isSecretRecord(value as Record<string, unknown>);
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [scrub(key), SECRET_KEY.test(key) || CREDENTIAL_KEY.test(key) || (secretRecord && RECORD_VALUE.test(key)) ? redactAll(item) : scrubDeep(item)]),
+    );
   }
   return value;
+}
+
+/** The keys a name/value record keeps its name and its value under. */
+const RECORD_NAME = /^(?:name|key|header|field)$/iu;
+const RECORD_VALUE = /^(?:value|values|content)$/iu;
+
+/** Whether `record` is a name/value pair whose name is a secret's or a credential header's. */
+function isSecretRecord(record: Record<string, unknown>): boolean {
+  return Object.entries(record).some(([key, name]) => RECORD_NAME.test(key) && typeof name === "string" && (SECRET_KEY.test(name.trim()) || CREDENTIAL_KEY.test(name.trim())));
 }
 
 const CREDENTIAL_KEY = new RegExp(String.raw`^(?:${CREDENTIAL_HEADER_NAME})$`, "iu");
