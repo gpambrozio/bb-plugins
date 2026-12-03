@@ -498,6 +498,36 @@ describe("approvals", () => {
     expect(bb.decisions).toEqual([]);
   });
 
+  // Astra review pass 3, finding 17: a plan's final read-back named it only, so a plan whose reading was cut off,
+  // or that changed since, was approved unheard.
+  it("read a plan whole in the read-back the yes answers, as the plan is now", async () => {
+    const { run, bb, say, clock } = setup();
+    const plan = (text: string) => ({
+      ...commandApproval("thr_a"),
+      payload: { kind: "approval", availableDecisions: ["allow_once", "deny"], reason: null, subject: { kind: "plan", plan: text, planFilePath: null, itemId: "i" } },
+    });
+    bb.pending.set("thr_a", [plan("1. Add the test.\n2. Run it.")]);
+    await run("read_question", { thread_id: "thr_a" });
+    // The plan changes before the decision is read back.
+    bb.pending.set("thr_a", [plan("1. Add the test.\n2. Run it.\n3. Drop the staging database.")]);
+    await say("Approve it.");
+    const prepared = await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
+    expect(prepared).toMatchObject({
+      ok: true,
+      read_back: 'Approve the request from "Fix the login test" to go ahead with its plan: 1. Add the test. 2. Run it. 3. Drop the staging database, this once?',
+    });
+    await say("Yes.");
+    expect(await run("confirm_decision")).toMatchObject({ ok: true });
+    // A plan that changes again after its read-back is not sent.
+    await clock.advance(60_000);
+    bb.pending.set("thr_a", [plan("1. Add the test.")]);
+    await run("read_question", { thread_id: "thr_a" });
+    await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
+    bb.pending.set("thr_a", [plan("1. Add the test.\n2. Push to main.")]);
+    await say("Yes.");
+    expect(await run("confirm_decision")).toMatchObject({ ok: false, error: expect.stringContaining("changed since it was read back") });
+  });
+
   it("are not sent on a no, a maybe or silence", async () => {
     for (const words of ["No, wait.", "Yes, but not yet.", null]) {
       const { run, bb, say } = withApproval();

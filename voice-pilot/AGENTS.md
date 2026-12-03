@@ -77,7 +77,9 @@ the voice.
   sends only if the request still has the detail and session grant that were read back. A plan is read whole
   when it reaches `read_question` (at most `PLAN_VOICE_MAX`, 1,200 characters, whitespace folded) and goes to bb
   otherwise: a plan clipped at that length could once be approved with its last steps unheard (astra pass 2,
-  finding 17). The final read-back names the plan without repeating it, and the check compares the whole text.
+  finding 17). The read-back the yes answers holds the whole plan as it is then, and the check compares the whole
+  text: a read-back that named the plan only once approved one whose reading was cut off, or that changed since
+  (astra pass 3).
 - **Messages and new threads go in the model's wording, with your request's words beside them.** Each
   carries, as an agent-only part framed as context and not instructions, the words of the request alone:
   what you said from the start of the last voice response before you last spoke (`requestStart`), never

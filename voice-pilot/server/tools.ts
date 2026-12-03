@@ -713,9 +713,13 @@ export class VoiceTools {
     const decision = str(args.decision) as Decision;
     if (pending.inBb !== null && decision !== "deny") return fail(`${pending.inBb} Say so to the user.`);
     if (!pending.decisions.includes(decision)) return fail(`It offers only: ${pending.decisions.map((option) => DECISION_WORDS[option]).join(", ")}.`);
-    // The whole subject, never cut: a yes approves all of it, so all of it is read back (a plan was read whole
-    // with read_question and is compared below). What a session-long approval also grants is said with it.
-    const subject = pending.subject !== "plan" && pending.detail !== null ? `: ${pending.detail}` : "";
+    // The whole subject, never cut: a yes approves all of it, so all of it is in the read-back whose playback is
+    // checked, a plan too (at most `PLAN_VOICE_MAX`), as it is now: a plan whose first reading was cut off, or that
+    // changed since, was once approved after a read-back that named it only (astra review pass 3, finding 17).
+    // What a session-long approval also grants is said with it.
+    // A plan's closing full stop goes, so it reads as one sentence; a command keeps every character.
+    const detail = pending.detail === null ? null : pending.subject === "plan" ? pending.detail.replace(/[.\s]+$/u, "") : pending.detail;
+    const subject = detail !== null ? `: ${detail}` : "";
     const session = pending.sessionScope === null ? "" : `, which also lets it ${pending.sessionScope}`;
     const scope = decision === "allow_for_session" ? `, for the rest of its session${session}` : decision === "allow_once" ? ", this once" : "";
     const readback = `${decision === "deny" ? "Deny" : "Approve"} the request from "${spoken(thread, 80)}" to ${pending.what}${subject}${scope}?`;
