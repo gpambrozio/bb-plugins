@@ -329,7 +329,7 @@ describe("bb's questions", () => {
     // Both from one span of words: refused, not the whole span copied into each.
     expect(
       await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ question: 1, use_spoken_words: true }, { question: 2, use_spoken_words: true }] }),
-    ).toMatchObject({ ok: false, error: expect.stringContaining("one question at a time") });
+    ).toMatchObject({ ok: false, error: expect.stringContaining("One question per answer") });
     expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ question: 1, use_spoken_words: true }] })).toMatchObject({
       ok: true,
       kept: '1: "Call it Atlas. Next Friday."',
@@ -351,6 +351,63 @@ describe("bb's questions", () => {
         answers: { name: { selected: [], freeText: "Call it Atlas. Next Friday." }, date: { selected: [], freeText: "The fourth of December." } },
       },
     ]);
+  });
+
+  // Astra review pass 4, finding 25: the voice asked which database, the user said "the second one", and option
+  // 2 went to the unasked environment question too. A form of several is read and answered one question at a
+  // time, in order: a call answers the question asked only, and the next takes words said after it.
+  it("answer one question of several per utterance: the one asked, in order, never the next with the same words", async () => {
+    const { run, bb, say, clock } = setup();
+    const choose = (id: string, prompt: string, labels: string[], required = true) => ({
+      id,
+      prompt,
+      allowFreeText: false,
+      required,
+      options: labels.map((label, index) => ({ value: `${id}${index}`, label })),
+    });
+    const form = (required: boolean) =>
+      providerQuestion("thr_a", "int_q1", {
+        payload: { kind: "user_question", questions: [choose("db", "Which database?", ["Postgres", "SQLite"]), choose("env", "Which environment?", ["Staging", "Production"], required)] },
+      });
+    bb.pending.set("thr_a", [form(true)]);
+    const read = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { read_aloud: string }[] };
+    expect(read.waiting[0]?.read_aloud).toBe("Question 1 of 2: Which database? Options: 1. Postgres; 2. SQLite. Pick one.");
+    await say("The second one.");
+    const answer = (answers: unknown[]) => run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers });
+    // Both questions from the one utterance: refused.
+    expect(await answer([{ question: 1, options: ["2"] }, { question: 2, options: ["2"] }])).toMatchObject({ ok: false, error: expect.stringContaining("One question per answer") });
+    // The unasked question alone: refused, and those words answer nothing now.
+    expect(await answer([{ question: 2, options: ["2"] }])).toMatchObject({ ok: false, error: expect.stringContaining("Question 1 is next") });
+    expect(await answer([{ question: 1, options: ["2"] }])).toMatchObject({ ok: false, error: expect.stringContaining("has not answered") });
+    await say("The second one.");
+    expect(await answer([{ question: 1, options: ["2"] }])).toMatchObject({
+      ok: true,
+      kept: "1: SQLite",
+      next_question: "Question 2 of 2: Which environment? Options: 1. Staging; 2. Production. Pick one.",
+    });
+    // The same words do not answer the next question.
+    expect(await answer([{ question: 2, options: ["2"] }])).toMatchObject({ ok: false, error: expect.stringContaining("has not answered") });
+    expect(bb.answers).toEqual([]);
+    // Read again, only the question still open is read.
+    const again = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { read_aloud: string }[] };
+    expect(again.waiting[0]?.read_aloud).toContain("Question 2 of 2: Which environment?");
+    expect(again.waiting[0]?.read_aloud).not.toContain("database");
+    await say("Staging.");
+    expect(await answer([{ question: 2, options: ["1"] }])).toMatchObject({ ok: true, answered: "1: SQLite; 2: Staging" });
+    expect(bb.answers.map((sent) => sent.answers)).toEqual([{ db: { selected: ["db1"] }, env: { selected: ["env0"] } }]);
+
+    // An optional question is asked too, and skipped only when the user says so; a required one cannot be.
+    await clock.advance(60_000);
+    bb.answers.length = 0;
+    bb.pending.set("thr_a", [form(false)]);
+    await run("read_question", { thread_id: "thr_a" });
+    await say("Skip it.");
+    expect(await answer([{ question: 1, skip: true }])).toMatchObject({ ok: false, error: expect.stringContaining("cannot be skipped") });
+    await say("Postgres.");
+    expect(await answer([{ question: 1, options: ["1"] }])).toMatchObject({ ok: true, next_question: expect.stringContaining("You may skip it.") });
+    await say("Skip that one.");
+    expect(await answer([{ question: 2, skip: true }])).toMatchObject({ ok: true, answered: "1: Postgres" });
+    expect(bb.answers.map((sent) => sent.answers)).toEqual([{ db: { selected: ["db0"] } }]);
   });
 
   // Review pass 3: an option was sent with no word from the user, and a free-text answer took words said for

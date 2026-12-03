@@ -278,20 +278,14 @@ export function approvalSentence(pending: Extract<Pending, { kind: "approval" }>
 }
 
 /** What the voice reads aloud of one pending interaction, in a thread named `thread`. */
-export function readAloud(pending: Pending, thread: string): string {
+export function readAloud(pending: Pending, thread: string, done: ReadonlySet<string> = new Set()): string {
   switch (pending.kind) {
-    case "question":
-      return pending.questions
-        .map((question, index) => {
-          const head = pending.questions.length > 1 ? `Question ${index + 1} of ${pending.questions.length}: ` : "";
-          const options = question.options.map((option) => `${option.n}. ${option.label}${option.description === null ? "" : ` (${option.description})`}`).join("; ");
-          const how = [
-            question.options.length === 0 ? null : question.multiSelect ? "You may pick more than one." : "Pick one.",
-            question.allowFreeText ? (question.options.length === 0 ? "Answer in your own words." : "Or answer in your own words.") : null,
-          ].filter((part) => part !== null);
-          return `${head}${question.prompt}${options === "" ? "" : ` Options: ${options}.`} ${how.join(" ")}`.trim();
-        })
-        .join("\n");
+    case "question": {
+      // Several questions are asked one at a time, in order: only the next one is read, so the words that answer
+      // it are said to it alone (astra review pass 4, finding 25).
+      const next = nextQuestion(pending.questions, done);
+      return next === null ? "Every question in it has an answer." : questionAloud(pending.questions, next);
+    }
     case "approval": {
       const bare = (text: string) => text.replace(/[\s.!?:;,]+$/u, "");
       const reason = pending.reason === null ? "" : ` Its reason: ${bare(pending.reason)}.`;
@@ -309,6 +303,24 @@ export function readAloud(pending: Pending, thread: string): string {
   }
 }
 
+/** The question answered next: the first in order with no answer yet and not skipped (`done`); null for none. */
+export function nextQuestion(questions: readonly SpokenQuestion[], done: ReadonlySet<string>): SpokenQuestion | null {
+  return questions.find((question) => !done.has(question.id)) ?? null;
+}
+
+/** One question as read aloud, numbered "Question 2 of 3" in a form of several. */
+export function questionAloud(questions: readonly SpokenQuestion[], question: SpokenQuestion): string {
+  const index = questions.indexOf(question);
+  const head = questions.length > 1 ? `Question ${index + 1} of ${questions.length}: ` : "";
+  const options = question.options.map((option) => `${option.n}. ${option.label}${option.description === null ? "" : ` (${option.description})`}`).join("; ");
+  const how = [
+    question.options.length === 0 ? null : question.multiSelect ? "You may pick more than one." : "Pick one.",
+    question.allowFreeText ? (question.options.length === 0 ? "Answer in your own words." : "Or answer in your own words.") : null,
+    questions.length > 1 && !question.required ? "You may skip it." : null,
+  ].filter((part) => part !== null);
+  return `${head}${question.prompt}${options === "" ? "" : ` Options: ${options}.`} ${how.join(" ")}`.trim();
+}
+
 /** How the model names its pick of one question: option numbers or labels, and/or your own words. */
 export interface Pick {
   /** The question's number (1-based) or id; the only question when there is one. */
@@ -316,6 +328,8 @@ export interface Pick {
   options?: (number | string)[];
   /** Answer with what you said since the question was read, word for word. */
   useSpokenWords?: boolean;
+  /** Leave this question unanswered, as the user asked: only an optional one in a form of several. */
+  skip?: boolean;
 }
 
 export type Answers = Record<string, { selected: string[]; freeText?: string }>;
@@ -390,7 +404,7 @@ export function notAChoice(heard: string, question: SpokenQuestion, chosen: read
   return null;
 }
 
-function findQuestion(questions: readonly SpokenQuestion[], ref: number | string | undefined): SpokenQuestion | null {
+export function findQuestion(questions: readonly SpokenQuestion[], ref: number | string | undefined): SpokenQuestion | null {
   if (ref === undefined) return questions.length === 1 ? (questions[0] ?? null) : null;
   if (typeof ref === "number" || /^\s*\d+\s*$/u.test(ref)) return questions[Number(ref) - 1] ?? null;
   return questions.find((question) => question.id === ref) ?? null;

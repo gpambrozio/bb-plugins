@@ -30,7 +30,7 @@ import { RateLimit, SendGate, saidYes } from "./policy";
 import type { StageRequest, StageResult } from "./prompt-edits";
 import { errorText, type Clock } from "./ports";
 import { LinkList, linksIn, parts, readableReply } from "./rich";
-import { DECISION_WORDS, approvalSentence, buildAnswers, parsePending, readAloud, spoken, type Answers, type Decision, type Pending, type Pick } from "./questions";
+import { DECISION_WORDS, approvalSentence, buildAnswers, findQuestion, nextQuestion, parsePending, questionAloud, readAloud, spoken, type Answers, type Decision, type Pending, type Pick } from "./questions";
 
 export interface ToolSpec {
   name: string;
@@ -126,7 +126,7 @@ export const TOOLS: readonly ToolSpec[] = [
   {
     name: "answer_question",
     description:
-      "Answers a question read with read_question, with the user's spoken choice: an option by its number or label, or (where the question allows it) their own words since it was read. Never pick for them. With several questions, answers may come over several calls: they are kept, and sent once every required question has one.",
+      "Answers a question read with read_question, with the user's spoken choice: an option by its number or label, or (where the question allows it) their own words since it was read. Never pick for them. A form of several questions is asked one question at a time, in order: each call answers the question just asked, and only it. Answers are kept, and sent once every required question has one.",
     parameters: {
       type: "object",
       properties: {
@@ -134,7 +134,7 @@ export const TOOLS: readonly ToolSpec[] = [
         interaction_id: INTERACTION_ID,
         answers: {
           type: "array",
-          description: "One per question, in any order.",
+          description: "The answer to the question asked: one item, for the next question when there are several.",
           items: {
             type: "object",
             properties: {
@@ -145,6 +145,7 @@ export const TOOLS: readonly ToolSpec[] = [
                 description:
                   "Answer with what the user said since the question was read (or since your last answer_question call for it), word for word. One question per call: ask questions that take the user's own words one at a time.",
               },
+              skip: { type: "boolean", description: "The user asked to leave this optional question unanswered (read_question says it may be skipped)." },
             },
             additionalProperties: false,
           },
@@ -314,6 +315,8 @@ interface ReadEntry {
   thread: string;
   /** Answers given so far to a question asked in parts, sent once every required one has one. */
   drafts: Answers;
+  /** Optional questions the user chose to leave unanswered, by id. */
+  skipped: string[];
   /** Where the user's words for the next free-text answer start: the read, then each answer saved. */
   wordsFrom: number;
 }
@@ -669,9 +672,14 @@ export class VoiceTools {
     for (const entry of pending) {
       const key = `${thread.id}/${entry.interactionId}`;
       // Reading it again keeps the answers already given; the words for the next one start here.
-      this.read.set(key, { pending: entry, readAt, thread: thread.title, drafts: this.read.get(key)?.drafts ?? {}, wordsFrom: readAt });
+      const before = this.read.get(key);
+      this.read.set(key, { pending: entry, readAt, thread: thread.title, drafts: before?.drafts ?? {}, skipped: before?.skipped ?? [], wordsFrom: readAt });
     }
-    const items = pending.slice(0, 3).map((entry) => ({ interaction_id: entry.interactionId, kind: entry.kind, read_aloud: readAloud(entry, `"${thread.title}"`) }));
+    const items = pending.slice(0, 3).map((entry) => {
+      const kept = this.read.get(`${thread.id}/${entry.interactionId}`);
+      const done = new Set([...Object.keys(kept?.drafts ?? {}), ...(kept?.skipped ?? [])]);
+      return { interaction_id: entry.interactionId, kind: entry.kind, read_aloud: readAloud(entry, `"${thread.title}"`, done) };
+    });
     this.deps.debug.add("question", `Read what "${thread.title}" waits on`, items.map((item) => item.read_aloud).join("\n\n"));
     return { ok: true, thread: thread.title, waiting: items, ...(pending.length > 3 ? { more: pending.length - 3 } : {}) };
   }
@@ -694,7 +702,7 @@ export class VoiceTools {
   private async answerQuestion(args: Record<string, unknown>, askedAt: number): Promise<Result> {
     const found = await this.fresh(args);
     if ("error" in found) return fail(found.error);
-    const { pending, thread, drafts, wordsFrom, readAt } = found.entry;
+    const { pending, thread, drafts, skipped, wordsFrom, readAt } = found.entry;
     if (pending.kind !== "question") return fail(pending.kind === "approval" ? "That is an approval: use decide_request." : "That cannot be answered by voice; the user answers it in bb.");
     const key = `${pending.threadId}/${pending.interactionId}`;
     // The words go to the question read last: one read after this one and still waiting takes what was said
@@ -711,6 +719,7 @@ export class VoiceTools {
         question: typeof pick.question === "number" || typeof pick.question === "string" ? pick.question : undefined,
         options,
         useSpokenWords: pick.use_spoken_words === true,
+        skip: pick.skip === true,
       };
     });
     if (picks.length === 0) return fail("Give the user's answer to each question.");
@@ -718,30 +727,64 @@ export class VoiceTools {
     // since the last answer to any question (review pass 3).
     const words = await this.deps.words(Math.max(wordsFrom, this.consumedTo), askedAt);
     if (words === null) return fail("The user has not answered since it was read. Ask them, and wait for their answer.");
-    const built = buildAnswers(pending.questions, picks, words, drafts, words);
+    // A form of several questions takes one answer at a time, to the question asked: the next one in order. One
+    // "the second one" once answered the question asked and the one after it, unasked (astra review pass 4,
+    // finding 25); the next answer's words start after this one's.
+    const spend = () => this.read.set(key, { ...found.entry, wordsFrom: askedAt });
+    let built: ReturnType<typeof buildAnswers>;
+    let skippedNow = skipped;
+    if (pending.questions.length > 1) {
+      const active = nextQuestion(pending.questions, new Set([...Object.keys(drafts), ...skipped]));
+      if (active === null) return fail("Every question in it has an answer already. Read it again with read_question.");
+      const number = pending.questions.indexOf(active) + 1;
+      const [pick] = picks;
+      if (picks.length !== 1 || pick === undefined) {
+        return fail(`One question per answer: question ${number} is next. Ask it alone, and call answer_question with its answer only.`);
+      }
+      if (findQuestion(pending.questions, pick.question) !== active) {
+        spend();
+        return fail(
+          `Question ${number} is next ("${spoken(active.prompt, 120)}"): the questions are asked one at a time, in order, and what the user says answers the one asked. Ask question ${number} alone, and take its answer.`,
+        );
+      }
+      if (pick.skip === true) {
+        if (active.required) return fail(`Question ${number} needs an answer: it cannot be skipped.`);
+        skippedNow = [...skipped, active.id];
+        built = buildAnswers(pending.questions, [], words, drafts);
+      } else {
+        built = buildAnswers(pending.questions, picks, words, drafts, words);
+      }
+    } else {
+      if (picks.some((pick) => pick.skip === true)) return fail("Only a question in a form of several can be skipped.");
+      built = buildAnswers(pending.questions, picks, words, drafts, words);
+    }
     if (!built.ok) {
       // Words that were no plain choice are spent: the answer to asking again starts after them.
-      if (built.askAgain === true) this.read.set(key, { ...found.entry, wordsFrom: askedAt });
+      if (built.askAgain === true) spend();
       return fail(built.error);
     }
-    if (built.open.length > 0) {
-      // bb takes every required answer in one go: keep these, and the next answer's words start now.
+    const answers = built.answers;
+    // Every question of several is asked, an optional one too (the user may skip it); one alone is answered at once.
+    const next = pending.questions.length > 1 ? nextQuestion(pending.questions, new Set([...Object.keys(answers), ...skippedNow])) : null;
+    if (built.open.length > 0 || next !== null) {
+      // bb takes every answer in one go: keep these, and the next answer's words start now.
       this.consumedTo = askedAt;
-      this.read.set(key, { ...found.entry, drafts: built.answers, wordsFrom: askedAt });
-      this.deps.debug.add("question", `Kept the answers so far for "${thread}": ${built.said}`, JSON.stringify(built.answers, null, 2));
+      this.read.set(key, { ...found.entry, drafts: answers, skipped: skippedNow, wordsFrom: askedAt });
+      this.deps.debug.add("question", `Kept the answers so far for "${thread}": ${built.said || "(one skipped)"}`, JSON.stringify(answers, null, 2));
       return {
         ok: true,
         thread,
         kept: built.said,
         still_open: built.open.map((question) => `${pending.questions.indexOf(question) + 1}: ${question.prompt}`),
-        note: "Nothing is sent yet. Say in a few words what was kept, ask the next open question, and call answer_question with its answer once the user gives it.",
+        ...(next === null ? {} : { next_question: questionAloud(pending.questions, next) }),
+        note: "Nothing is sent yet. Say in a few words what was kept, then read next_question alone and wait: call answer_question with its answer only, once the user gives it.",
       };
     }
     return this.sending(async () => {
-      await this.deps.bb.answer(pending.threadId, pending.interactionId, pending.via, built.answers);
+      await this.deps.bb.answer(pending.threadId, pending.interactionId, pending.via, answers);
       this.consumedTo = askedAt;
       this.read.delete(key);
-      this.deps.debug.add("question", `Answered "${thread}": ${built.said}`, JSON.stringify(built.answers, null, 2));
+      this.deps.debug.add("question", `Answered "${thread}": ${built.said}`, JSON.stringify(answers, null, 2));
       return { ok: true, thread, answered: built.said, note: "Say back what was sent." };
     });
   }
