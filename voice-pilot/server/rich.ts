@@ -209,7 +209,12 @@ export class LinkList {
   }
 }
 
-const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'`)\]]+[^\s<>"'`)\].,;:!?]/gu;
+/**
+ * A bare address in text: balanced parentheses stay in it (`Widget_(v2)`), an unbalanced ")" or trailing
+ * punctuation does not ("(see https://x.org/a)."). Its end was once cut at the first ")" (astra pass 3, finding 21).
+ */
+const URL_IN_TEXT = /\bhttps?:\/\/(?:[^\s<>"'`()[\]]|\([^\s<>"'`()[\]]*\))+/gu;
+const URL_TRAIL = /[.,;:!?]+$/u;
 const THREAD_MENTION = /@thread:(thr_[A-Za-z0-9]+)(?:#msg=(\d+))?/gu;
 
 /** A thread mention (`@thread:thr_…`) as a link: bb opens it as the thread. */
@@ -220,7 +225,10 @@ export function threadLink(threadId: string, message?: string): string {
 /** Plain text with its URLs and thread mentions replaced by numbered links. */
 function linked(text: string, links: LinkList): string {
   return text
-    .replace(URL_IN_TEXT, (url) => links.ref(url))
+    .replace(URL_IN_TEXT, (match) => {
+      const url = match.replace(URL_TRAIL, "");
+      return `${links.ref(url)}${match.slice(url.length)}`;
+    })
     .replace(THREAD_MENTION, (_match, id: string, msg: string | undefined) => `a thread ${links.ref(threadLink(id, msg))}`);
 }
 

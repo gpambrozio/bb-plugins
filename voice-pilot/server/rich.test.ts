@@ -61,6 +61,13 @@ describe("flattenUi", () => {
 
 describe("readableReply", () => {
   // Astra review pass 2, finding 21: the destination ended at its first ")".
+  // Astra review pass 3, finding 21: a bare address lost its closing parenthesis.
+  it("keeps balanced parentheses in a bare address, and leaves out a closing one or punctuation that ends the sentence", () => {
+    const { text, links } = readableReply("See https://en.example.org/wiki/Widget_(v2). Also (https://example.com/a) and https://example.com/b, done.");
+    expect(links.map((link) => link.url)).toEqual(["https://en.example.org/wiki/Widget_(v2)", "https://example.com/a", "https://example.com/b"]);
+    expect(text).toBe("See [link 1]. Also ([link 2]) and [link 3], done.");
+  });
+
   it("keeps balanced parentheses in a Markdown link's destination, and a title out of it", () => {
     const { text, links } = readableReply('See [the widget](https://en.example.org/wiki/Widget_(v2)) and [docs](https://example.com/a "Docs") and ![a chart](https://example.com/c_(1).png).');
     expect(links.map((link) => link.url)).toEqual(["https://en.example.org/wiki/Widget_(v2)", "https://example.com/a"]);
