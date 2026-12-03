@@ -670,6 +670,7 @@ export class VoiceSession {
     call.announcer.refused();
     call.announcer.audioEnded(true, null);
     call.announcer.userSpeaking(false);
+    this.hooks?.reconnected();
     if (call.pendingCreate) {
       call.pendingCreate = false;
       call.respondToTool();

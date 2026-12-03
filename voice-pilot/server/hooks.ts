@@ -258,6 +258,23 @@ export class SessionHooks {
   }
 
   /**
+   * The call's connection came back after a drop: the events that would have closed the talking and speaking
+   * pairs may be lost, which once left a ducking hook holding other audio down (astra review pass 4, finding 28).
+   * The talking pair closes now; the voice is taken as quiet and idle, so the speaking pair closes after the
+   * usual quiet spell unless the voice is heard again. Listening goes on.
+   */
+  reconnected(): void {
+    if (this.ended || !this.listening) return;
+    if (this.talking) {
+      this.talking = false;
+      void this.run("talking", "talking-stopped");
+    }
+    this.audio = false;
+    this.busy = false;
+    this.check();
+  }
+
+  /**
    * Closes the open pairs, then runs "listening-stopped" with `reason`. Never rejects. Everything is queued
    * before this returns its promise, the barrier included: "listening-stopped" holds the listening lane
    * until this session's speaking and talking hooks are done, so a session started next waits for them.

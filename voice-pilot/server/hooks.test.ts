@@ -325,6 +325,39 @@ describe("the hooks in a voice session", () => {
     expect(host.runs.at(-1)?.reason).toMatch(/./u);
   });
 
+  // Astra review pass 4, finding 28: the connection dropped while the voice spoke and the user talked; the events
+  // that close those pairs were lost, and a ducking hook kept other audio down. Coming back closes them, and the
+  // listening pair goes on.
+  it("close the talking and speaking pairs when the connection comes back after a drop, and keep listening", async () => {
+    const host = fakeHost();
+    const { realtime, clock, sessions } = voiceSessions(host);
+    const { sessionId } = await sessions.start("v=0 offer", STUDIO);
+    const first = realtime.last;
+    first.open();
+    await settle();
+    first.emit({ type: "response.created", response: { id: "resp_1" } });
+    first.emit({ type: "response.output_item.added", item: { type: "message" } });
+    first.emit({ type: "output_audio_buffer.started", response_id: "resp_1" });
+    first.emit({ type: "input_audio_buffer.speech_started" });
+    await settle();
+    expect(host.runs.map((run) => run.event)).toEqual(["listening-started", "speaking-started", "talking-started"]);
+    first.drop();
+    await clock.advance(1_000);
+    const second = realtime.last;
+    expect(second).not.toBe(first);
+    second.open();
+    await settle();
+    await clock.advance(5_000);
+    expect(sessions.alive(sessionId)).toBe(true);
+    expect(host.runs.map((run) => run.event)).toEqual(["listening-started", "speaking-started", "talking-started", "talking-stopped", "speaking-stopped"]);
+    // A reply after it opens a new speaking pair, as ever.
+    second.emit({ type: "response.created", response: { id: "resp_2" } });
+    second.emit({ type: "output_audio_buffer.started", response_id: "resp_2" });
+    await settle();
+    expect(host.runs.at(-1)?.event).toBe("speaking-started");
+    await sessions.dispose();
+  });
+
   it("run the old session's closing hooks before a new session's first, when a Talk takes over on the same machine", async () => {
     const host = fakeHost({ manual: true });
     const { realtime, sessions } = voiceSessions(host);
