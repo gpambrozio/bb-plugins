@@ -27,8 +27,8 @@ subscription.
   words from the transcript, not the model's. With several questions it asks them one at a time, keeps each
   answer, and answers in bb once all are answered.
 - **Approvals need your yes.** A command, a file change, a permission or a plan is read out; when you say
-  to approve or deny it, the voice reads back exactly what it will send ("Approve the request from *Fix CI*
-  to run a command: npm test, this once?") and sends it only once you say yes to that read-back. The yes is
+  to approve or deny it, the voice reads back exactly what it will send ("*Fix CI* asks to run a command in
+  ~/code/app: npm test. Approve it, this once?") and sends it only once you say yes to that read-back. The yes is
   checked on your transcript, not the model's word. A command too long to read aloud in full (over 300
   characters) is never read in part: the voice says to approve it in bb, and can only deny it.
 - **Does what you ask in bb:** sends a message to a thread's agent (queued behind its running turn, never
