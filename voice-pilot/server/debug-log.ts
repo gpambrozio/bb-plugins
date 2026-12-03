@@ -158,9 +158,68 @@ export function scrub(text: string): string {
 }
 
 
+/** The most JSON values looked for in one text: each try reads to its closing bracket. */
+const EMBEDDED_TRIES = 200;
+
+/**
+ * Where the JSON value starting at `text[start]` (a `{` or a `[`) ends, by its brackets outside its strings; -1 when
+ * it does not close.
+ */
+function jsonEnd(text: string, start: number): number {
+  let depth = 0;
+  let quoted = false;
+  for (let i = start; i < text.length; i += 1) {
+    const char = text[i];
+    if (quoted) {
+      if (char === "\\") i += 1;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "{" || char === "[") depth += 1;
+    else if (char === "}" || char === "]") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * `text` with each JSON object or array in it (a capture pasted in a reply, say) scrubbed as data, the way a JSON
+ * text is: a record's value goes with its credential name, and a cookie list whole. Read as text only, a request's
+ * cookie list kept its session value when the reply sat as a string in a tool's answer (astra review pass 7, finding
+ * 26).
+ */
+function scrubEmbedded(text: string): string {
+  let out = "";
+  let from = 0;
+  let at = text.search(/[{[]/u);
+  for (let tries = 0; at !== -1 && tries < EMBEDDED_TRIES; tries += 1) {
+    const end = jsonEnd(text, at);
+    const parsed = end === -1 ? null : parseJson(text.slice(at, end + 1));
+    let resume = at + 1;
+    if (typeof parsed === "object" && parsed !== null) {
+      out += text.slice(from, at) + JSON.stringify(scrubDeep(parsed), null, text.slice(at, end + 1).includes("\n") ? 2 : undefined);
+      from = end + 1;
+      resume = end + 1;
+    }
+    const next = text.slice(resume).search(/[{[]/u);
+    at = next === -1 ? -1 : resume + next;
+  }
+  return out + text.slice(from);
+}
+
+/** `text` parsed as JSON; null when it is not. */
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 /** `value` with every string in it scrubbed, keys included, and everything under a secret-named key redacted. */
 function scrubDeep(value: unknown): unknown {
-  if (typeof value === "string") return scrub(value);
+  if (typeof value === "string") return scrub(scrubEmbedded(value));
   if (Array.isArray(value)) return value.map(scrubDeep);
   if (typeof value === "object" && value !== null) {
     // A header record (`{ name: "Cookie", value: "…" }`, as a browser's network capture lists headers and cookies):
@@ -206,7 +265,7 @@ export function scrubText(text: string): string {
       // Not JSON: scrubbed as text.
     }
   }
-  return scrub(text);
+  return scrub(scrubEmbedded(text));
 }
 
 export class DebugLog {

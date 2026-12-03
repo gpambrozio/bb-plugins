@@ -239,6 +239,32 @@ describe("the kept debug logs", () => {
     expect(JSON.stringify(rows)).not.toContain("marker-7a11c3");
   });
 
+  // Astra review pass 7, finding 26: a capture with its cookie in both its header list and its request's cookie
+  // list kept the session value in the tool-result row, which holds the reply as a string inside the answer's JSON.
+  it("store no cookie from a browser capture's header list and cookie list, in any row of the session", async () => {
+    const capture = {
+      log: {
+        entries: [
+          {
+            request: {
+              method: "GET",
+              url: "https://app.example.com/",
+              headers: [{ name: "Cookie", value: "session=marker-3c9e21" }, { name: "Accept", value: "text/html" }],
+              cookies: [{ name: "session", value: "marker-3c9e22", httpOnly: true }],
+            },
+          },
+        ],
+      },
+    };
+    for (const printed of [JSON.stringify(capture, null, 2), JSON.stringify(capture)]) {
+      const { rows } = await readReplyRows(["The capture:", "```json", printed, "```", "Done."].join("\n"));
+      expect(rows.map((row) => row.kind)).toEqual(expect.arrayContaining(["context", "tool-result"]));
+      expect(JSON.stringify(rows)).not.toContain("marker-3c9e2");
+      // What is not a secret stays readable.
+      expect(JSON.stringify(rows)).toContain("text/html");
+    }
+  });
+
   // Astra review pass 3, finding 23: an entry added after its session was dropped stayed in the database.
   it("keep nothing a dropped session writes late, and sweep what an older copy left", () => {
     const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
