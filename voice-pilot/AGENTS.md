@@ -18,7 +18,7 @@ the voice.
 | `server.ts` | Wiring: settings, the app's RPCs (behind `server/rpc.ts`'s client-only gate), thread events → announcements, `onDispose`. |
 | `server/session.ts` | One live session (`VoiceSessions`, whose starts run one at a time so two Talks at once never leave an untracked call, and which a disposal mid-start reaches): the call, the sideband, the greeting at start, event dispatch, tools, announcements, renewal at the hour's cap, the pause and resume on the phone, the ten-minute check-in, the app's heartbeat and the thread on its screen. |
 | `server/tools.ts` | The tool list and `VoiceTools`, which runs each call: reads, sends, questions, approvals (two steps), links, `end_session`. |
-| `server/rich.ts`, `server/links.ts`, `app/links.ts` | A reply in full for the voice: bb's ```ui blocks parsed and flattened, links numbered for the session; what `open_link` may open; a link to this bb's own thread. |
+| `server/rich.ts`, `server/links.ts`, `app/links.ts` | A reply in full for the voice: bb's ```ui blocks parsed and flattened, links numbered for the session (balanced parentheses, nested ones too, stay in an address, bare or in Markdown: an OData `$filter=startswith(tolower(Name),…)` once ended at its first ")", astra pass 4, finding 21); what `open_link` may open; a link to this bb's own thread. |
 | `server/questions.ts` | bb's pending interactions as the voice reads and answers them: parse, read aloud, build answers. |
 | `server/policy.ts` | Your words from the transcript (`UtteranceLog`), `saidYes`, rate limits, one send at a time. |
 | `server/bb-port.ts` | `BbPort`, everything the tools do in bb, and its implementation over `bb.sdk`. |
@@ -56,7 +56,12 @@ the voice.
   transcript has no boundary between two answers, so "Call it Atlas. Next Friday." once went to both
   "Project name?" and "Target date?" (review pass 1). A call that answers some questions is kept on the read
   entry (`drafts`), the next answer's words start after it (`wordsFrom`), a re-read keeps the drafts, and
-  bb gets every answer at once when the last required one comes.
+  bb gets every answer at once when the last one comes. **A form of several questions is asked one question at a
+  time, in order** (`nextQuestion`): `read_question` reads only the next one, a call answers that one alone (a
+  call naming two, or a later one, is refused, and naming a later one spends the words), and the result gives the
+  `next_question` to read; an optional one is asked too and skipped only on the user's word (`skip`, kept in
+  `skipped`). One "the second one" said to the database question once answered the unasked environment question
+  too (astra pass 4, finding 25).
 - **An approval needs your yes to its read-back.** `decide_request` only prepares one decision (one the
   interaction offers) and answers the read-back; `confirm_decision` sends it only when your transcript
   after you heard the whole read-back and before the confirming response is a plain yes (`saidYes`: a yes word,
@@ -66,7 +71,13 @@ the voice.
   (review pass 3). The window closes when the voice next starts to speak (`until`): a yes to the offer an
   announcement made after the read-back once approved the request (astra pass 2, finding 2). And only that next
   response may act on the answer: a confirm (or a link's open) from any later one finds the read-back over and
-  drops it, since "Yes", a follow-up, then "actually no, wait" once still approved (astra pass 3). One read-back waits
+  drops it, since "Yes", a follow-up, then "actually no, wait" once still approved (astra pass 3). And that
+  reply's transcript must end with the whole read-back, word for word (`endsWithReadBack`: case, quotes and the
+  punctuation around words aside; a session records each response's transcript as `said`): a reply that asked
+  "Would you like me to read the plan again?" instead once took the yes as approval (astra pass 4, finding 2). A
+  read-back that was not said that way is over, and is prepared again. The read-back ends with its question, in a
+  sentence of its own ("Approve it, this once?"), and the instructions tell the voice to say it exactly and last.
+  One read-back waits
   at a time, a link's (`unseen`) or an approval's (`prepared`): preparing one drops the other, and reading
   another question drops both. A yes, once used, confirms nothing else (`consumedTo`). The "approve it" that led to the read-back does not count. **The read-back is the
   whole command, never a cut of it**: a command is kept whole (only whitespace folded), and one longer than
@@ -75,13 +86,17 @@ the voice.
   1). The same holds for what else a yes approves: the paths a file change may write, a permission request's
   read, write and network scopes (`scopeText`), and what approving for the session also grants (bb's
   `sessionGrant`); one too long to say whole, unreadable, or of a kind the voice cannot describe is approved in
-  bb only ("get more permissions" was once read back for named write paths, review pass 3). `confirm_decision`
-  sends only if the request still has the detail and session grant that were read back. A plan is read whole
+  bb only ("get more permissions" was once read back for named write paths, review pass 3). A command is read
+  with where it runs (bb's `cwd`, as `place`, counted in `COMMAND_VOICE_MAX`): `npm run migrate` once read back
+  the same in staging and in production (astra pass 4, finding 27). `confirm_decision` sends only if bb's whole
+  request is as it was when read back (`fingerprint`, every field with its keys sorted), so a change to any part
+  of it, the directory alone included, is read again rather than sent (same finding). A plan is read whole
   when it reaches `read_question` (at most `PLAN_VOICE_MAX`, 1,200 characters, whitespace folded) and goes to bb
   otherwise: a plan clipped at that length could once be approved with its last steps unheard (astra pass 2,
   finding 17). The read-back the yes answers holds the whole plan as it is then, and the check compares the whole
   text: a read-back that named the plan only once approved one whose reading was cut off, or that changed since
-  (astra pass 3).
+  (astra pass 3). The detail is read word for word (`approvalSentence`, a full stop added only when it ends in
+  none): tidying once turned a plan's closing `../..` into `../` (astra pass 4, finding 17).
 - **Messages and new threads go in the model's wording, with your request's words beside them.** Each
   carries, as an agent-only part framed as context and not instructions, the words of the request alone:
   what you said from the start of the last voice response before you last spoke (`requestStart`), never
@@ -120,8 +135,10 @@ the voice.
   reach. The editor (`app/hook-editor.tsx`) is a `fileOpener` with no extensions, opened by name
   (`opener: "hook-editor"`) in bb's file panel; it takes the machine from bb's `source.experimental_hostId`
   (bb restored the tab with it after a page reload) or from the window's note of what it opened, kept by machine
-  and path and taken once as the tab opens; a path opened on two machines, with no machine from bb, is opened
-  again from settings rather than guessed (astra pass 2 and 3, finding 20). An older bb
+  and path and taken once as the tab opens; a path opened on two machines, with no machine from bb, is never
+  guessed (astra pass 2 and 3, finding 20). Opening it from the settings leaves the machine for the tab that open
+  makes (`claimEditorMachine`, taken once, within ten seconds), and a tab that still cannot tell offers the
+  machines to pick from: reopening from the settings once left the new tab as unsure as before (astra pass 4). An older bb
   without file openers registers none, and the settings' button then opens bb's own preview.
 - **Why not bb's File Editor.** bb 0.50.1 picks a plugin file opener by extension, and `opener` names only the
   calling plugin's own, so an extension-less file opens in bb's read-only preview. A `hook.sh` does open in
@@ -156,8 +173,9 @@ the voice.
   SDK's badge has no icon, and bb's icon-only rail draws any badge as a dot with its label in the tooltip.
 - **A link opens only from what the session read, or on the user's yes.** `open_link` takes a link number
   from `read_reply` or a finished turn's reply (the session's `LinkList`), or a URL that is one of those. Any
-  other URL is one the model wrote: it answers a read-back ("Open github.com/…? It is not a link from
-  anything read in this session.") and opens only when the user's transcript after it is a plain yes
+  other URL is one the model wrote: it answers a read-back ("It is not a link from anything read in this
+  session. Open github.com/…?") and opens only when the reply after it ended with that read-back and the user's
+  transcript after it is a plain yes
   (`saidYes`), within two minutes. Only http(s) without a user name or password, and `@thread:` mentions,
   which open as threads. The window opens it (`useBbNavigate().openUrl`, or `toThread` for a link to its own
   bb's thread) and the card says what it opened.
@@ -194,7 +212,10 @@ the voice.
   a pause of the server's own carries none and still pauses (astra pass 3, finding 22).
 - **The sideband primes once, on the first opening that takes** (`Call.primed`, not the retry count: a dropped
   first handshake once left a call with no tools and no greeting). A later reopening takes what was under way
-  as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3). A call is
+  as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3). The
+  hooks take it the same way (`SessionHooks.reconnected`): the talking pair closes, and the speaking pair after
+  the usual quiet spell unless the voice is heard again, while listening goes on; a lost stop once left a ducking
+  hook holding other audio down (astra pass 4, finding 28). A call is
   primed only once the greeting (or the resume cue) went out on an open socket: a drop while bb read the thread
   list leaves it unprimed, and the next opening primes again (`priming` keeps a reopening from starting a second
   one while the first still waits); that drop once lost the greeting for good (astra pass 2, finding 8).
@@ -257,7 +278,10 @@ the voice.
   (`scrubText`): printed first, a quoted value's quotes are escaped and the text rules miss them, which let a
   quoted password in a `read_reply` answer reach the kept log (astra pass 2, finding 10). A tool's answer is
   logged from the answer itself, never from the copy cut for the model (that copy holds it as escaped text), and
-  `scrub` reads escaped quotes and unquoted `password: value` too (astra pass 3).
+  `scrub` reads escaped quotes and unquoted `password: value` too (astra pass 3). A credential header's whole
+  value goes, whatever its scheme or case (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`), and
+  so does a Basic credential in a URL (`user:…@`) or a curl `-u`: an HTTP trace's `Authorization: Basic …` once
+  reached the kept log (astra pass 4, finding 26).
 - **Settings button:** the debug view's *Settings* pushes bb's internal `/settings/plugins/voice-pilot` route
   (`app/open-settings.ts`, as `firstmate-crew` does). A moved route lands on bb's not-found page without
   failing, so the Voice hooks section, drawn only on that page, marks it shown on mount; when it has not
