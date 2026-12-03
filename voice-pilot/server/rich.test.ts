@@ -82,6 +82,15 @@ describe("readableReply", () => {
     expect(text).toBe("Bare: [link 1]. Linked: the people [link 1] and (image: chart) ([link 1]).");
   });
 
+  // Astra review pass 5, finding 21: a bare address ended at the apostrophe of `'a'` inside its parentheses.
+  it("keeps apostrophes inside an address's parentheses, and leaves out quotes around it", () => {
+    const literal = "https://api.example.com/odata/People?$filter=startswith(tolower(Name),'a')";
+    const encoded = "https://api.example.com/odata/People?$filter=startswith(tolower(Name),%27b%27)";
+    const { text, links } = readableReply(`Bare: ${literal} and ${encoded}. Quoted: '${literal}' and "${encoded}". Linked: [the people](${literal}).`);
+    expect(links.map((link) => link.url)).toEqual([literal, encoded]);
+    expect(text).toBe("Bare: [link 1] and [link 2]. Quoted: '[link 1]' and \"[link 2]\". Linked: the people [link 1].");
+  });
+
   it("keeps the prose, flattens the ui block and numbers every link once", () => {
     const reply = [
       "## Status",

@@ -213,13 +213,14 @@ export class LinkList {
 const PAREN_DEPTH = 6;
 
 /**
- * Characters of `char` (a regex character class with no parentheses) and parentheses balanced inside them, nested
+ * Characters of `char` (a regex character class with no parentheses; `inner` inside parentheses) and parentheses
+ * balanced inside them, nested
  * up to `PAREN_DEPTH` deep: an OData `$filter=startswith(tolower(Name),'a')` once ended at its first ")"
  * (astra review pass 4, finding 21).
  */
-function balancedRun(char: string): string {
-  let group = String.raw`\(${char}*\)`;
-  for (let depth = 1; depth < PAREN_DEPTH; depth += 1) group = String.raw`\((?:${char}|${group})*\)`;
+function balancedRun(char: string, inner: string = char): string {
+  let group = String.raw`\(${inner}*\)`;
+  for (let depth = 1; depth < PAREN_DEPTH; depth += 1) group = String.raw`\((?:${inner}|${group})*\)`;
   return String.raw`(?:${char}|${group})`;
 }
 
@@ -228,7 +229,9 @@ function balancedRun(char: string): string {
  * trailing punctuation does not ("(see https://x.org/a)."). Its end was once cut at the first ")" (astra pass 3,
  * finding 21).
  */
-const URL_IN_TEXT = new RegExp(String.raw`\bhttps?:\/\/${balancedRun("[^\\s<>\"'`()[\\]]")}+`, "gu");
+// Inside parentheses an apostrophe is part of the address (`startswith(tolower(Name),'a')`, astra review pass 5,
+// finding 21); outside them a quote still ends it, so a link quoted in the text keeps its quotes out.
+const URL_IN_TEXT = new RegExp(String.raw`\bhttps?:\/\/${balancedRun("[^\\s<>\"'`()[\\]]", "[^\\s<>\"`()[\\]]")}+`, "gu");
 /** A Markdown link's destination and an image's: parentheses balanced inside, as CommonMark allows. */
 const MD_DESTINATION = balancedRun(String.raw`[^()\s]`);
 const MD_LINK = new RegExp(String.raw`\[([^\]]+)\]\((https?:\/\/${MD_DESTINATION}+)(?:\s+"[^"]*")?\)`, "gu");
