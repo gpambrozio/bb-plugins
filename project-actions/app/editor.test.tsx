@@ -47,7 +47,8 @@ function render(options: { read?: () => Promise<EditorFile>; save?: (input: { te
   const saves: { threadId: string; text: string; expectedSha256: string | null }[] = [];
   const rpc: PluginRpcTestHandlers<RpcContract> = {
     list: async () => ({ state: "missing" }),
-    run: async () => ({ terminalId: "term_1", outcome: "started", closeOnSuccess: false }),
+    run: async () => ({ terminalId: "term_1", outcome: "started" }),
+    runResult: async () => ({ result: "unknown" }),
     read: async (input) => {
       reads.push(input);
       return (options.read ?? (async () => ({ state: "ready", text: FILE, sha256: "sha-1", branch: "feature" }) as const))();

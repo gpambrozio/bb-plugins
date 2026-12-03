@@ -18,7 +18,7 @@ function httpError(message: string, status: number): Error {
 async function start(
   options: { file?: string | Error; environment?: Record<string, unknown>; hostStatus?: string; base64?: boolean; write?: Record<string, unknown> } = {},
 ) {
-  const sessions = new Map<string, { status: string; tail: string }>();
+  const sessions = new Map<string, { status: string; tail: string; threadId?: string; closeReason?: string | null; exitCode?: number | null }>();
   let next = 0;
   const { bb, harness } = createFakePluginHost({
     pluginId: "project-actions",
@@ -42,16 +42,16 @@ async function start(
         write: async () => (options.write ?? { outcome: "written", sha256: "y", sizeBytes: 1 }) as never,
       },
       terminals: {
-        create: async () => {
+        create: async ({ scope }) => {
           next += 1;
           const id = `term_${next}`;
-          sessions.set(id, { status: "running", tail: "" });
+          sessions.set(id, { status: "running", tail: "", threadId: (scope as { threadId?: string }).threadId, closeReason: null, exitCode: null });
           return { id, status: "running" } as never;
         },
         get: async ({ terminalId }) => {
           const session = sessions.get(terminalId);
           if (session === undefined) throw httpError("Terminal session not found", 404);
-          return { id: terminalId, status: session.status } as never;
+          return { id: terminalId, status: session.status, threadId: session.threadId ?? null, closeReason: session.closeReason ?? null, exitCode: session.exitCode ?? null } as never;
         },
         output: async ({ terminalId }) =>
           ({ chunks: [{ seq: 1, dataBase64: Buffer.from(sessions.get(terminalId)?.tail ?? "").toString("base64") }], status: "running", exitCode: null, closeReason: null, nextSeq: 2, truncated: false }) as never,
@@ -76,6 +76,18 @@ describe("project-actions server", () => {
     expect(harness.sdk.callsTo("files.read")).toEqual([[{ hostId: "air", rootPath: "/Users/me/wt/feature", path: "/Users/me/wt/feature/.bb/actions.json" }]]);
   });
 
+  it("reads how a run's terminal ended from bb: a success only for its own process exiting with 0", async () => {
+    const { harness, sessions } = await start();
+    await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" });
+    expect(await harness.callRpc("runResult", { threadId: "thr_1", terminalId: "term_1" })).toEqual({ result: "open" });
+    Object.assign(sessions.get("term_1")!, { status: "exited", closeReason: "user", exitCode: null });
+    expect(await harness.callRpc("runResult", { threadId: "thr_1", terminalId: "term_1" })).toEqual({ result: "ended" });
+    Object.assign(sessions.get("term_1")!, { closeReason: "process-exit", exitCode: 0 });
+    expect(await harness.callRpc("runResult", { threadId: "thr_1", terminalId: "term_1" })).toEqual({ result: "succeeded" });
+    expect(await harness.callRpc("runResult", { threadId: "thr_2", terminalId: "term_1" })).toEqual({ result: "unknown" });
+    expect(await harness.callRpc("runResult", { threadId: "thr_1", terminalId: "term_9" })).toEqual({ result: "unknown" });
+  });
+
   it("reads a file bb sends as base64", async () => {
     const { harness } = await start({ base64: true });
     expect(await harness.callRpc("list", { threadId: "thr_1" })).toMatchObject({ state: "ready" });
@@ -83,18 +95,18 @@ describe("project-actions server", () => {
 
   it("starts the action in a terminal of the thread, titled with its name, and shows it again while it runs", async () => {
     const { harness, sessions } = await start();
-    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_1", outcome: "started", closeOnSuccess: false });
+    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_1", outcome: "started" });
     const [[create]] = harness.sdk.callsTo("terminals.create") as [[Record<string, unknown> & { start: { mode: string; argv: string[] } }]];
     expect(create).toMatchObject({ scope: { kind: "thread", threadId: "thr_1" }, title: "Dev server", cols: 120, rows: 32 });
     expect(create.start.mode).toBe("argv");
     expect(create.start.argv.slice(3, 8)).toEqual(["bb-project-actions", "/Users/me/wt/feature", "./web", "npm run dev", "Dev server"]);
 
-    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_1", outcome: "focused", closeOnSuccess: false });
+    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_1", outcome: "focused" });
     expect(await harness.callRpc("list", { threadId: "thr_1" })).toMatchObject({ actions: [{ status: "running" }] });
 
     sessions.get("term_1")!.tail = `done${FINISHED_MARKER}`;
     expect(await harness.callRpc("list", { threadId: "thr_1" })).toMatchObject({ actions: [{ status: "finished" }] });
-    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_2", outcome: "restarted", closeOnSuccess: false });
+    expect(await harness.callRpc("run", { threadId: "thr_1", name: "Dev server" })).toEqual({ terminalId: "term_2", outcome: "restarted" });
     expect(harness.sdk.callsTo("terminals.close")).toEqual([[{ terminalId: "term_1", mode: "force" }]]);
   });
 

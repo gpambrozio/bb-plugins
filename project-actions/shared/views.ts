@@ -52,10 +52,17 @@ export const RunOutcomeSchema = z.object({
   terminalId: z.string(),
   /** started: a new terminal; focused: the action was still running there; restarted: its last run had finished. */
   outcome: z.enum(["started", "focused", "restarted"]),
-  /** The action closes its terminal when it succeeds, so a terminal already gone when the app opens it had succeeded. */
-  closeOnSuccess: z.boolean(),
 });
 export type RunOutcome = z.infer<typeof RunOutcomeSchema>;
+
+/**
+ * How a run's terminal ended, read from bb when the app could not show it: succeeded (its process exited
+ * with 0, which the wrapper does only for an action that closes on success and whose command ran and
+ * succeeded); ended any other way (closed by hand, stopped, a failure, its machine gone); still open; or
+ * unknown to bb, or not this thread's.
+ */
+export const RunResultSchema = z.object({ result: z.enum(["succeeded", "ended", "open", "unknown"]) });
+export type RunResult = z.infer<typeof RunResultSchema>;
 
 /**
  * The actions file as the editor opens it: its text (null when there is none yet), the hash a save

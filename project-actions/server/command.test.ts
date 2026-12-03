@@ -116,6 +116,17 @@ describe("actionArgv", () => {
     expect(refused.status).toBe(1);
   });
 
+  it("never closes by itself under a shell the wrapper has no prefix for, which cannot show the command ran", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "project-actions-")));
+    const bin = realpathSync(mkdtempSync(join(tmpdir(), "project-actions-bin-")));
+    symlinkSync("/bin/sh", join(bin, "othershell"));
+    const [file, ...args] = actionArgv(root, action({ command: "echo built", name: "Build", closeOnSuccess: true }));
+    const result = spawnSync(file!, args, { input: "\n", encoding: "utf8", env: { PATH: process.env.PATH, SHELL: join(bin, "othershell"), HOME: process.env.HOME } });
+    expect(result.stdout).toContain("built\n");
+    expect(result.stdout).toContain("[Build ended with exit code 0. Press Enter to close this terminal.]");
+    expect(result.status).toBe(0);
+  });
+
   it("passes nothing for an action that keeps its terminal, which still waits after a success", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "project-actions-")));
     const argv = actionArgv(root, action({ command: "echo built", name: "Build" }));
@@ -327,8 +338,14 @@ describe.each(shells)("in a terminal, with $name as the user's shell", ({ name, 
 
   it.skipIf(!available)("closes on success only: a failure or a Ctrl+C still waits for Enter", () => {
     const home = homeWithRcFiles();
-    const success = runInPty(actionArgv(workspace(), action({ command: "echo built; sleep 0.1", name: "Build", closeOnSuccess: true })), env(home));
-    expect(success.output).toContain("built");
+    // The marker folder that shows the command was reached is gone while the command runs, and after.
+    const temporary = realpathSync(mkdtempSync(join(tmpdir(), "project-actions-tmp-")));
+    const success = runInPty(
+      actionArgv(workspace(), action({ command: 'echo "built, left: $(ls -A "$TMPDIR")."; sleep 0.1', name: "Build", closeOnSuccess: true })),
+      { ...env(home), TMPDIR: temporary },
+    );
+    expect(success.output).toContain("built, left: .");
+    expect(readdirSync(temporary)).toEqual([]);
     expect(success.output).not.toContain("ended with exit code");
     expect(success.finished).toBe(false);
     expect(success.waited_for_enter).toBe(false);
@@ -338,11 +355,22 @@ describe.each(shells)("in a terminal, with $name as the user's shell", ({ name, 
     expect(failure.output).toContain("[Build ended with exit code 2. Press Enter to close this terminal.]");
     expect(failure.waited_for_enter).toBe(true);
     expect(failure.exit_code).toBe(2);
+    expect(readdirSync(temporary)).toEqual([]);
 
     const stopped = runInPty(actionArgv(workspace(), action({ command: "echo started\nsleep 30", name: "Serve", closeOnSuccess: true })), env(home), "started");
     expect(stopped.output).toContain("[Serve ended with exit code 130. Press Enter to close this terminal.]");
     expect(stopped.waited_for_enter).toBe(true);
     expect(stopped.exit_code).toBe(130);
+  }, 30_000);
+
+  it.skipIf(!available)("keeps the terminal of an action that closes on success when the startup files end the shell with 0", () => {
+    for (const startup of ["exit 0", "exec true"]) {
+      const home = homeWithRcFiles({ all: startup });
+      const result = runInPty(actionArgv(workspace(), action({ command: "echo action-ran", name: "Build", closeOnSuccess: true })), env(home));
+      expect(result.output, startup).not.toContain("action-ran");
+      expect(result.output, startup).toContain("[Build ended with exit code 0. Press Enter to close this terminal.]");
+      expect(result.waited_for_enter, startup).toBe(true);
+    }
   }, 30_000);
 
   it.skipIf(!available)("ends the whole command on Ctrl+C, says so, and waits for Enter", () => {

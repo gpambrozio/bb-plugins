@@ -119,8 +119,10 @@ workspace (or its `cwd`), and opens it in bb's terminal panel beside the thread.
 - **Closes on success?** An action with `closeOnSuccess` closes its terminal as soon as its command exits
   with code 0, so a one-off script, a seed or a build does not leave a tab behind. If it fails (any other
   exit code, a folder outside the project), or you stop it with Ctrl+C, its terminal stays open like any
-  other action's. A command that catches Ctrl+C and still exits with 0 counts as a success. If it is done
-  before bb shows its terminal, a note says it finished.
+  other action's, and so does one your shell's startup files stop before the command runs, even with
+  code 0. A command that catches Ctrl+C and still exits with 0 counts as a success. If it is done before
+  bb shows its terminal, a note says it finished. This works with zsh, bash, sh, dash, ksh and fish as
+  your shell; with any other shell the terminal always stays open.
 - **Stopping one:** Ctrl+C in its terminal stops the whole command, a script of several lines included,
   and shows how it ended; closing the terminal's tab ends it.
 - **Your shell's startup files run first**, as in any terminal you open, so anything they print shows

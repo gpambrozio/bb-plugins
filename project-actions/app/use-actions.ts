@@ -37,12 +37,18 @@ export function useProjectActions(threadId: string) {
   const run = useCallback(
     async (name: string) => {
       try {
-        const { terminalId, closeOnSuccess } = await rpc.call("run", { threadId, name });
+        const { terminalId } = await rpc.call("run", { threadId, name });
         const shown = await navigate.experimental_openTerminal({ terminalId });
-        // bb refuses an exited terminal: the action ended before it could be shown. One that closes on
-        // success and is already gone succeeded (a failure would still be waiting for Enter).
-        if (!shown && closeOnSuccess) toast.success(`"${name}" finished successfully.`);
-        else if (!shown) toast.error(`"${name}" started, but bb could not show its terminal. Open it from the thread's terminal panel.`);
+        if (shown) return;
+        // bb refuses an exited terminal (and an unknown one): ask bb how it ended before saying anything.
+        // Only a terminal whose process exited by itself with 0 succeeded (an action that closes on success).
+        const { result } = await rpc.call("runResult", { threadId, terminalId }).catch((error: unknown) => {
+          console.warn(`[project-actions] could not read how "${name}" ended: ${message(error)}`);
+          return { result: "unknown" as const };
+        });
+        if (result === "succeeded") toast.success(`"${name}" finished successfully.`);
+        else if (result === "ended") toast.info(`"${name}" ended before bb could show its terminal.`);
+        else toast.error(`"${name}" started, but bb could not show its terminal. Open it from the thread's terminal panel.`);
       } catch (error) {
         toast.error(`"${name}" did not start`, { description: message(error) });
       }

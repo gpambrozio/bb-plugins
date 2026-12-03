@@ -33,7 +33,8 @@ can see. Edit the file directly (below) rather than through the plugin's `save` 
   and a symlink out of the repository is refused when the action starts.
 - `description` (optional): one line, shown under the name instead of the command.
 - `closeOnSuccess` (optional, `true` or `false`, default `false`): `true` closes the action's terminal by
-  itself when the command exits with code 0. A failure or a Ctrl+C keeps it open. Suits one-off scripts,
+  itself when the command ran and exited with code 0. A failure, a Ctrl+C, or startup files that end the
+  shell first keep it open (and so does a shell other than zsh, bash, sh, dash, ksh or fish). Suits one-off scripts,
   not a dev server. Write it only when `true`.
 - At most 100 actions. An optional `$schema` key is allowed; any other key is an error.
 
