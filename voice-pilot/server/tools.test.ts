@@ -410,6 +410,42 @@ describe("bb's questions", () => {
     expect(bb.answers.map((sent) => sent.answers)).toEqual([{ db: { selected: ["db0"] } }]);
   });
 
+  // Astra review pass 5, finding 30: two prompts waited in one thread, the voice read the database question, and
+  // "the second one" went to the environment form, which read_question had marked read too. Reading marks the one
+  // read aloud only; the others are listed, and each is read on its own before it takes an answer or a decision.
+  it("take an answer only for the one item of a thread read aloud, never a sibling read with it", async () => {
+    const { run, bb, say } = setup();
+    const environment = {
+      id: "int_p1",
+      threadId: "thr_a",
+      status: "pending",
+      origin: { kind: "plugin", pluginId: "ask-user-question", rendererId: "ask-user-question" },
+      payload: {
+        kind: "plugin",
+        title: "Environment",
+        data: { questions: [{ id: "env", prompt: "Which environment?", options: [{ value: "staging", label: "Staging" }, { value: "production", label: "Production" }] }] },
+      },
+    };
+    bb.pending.set("thr_a", [providerQuestion("thr_a"), environment, commandApproval("thr_a", "int_a9")]);
+    const read = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { interaction_id: string; read_aloud: string }[]; also_waiting: { interaction_id: string }[] };
+    expect(read.waiting.map((item) => item.interaction_id)).toEqual(["int_q1"]);
+    expect(read.waiting[0]?.read_aloud).toContain("Which database");
+    expect(JSON.stringify(read.waiting)).not.toContain("environment");
+    expect(read.also_waiting.map((item) => item.interaction_id)).toEqual(["int_p1", "int_a9"]);
+    await say("The second one.");
+    // The siblings were not read: neither takes an answer or a decision.
+    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_p1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: false, error: expect.stringContaining("Read it with read_question first") });
+    expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a9", decision: "allow_once" })).toMatchObject({ ok: false, error: expect.stringContaining("Read it with read_question first") });
+    expect(bb.answers).toEqual([]);
+    // Read on its own, the form is the one that takes the next words, and the database question waits to be read again.
+    const next = (await run("read_question", { thread_id: "thr_a", interaction_id: "int_p1" })) as { waiting: { read_aloud: string }[] };
+    expect(next.waiting[0]?.read_aloud).toContain("Which environment?");
+    await say("Staging.");
+    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: false, error: expect.stringContaining("Another question was read aloud after this one") });
+    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_p1", answers: [{ options: ["1"] }] })).toMatchObject({ ok: true, answered: "Staging" });
+    expect(bb.answers.map((sent) => [sent.interactionId, sent.answers])).toEqual([["int_p1", { env: { selected: ["staging"] } }]]);
+  });
+
   // Review pass 3: an option was sent with no word from the user, and a free-text answer took words said for
   // another thread's question.
   it("take an option only when the user named it since the question was read", async () => {

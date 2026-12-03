@@ -120,8 +120,14 @@ export const TOOLS: readonly ToolSpec[] = [
   { name: "list_waiting", description: "Every thread with a question or an approval waiting on the user.", parameters: NONE },
   {
     name: "read_question",
-    description: "Reads the questions and approvals a thread waits on, with their options, for you to read aloud. Always call it before answering one.",
-    parameters: { type: "object", properties: { thread_id: THREAD_ID }, required: ["thread_id"], additionalProperties: false },
+    description:
+      "Reads one question or approval a thread waits on, with its options, for you to read aloud: the first, or the one interaction_id names. Only the one read can be answered; also_waiting lists the others, each read with its own call. Always call it before answering one.",
+    parameters: {
+      type: "object",
+      properties: { thread_id: THREAD_ID, interaction_id: { ...INTERACTION_ID, description: "Which of the thread's waiting items to read; the first when left out." } },
+      required: ["thread_id"],
+      additionalProperties: false,
+    },
   },
   {
     name: "answer_question",
@@ -665,23 +671,31 @@ export class VoiceTools {
     if (thread === null) return fail("There is no such thread.");
     const pending = (await this.deps.bb.interactions(thread.id)).map(parsePending).filter((entry): entry is Pending => entry !== null);
     if (pending.length === 0) return { ok: true, thread: thread.title, note: "Nothing in this thread waits on the user any more." };
+    const asked = str(args.interaction_id);
+    const entry = asked === "" ? pending[0] : pending.find((item) => item.interactionId === asked);
+    if (entry === undefined) return fail(`That one no longer waits. Waiting now: ${pending.map((item) => item.interactionId).join(", ")}.`);
     const readAt = this.deps.clock.now();
     // Another question read aloud: a read-back still waiting for its yes is over; read it back again to decide.
     this.prepared = null;
     this.unseen = null;
-    for (const entry of pending) {
-      const key = `${thread.id}/${entry.interactionId}`;
-      // Reading it again keeps the answers already given; the words for the next one start here.
-      const before = this.read.get(key);
-      this.read.set(key, { pending: entry, readAt, thread: thread.title, drafts: before?.drafts ?? {}, skipped: before?.skipped ?? [], wordsFrom: readAt });
-    }
-    const items = pending.slice(0, 3).map((entry) => {
-      const kept = this.read.get(`${thread.id}/${entry.interactionId}`);
-      const done = new Set([...Object.keys(kept?.drafts ?? {}), ...(kept?.skipped ?? [])]);
-      return { interaction_id: entry.interactionId, kind: entry.kind, read_aloud: readAloud(entry, `"${thread.title}"`, done) };
-    });
-    this.deps.debug.add("question", `Read what "${thread.title}" waits on`, items.map((item) => item.read_aloud).join("\n\n"));
-    return { ok: true, thread: thread.title, waiting: items, ...(pending.length > 3 ? { more: pending.length - 3 } : {}) };
+    // Only the one read aloud is marked read, so only it takes what the user says next: marking every item of the
+    // thread let "the second one" said to one question answer another that was never read (astra review pass 5,
+    // finding 30). Reading it again keeps the answers already given; the words for the next one start here.
+    const key = `${thread.id}/${entry.interactionId}`;
+    const before = this.read.get(key);
+    this.read.set(key, { pending: entry, readAt, thread: thread.title, drafts: before?.drafts ?? {}, skipped: before?.skipped ?? [], wordsFrom: readAt });
+    const done = new Set([...Object.keys(before?.drafts ?? {}), ...(before?.skipped ?? [])]);
+    const item = { interaction_id: entry.interactionId, kind: entry.kind, read_aloud: readAloud(entry, `"${thread.title}"`, done) };
+    const others = pending.filter((other) => other !== entry).map((other) => ({ interaction_id: other.interactionId, kind: other.kind }));
+    this.deps.debug.add("question", `Read what "${thread.title}" waits on`, item.read_aloud);
+    return {
+      ok: true,
+      thread: thread.title,
+      waiting: [item],
+      ...(others.length > 0
+        ? { also_waiting: others, note: "Only the one read can be answered now. To read another, call read_question with its interaction_id, after this one is answered or the user asks for it." }
+        : {}),
+    };
   }
 
   /** A question or request read in this session, still the same and still pending. */
@@ -690,27 +704,28 @@ export class VoiceTools {
     const interactionId = str(args.interaction_id);
     const entry = threadId === null ? undefined : this.read.get(`${threadId}/${interactionId}`);
     if (threadId === null || entry === undefined) return { error: "Read it with read_question first, and read it aloud." };
-    if (this.deps.clock.now() - entry.readAt > READ_FRESH_MS) return { error: "That was read a while ago. Read it again with read_question first." };
-    const now = (await this.deps.bb.interactions(threadId)).map(parsePending).find((pending) => pending?.interactionId === interactionId) ?? null;
-    if (now === null) {
-      this.read.delete(`${threadId}/${interactionId}`);
+    const now = this.deps.clock.now();
+    if (now - entry.readAt > READ_FRESH_MS) return { error: "That was read a while ago. Read it again with read_question first." };
+    // What the user says answers the one read last: one read after this one and still waiting takes what was said
+    // since, so this one is read again before it is answered or decided (astra review pass 2, finding 4).
+    const key = `${threadId}/${interactionId}`;
+    if ([...this.read].some(([other, later]) => other !== key && later.readAt > entry.readAt && now - later.readAt <= READ_FRESH_MS)) {
+      return { error: "Another question was read aloud after this one, so what the user said since answers that one. Read this one again with read_question, then take its answer." };
+    }
+    const current = (await this.deps.bb.interactions(threadId)).map(parsePending).find((pending) => pending?.interactionId === interactionId) ?? null;
+    if (current === null) {
+      this.read.delete(key);
       return { error: "It no longer waits: it was answered elsewhere or withdrawn." };
     }
-    return { entry: { ...entry, pending: now } };
+    return { entry: { ...entry, pending: current } };
   }
 
   private async answerQuestion(args: Record<string, unknown>, askedAt: number): Promise<Result> {
     const found = await this.fresh(args);
     if ("error" in found) return fail(found.error);
-    const { pending, thread, drafts, skipped, wordsFrom, readAt } = found.entry;
+    const { pending, thread, drafts, skipped, wordsFrom } = found.entry;
     if (pending.kind !== "question") return fail(pending.kind === "approval" ? "That is an approval: use decide_request." : "That cannot be answered by voice; the user answers it in bb.");
     const key = `${pending.threadId}/${pending.interactionId}`;
-    // The words go to the question read last: one read after this one and still waiting takes what was said
-    // since, so this one is read again before it takes an answer (astra review pass 2, finding 4).
-    const now = this.deps.clock.now();
-    if ([...this.read].some(([other, entry]) => other !== key && entry.readAt > readAt && now - entry.readAt <= READ_FRESH_MS)) {
-      return fail("Another question was read aloud after this one, so what the user said since answers that one. Read this one again with read_question, then take its answer.");
-    }
     const raw = Array.isArray(args.answers) ? (args.answers as unknown[]) : [];
     const picks: Pick[] = raw.map((item) => {
       const pick = (item ?? {}) as Record<string, unknown>;
