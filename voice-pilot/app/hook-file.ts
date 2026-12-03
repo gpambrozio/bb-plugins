@@ -69,14 +69,39 @@ const opened = new Map<string, string>();
 /** The machines a script at each path was opened on, for an editor bb did not tell its machine. */
 const hostsAt = new Map<string, Set<string>>();
 
+/**
+ * The machine each path was last opened on from the settings, for the editor that open mounts: taken once, while
+ * fresh. Without it, reopening a script from the settings after it was opened on two machines left the new tab
+ * not knowing which (astra review pass 4, finding 20).
+ */
+const claims = new Map<string, { hostId: string; at: number }>();
+
 const key = (hostId: string, path: string) => `${hostId}\u0000${path}`;
 
 /** Notes the machine of a script being opened, for its editor. */
-export function rememberEditorMachine(target: HookFileTarget, machine: string): void {
+export function rememberEditorMachine(target: HookFileTarget, machine: string, now: number = Date.now()): void {
   opened.set(key(target.hostId, target.path), machine);
   const hosts = hostsAt.get(target.path) ?? new Set<string>();
   hosts.add(target.hostId);
   hostsAt.set(target.path, hosts);
+  claims.set(target.path, { hostId: target.hostId, at: now });
+}
+
+/** Every machine a script at `path` was opened on, with its name: what an editor that cannot tell offers. */
+export function editorMachines(path: string): { hostId: string; machine: string }[] {
+  return [...(hostsAt.get(path) ?? [])].map((hostId) => ({ hostId, machine: opened.get(key(hostId, path)) ?? hostId }));
+}
+
+/**
+ * The machine a new editor for `path` takes as it opens: bb's `hostId` when it gives one, else the machine the
+ * settings just opened this path on (taken, so only that editor takes it), else what `editorMachine` can tell.
+ */
+export function claimEditorMachine(path: string, hostId: string | null, now: number = Date.now()): ReturnType<typeof editorMachine> {
+  if (hostId !== null) return editorMachine(path, hostId);
+  const claim = claims.get(path);
+  claims.delete(path);
+  if (claim !== undefined && now - claim.at <= HOOK_OPEN_WAIT_MS) return editorMachine(path, claim.hostId);
+  return editorMachine(path, null);
 }
 
 /**

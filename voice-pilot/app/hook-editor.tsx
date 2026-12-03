@@ -12,7 +12,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { rpcContract } from "../server";
 import { hookShown, type HookName } from "../shared/hooks";
-import { editorMachine } from "./hook-file";
+import { claimEditorMachine, editorMachines } from "./hook-file";
 
 type Loaded = { name: HookName; path: string; sha256: string; executable: boolean; content: string };
 type LoadState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "missing" } | { kind: "unsupported"; reason: string } | { kind: "text"; file: Loaded };
@@ -34,8 +34,9 @@ export const GONE_TEXT = "The file is no longer there: it was removed or renamed
 export function HookEditor({ path, source }: PluginFileOpenerProps) {
   const rpc = useRpc<typeof rpcContract>();
   // The name shown and the machine saved to come from one target, taken as the tab opens and kept: a script
-  // at the same path opened on another machine later never moves this tab there.
-  const [known] = useState(() => editorMachine(path, source.experimental_hostId ?? null));
+  // at the same path opened on another machine later never moves this tab there. When it cannot be told, the
+  // owner picks the machine here (astra review pass 4, finding 20).
+  const [known, setKnown] = useState(() => claimEditorMachine(path, source.experimental_hostId ?? null));
   const ambiguous = known !== undefined && "ambiguous" in known;
   const target = known === undefined || "ambiguous" in known ? undefined : known;
   const hostId = target?.hostId ?? null;
@@ -50,7 +51,7 @@ export function HookEditor({ path, source }: PluginFileOpenerProps) {
   const load = useCallback(async () => {
     if (hostId === null) {
       const message = ambiguous
-        ? "bb did not say which machine this file is on, and a script at this path was opened on more than one. Open it again from Voice Pilot's settings."
+        ? "bb did not say which machine this file is on, and a script at this path was opened on more than one. Pick the machine:"
         : "bb did not say which machine this file is on. Open it again from Voice Pilot's settings.";
       setState({ kind: "error", message });
       return;
@@ -112,7 +113,16 @@ export function HookEditor({ path, source }: PluginFileOpenerProps) {
     return (
       <div className="flex h-full flex-col gap-2 bg-background p-4 text-sm text-foreground">
         <p className={`m-0 ${state.kind === "error" ? "text-destructive" : "text-muted-foreground"}`}>{text}</p>
-        {state.kind !== "loading" && (
+        {ambiguous && (
+          <div className="flex flex-wrap gap-2">
+            {editorMachines(path).map((choice) => (
+              <Button key={choice.hostId} type="button" size="sm" variant="outline" onClick={() => setKnown(choice)}>
+                {choice.machine}
+              </Button>
+            ))}
+          </div>
+        )}
+        {state.kind !== "loading" && !ambiguous && (
           <div>
             <Button type="button" size="sm" variant="outline" onClick={reload}>
               Reload

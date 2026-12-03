@@ -167,8 +167,8 @@ describe("the hook editor", () => {
     rememberEditorMachine({ kind: "host", hostId: "host_studio", path }, "Studio");
     const view = renderSlot({ component: HookEditor }, { path, source: withoutHost, Original: () => null }, { rpc });
     const box = await screen.findByRole("textbox", { name: "Hook script" });
-    // The same path opened on another machine, then this tab drawn again.
-    rememberEditorMachine({ kind: "host", hostId: "host_laptop", path }, "Laptop");
+    // The same path opened on another machine a while ago, then this tab drawn again.
+    rememberEditorMachine({ kind: "host", hostId: "host_laptop", path }, "Laptop", Date.now() - 60_000);
     view.rerender(<HookEditor path={path} source={withoutHost} Original={() => null} />);
     fireEvent.change(box, { target: { value: "#!/bin/sh\necho new\n" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -180,5 +180,30 @@ describe("the hook editor", () => {
     renderSlot({ component: HookEditor }, { path, source: withoutHost, Original: () => null }, { rpc });
     await screen.findByText(/opened on more than one/u);
     expect(sent.read).toEqual(["host_studio"]);
+  });
+
+  // Astra review pass 4, finding 20: reopening the script from the settings after it was opened on two machines
+  // still left the new tab unable to tell which, so the way out the editor named did not work. The machine the
+  // settings opened it on goes to the tab that open makes, and a tab that cannot tell offers the machines.
+  it("takes the machine the settings just opened it on, and lets the owner pick when it cannot tell", async () => {
+    const path = "/Users/four/.config/voice-pilot/hook.sh";
+    const { rpc, sent } = machine([text("#!/bin/sh\n")]);
+    const { experimental_hostId: _unused, ...withoutHost } = SOURCE;
+    rememberEditorMachine({ kind: "host", hostId: "host_studio", path }, "Studio", Date.now() - 60_000);
+    rememberEditorMachine({ kind: "host", hostId: "host_laptop", path }, "Laptop", Date.now() - 60_000);
+    // Reopened on Studio from the settings: the tab it makes is Studio's.
+    rememberEditorMachine({ kind: "host", hostId: "host_studio", path }, "Studio");
+    renderSlot({ component: HookEditor }, { path, source: withoutHost, Original: () => null }, { rpc });
+    await screen.findByRole("textbox", { name: "Hook script" });
+    expect(screen.getByText(/hook\.sh on Studio/u)).toBeTruthy();
+    expect(sent.read).toEqual(["host_studio"]);
+    cleanup();
+    // Taken once: a tab opened after it cannot tell, and offers both machines.
+    renderSlot({ component: HookEditor }, { path, source: withoutHost, Original: () => null }, { rpc });
+    await screen.findByText(/Pick the machine/u);
+    expect(sent.read).toEqual(["host_studio"]);
+    fireEvent.click(screen.getByRole("button", { name: "Laptop" }));
+    await screen.findByText(/hook\.sh on Laptop/u);
+    expect(sent.read).toEqual(["host_studio", "host_laptop"]);
   });
 });
