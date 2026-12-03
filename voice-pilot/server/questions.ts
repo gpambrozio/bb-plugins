@@ -434,23 +434,51 @@ export function notAChoice(heard: string, question: SpokenQuestion, chosen: read
   return null;
 }
 
-/** Words that ask to leave a question unanswered. */
-const SKIP_WORDS = ["skip", "skip it", "pass", "leave it", "leave that", "leave this", "leave it blank", "no answer", "not needed", "don t care", "dont care", "doesn t matter", "none", "nothing"];
-/** Words that make a skip something else: asking about the question, or hedging. */
-const NOT_A_SKIP = new Set("what which how why difference between compare versus vs explain or either maybe perhaps probably possibly guess unsure might dunno whichever".split(" "));
+/**
+ * Whole utterances that ask to leave a question unanswered, once filler words are set aside ("Okay, skip it,
+ * please."). Matched whole, never found inside other words: "Don't skip it" once skipped the question (astra review
+ * pass 6, finding 29).
+ */
+const SKIP_UTTERANCES = new Set([
+  "skip",
+  "skip it",
+  "skip that",
+  "skip this",
+  "skip that one",
+  "skip this one",
+  "skip the question",
+  "skip that question",
+  "skip this question",
+  "pass",
+  "leave it",
+  "leave that",
+  "leave it blank",
+  "leave that blank",
+  "leave it empty",
+  "no answer",
+  "not needed",
+  "none",
+  "nothing",
+]);
+/** Words that may come before a skip and change nothing. */
+const SKIP_LEAD = new Set("ok okay yeah yes sure um uh hmm so well just please let s lets you can".split(" "));
+/** Words that may come after it and change nothing. */
+const SKIP_TAIL = new Set("please thanks thank you for now".split(" "));
 
 /**
- * Why `heard` is not a plain request to skip `question`, or null when it is: a skip word ("skip", "pass", "leave it",
- * "no answer"…), no question, no hedge, and no option of the question named. A clarifying question once skipped an
- * optional question on the model's word (astra review pass 5, finding 29).
+ * Why `heard` is not a plain request to skip `question`, or null when it is: the whole utterance, filler aside, is
+ * one of `SKIP_UTTERANCES`. A clarifying question once skipped an optional question on the model's word (astra
+ * review pass 5, finding 29), and so did "Don't skip it" (pass 6).
  */
 export function notASkip(heard: string, question: SpokenQuestion): string | null {
   const quoted = `("${spoken(heard, 200)}")`;
-  const key = ` ${labelKey(heard)} `;
-  const words = labelKey(heard).split(" ");
-  const asksToSkip = SKIP_WORDS.some((phrase) => key.includes(` ${phrase} `));
-  const named = question.options.filter((option) => optionNamed(heard, option, question));
-  if (heard.includes("?") || !asksToSkip || words.some((word) => NOT_A_SKIP.has(word)) || named.length > 0) {
+  const words = labelKey(heard).split(" ").filter((word) => word !== "");
+  let from = 0;
+  let to = words.length;
+  while (from < to && SKIP_LEAD.has(words[from] ?? "")) from += 1;
+  while (to > from && SKIP_TAIL.has(words[to - 1] ?? "")) to -= 1;
+  const core = words.slice(from, to).join(" ");
+  if (heard.includes("?") || !SKIP_UTTERANCES.has(core)) {
     return `The user's words ${quoted} are not a plain request to skip "${spoken(question.prompt, 120)}". Ask them whether to skip it, or what their answer is.`;
   }
   return null;
