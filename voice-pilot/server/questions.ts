@@ -18,6 +18,8 @@
  */
 import { z } from "zod";
 
+import { spokenForm, type SpokenForm } from "./spoken-form";
+
 export const ASK_USER_QUESTION_PLUGIN = "ask-user-question";
 
 /** One option as the voice says it: numbered from 1. */
@@ -219,6 +221,27 @@ function approvalWhat(subject: Record<string, unknown>): { what: string; detail:
   }
 }
 
+/**
+ * The detail and the place of `subject` in their spoken forms (`spoken-form.ts`): a command and its directory every
+ * character, a plan, the paths a change may write, permissions and a tool's description as prose with their code
+ * spelled. `inBb` says why one cannot be said unambiguously, and then neither is read.
+ */
+function spokenParts(subject: Record<string, unknown>, about: ReturnType<typeof approvalWhat>): { detail: string | null; place: string | null; inBb: string | null } {
+  if (about.inBb !== null) {
+    const place = about.place === undefined ? null : spokenForm(about.place, "code");
+    return { detail: null, place: place !== null && "spoken" in place ? place.spoken : null, inBb: null };
+  }
+  const plan = subject.kind === "plan" && typeof subject.plan === "string" ? subject.plan : null;
+  const detail = about.detail === null ? null : spokenForm(plan ?? about.detail, subject.kind === "command" ? "code" : "prose");
+  const place = about.place === undefined ? null : spokenForm(about.place, "code");
+  const unclear = [detail, place].find((form) => form !== null && "ambiguous" in form);
+  if (unclear !== undefined && unclear !== null && "ambiguous" in unclear) {
+    return { detail: null, place: null, inBb: `It cannot be read aloud so that every character is clear (${unclear.ambiguous}), so it cannot be approved by voice. Approve it in bb.` };
+  }
+  const text = (form: SpokenForm | null) => (form !== null && "spoken" in form ? form.spoken : null);
+  return { detail: text(detail), place: text(place), inBb: null };
+}
+
 /** `value` as JSON with every object's keys sorted, so the same request always reads the same. */
 export function canonicalJson(value: unknown): string {
   const sorted = (item: unknown): unknown => {
@@ -247,15 +270,22 @@ export function parsePending(interaction: unknown): Pending | null {
   const approval = Approval.safeParse(interaction);
   if (approval.success) {
     const { subject } = approval.data.payload;
-    const { what, detail, inBb, place } = approvalWhat(subject);
+    const what0 = approvalWhat(subject);
+    const { what } = what0;
+    // Read aloud and read back in its spoken form, every character that matters said as a word: one that cannot be
+    // said unambiguously is approved in bb (astra review pass 5, finding 2).
+    const said = spokenParts(subject, what0);
+    const { detail, place } = said;
+    const inBb = what0.inBb ?? said.inBb;
     // What a session-long approval grants beyond this request: said with it, or that choice is not offered.
     const session = scopeText(subject.sessionGrant);
-    const sessionScope = session === null || session === "" ? null : session;
-    const sessionOk = session !== null && session.length <= COMMAND_VOICE_MAX;
+    const sessionSaid = session === null || session === "" ? null : spokenForm(session, "prose");
+    const sessionScope = sessionSaid !== null && "spoken" in sessionSaid ? sessionSaid.spoken : null;
+    const sessionOk = session !== null && session.length <= COMMAND_VOICE_MAX && (sessionSaid === null || "spoken" in sessionSaid);
     const offered = DECISIONS.filter((decision) => approval.data.payload.availableDecisions.includes(decision) && (decision !== "allow_for_session" || sessionOk));
     const decisions = inBb === null ? offered : offered.filter((decision) => decision === "deny");
     const reason = approval.data.payload.reason ?? null;
-    return { kind: "approval", interactionId, threadId, subject: subject.kind, what, detail, place: place ?? null, fingerprint: canonicalJson(subject), sessionScope, reason: reason === null ? null : spoken(reason, 300), decisions, inBb };
+    return { kind: "approval", interactionId, threadId, subject: subject.kind, what, detail, place, fingerprint: canonicalJson(subject), sessionScope, reason: reason === null ? null : spoken(reason, 300), decisions, inBb };
   }
   const titled = Titled.safeParse(interaction);
   return { kind: "other", interactionId, threadId, title: titled.success ? spoken(titled.data.payload.title ?? titled.data.payload.kind, 200) : "a request" };

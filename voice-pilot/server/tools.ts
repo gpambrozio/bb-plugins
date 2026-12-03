@@ -30,6 +30,7 @@ import { RateLimit, SendGate, saidYes } from "./policy";
 import type { StageRequest, StageResult } from "./prompt-edits";
 import { errorText, type Clock } from "./ports";
 import { LinkList, linksIn, parts, readableReply } from "./rich";
+import { spokenForm } from "./spoken-form";
 import { DECISION_WORDS, approvalSentence, buildAnswers, findQuestion, nextQuestion, notASkip, parsePending, questionAloud, readAloud, spoken, type Answers, type Decision, type Pending, type Pick } from "./questions";
 
 export interface ToolSpec {
@@ -532,7 +533,10 @@ export class VoiceTools {
         // One read-back waits for a yes at a time, a link's or an approval's: a yes goes to the last one said.
         this.prepared = null;
         // The question last, alone: what the yes answers is what the voice said last (astra review pass 4, finding 2).
-        const readback = `It is not a link from anything read in this session. Open ${target.label}?`;
+        // The address in its spoken form, every dot and slash said (astra review pass 5, finding 2).
+        const label = spokenForm(target.label, "code");
+        if ("ambiguous" in label) return fail(`That address cannot be read aloud so that every character is clear (${label.ambiguous}), so it cannot be opened by voice.`);
+        const readback = `It is not a link from anything read in this session. Open ${label.spoken}?`;
         this.unseen = { url: target.url, at: this.deps.clock.now(), mark: this.deps.mark?.(), readback };
         this.deps.debug.add("link", `Read back a link the voice wrote, waiting for a yes: ${target.label}`, target.url);
         return { ok: false, read_back: readback, note: READ_BACK_NOTE("open_link again with the same url") };

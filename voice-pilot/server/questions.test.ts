@@ -61,7 +61,7 @@ describe("parsePending", () => {
       subject: "command",
       what: "run a command",
       detail: "npm test",
-      place: "/w",
+      place: "slash w",
       fingerprint: expect.stringContaining('"cwd":"/w"'),
       sessionScope: null,
       reason: "To run the tests",
@@ -81,16 +81,17 @@ describe("parsePending", () => {
     const permissions = { fileSystem: { read: ["/src"], write: ["/src/out", "/tmp/cache"] }, network: { enabled: true } };
     expect(parsePending(approval({ kind: "permission_grant", toolName: "Bash", permissions }))).toMatchObject({
       what: "get more permissions for Bash",
-      detail: "read /src; write /src/out and /tmp/cache; network access",
+      // A path's neighbouring ";" is said too: nothing that touches a path is left for the listener to guess.
+      detail: "read slash src semicolon write slash src slash out and slash tmp slash cache semicolon network access",
       inBb: null,
     });
     expect(parsePending(approval({ kind: "file_change", writeScope: "/src/app", sessionGrant: { fileSystem: { read: [], write: ["/"] }, network: null } }))).toMatchObject({
-      detail: "write /src/app",
-      sessionScope: "write /",
+      detail: "write slash src slash app",
+      sessionScope: "write slash",
       decisions: ["allow_once", "allow_for_session", "deny"],
     });
     const pending = parsePending(approval({ kind: "file_change", writeScope: "/src/app", sessionGrant: { fileSystem: { read: [], write: ["/"] }, network: null } }));
-    expect(pending === null ? "" : readAloud(pending, "It")).toContain("approve it for the rest of the session, which also lets it write /");
+    expect(pending === null ? "" : readAloud(pending, "It")).toContain("approve it for the rest of the session, which also lets it write slash");
     // Too long to say whole, unreadable, or of a kind the voice cannot describe: approved in bb, never by voice.
     const many = { fileSystem: { read: [], write: Array.from({ length: 40 }, (_, i) => `/data/folder-${i}`) }, network: null };
     for (const subject of [{ kind: "permission_grant", toolName: null, permissions: many }, { kind: "permission_grant", toolName: null, permissions: { fileSystem: "everything" } }, { kind: "browser_takeover" }]) {
@@ -106,9 +107,13 @@ describe("parsePending", () => {
     const tail = "; rm -rf ./important-data";
     const longest = `printf ${"a".repeat(COMMAND_VOICE_MAX - "/w".length - "printf ".length - tail.length)}${tail}`;
     expect(longest.length + "/w".length).toBe(COMMAND_VOICE_MAX);
-    expect(parsePending(withCommand(longest))).toMatchObject({ detail: longest, inBb: null, decisions: ["allow_once", "allow_for_session", "deny"] });
-    // Only whitespace is folded.
-    expect(parsePending(withCommand("npm test \\\n  && git push"))).toMatchObject({ detail: "npm test \\ && git push" });
+    expect(parsePending(withCommand(longest))).toMatchObject({
+      detail: `printf ${"a".repeat(COMMAND_VOICE_MAX - "/w".length - "printf ".length - tail.length)} semicolon rm dash rf dot slash important dash data`,
+      inBb: null,
+      decisions: ["allow_once", "allow_for_session", "deny"],
+    });
+    // Only whitespace is folded; every other character is said.
+    expect(parsePending(withCommand("npm test \\\n  && git push"))).toMatchObject({ detail: "npm test backslash ampersand ampersand git push" });
 
     const long = `printf '%s\\n' ${Array.from({ length: 60 }, (_, i) => `arg${i}`).join(" ")}; rm -rf ./important-data`;
     expect(long.length).toBeGreaterThan(COMMAND_VOICE_MAX);
@@ -117,7 +122,7 @@ describe("parsePending", () => {
     if (pending === null) throw new Error("none");
     const said = readAloud(pending, '"Fix it"');
     expect(said).toBe(
-      `"Fix it" asks to run a command in /w. Its reason: To run the tests. The command and where it runs are too long to read aloud in full (${long.length + 2} characters), so it cannot be approved by voice. Approve it in bb. You can deny it here.`,
+      `"Fix it" asks to run a command in slash w. Its reason: To run the tests. The command and where it runs are too long to read aloud in full (${long.length + 2} characters), so it cannot be approved by voice. Approve it in bb. You can deny it here.`,
     );
     expect(said).not.toContain("printf");
   });
@@ -157,7 +162,7 @@ describe("readAloud", () => {
     const pending = parsePending(commandApproval("thr_a"));
     if (pending === null) throw new Error("none");
     expect(readAloud(pending, '"Fix it"')).toBe(
-      '"Fix it" asks to run a command in /w: npm test. Its reason: To run the tests. You can approve it this once, or approve it for the rest of the session, or deny it.',
+      '"Fix it" asks to run a command in slash w: npm test. Its reason: To run the tests. You can approve it this once, or approve it for the rest of the session, or deny it.',
     );
   });
 });

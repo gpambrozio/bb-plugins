@@ -344,11 +344,11 @@ describe("an approval by voice", () => {
   // read-back, all of it, word for word: not another question, not the read-back with a question after it, not
   // one that leaves out the scope or the command.
   it("takes no yes when the reply after the read-back was prepared said something other than the read-back, last", async () => {
-    const prepared = '"Fix the login test" asks to run a command in /w: npm test.\nApprove it, this once?';
+    const prepared = '"Fix the login test" asks to run a command in slash w: npm test.\nApprove it, this once?';
     for (const said of [
       "Would you like me to read the plan again?",
       `${prepared} Or should I read it again first?`,
-      '"Fix the login test" asks to run a command in /w: npm test. Approve it?',
+      '"Fix the login test" asks to run a command in slash w: npm test. Approve it?',
       '"Fix the login test" asks to run a command. Approve it, this once?',
     ]) {
       const harness = await approving();
@@ -368,6 +368,70 @@ describe("an approval by voice", () => {
     await hear(harness, "u2", "Yes.");
     await confirm(harness.sideband);
     expect(harness.bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }]);
+  });
+
+  // Astra review pass 5, finding 2: the comparison dropped the punctuation at each word's ends, so a reply that
+  // said "cp env backup" approved `cp .env backup`, and "../" a plan ending in `../..`. The read-back says every
+  // character that matters as a word, and a reply that said the characters, or left one out, is no read-back.
+  it("takes no yes after a read-back that left out or mangled a character of what is approved", async () => {
+    const plan = { kind: "plan", plan: "1. Build the bundle.\n2. Copy the generated files to ../..", planFilePath: null, itemId: "i" };
+    const change = { kind: "file_change", itemId: "i", writeScope: "/w/.ssh", sessionGrant: null };
+    const cases: Array<{ subject?: Record<string, unknown>; command?: string; wrong: string[]; right: string }> = [
+      {
+        command: "cp .env backup",
+        wrong: [
+          '"Fix the login test" asks to run a command in slash w: cp env backup.\nApprove it, this once?',
+          '"Fix the login test" asks to run a command in /w: cp .env backup.\nApprove it, this once?',
+        ],
+        right: '"Fix the login test" asks to run a command in slash w: cp dot env backup.\nApprove it, this once?',
+      },
+      {
+        subject: plan,
+        wrong: [
+          '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to dot dot slash.\nApprove it, this once?',
+          '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to ../...\nApprove it, this once?',
+        ],
+        right: '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to dot dot slash dot dot.\nApprove it, this once?',
+      },
+      {
+        subject: change,
+        wrong: ['"Fix the login test" asks to change files: write /w/.ssh.\nApprove it, this once?', '"Fix the login test" asks to change files: write slash w slash ssh.\nApprove it, this once?'],
+        right: '"Fix the login test" asks to change files: write slash w slash dot ssh.\nApprove it, this once?',
+      },
+    ];
+    for (const { subject, command, wrong, right } of cases) {
+      for (const said of [...wrong, right]) {
+        const harness = await started();
+        const approval = commandApproval("thr_a", "int_a1", ["allow_once", "deny"], command ?? "npm test") as { payload: Record<string, unknown> };
+        harness.bb.pending.set("thr_a", [subject === undefined ? approval : { ...approval, payload: { ...approval.payload, subject } }]);
+        await respond(harness.sideband); // the greeting
+        await respond(harness.sideband, { tool: { name: "read_question", args: { thread_id: "thr_a" } } });
+        await respond(harness.sideband);
+        await hear(harness, "u1", "Approve it.");
+        await respond(harness.sideband, { tool: { name: "decide_request", args: { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" } } });
+        expect(toolAnswer(harness.sideband)).toMatchObject({ read_back: right });
+        await readBack(harness, undefined, false, said);
+        await hear(harness, "u2", "Yes.");
+        await confirm(harness.sideband);
+        expect(harness.bb.decisions, said).toEqual(said === right ? [{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }] : []);
+      }
+    }
+  });
+
+  it("opens a link the voice wrote only after its address was read back with every character said", async () => {
+    const url = "https://example.com/.well-known/release";
+    for (const said of ["It is not a link from anything read in this session. Open example.com/.well-known/release?", "It is not a link from anything read in this session. Open example com well known release?"]) {
+      const harness = await started();
+      await respond(harness.sideband); // the greeting
+      await respond(harness.sideband, { tool: { name: "open_link", args: { url } } });
+      expect(toolAnswer(harness.sideband)).toMatchObject({
+        read_back: "It is not a link from anything read in this session. Open example dot com slash dot well dash known slash release?",
+      });
+      await readBack(harness, undefined, false, said);
+      await hear(harness, "u1", "Yes.");
+      await respond(harness.sideband, { tool: { name: "open_link", args: { url } } });
+      expect(harness.signals.filter((signal) => signal.type === "open-link"), said).toEqual([]);
+    }
   });
 
   it("opens a link the voice wrote only when the reply before the yes ended with its read-back", async () => {

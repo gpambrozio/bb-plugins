@@ -155,7 +155,7 @@ describe("open_link", () => {
   it("opens a URL the model wrote only after the user says yes to its read-back", async () => {
     const { run, say, links } = setup();
     const url = "https://github.com/acme/web/pulls";
-    expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: "It is not a link from anything read in this session. Open github.com/acme/web/pulls?" });
+    expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: "It is not a link from anything read in this session. Open github dot com slash acme slash web slash pulls?" });
     expect(links).toEqual([]);
     await say("hmm, not sure");
     expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: expect.any(String) });
@@ -564,7 +564,7 @@ describe("approvals", () => {
     await run("read_question", { thread_id: "thr_a" });
     await say("Approve it.");
     const prepared = await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
-    expect(prepared).toMatchObject({ ok: true, read_back: '"Fix the login test" asks to run a command in /w: npm test.\nApprove it, this once?' });
+    expect(prepared).toMatchObject({ ok: true, read_back: '"Fix the login test" asks to run a command in slash w: npm test.\nApprove it, this once?' });
     // The "approve it" that led here was said before the read-back: it is no yes to it.
     expect(await run("confirm_decision")).toMatchObject({ ok: false });
     expect(bb.decisions).toEqual([]);
@@ -667,10 +667,10 @@ describe("approvals", () => {
       { ...commandApproval("thr_a"), payload: { kind: "approval", availableDecisions: ["allow_once", "deny"], reason: null, subject: { kind: "plan", plan, planFilePath: null, itemId: "i" } } },
     ]);
     const read = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { read_aloud: string }[] };
-    expect(read.waiting[0]?.read_aloud).toContain("Copy the generated files to ../..");
+    expect(read.waiting[0]?.read_aloud).toContain("Copy the generated files to dot dot slash dot dot.");
     await say("Approve it.");
     expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" })).toMatchObject({
-      read_back: '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to ../..\nApprove it, this once?',
+      read_back: '"Fix the login test" asks to go ahead with its plan: 1. Build the bundle. 2. Copy the generated files to dot dot slash dot dot.\nApprove it, this once?',
     });
   });
 
@@ -686,10 +686,10 @@ describe("approvals", () => {
     for (const change of [{ cwd: "/srv/app/production" }, { actions: [{ type: "unknown", command: "npm run migrate -- --all" }] }]) {
       bb.pending.set("thr_a", [migrate({ cwd: "/srv/app/staging" })]);
       const read = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { read_aloud: string }[] };
-      expect(read.waiting[0]?.read_aloud).toContain("run a command in /srv/app/staging: npm run migrate.");
+      expect(read.waiting[0]?.read_aloud).toContain("run a command in slash srv slash app slash staging: npm run migrate.");
       await say("Approve it.");
       expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" })).toMatchObject({
-        read_back: '"Fix the login test" asks to run a command in /srv/app/staging: npm run migrate.\nApprove it, this once?',
+        read_back: '"Fix the login test" asks to run a command in slash srv slash app slash staging: npm run migrate.\nApprove it, this once?',
       });
       bb.pending.set("thr_a", [migrate({ cwd: "/srv/app/staging", ...change })]);
       await say("Yes.");
@@ -704,9 +704,9 @@ describe("approvals", () => {
     const command = `printf '%s' ${"word ".repeat(50).trim()}; rm -rf ./important-data`;
     bb.pending.set("thr_a", [commandApproval("thr_a", "int_a1", undefined, command)]);
     const read = await run("read_question", { thread_id: "thr_a" });
-    expect(JSON.stringify(read)).toContain("rm -rf ./important-data");
+    expect(JSON.stringify(read)).toContain("semicolon rm dash rf dot slash important dash data.");
     const prepared = await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_once" });
-    expect(prepared).toMatchObject({ ok: true, read_back: `"Fix the login test" asks to run a command in /w: ${command}.\nApprove it, this once?` });
+    expect(prepared).toMatchObject({ ok: true, read_back: `"Fix the login test" asks to run a command in slash w: printf single quote percent s single quote ${"word ".repeat(50).trim()} semicolon rm dash rf dot slash important dash data.\nApprove it, this once?` });
     await say("Yes.");
     expect(await run("confirm_decision")).toMatchObject({ ok: true });
     expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "allow_once" }]);
@@ -731,7 +731,7 @@ describe("approvals", () => {
     // Denying it unheard is safe, and still takes a read-back and a yes.
     expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "deny" })).toMatchObject({
       ok: true,
-      read_back: '"Fix the login test" asks to run a command in /w.\nDeny it?',
+      read_back: '"Fix the login test" asks to run a command in slash w.\nDeny it?',
     });
     await say("Yes.");
     expect(await run("confirm_decision")).toMatchObject({ ok: true, sent: "deny it" });
@@ -754,7 +754,7 @@ describe("approvals", () => {
     bb.pending.set("thr_a", [change(["/w"])]);
     await run("read_question", { thread_id: "thr_a" });
     expect(await run("decide_request", { thread_id: "thr_a", interaction_id: "int_a1", decision: "allow_for_session" })).toMatchObject({
-      read_back: '"Fix the login test" asks to change files: write /w/src.\nApprove it for the rest of its session, which also lets it write /w?',
+      read_back: '"Fix the login test" asks to change files: write slash w slash src.\nApprove it for the rest of its session, which also lets it write slash w?',
     });
     // The grant widened after the read-back: not what the user heard.
     bb.pending.set("thr_a", [change(["/"])]);
