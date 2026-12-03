@@ -533,8 +533,10 @@ export class VoiceTools {
         // One read-back waits for a yes at a time, a link's or an approval's: a yes goes to the last one said.
         this.prepared = null;
         // The question last, alone: what the yes answers is what the voice said last (astra review pass 4, finding 2).
-        // The address in its spoken form, every dot and slash said (astra review pass 5, finding 2).
-        const label = spokenForm(target.label, "code");
+        // The whole address in its spoken form, every dot and slash said (astra review pass 5, finding 2): the card's
+        // short label once read two addresses that differ in scheme and host the same, and cut a long one with an
+        // ellipsis (astra review pass 6, finding 31).
+        const label = spokenForm(target.url, "code");
         if ("ambiguous" in label) return fail(`That address cannot be read aloud so that every character is clear (${label.ambiguous}), so it cannot be opened by voice.`);
         const readback = `It is not a link from anything read in this session. Open ${label.spoken}?`;
         this.unseen = { url: target.url, at: this.deps.clock.now(), mark: this.deps.mark?.(), readback };

@@ -155,7 +155,7 @@ describe("open_link", () => {
   it("opens a URL the model wrote only after the user says yes to its read-back", async () => {
     const { run, say, links } = setup();
     const url = "https://github.com/acme/web/pulls";
-    expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: "It is not a link from anything read in this session. Open github dot com slash acme slash web slash pulls?" });
+    expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: "It is not a link from anything read in this session. Open https colon slash slash github dot com slash acme slash web slash pulls?" });
     expect(links).toEqual([]);
     await say("hmm, not sure");
     expect(await run("open_link", { url })).toMatchObject({ ok: false, read_back: expect.any(String) });
@@ -163,6 +163,20 @@ describe("open_link", () => {
     await say("yes, open it");
     expect(await run("open_link", { url })).toMatchObject({ ok: true, opened: "github.com/acme/web/pulls" });
     expect(links).toEqual([{ url, label: "github.com/acme/web/pulls" }]);
+  });
+
+  // Astra review pass 6, finding 31: the read-back used the card's short label, so two addresses differing in scheme
+  // and host read the same, and a long one was cut with an ellipsis. It reads the whole address.
+  it("reads back the whole address of a link the voice wrote, scheme and host included, never cut", async () => {
+    const { run } = setup();
+    const secure = (await run("open_link", { url: "https://www.example.org/docs" })) as { read_back: string };
+    const plain = (await run("open_link", { url: "http://example.org/docs" })) as { read_back: string };
+    expect(secure.read_back).toBe("It is not a link from anything read in this session. Open https colon slash slash www dot example dot org slash docs?");
+    expect(plain.read_back).toBe("It is not a link from anything read in this session. Open http colon slash slash example dot org slash docs?");
+    const long = `https://example.org/${Array.from({ length: 12 }, (_, i) => `section${i}`).join("/")}`;
+    const read = (await run("open_link", { url: long })) as { ok: boolean; read_back?: string };
+    expect(read.read_back).toContain("section11?");
+    expect(read.read_back).not.toContain("…");
   });
 
   it("takes the yes to a URL's read-back only once the read-back was heard to its end", async () => {

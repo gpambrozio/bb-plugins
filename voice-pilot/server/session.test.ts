@@ -425,7 +425,7 @@ describe("an approval by voice", () => {
       await respond(harness.sideband); // the greeting
       await respond(harness.sideband, { tool: { name: "open_link", args: { url } } });
       expect(toolAnswer(harness.sideband)).toMatchObject({
-        read_back: "It is not a link from anything read in this session. Open example dot com slash dot well dash known slash release?",
+        read_back: "It is not a link from anything read in this session. Open https colon slash slash example dot com slash dot well dash known slash release?",
       });
       await readBack(harness, undefined, false, said);
       await hear(harness, "u1", "Yes.");
