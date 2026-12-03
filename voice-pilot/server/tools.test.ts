@@ -434,6 +434,36 @@ describe("bb's questions", () => {
     expect(bb.answers.map((sent) => sent.answers)).toEqual([{ db: { selected: ["db0"] } }]);
   });
 
+  // Astra review pass 7, finding 29: "None" said to an optional question that offers None was taken as a skip, and
+  // the form went without the choice. A named option wins over a skip, and a skip is asked for as one.
+  it("take an option the user named over a skip, and skip only on a request to skip", async () => {
+    const { run, bb, say } = setup();
+    const choose = (id: string, prompt: string, labels: string[], required = true) => ({
+      id,
+      prompt,
+      allowFreeText: false,
+      required,
+      options: labels.map((label, index) => ({ value: `${id}${index}`, label })),
+    });
+    bb.pending.set("thr_a", [
+      providerQuestion("thr_a", "int_q1", {
+        payload: { kind: "user_question", questions: [choose("db", "Which database?", ["Postgres", "SQLite"]), choose("notify", "Which notifications?", ["All", "None"], false)] },
+      }),
+    ]);
+    const answer = (answers: unknown[]) => run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers });
+    await run("read_question", { thread_id: "thr_a" });
+    await say("SQLite.");
+    expect(await answer([{ question: 1, options: ["2"] }])).toMatchObject({ ok: true, next_question: expect.stringContaining("Which notifications?") });
+    for (const words of ["None.", "Nothing.", "No answer.", "Leave it."]) {
+      await say(words);
+      expect(await answer([{ question: 2, skip: true }]), words).toMatchObject({ ok: false, error: expect.stringContaining("not a plain request to skip") });
+      expect(bb.answers, words).toEqual([]);
+    }
+    await say("None.");
+    expect(await answer([{ question: 2, options: ["None"] }])).toMatchObject({ ok: true, answered: "1: SQLite; 2: None" });
+    expect(bb.answers.map((sent) => sent.answers)).toEqual([{ db: { selected: ["db1"] }, notify: { selected: ["notify1"] } }]);
+  });
+
   // Astra review pass 5, finding 30: two prompts waited in one thread, the voice read the database question, and
   // "the second one" went to the environment form, which read_question had marked read too. Reading marks the one
   // read aloud only; the others are listed, and each is read on its own before it takes an answer or a decision.

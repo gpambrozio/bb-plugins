@@ -342,15 +342,9 @@ const SKIP_UTTERANCES = new Set([
   "skip that question",
   "skip this question",
   "pass",
-  "leave it",
-  "leave that",
   "leave it blank",
   "leave that blank",
   "leave it empty",
-  "no answer",
-  "not needed",
-  "none",
-  "nothing",
 ]);
 /** Words that may come before a skip and change nothing. */
 const SKIP_LEAD = new Set("ok okay yeah yes sure um uh hmm so well just please let s lets you can".split(" "));
@@ -359,8 +353,9 @@ const SKIP_TAIL = new Set("please thanks thank you for now".split(" "));
 
 /**
  * Why `heard` is not a plain request to skip `question`, or null when it is: the whole utterance, filler aside, is
- * one of `SKIP_UTTERANCES`. A clarifying question once skipped an optional question on the model's word (astra
- * review pass 5, finding 29), and so did "Don't skip it" (pass 6).
+ * one of `SKIP_UTTERANCES`, and names none of its options. A clarifying question once skipped an optional question
+ * on the model's word (astra review pass 5, finding 29), and so did "Don't skip it" (pass 6), and "None" said to a
+ * question that offers None (pass 7): a word as plain as "none" or "nothing" is no request to skip.
  */
 export function notASkip(heard: string, question: SpokenQuestion): string | null {
   const quoted = `("${spoken(heard, 200)}")`;
@@ -370,7 +365,7 @@ export function notASkip(heard: string, question: SpokenQuestion): string | null
   while (from < to && SKIP_LEAD.has(words[from] ?? "")) from += 1;
   while (to > from && SKIP_TAIL.has(words[to - 1] ?? "")) to -= 1;
   const core = words.slice(from, to).join(" ");
-  if (heard.includes("?") || !SKIP_UTTERANCES.has(core)) {
+  if (heard.includes("?") || !SKIP_UTTERANCES.has(core) || question.options.some((option) => optionNamed(heard, option, question))) {
     return `The user's words ${quoted} are not a plain request to skip "${spoken(question.prompt, 120)}". Ask them whether to skip it, or what their answer is.`;
   }
   return null;
