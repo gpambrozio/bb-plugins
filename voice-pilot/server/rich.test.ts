@@ -91,6 +91,14 @@ describe("readableReply", () => {
     expect(text).toBe("Bare: [link 1] and [link 2]. Quoted: '[link 1]' and \"[link 2]\". Linked: the people [link 1].");
   });
 
+  // Astra review pass 6, finding 21: a bare address ended at the apostrophe inside `O'Connor`.
+  it("keeps an apostrophe between two characters of a bare address, and leaves out the quotes around one", () => {
+    const wiki = "https://en.example.org/wiki/Flannery_O'Connor";
+    const { text, links } = readableReply(`Bare: ${wiki}. Quoted: '${wiki}', and '${wiki}'.`);
+    expect(links.map((link) => link.url)).toEqual([wiki]);
+    expect(text).toBe("Bare: [link 1]. Quoted: '[link 1]', and '[link 1]'.");
+  });
+
   it("keeps the prose, flattens the ui block and numbers every link once", () => {
     const reply = [
       "## Status",

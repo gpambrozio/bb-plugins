@@ -230,8 +230,10 @@ function balancedRun(char: string, inner: string = char): string {
  * finding 21).
  */
 // Inside parentheses an apostrophe is part of the address (`startswith(tolower(Name),'a')`, astra review pass 5,
-// finding 21); outside them a quote still ends it, so a link quoted in the text keeps its quotes out.
-const URL_IN_TEXT = new RegExp(String.raw`\bhttps?:\/\/${balancedRun("[^\\s<>\"'`()[\\]]", "[^\\s<>\"`()[\\]]")}+`, "gu");
+// finding 21), and so is one between two of its characters (`/wiki/Flannery_O'Connor`, pass 6); one with nothing of
+// the address after it is a closing quote, so a link quoted in the text keeps its quotes out.
+const URL_CHAR = "[^\\s<>\"'`()[\\]]";
+const URL_IN_TEXT = new RegExp(String.raw`\bhttps?:\/\/${balancedRun(`(?:${URL_CHAR}|'(?=[^\\s<>"'\`()[\\].,;:!?]))`, "[^\\s<>\"`()[\\]]")}+`, "gu");
 /** A Markdown link's destination and an image's: parentheses balanced inside, as CommonMark allows. */
 const MD_DESTINATION = balancedRun(String.raw`[^()\s]`);
 const MD_LINK = new RegExp(String.raw`\[([^\]]+)\]\((https?:\/\/${MD_DESTINATION}+)(?:\s+"[^"]*")?\)`, "gu");
