@@ -767,9 +767,10 @@ describe("on the phone, a session leaving the screen", () => {
     await respond(sideband);
     sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_1", transcript: "What is the login thread doing?" });
     sideband.emit({ type: "response.output_audio_transcript.done", transcript: "It is fixing the test." });
-    expect(await sessions.pause(sessionId, "bb left the screen")).toBe(true);
+    expect(await sessions.pause(sessionId, "bb left the screen", "pause_1")).toBe(true);
     expect(realtime.hungUp).toEqual(["rtc_1"]);
-    expect(signals).toContainEqual({ sessionId, type: "state", state: "paused", reason: "bb left the screen" });
+    // It names the app's pause it answers, so the app can tell it from a pause of the server's own.
+    expect(signals).toContainEqual({ sessionId, type: "state", state: "paused", reason: "bb left the screen", pauseId: "pause_1" });
     expect(sessions.current()?.isPaused).toBe(true);
     expect(sessions.alive(sessionId)).toBe(true);
     await expect(sessions.renew(sessionId, "v=0 renewal")).rejects.toThrow("paused");

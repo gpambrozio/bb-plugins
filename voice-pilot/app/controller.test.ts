@@ -478,7 +478,24 @@ describe("bb's mobile app leaving the screen", () => {
     asks[0]?.resolve(fakeStream().stream);
     await flush();
     expect(voice.snapshot.phase).toBe("paused");
-    expect(calls.filter((call) => call.method === "session.pause")).toEqual([{ method: "session.pause", input: { sessionId: "vp_1", reason: "bb left the screen" } }]);
+    expect(calls.filter((call) => call.method === "session.pause")).toEqual([{ method: "session.pause", input: { sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1" } }]);
+  });
+
+  // Astra review pass 3, finding 22: the server's answer to the app's own pause came after bb was back, and
+  // paused the resume under way.
+  it("lets the late answer to its own pause leave a resume alone, and still pauses for the server's own", async () => {
+    const { voice, calls } = await live("mobile");
+    page.show("hidden");
+    await flush();
+    const pauseId = calls.find((call) => call.method === "session.pause")?.input.pauseId as string;
+    page.show("visible");
+    expect(voice.snapshot.phase).toBe("resuming");
+    voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "bb left the screen", pauseId });
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    // A pause the server made on its own still pauses.
+    voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "the connection to OpenAI was lost" });
+    expect(voice.snapshot.phase).toBe("paused");
   });
 
   it("pauses the session instead of ending it, and picks it up on a new leg when bb is back", async () => {
@@ -490,7 +507,7 @@ describe("bb's mobile app leaving the screen", () => {
     expect(voice.active).toBe(true);
     expect(tracks[0]?.stopped).toBe(true);
     expect(legs[0]?.closed).toBe(true);
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen" });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1" });
     expect(calls.some((call) => call.method === "session.end")).toBe(false);
 
     page.show("visible");

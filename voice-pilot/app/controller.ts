@@ -65,6 +65,9 @@ export class VoiceController {
    * while one is pending leaves that attempt to clean up its own microphone, leg and server session.
    */
   private attempt = 0;
+  /** The pauses this window asked for whose "paused" has not come back yet, and how many it has asked for. */
+  private readonly ownPauses = new Set<string>();
+  private pauses = 0;
   /** bb's mobile app leaving the screen pauses a live session, and coming back picks it up. */
   private readonly onVisibility = () => {
     if (voicePlatform() !== "mobile") return;
@@ -192,7 +195,12 @@ export class VoiceController {
     this.attempt += 1;
     this.release();
     this.set({ phase: "paused", speaking: { user: false, voice: false }, note: null });
-    if (tell) void this.rpc?.call("session.pause", { sessionId, reason }).catch(() => null);
+    if (!tell) return;
+    // The server's "paused" for this pause can come after bb is back and a resume has begun: tagged, it is
+    // known as this pause's answer and leaves that resume alone (astra review pass 3, finding 22).
+    const pauseId = `pause_${++this.pauses}`;
+    this.ownPauses.add(pauseId);
+    void this.rpc?.call("session.pause", { sessionId, reason, pauseId }).catch(() => null);
   }
 
   /** Back on the screen, or Resume tapped: a new microphone stream and leg for the paused session. */
@@ -332,7 +340,11 @@ export class VoiceController {
       if (this.state.phase === "live" && !this.state.muted) this.toggleMute();
       const muted = this.state.phase === "live" && this.state.muted;
       void this.rpc?.call("session.muted", { sessionId: signal.sessionId, muted }).catch(() => null);
-    } else if (signal.state === "paused") this.pause(signal.reason ?? "paused", false);
+    } else if (signal.state === "paused") {
+      // The answer to a pause this window made is not news; a pause of the server's own still pauses.
+      if (signal.pauseId !== undefined && this.ownPauses.delete(signal.pauseId)) return;
+      this.pause(signal.reason ?? "paused", false);
+    }
     else if (signal.state === "ended") this.teardown(signal.reason === undefined ? "The voice session ended." : `Voice ended: ${signal.reason}.`);
   }
 

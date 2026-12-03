@@ -94,9 +94,9 @@ export function sessionHandlers(
       await sessions.end(sessionId, reason);
       return null;
     },
-    "session.pause": async ({ sessionId, reason }, ctx) => {
+    "session.pause": async ({ sessionId, reason, pauseId }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      return { paused: await sessions.pause(sessionId, reason) };
+      return { paused: await sessions.pause(sessionId, reason, pauseId) };
     },
     "session.resume": async ({ sessionId, sdp }, ctx) => {
       requireApp(ctx?.experimental_caller);

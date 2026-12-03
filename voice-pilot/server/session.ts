@@ -114,7 +114,8 @@ export function callSession(config: SessionConfig): Record<string, unknown> {
 
 /** What the server tells the app about a session, on the realtime channel. */
 export type SessionSignal =
-  | { sessionId: string; type: "state"; state: "live" | "paused" | "ended"; reason?: string }
+  /** `pauseId`: the app's own pause this one answers, so a late one never pauses a resume begun since. */
+  | { sessionId: string; type: "state"; state: "live" | "paused" | "ended"; reason?: string; pauseId?: string }
   | { sessionId: string; type: "renew" }
   | { sessionId: string; type: "open"; threadId: string; label?: string }
   | { sessionId: string; type: "open-link"; url: string; label: string }
@@ -522,7 +523,7 @@ export class VoiceSession {
    * bb left the phone's screen (`reason` says how it was noticed): the calls are hung up and the session waits
    * for the app to come back. Answers whether the session is paused; one that is not `pausable` is not.
    */
-  async pause(reason: string): Promise<boolean> {
+  async pause(reason: string, pauseId?: string): Promise<boolean> {
     if (this.ended || !this.pausable) return false;
     // A resume whose call is still being made: that call is hung up as it lands.
     this.generation += 1;
@@ -537,7 +538,7 @@ export class VoiceSession {
     this.retiring = null;
     this.debug.add("session", `Paused: ${reason}. It picks up when bb is back on the screen`);
     this.deps.log.info(`Voice session ${this.id} paused: ${reason}.`);
-    this.deps.publish({ sessionId: this.id, type: "state", state: "paused", reason });
+    this.deps.publish({ sessionId: this.id, type: "state", state: "paused", reason, ...(pauseId === undefined ? {} : { pauseId }) });
     await Promise.all(calls.map((call) => this.hangup(call)));
     return true;
   }
@@ -1205,9 +1206,9 @@ export class VoiceSessions {
   }
 
   /** bb left the screen of the phone holding the call: answers whether the session is paused (false when it is not live). */
-  async pause(sessionId: string, reason: string): Promise<boolean> {
+  async pause(sessionId: string, reason: string, pauseId?: string): Promise<boolean> {
     if (this.live?.id !== sessionId) return false;
-    return this.live.pause(reason);
+    return this.live.pause(reason, pauseId);
   }
 
   /** The phone is back: a new call for the same session. */

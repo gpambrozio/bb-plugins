@@ -183,7 +183,9 @@ the voice.
   from Talk on, and checks it again as the call connects, so a phone that left while connecting ends the attempt
   or pauses at once (astra pass 2, finding 19). Every await of a Talk (the machine lookup included) is followed by
   a check that the attempt is still current before `session.start`, which ends any other session: an End during
-  the lookup once still sent the start and cut another device's call (finding 18).
+  the lookup once still sent the start and cut another device's call (finding 18). The app tags its own pause (`pauseId`) and the
+  server's "paused" carries it back, so the answer to a pause that comes after bb is back leaves the resume alone;
+  a pause of the server's own carries none and still pauses (astra pass 3, finding 22).
 - **The sideband primes once, on the first opening that takes** (`Call.primed`, not the retry count: a dropped
   first handshake once left a call with no tools and no greeting). A later reopening takes what was under way
   as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3). A call is
