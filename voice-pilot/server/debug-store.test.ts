@@ -164,6 +164,26 @@ describe("the kept debug logs", () => {
     expect(JSON.stringify(allEntries((after) => sessions.debugPage(after, sessionId)))).not.toContain(marker);
   });
 
+  // Astra review pass 3, finding 23: an entry added after its session was dropped stayed in the database.
+  it("keep nothing a dropped session writes late, and sweep what an older copy left", () => {
+    const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
+    const kept = store(bb);
+    const first = new DebugLog("vp_1", 1_000, () => 1_500, kept);
+    first.add("heard", "You said", "first");
+    first.end();
+    for (let i = 2; i <= DEBUG_KEEP_SESSIONS + 1; i += 1) new DebugLog(`vp_${i}`, i * 1_000, () => i * 1_000 + 500, kept).end();
+    expect(kept.page("vp_1", 0)).toBeNull();
+    // A reply read that finishes now, for the dropped session.
+    first.add("context", "Read the latest reply", "late reply text");
+    const db = bb.storage.database();
+    const all = () => JSON.stringify(db.prepare("SELECT * FROM debug_entries").all());
+    expect(all()).not.toContain("late reply text");
+    // A row an older copy left with no session is swept at the next start.
+    db.prepare("INSERT INTO debug_entries (session_id, seq, at, kind, title, text) VALUES ('vp_gone', 1, 0, 'heard', 'You said', 'orphan text')").run();
+    new DebugLog("vp_next", 99_000, () => 99_000, kept).end();
+    expect(all()).not.toContain("orphan text");
+  });
+
   it("store nothing secret", () => {
     const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
     const kept = store(bb);

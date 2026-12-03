@@ -233,7 +233,9 @@ the voice.
   every thread's header (bb folds a plugin's header actions into one split button, with the debug log in its
   menu), palette commands, the toast while live, and the debug tab in a thread's side panel.
 - **Kept debug logs:** each entry is written as it is added to `bb.storage.database()` (`debug-store.ts`,
-  append-only `DEBUG_MIGRATIONS`); a session's start deletes all but the newest `DEBUG_KEEP_SESSIONS` (5).
+  append-only `DEBUG_MIGRATIONS`); a session's start deletes all but the newest `DEBUG_KEEP_SESSIONS` (5) and any
+  entry of no kept session, and an entry is stored only while its session is kept: a reply read that finished after
+  its session was dropped once stayed for good (astra pass 3, finding 23).
   `DebugLog` enforces both caps (2,000 entries, `DEBUG_MAX_SESSION_CHARS` = 1,000,000 characters, briefings
   kept) and drops the same seqs from the store, so a kept session reads as the live one did. Each page says
   the oldest seq still kept of the briefings and of the rest (`keptFrom`), and an open view drops what is older

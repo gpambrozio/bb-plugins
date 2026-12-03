@@ -100,6 +100,8 @@ export class DebugStore implements DebugSink {
           this.db.prepare("DELETE FROM debug_entries WHERE session_id = ?").run(id);
           this.db.prepare("DELETE FROM debug_sessions WHERE id = ?").run(id);
         }
+        // Entries of no kept session (written late by an older copy of the plugin): gone too.
+        this.db.prepare("DELETE FROM debug_entries WHERE session_id NOT IN (SELECT id FROM debug_sessions)").run();
       })();
       // bb creates the file with incremental auto-vacuum: hand back the pages the dropped sessions held.
       this.db.pragma("incremental_vacuum");
@@ -108,9 +110,13 @@ export class DebugStore implements DebugSink {
 
   append(sessionId: string, entry: DebugEntry): void {
     this.write(sessionId, () => {
+      // Only while the session is kept: a reply read or a hook run that finishes after newer sessions dropped
+      // this one once left its text here for good (astra review pass 3, finding 23).
       this.db
-        .prepare("INSERT OR REPLACE INTO debug_entries (session_id, seq, at, kind, title, text) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(sessionId, entry.seq, entry.at, entry.kind, entry.title, entry.text ?? null);
+        .prepare(
+          "INSERT OR REPLACE INTO debug_entries (session_id, seq, at, kind, title, text) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM debug_sessions WHERE id = ?)",
+        )
+        .run(sessionId, entry.seq, entry.at, entry.kind, entry.title, entry.text ?? null, sessionId);
       this.db.prepare("UPDATE debug_sessions SET last_at = MAX(last_at, ?) WHERE id = ?").run(entry.at, sessionId);
     });
   }
