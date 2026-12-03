@@ -94,7 +94,9 @@ export function keptFrom(kept: readonly Pick<DebugEntry, "seq" | "kind">[], next
 }
 
 /** A field or variable whose name says it holds a secret. */
-const SECRET_NAME = String.raw`[A-Za-z0-9_-]*(?:api[_-]?key|apikey|token|secret|password|passwd|credential|authorization)[A-Za-z0-9_-]*`;
+const SECRET_NAME = String.raw`[A-Za-z0-9_-]*(?:api[_-]?key|apikey|token|secret|password|passwd|credential|authorization|cookie)[A-Za-z0-9_-]*`;
+/** The same, as a whole key of structured data: its value goes whatever it holds (astra review pass 5, finding 26). */
+const SECRET_KEY = new RegExp(String.raw`^${SECRET_NAME}$`, "iu");
 
 /** A quoted value, in double or single quotes, escapes kept inside. */
 const QUOTED = String.raw`(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*')`;
@@ -102,11 +104,21 @@ const QUOTED = String.raw`(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*')`;
 const ESCAPED_QUOTED = String.raw`\\"(?:[^"\\]|\\[^"])*?\\"`;
 
 /**
- * A header that carries a credential whatever its scheme, and its value: `Authorization`, `Proxy-Authorization`,
- * `Cookie`, `Set-Cookie`, written `Name: value` or `Name=value`, up to the end of the line, a quote or an escaped
- * line break (`\n` inside a JSON string).
+ * A header that carries a credential whatever its scheme: `Authorization`, `Proxy-Authorization`, `Cookie`,
+ * `Set-Cookie`, and `X-…-Token`/`-Key`/`-Secret`/`-Auth` and `Api-Key`, written `Name: value` or `Name=value`.
  */
-const CREDENTIAL_HEADER = /\b((?:proxy-)?authorization|(?:set-)?cookie)(\s*[:=]\s*)(?:[^\r\n"'\\]|\\(?![nr"'\\]))+/giu;
+const CREDENTIAL_HEADER_NAME = String.raw`(?:proxy-)?authorization|(?:set-)?cookie|x-[a-z0-9-]*(?:token|key|secret|auth)[a-z0-9-]*|api-key`;
+/**
+ * Such a header inside quotes (`-H "Cookie: …"`, or escaped `\"Cookie: …\"`): its value runs to the closing quote,
+ * so what follows the quotes stays.
+ */
+const QUOTED_CREDENTIAL_HEADER = new RegExp(String.raw`(\\?["'])(${CREDENTIAL_HEADER_NAME})(\s*[:=]\s*)(?:(?!\1)[^\r\n])+`, "giu");
+/**
+ * Such a header anywhere else: its value runs to the end of the line, quotes and all (a quoted `Set-Cookie`
+ * value once ended the match at its first quote, astra review pass 5, finding 26), or to an escaped line break
+ * (`\n` inside a JSON string).
+ */
+const CREDENTIAL_HEADER = new RegExp(String.raw`(?<![\w"'\\-])(${CREDENTIAL_HEADER_NAME})(\s*[:=]\s*)(?:[^\r\n\\]|\\(?![nr]))+`, "giu");
 
 /**
  * Removes anything credential-shaped: bearer headers, JWTs, `ek_` secrets, OpenAI, GitHub, Slack, AWS and
@@ -125,11 +137,12 @@ export function scrub(text: string): string {
     .replace(new RegExp(String.raw`([?&]${SECRET_NAME}=)[^&#\s"']+`, "giu"), "$1[redacted]")
     .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*[=:]\s*)(?:${ESCAPED_QUOTED}|${QUOTED})`, "giu"), "$1[redacted]")
     .replace(new RegExp(String.raw`(--${SECRET_NAME}[=\s]+)(?:${ESCAPED_QUOTED}|${QUOTED}|[^\s"']+)`, "giu"), "$1[redacted]")
-    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*=\s*)(?!\[redacted\])[^\s"'&]+`, "giu"), "$1[redacted]")
+    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*=\s*)(?!\[redacted\])[^\s"'&\\]+`, "giu"), "$1[redacted]")
     // `password: value`, as YAML and config files write it unquoted (astra review pass 3, finding 10).
-    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*:\s*)(?!\[redacted\]|["'\\]|(?:Bearer|Basic|Token)\s)[^\s"'&,;]+`, "giu"), "$1[redacted]")
+    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*:\s*)(?!\[redacted\]|["'\\]|(?:Bearer|Basic|Token)\s)[^\s"'&,;\\]+`, "giu"), "$1[redacted]")
     // A credential header's whole value, whatever its scheme or case (`Authorization: Basic …` once reached the
     // kept log, astra review pass 4, finding 26): to the end of its line, or of its quotes.
+    .replace(QUOTED_CREDENTIAL_HEADER, "$1$2$3[redacted]")
     .replace(CREDENTIAL_HEADER, "$1$2[redacted]")
     // The other ways a Basic credential is written: a URL's `user:password@`, and curl's `-u user:password`.
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:"'<>]+:)[^\s/?#@"'<>]+@/giu, "$1[redacted]@")
@@ -137,11 +150,23 @@ export function scrub(text: string): string {
 }
 
 
-/** `value` with every string in it scrubbed, keys included. */
+/** `value` with every string in it scrubbed, keys included, and everything under a secret-named key redacted. */
 function scrubDeep(value: unknown): unknown {
   if (typeof value === "string") return scrub(value);
   if (Array.isArray(value)) return value.map(scrubDeep);
-  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), scrubDeep(item)]));
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), SECRET_KEY.test(key) || CREDENTIAL_KEY.test(key) ? redactAll(item) : scrubDeep(item)]));
+  }
+  return value;
+}
+
+const CREDENTIAL_KEY = new RegExp(String.raw`^(?:${CREDENTIAL_HEADER_NAME})$`, "iu");
+
+/** Every string in `value` replaced: what a secret-named key holds, a list of cookies or a nested object alike. */
+function redactAll(value: unknown): unknown {
+  if (typeof value === "string") return "[redacted]";
+  if (Array.isArray(value)) return value.map(redactAll);
+  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), redactAll(item)]));
   return value;
 }
 

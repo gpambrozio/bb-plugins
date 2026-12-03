@@ -214,6 +214,22 @@ describe("the kept debug logs", () => {
     expect(JSON.stringify(rows)).not.toContain(basic);
   });
 
+  // Astra review pass 5, finding 26: a quoted Set-Cookie value and a JSON request's Cookie header stayed in the
+  // context and tool-result rows.
+  it("store no cookie from a request trace, quoted or in JSON, in any row of the session", async () => {
+    const { rows } = await readReplyRows(
+      [
+        "The response was:",
+        'Set-Cookie: "session=marker-5e0a11; Path=/; HttpOnly"',
+        "And the request, as sent:",
+        JSON.stringify({ method: "GET", url: "https://api.example.com/v1/items", headers: { Cookie: "session=marker-5e0a12", Accept: "*/*" } }),
+        "Done.",
+      ].join("\n"),
+    );
+    expect(rows.map((row) => row.kind)).toEqual(expect.arrayContaining(["context", "tool-result"]));
+    expect(JSON.stringify(rows)).not.toContain("marker-5e0a1");
+  });
+
   // Astra review pass 3, finding 23: an entry added after its session was dropped stayed in the database.
   it("keep nothing a dropped session writes late, and sweep what an older copy left", () => {
     const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });

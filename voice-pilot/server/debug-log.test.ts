@@ -49,6 +49,20 @@ describe("the debug log", () => {
     expect(JSON.stringify(log.page(0))).not.toMatch(/abc123|0123456789abcdef/u);
   });
 
+  // Astra review pass 5, finding 26: a quoted Set-Cookie value ended the header's match at its first quote, and a
+  // JSON "Cookie" field was no secret-named field. A credential header's value is taken whole, quoted or not, and
+  // anything under a credential-named key goes, whatever it holds.
+  it("keeps no cookie, quoted or not, in text or under a key of structured data", () => {
+    expect(scrub('Set-Cookie: "session=c00k1e-a; Path=/; HttpOnly"')).toBe("Set-Cookie: [redacted]");
+    expect(scrub("set-cookie: 'sid=c00k1e-b'")).toBe("set-cookie: [redacted]");
+    expect(scrub(`curl -H "Cookie: session=c00k1e-c" -H 'X-Api-Key: c00k1e-d' https://example.com/x`)).toBe(`curl -H "Cookie: [redacted]" -H 'X-Api-Key: [redacted]' https://example.com/x`);
+    expect(scrub('log: \\"Cookie: session=c00k1e-e\\" sent')).toBe('log: \\"Cookie: [redacted]\\" sent');
+    expect(scrub('{"headers":{"Cookie":"session=c00k1e-f"')).not.toContain("c00k1e");
+    const structured = scrubText(JSON.stringify({ headers: { Cookie: "session=c00k1e-g", "set-cookie": ["a=c00k1e-h", "b=c00k1e-i"], "X-Auth-Token": { value: "c00k1e-j" }, Host: "example.com" } }));
+    expect(structured).not.toContain("c00k1e");
+    expect(structured).toContain("example.com");
+  });
+
   // Astra review pass 4, finding 26: the header rule knew only Bearer, so a Basic credential was kept. A
   // credential header's whole value goes, whatever its scheme or case, and so does a Basic credential written
   // into a URL or a curl command.
@@ -63,6 +77,6 @@ describe("the debug log", () => {
     expect(scrub("https://alice:s3cret@example.com/x")).toBe("https://alice:[redacted]@example.com/x");
     // Inside a JSON string, the header ends at its escaped line break.
     expect(scrubText('{"log":"GET /\\nAuthorization: Basic Zm9vOmJhcg==\\nHost: a"}')).not.toContain("Zm9vOmJhcg");
-    expect(scrub("We use cookies: chocolate ones")).toBe("We use cookies: chocolate ones");
+    expect(scrub("We like cookies, the chocolate ones.")).toBe("We like cookies, the chocolate ones.");
   });
 });
