@@ -108,6 +108,29 @@ looks for it in the terminal's last 4 KB (`terminals.output` with `tailBytes`). 
 shows its terminal; picking a finished one closes its terminal and starts again; picking one whose terminal
 is gone starts again.
 
+**Closing on success is the wrapper's exit, and only once the command ran.** An action with
+`closeOnSuccess: true` gets `close-on-success` as the wrapper's `${11}` (an empty string otherwise). The
+wrapper then makes an empty `mktemp -d` folder, exported as `BB_PROJECT_ACTION_RAN`, that the prefix before
+the command removes (`rmdir`, so a startup file that changed the variable cannot make it delete anything
+else). It exits 0 before the line and the wait only when the shell's status is 0 *and* that folder is
+gone; otherwise it removes the folder itself and waits as before. A zero status alone is not evidence: the
+startup files can end the shell with 0 before the command (`exit 0` or `exec` there, fish's Ctrl+C
+during `config.fish`), and those keep the terminal (PTY tests for `exit 0` and `exec true`; fish is not
+installed where the tests were written, so its case rests on the same prefix). A shell without a prefix
+(the `*` branch) never removes the folder, so its actions never close by themselves. The terminal ends
+with the wrapper, and bb drops an exited terminal from the thread's panel, so the tab closes (seen live in
+the shots' dev bb, bb 0.50.1). Every other ending waits for Enter: a non-zero status, a signal (128 + n),
+Ctrl+C (130 from the prefix's trap), a refused folder (1). A program that catches SIGINT and exits 0 is a
+success (the README says so).
+
+**A terminal the app could not show is asked about, not guessed.** `experimental_openTerminal` answers
+false for an exited terminal, an unknown one and a surface without a terminal panel alike. So the app then
+calls `runResult`, which reads the terminal from bb (`terminals.get`: `status`, `closeReason`,
+`exitCode`, and its `threadId`, which must be the caller's): only `process-exit` with 0 is "finished
+successfully" (the wrapper exits so on its own only as above; after Enter it exits with the command's
+status, but nobody presses Enter in a terminal the app has not shown). Closed by hand (`user`), stopped by
+bb or gone with its machine is "ended", said neutrally; a live or unknown terminal keeps the old message.
+
 **Which terminal is an action's** is the plugin's own record, `runs:<threadId>` in `bb.storage.kv` (action
 name → terminal id), not the terminal's title: the user can rename a tab, or open one with the same name.
 Runs whose terminals have ended are dropped from the record on the next run. Runs are serialized per
@@ -152,7 +175,7 @@ file the next time it opens.
 
 **The form writes one canonical file.** `serializeActionsFile`: 2-space JSON, a trailing newline,
 `$schema` first when the file had one, each action's fields in the order name, command, cwd, description,
-values trimmed, empty optional fields left out. Since the parser refuses unknown keys, nothing a valid file
+closeOnSuccess, values trimmed, empty optional fields (and a false `closeOnSuccess`) left out. Since the parser refuses unknown keys, nothing a valid file
 can hold is lost. A hand-formatted file is reformatted on its first save from the form; the JSON view
 saves the text exactly as typed. A file the form cannot hold (a syntax error, say) opens in the JSON view,
 and the Form view stays off until it parses. Only a command may span lines: the form's Command is a text area that grows

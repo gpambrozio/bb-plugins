@@ -14,6 +14,7 @@ Picking an action starts a terminal titled with its name. The command runs in yo
 
 - An action that is still running is marked Running; picking it again shows its terminal instead of starting a second copy.
 - A finished action keeps its output and a line with its exit code until you run it again, which starts a fresh run in its place.
+- An action can instead close its terminal by itself when it succeeds, which suits one-off scripts; a failure or Ctrl+C still keeps the terminal open.
 - Ctrl+C stops a command; closing the terminal's tab ends it.
 
 Runs are per thread, so two threads in two worktrees can each run their own dev server.

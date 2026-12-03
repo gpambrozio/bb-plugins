@@ -7,8 +7,9 @@ Usage: python3 -I run_in_pty.py '<json>' where the JSON is
   {"argv": [...], "env": {...}, "interrupt_after": "<text>" | null}
 
 It starts argv in a new pty (its session leader, with the pty as its controlling terminal), sends
-Ctrl+C once `interrupt_after` has been printed, waits for the wrapper's finished marker, checks that
-the wrapper is still there waiting for Enter, presses Enter, and prints one JSON line:
+Ctrl+C once `interrupt_after` has been printed, waits for the wrapper's finished marker (or for the
+wrapper to end without one, as an action that closes on success does), checks that the wrapper is
+still there waiting for Enter, presses Enter, and prints one JSON line:
   {"output": "...", "finished": bool, "waited_for_enter": bool, "exit_code": int | null}
 """
 
@@ -43,10 +44,26 @@ def pump(seconds):
                 return
 
 
+exit_status = None
+
+
+def ended():
+    """Whether the wrapper has exited; reaps it once and keeps its status."""
+    global exit_status
+    if exit_status is None:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            exit_status = status
+    return exit_status is not None
+
+
 def pump_until(needle, seconds):
+    """Reads until `needle` is printed, the wrapper ends, or time runs out."""
     end = time.time() + seconds
-    while needle not in output and time.time() < end:
+    while needle not in output and time.time() < end and not ended():
         pump(0.05)
+    if ended():
+        pump(0.2)  # what it printed before it ended
 
 
 if request.get("interrupt_after"):
@@ -58,28 +75,24 @@ pump_until(MARKER, 15)
 finished = MARKER in output
 
 # A wrapper that lost the terminal cannot read from it: its `read` fails and it exits at once.
-pump(0.5)
-done, status = os.waitpid(pid, os.WNOHANG)
-waited = done == 0
+if not ended():
+    pump(0.5)
+waited = not ended()
 if waited:
     try:
         os.write(fd, b"\n")
     except OSError:
         pass
     end = time.time() + 5
-    while time.time() < end:
-        done, status = os.waitpid(pid, os.WNOHANG)
-        if done:
-            break
+    while time.time() < end and not ended():
         pump(0.05)
-    else:
+    if not ended():
         os.kill(pid, signal.SIGKILL)
         os.waitpid(pid, 0)
-        done = 0
 
 print(json.dumps({
     "output": output.decode(errors="replace"),
     "finished": finished,
     "waited_for_enter": waited,
-    "exit_code": os.waitstatus_to_exitcode(status) if done else None,
+    "exit_code": os.waitstatus_to_exitcode(exit_status) if exit_status is not None else None,
 }))

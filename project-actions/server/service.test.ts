@@ -76,8 +76,8 @@ describe("list", () => {
     expect(await service.list("thr_1")).toEqual({
       state: "ready",
       actions: [
-        { name: "Dev server", command: "npm run dev", cwd: null, description: "Vite", status: "idle" },
-        { name: "Test", command: "npm test", cwd: "web", description: null, status: "idle" },
+        { name: "Dev server", command: "npm run dev", cwd: null, description: "Vite", closeOnSuccess: false, status: "idle" },
+        { name: "Test", command: "npm test", cwd: "web", description: null, closeOnSuccess: false, status: "idle" },
       ],
     });
     expect(reads).toEqual([{ hostId: "mini", path: "/work/repo", relativePath: ".bb/actions.json" }]);
@@ -104,6 +104,36 @@ describe("list", () => {
   });
 });
 
+describe("runResult", () => {
+  const ended = (fields: Partial<TerminalState>): TerminalState & { tail: string } => ({ status: "exited", threadId: "thr_1", closeReason: "process-exit", exitCode: 0, tail: "", ...fields });
+
+  it("is a success only when the terminal's process exited by itself with 0", async () => {
+    const { service, terminals } = setup();
+    terminals.set("term_ok", ended({}));
+    expect(await service.runResult("thr_1", "term_ok")).toEqual({ result: "succeeded" });
+  });
+
+  it.each([
+    ["closed by hand", { closeReason: "user", exitCode: null }],
+    ["exited with a failure", { exitCode: 1 }],
+    ["gone with its machine", { closeReason: "daemon-disconnect", exitCode: null }],
+    ["ended with its thread", { closeReason: "thread-archived", exitCode: 0 }],
+  ])("is not a success for a terminal %s", async (_label, fields) => {
+    const { service, terminals } = setup();
+    terminals.set("term_x", ended(fields));
+    expect(await service.runResult("thr_1", "term_x")).toEqual({ result: "ended" });
+  });
+
+  it("says a terminal that has not ended is open, and one bb does not know, or another thread's, is unknown", async () => {
+    const { service, terminals } = setup();
+    terminals.set("term_live", ended({ status: "running", closeReason: null, exitCode: null }));
+    terminals.set("term_other", ended({ threadId: "thr_2" }));
+    expect(await service.runResult("thr_1", "term_live")).toEqual({ result: "open" });
+    expect(await service.runResult("thr_1", "term_gone")).toEqual({ result: "unknown" });
+    expect(await service.runResult("thr_1", "term_other")).toEqual({ result: "unknown" });
+  });
+});
+
 describe("run", () => {
   it("starts a terminal in the thread, titled with the action's name, running it in its folder", async () => {
     const { service, created, runs } = setup();
@@ -112,6 +142,14 @@ describe("run", () => {
     expect(created[0]).toMatchObject({ threadId: "thr_1", title: "Test" });
     expect(created[0]!.argv.slice(3, 8)).toEqual(["bb-project-actions", "/work/repo", "./web", "npm test", "Test"]);
     expect(runs.get("thr_1")).toEqual({ Test: "term_1" });
+  });
+
+  it("starts an action that closes on success with that option", async () => {
+    const { service, created } = setup({
+      file: text(JSON.stringify({ actions: [{ name: "Build", command: "npm run build", closeOnSuccess: true }] })),
+    });
+    expect(await service.run("thr_1", "Build")).toEqual({ terminalId: "term_1", outcome: "started" });
+    expect(created[0]!.argv.at(-1)).toBe("close-on-success");
   });
 
   it("shows the terminal of an action that is still running instead of starting another", async () => {

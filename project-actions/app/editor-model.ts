@@ -4,7 +4,8 @@
 import { parseActionsFile, serializeActionsFile, type ActionFields } from "../shared/actions-file";
 import type { Problem } from "../shared/views";
 
-export type Field = keyof ActionFields;
+/** The fields typed as text; `closeOnSuccess` is a checkbox. */
+export type Field = Exclude<keyof ActionFields, "closeOnSuccess">;
 
 export interface Row extends ActionFields {
   /** Stable across moves, for React and for focus. */
@@ -22,7 +23,7 @@ function newKey(): string {
 }
 
 export function blankRow(): Row {
-  return { key: newKey(), name: "", command: "", cwd: "", description: "", touched: false };
+  return { key: newKey(), name: "", command: "", cwd: "", description: "", closeOnSuccess: false, touched: false };
 }
 
 /** The rows a file's text holds, or the problem that keeps it out of the form. */
@@ -35,6 +36,7 @@ export function rowsFromText(text: string): { ok: true; rows: Row[]; schema: str
     command: action.command,
     cwd: action.cwd ?? "",
     description: action.description ?? "",
+    closeOnSuccess: action.closeOnSuccess,
     touched: true,
   }));
   return { ok: true, rows, schema: parsed.schema };

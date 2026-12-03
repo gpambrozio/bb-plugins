@@ -57,6 +57,7 @@ function RowEditor({
   count,
   problem,
   onChange,
+  onCloseOnSuccessChange,
   onMove,
   onDelete,
   autoFocus,
@@ -66,6 +67,7 @@ function RowEditor({
   count: number;
   problem: { field: Field | null; message: string } | null;
   onChange: (field: Field, value: string) => void;
+  onCloseOnSuccessChange: (value: boolean) => void;
   onMove: (by: -1 | 1) => void;
   onDelete: () => void;
   autoFocus: boolean;
@@ -123,6 +125,15 @@ function RowEditor({
             </div>
           );
         })}
+        <label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-2">
+          <input
+            type="checkbox"
+            checked={row.closeOnSuccess}
+            className="size-3.5 accent-primary"
+            onChange={(event) => onCloseOnSuccessChange(event.target.checked)}
+          />
+          Close the terminal when the command succeeds (exit code 0)
+        </label>
       </div>
       {problem !== null && problem.field === null ? <span className="text-xs text-destructive">{problem.message}</span> : null}
     </li>
@@ -210,9 +221,9 @@ export function ActionsEditor({ threadId }: { threadId: string }) {
   }, [mode, original]);
   const dirty = draft !== baseline;
 
-  const edit = (index: number, field: Field, value: string) => {
+  const edit = (index: number, change: Partial<Omit<Row, "key" | "touched">>) => {
     setNotice(null);
-    setRows((current) => current.map((row, at) => (at === index ? { ...row, [field]: value, touched: true } : row)));
+    setRows((current) => current.map((row, at) => (at === index ? { ...row, ...change, touched: true } : row)));
   };
 
   const add = () => {
@@ -333,7 +344,8 @@ export function ActionsEditor({ threadId }: { threadId: string }) {
                 count={rows.length}
                 problem={rowProblem(problem, rows, index)}
                 autoFocus={row.key === focusKey}
-                onChange={(field, value) => edit(index, field, value)}
+                onChange={(field, value) => edit(index, { [field]: value })}
+                onCloseOnSuccessChange={(value) => edit(index, { closeOnSuccess: value })}
                 onMove={(by) => {
                   setNotice(null);
                   setRows((current) => moveRow(current, index, by));

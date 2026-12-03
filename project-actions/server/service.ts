@@ -14,6 +14,7 @@ import {
   type ActionView,
   type EditorFile,
   type RunOutcome,
+  type RunResult,
   type RunStatus,
   type SaveResult,
 } from "../shared/views";
@@ -34,6 +35,10 @@ export type FileWrite = { outcome: "written"; sha256: string } | { outcome: "con
 
 export interface TerminalState {
   status: "starting" | "running" | "disconnected" | "exited";
+  /** The thread the terminal belongs to; how and with what code it ended, once it has. */
+  threadId?: string | null;
+  closeReason?: string | null;
+  exitCode?: number | null;
 }
 
 /** Action name → terminal id of that action's last run in one thread. */
@@ -146,6 +151,18 @@ export function createActionsService(ports: ActionsPorts) {
     });
   }
 
+  /**
+   * How a run's terminal ended. Only a process that exited by itself with 0 succeeded: the wrapper exits
+   * so only for an action that closes on success whose command ran and succeeded (otherwise it waits
+   * for Enter). A terminal closed by hand, stopped by bb or gone with its machine ended some other way.
+   */
+  async function runResult(threadId: string, terminalId: string): Promise<RunResult> {
+    const terminal = await ports.getTerminal(terminalId);
+    if (terminal === null || terminal.threadId !== threadId) return { result: "unknown" };
+    if (terminal.status !== "exited") return { result: "open" };
+    return { result: terminal.closeReason === "process-exit" && terminal.exitCode === 0 ? "succeeded" : "ended" };
+  }
+
   async function read(threadId: string): Promise<EditorFile> {
     const lookup = await ports.workspace(threadId);
     if (!lookup.ok) return { state: "unavailable", message: lookup.message };
@@ -167,5 +184,5 @@ export function createActionsService(ports: ActionsPorts) {
     return written.outcome === "written" ? { outcome: "saved", sha256: written.sha256 } : { outcome: "conflict" };
   }
 
-  return { list, run, read, save };
+  return { list, run, runResult, read, save };
 }

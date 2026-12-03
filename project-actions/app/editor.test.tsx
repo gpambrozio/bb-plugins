@@ -48,6 +48,7 @@ function render(options: { read?: () => Promise<EditorFile>; save?: (input: { te
   const rpc: PluginRpcTestHandlers<RpcContract> = {
     list: async () => ({ state: "missing" }),
     run: async () => ({ terminalId: "term_1", outcome: "started" }),
+    runResult: async () => ({ result: "unknown" }),
     read: async (input) => {
       reads.push(input);
       return (options.read ?? (async () => ({ state: "ready", text: FILE, sha256: "sha-1", branch: "feature" }) as const))();
@@ -83,6 +84,31 @@ describe("the Edit actions tab", () => {
     await screen.findByText(/Saved in this worktree/);
     expect(saves).toEqual([{ threadId: "thr_1", text: FILE.replace("npm test", "npm run test:ci"), expectedSha256: "sha-1" }]);
     expect(saveButton().disabled).toBe(true);
+  });
+
+  it("turns closing the terminal on success on and off with a checkbox, off by default", async () => {
+    const { saves } = render();
+    const box = field(await screen.findByRole("listitem", { name: "Run tests" }), /Close the terminal when the command succeeds/);
+    expect(box.type).toBe("checkbox");
+    expect(box.checked).toBe(false);
+    expect(field(action("Dev server"), /Close the terminal when the command succeeds/).checked).toBe(false);
+    fireEvent.click(box);
+    expect(box.checked).toBe(true);
+    fireEvent.click(saveButton());
+    await screen.findByText(/Saved in this worktree/);
+    expect(saves[0]!.text).toBe(FILE.replace('"cwd": "web"\n', '"cwd": "web",\n      "closeOnSuccess": true\n'));
+  });
+
+  it("opens an action that closes on success with its box ticked, and drops the field when it is unticked", async () => {
+    const text = '{\n  "actions": [\n    {\n      "name": "Build",\n      "command": "npm run build",\n      "closeOnSuccess": true\n    }\n  ]\n}\n';
+    const { saves } = render({ read: async () => ({ state: "ready", text, sha256: "sha-1", branch: null }) });
+    const box = field(await screen.findByRole("listitem", { name: "Build" }), /Close the terminal when the command succeeds/);
+    expect(box.checked).toBe(true);
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.click(box);
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(JSON.parse(saves[0]!.text)).toEqual({ actions: [{ name: "Build", command: "npm run build" }] });
   });
 
   it("shows the menu's check on the field, and blocks the save", async () => {

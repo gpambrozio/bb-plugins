@@ -8,9 +8,10 @@
 // - Mobile App has one with a mistake, for the error and where it is.
 // The shots: the menu, the dev server running in the thread's terminal panel, the menu again with it
 // running, the empty state, the error and the Edit actions tab; light and dark. The GIF runs the dev
-// server from the menu, runs the tests, then opens Edit actions…, adds a Lint action in the form,
-// saves it, and runs it from the menu. It writes Acme Web's actions file, so the editor shots list
-// Lint too.
+// server from the menu, runs the tests, then opens Edit actions…, adds a Lint action in the form with
+// "Close the terminal when the command succeeds" ticked, saves it, and runs it from the menu: its
+// terminal opens, and closes by itself when the lint succeeds. It writes Acme Web's actions file, so the
+// editor shots list Lint too. Seed database closes on success from the start.
 // The actions really run: each is a terminal of the dev bb, on this Mac, in the fixture's worktree.
 
 const WEB = "Acme Web";
@@ -45,8 +46,9 @@ for (const file of files) {
 console.log(\`\\n Test Files  \${files.length} passed (\${files.length})\\n      Tests  \${passed} passed (\${passed})\\n\`);
 `;
 
-const LINT = `// Prints a short lint run, then ends.
-console.log("Checked 42 files in src/: no problems.");
+const LINT = `// Prints a short lint run, then ends with 0 after a moment, so its terminal is seen before it closes.
+console.log("Checking 42 files in src/…");
+setTimeout(() => console.log("No problems."), 2500);
 `;
 
 const WEB_ACTIONS = {
@@ -54,7 +56,7 @@ const WEB_ACTIONS = {
     { name: "Dev server", command: "node scripts/dev-server.mjs", description: "Vite on http://localhost:5173" },
     { name: "Run tests", command: "node scripts/test.mjs" },
     { name: "Storybook", command: "node ../../scripts/dev-server.mjs", cwd: "packages/ui", description: "The component gallery" },
-    { name: "Seed database", command: "sh scripts/seed.sh", description: "Reset the local database with sample data" },
+    { name: "Seed database", command: "sh scripts/seed.sh", description: "Reset the local database with sample data", closeOnSuccess: true },
   ],
 };
 
@@ -158,6 +160,14 @@ async function terminalShows(bb, page, threadIdValue, title, text) {
  */
 const oneX = (variant) => ({ ...variant, deviceScaleFactor: 1 });
 
+/** Waits until the thread has no terminal titled `title`: an action that closes on success has ended. */
+async function terminalGone(bb, threadIdValue, title) {
+  await bb.waitFor(`the ${title} terminal to close`, () => {
+    const listed = bb.cliJson(["terminal", "list", "--thread", threadIdValue, "--json"]);
+    return !(listed.sessions ?? []).some((session) => session.title === title);
+  });
+}
+
 /** Closes every terminal the shots started, so each variant starts from the same state. */
 function closeTerminals(bb, threadIdValue) {
   const listed = bb.cliJson(["terminal", "list", "--thread", threadIdValue, "--json"]);
@@ -251,18 +261,21 @@ export async function shoot({ bb, shots, VARIANTS }) {
       const lint = page.getByRole("listitem", { name: "Lint" });
       await lint.getByLabel(/Command/).pressSequentially("node scripts/lint.mjs", { delay: 45 });
       await lint.getByLabel(/Description/).pressSequentially("ESLint over src/", { delay: 45 });
+      await page.waitForTimeout(500);
+      await lint.getByLabel(/Close the terminal when the command succeeds/).check();
       await page.waitForTimeout(700);
       await page.getByRole("button", { name: "Save" }).click();
       await page.getByText(/Saved in this worktree/).waitFor();
       await page.getByText(/Saved in this worktree/).evaluate((note) => note.scrollIntoView({ block: "center" }));
       await page.waitForTimeout(2000);
 
-      // The menu lists it at once, and it runs.
+      // The menu lists it at once, and it runs; its terminal closes by itself when the lint succeeds.
       menu = await openMenu(page, (opened) => opened.getByRole("menuitem", { name: /Lint/ }).waitFor());
       await page.waitForTimeout(1500);
       await menu.getByRole("menuitem", { name: /Lint/ }).click();
-      await terminalShows(bb, page, web, "Lint", "no problems");
-      await page.waitForTimeout(2200);
+      await terminalShows(bb, page, web, "Lint", "Checking 42 files");
+      await terminalGone(bb, web, "Lint");
+      await page.waitForTimeout(2500);
     },
     { formats: ["gif"] },
   );

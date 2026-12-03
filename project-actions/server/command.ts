@@ -90,6 +90,8 @@ const LOST_FOLDER = "[The action was not run: its folder could not be entered ag
 export const SH_BEFORE_COMMAND =
   "set +m; trap 'exit 130' INT; " +
   `\\command \\cd -- "$BB_PROJECT_ACTION_DIR" && [ "$(pwd -P)" = "$BB_PROJECT_ACTION_DIR" ] || { printf '%s\\n' "${LOST_FOLDER}"; exit 1; }; ` +
+  // An action that closes on success: the command is reached, so its zero exit is the command's own.
+  'if [ -n "${BB_PROJECT_ACTION_RAN-}" ]; then \\command rmdir -- "$BB_PROJECT_ACTION_RAN" 2>/dev/null; fi; unset BB_PROJECT_ACTION_RAN; ' +
   "unset BB_PROJECT_ACTION_DIR; ";
 
 /** The same for zsh, whose `cd` is `builtin cd -q`: `command` means an external program there, and `-q` skips `chpwd` hooks. */
@@ -99,12 +101,21 @@ export const ZSH_BEFORE_COMMAND = SH_BEFORE_COMMAND.replace("\\command \\cd --",
 export const FISH_BEFORE_COMMAND =
   "builtin cd -- $BB_PROJECT_ACTION_DIR; and test (builtin pwd -P) = $BB_PROJECT_ACTION_DIR; " +
   `or begin; printf '%s\\n' "${LOST_FOLDER}"; exit 1; end; ` +
+  "if set -q BB_PROJECT_ACTION_RAN; command rmdir -- $BB_PROJECT_ACTION_RAN 2>/dev/null; set -e BB_PROJECT_ACTION_RAN; end; " +
   "set -e BB_PROJECT_ACTION_DIR; ";
 
 /**
  * `$1` the workspace, `$2` the action's folder relative to it (`.` or `./web`), `$3` the command,
  * `$4` the action's name; `$5`…`$7` the startup files above for zsh, bash and the `sh` family, and
- * `$8`…`${10}` what goes before the command in each (zsh, bash and the `sh` family, fish).
+ * `$8`…`${10}` what goes before the command in each (zsh, bash and the `sh` family, fish), and
+ * `${11}` `close-on-success` when the action's `closeOnSuccess` is set (empty otherwise): then a
+ * command that exits with 0 ends the wrapper at once, which ends the terminal and closes its tab, instead
+ * of waiting for Enter. Any other ending (a failure, a signal, Ctrl+C, a folder refused) still waits.
+ * A zero exit alone is not enough: the shell's startup files can end it with 0 before the command runs
+ * (an `exit 0` or `exec` there, or fish's Ctrl+C during `config.fish`). So the wrapper makes an empty
+ * folder (`BB_PROJECT_ACTION_RAN`) that the prefix before the command removes, and closes only when the
+ * status is 0 and the folder is gone. A shell without a prefix (not zsh, bash, the `sh` family or fish)
+ * never removes it, so its actions never close by themselves.
  *
  * The folder is checked where and when it is used: after `cd`, `pwd -P` gives the physical
  * directory the command will run in, and it must be the workspace's own physical directory or
@@ -143,6 +154,7 @@ export const WRAPPER_SCRIPT = [
   "trap : INT",
   "unset CDPATH",
   "status=1",
+  "ran=",
   'if root=$(cd -- "$1" && pwd -P) && cd -- "$1" && cd -- "$2"; then',
   "  here=$(pwd -P)",
   '  case "$root" in',
@@ -153,6 +165,7 @@ export const WRAPPER_SCRIPT = [
   "    shell=${SHELL:-/bin/sh}",
   "    BB_PROJECT_ACTION_DIR=$here",
   "    export BB_PROJECT_ACTION_DIR",
+  '    if [ "${11}" = close-on-success ] && ran=$(mktemp -d "${TMPDIR:-/tmp}/bb-project-actions-ran.XXXXXX"); then BB_PROJECT_ACTION_RAN=$ran; export BB_PROJECT_ACTION_RAN; else ran=; fi',
   '    if startup=$(mktemp -d "${TMPDIR:-/tmp}/bb-project-actions.XXXXXX"); then',
   "      BB_PROJECT_ACTIONS_STARTUP=$startup",
   "      export BB_PROJECT_ACTIONS_STARTUP",
@@ -185,10 +198,17 @@ export const WRAPPER_SCRIPT = [
   "    printf '[%s was not run: its folder %s is %s, outside the workspace %s.]\\n' \"$4\" \"$2\" \"$here\" \"$root\"",
   "  fi",
   "fi",
+  'if [ -n "$ran" ]; then',
+  '  if [ "$status" = 0 ] && [ ! -e "$ran" ]; then exit 0; fi',
+  '  rm -rf "$ran"',
+  "fi",
   "printf '\\n\\033[2m[%s ended with exit code %s. Press Enter to close this terminal.]\\033[0m\\033]5253;bb-project-actions;finished\\007' \"$4\" \"$status\"",
   "read -r _",
   'exit "$status"',
 ].join("\n");
+
+/** The wrapper's `${11}` for an action that closes its terminal when it succeeds. */
+export const CLOSE_ON_SUCCESS = "close-on-success";
 
 /** Whether a workspace path is a Windows one, where there is no `/bin/sh` to run the wrapper. */
 export function isWindowsPath(path: string): boolean {
@@ -217,6 +237,7 @@ export function actionArgv(workspacePath: string, action: Action): string[] {
     ZSH_BEFORE_COMMAND,
     SH_BEFORE_COMMAND,
     FISH_BEFORE_COMMAND,
+    action.closeOnSuccess ? CLOSE_ON_SUCCESS : "",
   ];
 }
 
