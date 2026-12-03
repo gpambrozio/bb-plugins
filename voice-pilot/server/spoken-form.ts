@@ -64,23 +64,33 @@ const PROSE_MARK = /^(?:\d+[.)]|[—–])$/u;
 
 export type SpokenForm = { spoken: string } | { ambiguous: string };
 
-/** `run`, letters and digits only, with its letter case said: "capital", "all caps", or split where case turns. */
-function withCase(run: string): string {
+/**
+ * `run`, letters and digits only, with its letter case said: "capital", "all caps", or split where case turns;
+ * null when it cannot be split into parts that can be said.
+ */
+function withCase(run: string): string | null {
   if (!/\p{Lu}/u.test(run)) return run;
   const letters = run.replace(/[^\p{L}]/gu, "");
   if (letters.length > 1 && !/\p{Ll}/u.test(letters)) return `all caps ${run.toLowerCase()}`;
   if (/^\p{Lu}[^\p{Lu}]*$/u.test(run)) return `capital ${run.toLowerCase()}`;
-  // Mixed: split where case turns (useState → use, State; XMLHttp → XML, Http) and say each part.
-  const parts = run.split(/(?<=[\p{Ll}\p{N}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u);
-  return parts.map((part) => withCase(part)).join(" ");
+  // Mixed: split where case turns (useState → use, State; XMLHttp → XML, Http; 東京App → 東京, App) and say each
+  // part. A part that does not split (once, an uppercase letter after an uncased one recursed for ever, astra review
+  // pass 6, finding 32) has no spoken form.
+  const parts = run.split(/(?<=[^\p{Lu}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u);
+  if (parts.length < 2) return null;
+  const said = parts.map((part) => withCase(part));
+  return said.every((part) => part !== null) ? said.join(" ") : null;
 }
 
 /** One token, every character said; null when one has no spoken name. */
 function spellToken(token: string): string | null {
   const words: string[] = [];
   for (const piece of token.match(/[\p{L}\p{N}]+|[^\p{L}\p{N}]/gu) ?? []) {
-    if (LETTERS_OR_DIGITS.test(piece)) words.push(withCase(piece));
-    else {
+    if (LETTERS_OR_DIGITS.test(piece)) {
+      const cased = withCase(piece);
+      if (cased === null) return null;
+      words.push(cased);
+    } else {
       const name = SYMBOLS[piece];
       if (name === undefined) return null;
       words.push(name);

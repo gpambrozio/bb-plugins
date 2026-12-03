@@ -42,4 +42,11 @@ describe("the spoken form of what a yes approves", () => {
     // A plain sentence that names a character is no clash: nothing in it is spelled.
     expect(spokenForm("Add a dot to the end of the sentence.", "prose")).toEqual({ spoken: "Add a dot to the end of the sentence." });
   });
+
+  // Astra review pass 6, finding 32: an uppercase letter after an uncased one (東京App) never split, and the case
+  // formatter called itself on the same text until the stack ran out.
+  it("says a word of mixed scripts, its case split where it turns", () => {
+    expect(spokenForm("/projects/東京App", "code")).toEqual({ spoken: "slash projects slash 東京 capital app" });
+    expect(spokenForm("東京App", "code")).toEqual({ spoken: "東京 capital app" });
+  });
 });
