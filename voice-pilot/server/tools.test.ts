@@ -382,6 +382,23 @@ describe("bb's questions", () => {
     }
   });
 
+  // Astra review pass 3, finding 4: in a multi-select, a hedge naming both options submitted both.
+  it("take no hedged answer to a multi-select, and take both on a plain 'and'", async () => {
+    for (const words of ["Postgres, or maybe SQLite.", "Probably Postgres and SQLite.", "Either Postgres or SQLite, I guess."]) {
+      const { run, bb, say } = setup();
+      bb.threads.set("thr_a", thread("thr_a", { title: "Fix the login test", waitsOnYou: true }));
+      const question = providerQuestion("thr_a") as { payload: { questions: Array<Record<string, unknown>> } };
+      bb.pending.set("thr_a", [{ ...question, payload: { ...question.payload, questions: [{ ...question.payload.questions[0], multiSelect: true }] } }]);
+      await run("read_question", { thread_id: "thr_a" });
+      await say(words);
+      const both = () => run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["1", "2"] }] });
+      expect(await both(), words).toMatchObject({ ok: false, error: expect.stringContaining("not a plain choice") });
+      expect(bb.answers, words).toEqual([]);
+      await say("Postgres and SQLite.");
+      expect(await both(), words).toMatchObject({ ok: true, answered: "Postgres (Recommended) and SQLite" });
+    }
+  });
+
   it("give the words to the question read last: one read before it is read again first", async () => {
     const { run, bb, say } = withQuestion();
     bb.threads.set("thr_b", thread("thr_b", { title: "Release notes" }));

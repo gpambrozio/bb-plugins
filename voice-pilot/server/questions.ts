@@ -324,9 +324,16 @@ export function optionNamed(said: string, option: SpokenOption, question: Spoken
   return key.split(" ").some((word) => word.length >= 2 && !COMMON.has(word) && !others.has(word) && tokens.includes(word));
 }
 
-/** Words that make an answer something other than a plain choice: a negation, or asking about the options. */
+/**
+ * Words that make an answer something other than a plain choice: a negation, asking about the options, or
+ * offering alternatives or a hedge ("Postgres, or maybe SQLite" once picked both of a multi-select, astra review
+ * pass 3). "Postgres and SQLite" is a plain choice of both.
+ */
 const NOT_A_CHOICE = new Set(
-  "no nope not don dont never neither nor instead rather except without what which how why difference between compare versus vs better explain".split(" "),
+  (
+    "no nope not don dont never neither nor instead rather except without what which how why difference between compare versus vs better explain " +
+    "or either maybe perhaps probably possibly guess unsure might dunno whichever"
+  ).split(" "),
 );
 
 /**
@@ -339,7 +346,7 @@ export function notAChoice(heard: string, question: SpokenQuestion, chosen: read
   if (heard.includes("?")) return `The user asked something ${quoted} rather than choosing. Answer them, then ask which option they want.`;
   const labels = new Set(question.options.flatMap((option) => labelKey(option.label).split(" ")));
   if (labelKey(heard).split(" ").some((word) => NOT_A_CHOICE.has(word) && !labels.has(word))) {
-    return `The user's words ${quoted} are not a plain choice: they ask about the options or say which not to take. Ask them which option they want.`;
+    return `The user's words ${quoted} are not a plain choice: they ask about the options, offer alternatives, hedge, or say which not to take. Ask them which option they want.`;
   }
   const named = question.options.filter((option) => optionNamed(heard, option, question));
   const extra = named.filter((option) => !chosen.includes(option));

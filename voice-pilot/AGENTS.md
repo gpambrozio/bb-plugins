@@ -48,7 +48,9 @@ the voice.
   answering B, then answering A once sent B's words to A too (review pass 3). Naming is not choosing
   (`notAChoice`): a question, a negation word that is no option's label, or words that also name an option not
   picked are asked again, and the words looked at are spent (`askAgain` moves `wordsFrom`); "What is the
-  difference between Postgres and SQLite?" once picked either (astra pass 2, finding 4). Only the question read
+  difference between Postgres and SQLite?" once picked either (astra pass 2, finding 4), and alternatives or a
+  hedge ("or", "maybe", "probably", "I guess") are asked again too: "Postgres, or maybe SQLite" once picked both
+  of a multi-select (astra pass 3); "Postgres and SQLite" picks both. Only the question read
   last takes an answer: one read before another still waiting is read again first. The result says what was sent,
   and the instructions tell the voice to say it back. **One free-text answer per call**: a span of
   transcript has no boundary between two answers, so "Call it Atlas. Next Friday." once went to both

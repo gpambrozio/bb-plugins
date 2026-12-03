@@ -246,6 +246,7 @@ describe("notAChoice", () => {
   it("refuses a question, a negation, and words naming the other option too", () => {
     expect(notAChoice("Which is safer?", question, yes === undefined ? [] : [yes])).toMatch(/asked something/u);
     expect(notAChoice("never mind, I don't know", question, yes === undefined ? [] : [yes])).toMatch(/not a plain choice/u);
-    expect(notAChoice("yes or no, I can't decide", question, yes === undefined ? [] : [yes])).toMatch(/also name option 2, No/u);
+    expect(notAChoice("yes or no, I can't decide", question, yes === undefined ? [] : [yes])).toMatch(/not a plain choice/u);
+    expect(notAChoice("Yes. No.", question, yes === undefined ? [] : [yes])).toMatch(/also name option 2, No/u);
   });
 });
