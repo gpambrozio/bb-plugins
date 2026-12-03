@@ -204,7 +204,15 @@ describe("the kept debug logs", () => {
     const { rows } = await readReplyRows(["config.yml:", `  password: ${marker}-yaml`, `  db_token:${marker}-tight`, "Authorization: Bearer abc.def", "Done."].join("\n"));
     expect(rows.map((row) => row.kind)).toEqual(expect.arrayContaining(["context", "tool-result"]));
     expect(JSON.stringify(rows)).not.toContain(marker);
-  });;
+  });
+
+  // Astra review pass 4, finding 26: an HTTP trace's Basic credential stayed in the context and tool-result rows.
+  it("store no HTTP Basic credential from a request trace, in any row of the session", async () => {
+    const basic = Buffer.from("alice:marker-77c1e4").toString("base64");
+    const { rows } = await readReplyRows(["The request was:", "GET /v1/items HTTP/1.1", "Host: api.example.com", `authorization: basic ${basic}`, "Accept: */*", "Done."].join("\n"));
+    expect(rows.map((row) => row.kind)).toEqual(expect.arrayContaining(["context", "tool-result"]));
+    expect(JSON.stringify(rows)).not.toContain(basic);
+  });
 
   // Astra review pass 3, finding 23: an entry added after its session was dropped stayed in the database.
   it("keep nothing a dropped session writes late, and sweep what an older copy left", () => {

@@ -15,7 +15,7 @@ export function redact(text: string, token?: string): string {
   let out = text;
   if (token) out = out.split(token).join("[token]");
   return out
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gu, "Bearer [redacted]")
+    .replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/giu, "$1 [redacted]")
     .replace(/\bek_[A-Za-z0-9_-]+/gu, "ek_[redacted]")
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/gu, "[jwt]");
 }

@@ -102,6 +102,13 @@ const QUOTED = String.raw`(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*')`;
 const ESCAPED_QUOTED = String.raw`\\"(?:[^"\\]|\\[^"])*?\\"`;
 
 /**
+ * A header that carries a credential whatever its scheme, and its value: `Authorization`, `Proxy-Authorization`,
+ * `Cookie`, `Set-Cookie`, written `Name: value` or `Name=value`, up to the end of the line, a quote or an escaped
+ * line break (`\n` inside a JSON string).
+ */
+const CREDENTIAL_HEADER = /\b((?:proxy-)?authorization|(?:set-)?cookie)(\s*[:=]\s*)(?:[^\r\n"'\\]|\\(?![nr"'\\]))+/giu;
+
+/**
  * Removes anything credential-shaped: bearer headers, JWTs, `ek_` secrets, OpenAI, GitHub, Slack, AWS and
  * Google keys, and the values of secret-named JSON fields, `NAME=value` and `NAME: value` assignments (quoted
  * or not, or in escaped quotes: `PASSWORD="…"` once passed untouched, review pass 3, and `password: value` and a
@@ -120,8 +127,15 @@ export function scrub(text: string): string {
     .replace(new RegExp(String.raw`(--${SECRET_NAME}[=\s]+)(?:${ESCAPED_QUOTED}|${QUOTED}|[^\s"']+)`, "giu"), "$1[redacted]")
     .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*=\s*)(?!\[redacted\])[^\s"'&]+`, "giu"), "$1[redacted]")
     // `password: value`, as YAML and config files write it unquoted (astra review pass 3, finding 10).
-    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*:\s*)(?!\[redacted\]|["'\\]|(?:Bearer|Basic|Token)\s)[^\s"'&,;]+`, "giu"), "$1[redacted]");
+    .replace(new RegExp(String.raw`\b(${SECRET_NAME}\s*:\s*)(?!\[redacted\]|["'\\]|(?:Bearer|Basic|Token)\s)[^\s"'&,;]+`, "giu"), "$1[redacted]")
+    // A credential header's whole value, whatever its scheme or case (`Authorization: Basic …` once reached the
+    // kept log, astra review pass 4, finding 26): to the end of its line, or of its quotes.
+    .replace(CREDENTIAL_HEADER, "$1$2[redacted]")
+    // The other ways a Basic credential is written: a URL's `user:password@`, and curl's `-u user:password`.
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s/?#@:"'<>]+:)[^\s/?#@"'<>]+@/giu, "$1[redacted]@")
+    .replace(/((?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=))(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)/gmu, "$1[redacted]");
 }
+
 
 /** `value` with every string in it scrubbed, keys included. */
 function scrubDeep(value: unknown): unknown {

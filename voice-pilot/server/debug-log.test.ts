@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { DEBUG_MAX_ENTRIES, DEBUG_MAX_TEXT, DebugLog, scrub } from "./debug-log";
+import { DEBUG_MAX_ENTRIES, DEBUG_MAX_TEXT, DebugLog, scrub, scrubText } from "./debug-log";
 
 describe("the debug log", () => {
   it("numbers and times each entry, in order", () => {
@@ -41,11 +41,28 @@ describe("the debug log", () => {
   });
 
   it("keeps nothing credential-shaped", () => {
-    expect(scrub("Authorization: Bearer abc.def-ghi")).toBe("Authorization: Bearer [redacted]");
+    expect(scrub("Authorization: Bearer abc.def-ghi")).toBe("Authorization: [redacted]");
     expect(scrub("key sk-proj-ABCDEFGHIJKLMNOP and ek_123abc")).toBe("key sk-[redacted] and ek_[redacted]");
     expect(scrub("token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig")).toBe("token [jwt]");
     const log = new DebugLog("vp_1", 0, () => 0);
     log.add("error", "Refused with Bearer abc123", "sk-live-0123456789abcdef");
     expect(JSON.stringify(log.page(0))).not.toMatch(/abc123|0123456789abcdef/u);
+  });
+
+  // Astra review pass 4, finding 26: the header rule knew only Bearer, so a Basic credential was kept. A
+  // credential header's whole value goes, whatever its scheme or case, and so does a Basic credential written
+  // into a URL or a curl command.
+  it("keeps no credential header's value, whatever its scheme or case, nor a URL's or curl's password", () => {
+    expect(scrub("Authorization: Basic dXNlcjpwYXNz")).toBe("Authorization: [redacted]");
+    expect(scrub("authorization: basic dXNlcjpwYXNz\nHost: example.com")).toBe("authorization: [redacted]\nHost: example.com");
+    expect(scrub("AUTHORIZATION: bearer abc.def")).toBe("AUTHORIZATION: [redacted]");
+    expect(scrub('curl -H "Authorization: Digest username=x, response=abc" https://x')).toBe('curl -H "Authorization: [redacted]" https://x');
+    expect(scrub("Proxy-Authorization: NTLM TlRMTVNTUAAB")).toBe("Proxy-Authorization: [redacted]");
+    expect(scrub("Cookie: session=abc; csrftoken=def")).toBe("Cookie: [redacted]");
+    expect(scrub("curl -u alice:s3cret https://example.com")).toBe("curl -u [redacted] https://example.com");
+    expect(scrub("https://alice:s3cret@example.com/x")).toBe("https://alice:[redacted]@example.com/x");
+    // Inside a JSON string, the header ends at its escaped line break.
+    expect(scrubText('{"log":"GET /\\nAuthorization: Basic Zm9vOmJhcg==\\nHost: a"}')).not.toContain("Zm9vOmJhcg");
+    expect(scrub("We use cookies: chocolate ones")).toBe("We use cookies: chocolate ones");
   });
 });
