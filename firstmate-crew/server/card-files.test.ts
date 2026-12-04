@@ -14,7 +14,10 @@ import {
   pathsInText,
   resolveWrittenPath,
   summarizeCardFiles,
+  walkTaskFolder,
+  type OpenDir,
 } from "./card-files";
+import { opendir } from "node:fs/promises";
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -42,12 +45,12 @@ async function touch(dir: string, path: string, seconds: number): Promise<void> 
 }
 
 describe("isHiddenName", () => {
-  it.each([".env", ".env.local", ".git", ".DS_Store", "AuthKey_ABC123.p8", "cert.pem", "server.key", "id_rsa", "id_ed25519.pub", "prod.env", "credentials.json", "secrets.md", "service-account-prod.json", "store.p12"])(
+  it.each([".env", ".env.local", ".git", ".DS_Store", "AuthKey_ABC123.p8", "cert.pem", "server.key", "id_rsa", "id_ed25519.pub", "prod.env", "credentials.json", "secrets.md", "service-account-prod.json", "store.p12", "id_ed25519_sk", "id_ecdsa_sk", "id_ecdsa_sk.pub", "credentials.backup.json", "credentials-prod.json", "secrets.production.json", "prod-credentials", "secrets_production", "credential.txt", "app.secret.yaml"])(
     "hides %s",
     (name) => expect(isHiddenName(name)).toBe(true),
   );
 
-  it.each(["report.md", "brief.md", "checklist-phone.md", "home.png", "result.json", "report.html", "pass-2.md", "backup.tar.gz", "environment.md", "keynote.md"])(
+  it.each(["report.md", "brief.md", "checklist-phone.md", "home.png", "result.json", "report.html", "pass-2.md", "backup.tar.gz", "environment.md", "keynote.md", "id_card.png", "secretary-notes.md", "credentialing.md"])(
     "shows %s",
     (name) => expect(isHiddenName(name)).toBe(false),
   );
@@ -69,18 +72,31 @@ describe("fileKind", () => {
 });
 
 describe("pathsInText", () => {
-  it("finds paths in prose, without the punctuation around them, once each", () => {
+  it("finds paths in prose, without the punctuation around them, once each, what is set off first", () => {
     expect(
       pathsInText([
         "- [x] fix-login - Fix login (merged 2026-09-21) see data/fix-login/report.md, then `data/fix-login/phone.md`.",
         "done: PR https://github.com/you/web/pull/42 (report: data/fix-login/report.md:12)",
         null,
       ]),
-    ).toEqual(["data/fix-login/report.md", "data/fix-login/phone.md"]);
+    ).toEqual(["data/fix-login/phone.md", "data/fix-login/report.md"]);
   });
 
   it("leaves out URLs, words and versions with no folder or letter extension", () => {
     expect(pathsInText(["merged https://x.io/a.md in v0.11.0 at 3.5 e.g. fine"])).toEqual([]);
+  });
+
+  it("keeps the spaces and brackets of a path in backticks, quotes or a Markdown link", () => {
+    expect(
+      pathsInText([
+        "Read `notes/Final report (v2).md` and \"notes/report(v2).md\", then 'notes/plan b.md'.",
+        "See [the report](data/t/Final report (v2).md \"title\") and [shots](<data/t/phone shots.png>); the captain's call.",
+      ]),
+    ).toEqual(["notes/Final report (v2).md", "notes/report(v2).md", "notes/plan b.md", "data/t/Final report (v2).md", "data/t/phone shots.png"]);
+  });
+
+  it("still finds the paths in a quoted sentence", () => {
+    expect(pathsInText(['Run "check data/t/report.md for the numbers" now'])).toEqual(["data/t/report.md"]);
   });
 
   it("stops at a cap", () => {
@@ -228,5 +244,68 @@ describe("summarizeCardFiles", () => {
     const dir = await home({ "data/backlog.md": "b" });
     expect(await summarizeCardFiles(dir, "queued-task", ["- [ ] queued-task - Later data/missing.md"])).toEqual(NO_FILES);
     expect(await summarizeCardFiles(dir, "../..", [null])).toEqual(NO_FILES);
+  });
+});
+
+describe("review pass 1", () => {
+  it("lists no key or credential file, by its name, a folder's or a link's target", async () => {
+    const dir = await home({
+      "data/t/report.md": "r",
+      "data/t/id_ed25519_sk": "key",
+      "data/t/id_ecdsa_sk": "key",
+      "data/t/credentials.backup.json": "{}",
+      "data/t/credentials-prod.json": "{}",
+      "data/t/secrets.production.json": "{}",
+      "data/t/prod-credentials/notes.md": "n",
+      "data/t/secrets_production/notes.md": "n",
+      "vault/credentials-prod.json": "{}",
+      "vault/id_ed25519_sk": "key",
+    });
+    await symlink(join(dir, "vault/credentials-prod.json"), join(dir, "data/t/plain.json"));
+    await symlink(join(dir, "vault/id_ed25519_sk"), join(dir, "data/t/plain.md"));
+    const written = ["vault/credentials-prod.json", "vault/id_ed25519_sk", "data/t/secrets_production/notes.md", "data/t/plain.md"];
+    const listed = await listCardFiles(dir, { taskId: "t", paths: written });
+    expect(listed.files.map((file) => file.path)).toEqual(["data/t/report.md"]);
+    const summary = await summarizeCardFiles(dir, "t", [written.join(" ")]);
+    expect(summary).toMatchObject({ count: 1, paths: [] });
+  });
+
+  it("finds a quoted or linked file whose name has spaces or brackets, not a file named by a piece of it", async () => {
+    const dir = await home({
+      "notes/Final report (v2).md": "f",
+      "notes/report(v2).md": "r",
+      "notes/Final": "a file the prose's first piece would name",
+      "notes/plan b.md": "p",
+    });
+    const summary = await summarizeCardFiles(dir, null, [
+      "Read `notes/Final report (v2).md` first.",
+      'Then "notes/report(v2).md" and [the plan](<notes/plan b.md>).',
+    ]);
+    expect(summary).toEqual({ taskId: null, paths: ["notes/Final report (v2).md", "notes/plan b.md", "notes/report(v2).md"], count: 3, more: false });
+    const listed = await listCardFiles(dir, { taskId: null, paths: summary.paths });
+    expect(listed.files.map((file) => file.name).sort()).toEqual(["Final report (v2).md", "plan b.md", "report(v2).md"]);
+  });
+
+  it("reads no more of a huge folder than the walk's budget", async () => {
+    const dir = await home({});
+    await mkdir(join(dir, "data/t"), { recursive: true });
+    await Promise.all(Array.from({ length: 2500 }, (_, index) => writeFile(join(dir, "data/t", `f${index}.md`), "")));
+    let read = 0;
+    const counting: OpenDir = async (path) => {
+      const folder = await opendir(path);
+      return {
+        async *[Symbol.asyncIterator]() {
+          for await (const entry of folder) {
+            read += 1;
+            yield entry;
+          }
+        },
+      };
+    };
+    const walked = await walkTaskFolder(await realpath(dir), "t", counting);
+    expect(walked.more).toBe(true);
+    expect(walked.files).toHaveLength(MAX_CARD_FILES);
+    expect(read).toBeGreaterThan(0);
+    expect(read).toBeLessThanOrEqual(2001);
   });
 });

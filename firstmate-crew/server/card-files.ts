@@ -10,12 +10,14 @@
  *    suggestion — that names an existing file in the home, such as a Done item's `data/<id>/report.md`.
  *
  * What is never listed, at any depth: a hidden name (a leading dot, so `.env` and `.git`), and names
- * that look like keys or credentials (`*.p8`, `*.pem`, `id_rsa`, `prod.env`…). A link is followed
+ * that look like keys or credentials (`*.p8`, `*.pem`, `id_rsa`, `id_ed25519_sk`, `prod.env`, a name with
+ * the word "credentials" or "secrets" in it…), files and folders alike. A link is followed
  * only when its target is inside the home and is not itself hidden, and a folder already walked is not
  * walked again. The paths the board gets back are relative to the home, which is the first mate's
  * workspace, so bb opens them there (`app/card-files.tsx`).
  */
-import { readdir, realpath, stat } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { opendir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 
@@ -40,9 +42,12 @@ export const MAX_TEXT_PATHS = 20;
 /** Names that look like keys, certificates or credentials. Hidden names (a leading dot) are refused before these. */
 const SECRET_NAMES: readonly RegExp[] = [
   /\.(p8|p12|pfx|pem|key|keystore|jks|mobileprovision|ppk|kdbx|gpg|asc)$/i,
-  /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
+  // OpenSSH's key files, security-key (`_sk`) ones included.
+  /^id_(rsa|dsa|ecdsa|ed25519)(_sk)?(\.pub)?$/i,
   /(^|\.)env(\.[\w-]+)?$/i,
-  /^(credentials|secrets?)(\.[\w-]+)?$/i,
+  // "credential(s)" or "secret(s)" as a word of the name, with any delimiter and suffixes:
+  // `credentials.backup.json`, `prod-credentials`, `secrets_production/`.
+  /(^|[-_.])(credentials?|secrets?)([-_.]|$)/i,
   /^service[-_]?account.*\.json$/i,
 ];
 
@@ -78,18 +83,97 @@ const TRAILING = /(?::\d+(?::\d+)?|[.:!?]+)$/;
 /** A token that looks like a file: a folder in it, or an extension of two or more letters and digits (not "e.g"). */
 const FILE_LIKE = /\/|\.[A-Za-z][A-Za-z0-9]{1,9}$/;
 
-/** The tokens in some prose that could be file paths, in order, without repeats; at most `MAX_TEXT_PATHS`. */
+/** A span that ends in a file extension: a file name, whatever spaces or brackets it has. */
+const ENDS_LIKE_FILE = /\.[A-Za-z][A-Za-z0-9]{1,9}$/;
+/** Text set off in backticks or quotes (an apostrophe inside a word is not a quote). */
+const QUOTED = /`([^`\n]+)`|"([^"\n]+)"|“([^”\n]+)”|(?<!\w)'([^'\n]+)'(?!\w)/g;
+
+/**
+ * The destinations of the Markdown links in a text (`[report](notes/Final report (v2).md)`, `[x](<a b.md>)`),
+ * parentheses balanced and a title dropped, each with where its link ends in the text.
+ */
+function linkDestinations(text: string): Array<{ value: string; start: number; end: number }> {
+  const found: Array<{ value: string; start: number; end: number }> = [];
+  let at = text.indexOf("](");
+  while (at !== -1) {
+    const start = at + 2;
+    let end = -1;
+    let value = "";
+    if (text[start] === "<") {
+      const close = text.indexOf(">", start);
+      if (close !== -1 && !text.slice(start, close).includes("\n")) {
+        value = text.slice(start + 1, close);
+        end = text.indexOf(")", close);
+      }
+    } else {
+      let depth = 0;
+      for (let index = start; index < text.length; index += 1) {
+        const char = text[index];
+        if (char === "\n") break;
+        if (char === "(") depth += 1;
+        else if (char === ")") {
+          if (depth === 0) {
+            end = index;
+            break;
+          }
+          depth -= 1;
+        }
+      }
+      if (end !== -1) value = text.slice(start, end).replace(/\s+("[^"]*"|'[^']*')$/, "");
+    }
+    if (end === -1) {
+      at = text.indexOf("](", start);
+      continue;
+    }
+    found.push({ value, start: at, end: end + 1 });
+    at = text.indexOf("](", end + 1);
+  }
+  return found;
+}
+
+/**
+ * The paths a text sets off — a Markdown link's destination, text in backticks or quotes — keeping their
+ * spaces and parentheses, and the text left for prose without those that end like a file name (whose
+ * pieces would only be truncated paths). A quoted sentence stays in the prose, which finds the paths in it.
+ */
+function setOffPaths(text: string): { spans: string[]; prose: string } {
+  const spans: string[] = [];
+  let prose = text;
+  const blank = (start: number, end: number) => {
+    prose = prose.slice(0, start) + " ".repeat(end - start) + prose.slice(end);
+  };
+  for (const link of linkDestinations(text)) {
+    spans.push(link.value);
+    blank(link.start, link.end);
+  }
+  for (const match of prose.matchAll(QUOTED)) {
+    const value = (match[1] ?? match[2] ?? match[3] ?? match[4] ?? "").trim();
+    if (ENDS_LIKE_FILE.test(value)) {
+      spans.push(value);
+      blank(match.index, match.index + match[0].length);
+    } else if (!/\s/.test(value)) spans.push(value);
+  }
+  return { spans, prose };
+}
+
+/**
+ * The paths in some texts that could be files, in order, without repeats; at most `MAX_TEXT_PATHS`. What a
+ * text sets off (`setOffPaths`) comes first, whole; then the tokens of the prose around it.
+ */
 export function pathsInText(texts: ReadonlyArray<string | null>): string[] {
   const found: string[] = [];
+  /** True once the cap is reached. */
+  const add = (candidate: string): boolean => {
+    const path = candidate.replace(/^@/, "");
+    if (path === "" || path.length > 400 || path.includes("://") || !FILE_LIKE.test(path) || found.includes(path)) return false;
+    found.push(path);
+    return found.length >= MAX_TEXT_PATHS;
+  };
   for (const text of texts) {
     if (text === null) continue;
-    for (const raw of text.split(PATH_BREAKS)) {
-      const token = raw.replace(/^@/, "").replace(TRAILING, "");
-      if (token === "" || token.length > 400 || token.includes("://") || !FILE_LIKE.test(token)) continue;
-      if (found.includes(token)) continue;
-      found.push(token);
-      if (found.length >= MAX_TEXT_PATHS) return found;
-    }
+    const { spans, prose } = setOffPaths(text);
+    for (const span of spans) if (add(span.trim().replace(/:\d+(?::\d+)?$/, ""))) return found;
+    for (const raw of prose.split(PATH_BREAKS)) if (add(raw.replace(TRAILING, ""))) return found;
   }
   return found;
 }
@@ -146,11 +230,40 @@ interface Found {
   real: string;
 }
 
+/** How the walk opens a folder; a test counts what it reads. */
+export type OpenDir = (path: string) => Promise<AsyncIterable<Dirent>>;
+
+/**
+ * At most `limit` entries of a folder, streamed so that a huge folder is not read whole, with `cut` when
+ * there were more. Null for a folder that went away.
+ */
+async function readFolder(openDir: OpenDir, path: string, limit: number): Promise<{ entries: Dirent[]; cut: boolean } | null> {
+  const entries: Dirent[] = [];
+  try {
+    // Leaving the loop early closes the folder.
+    for await (const entry of await openDir(path)) {
+      if (entries.length >= limit) return { entries, cut: true };
+      entries.push(entry);
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
+  return { entries, cut: false };
+}
+
 /**
  * Every file under `data/<taskId>/`, depth first in name order, with `more` when a cap cut the walk
- * short. A task with no folder has no files.
+ * short. A task with no folder has no files. No folder is read past the entries the walk has left, so the
+ * board's refresh costs no more for a folder of a hundred thousand files than for one of two thousand; a
+ * folder cut short lists the files of what was read, in name order.
  */
-export async function walkTaskFolder(root: string, taskId: string): Promise<{ files: Found[]; more: boolean }> {
+export async function walkTaskFolder(
+  root: string,
+  taskId: string,
+  openDir: OpenDir = opendir,
+): Promise<{ files: Found[]; more: boolean }> {
   const files: Found[] = [];
   if (!isTaskId(taskId)) return { files, more: false };
   const start = `${TASK_FILES_ROOT}/${taskId}`;
@@ -165,18 +278,12 @@ export async function walkTaskFolder(root: string, taskId: string): Promise<{ fi
   while (pending.length > 0) {
     const folder = pending.pop();
     if (folder === undefined) break;
-    let entries;
-    try {
-      entries = await readdir(folder.real, { withFileTypes: true });
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR") continue;
-      throw error;
-    }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const read = await readFolder(openDir, folder.real, entriesLeft);
+    if (read === null) continue;
+    const entries = read.entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    entriesLeft -= entries.length;
     const folders: Array<{ real: string; path: string; depth: number }> = [];
     for (const entry of entries) {
-      if (entriesLeft-- <= 0) return { files, more: true };
       if (isHiddenName(entry.name)) continue;
       const path = `${folder.path}/${entry.name}`;
       let real = join(folder.real, entry.name);
@@ -199,8 +306,10 @@ export async function walkTaskFolder(root: string, taskId: string): Promise<{ fi
         folders.push({ real, path, depth: folder.depth + 1 });
       }
     }
+    if (read.cut) return { files, more: true };
     // Reversed onto the stack, so the walk visits the folders in name order.
     pending.push(...folders.reverse());
+    if (entriesLeft <= 0 && pending.length > 0) return { files, more: true };
   }
   return { files, more: false };
 }
