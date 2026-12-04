@@ -45,9 +45,10 @@ const SECRET_NAMES: readonly RegExp[] = [
   // OpenSSH's key files, security-key (`_sk`) ones included.
   /^id_(rsa|dsa|ecdsa|ed25519)(_sk)?(\.pub)?$/i,
   /(^|\.)env(\.[\w-]+)?$/i,
-  // "credential(s)" or "secret(s)" as a word of the name, with any delimiter and suffixes:
-  // `credentials.backup.json`, `prod-credentials`, `secrets_production/`.
-  /(^|[-_.])(credentials?|secrets?)([-_.]|$)/i,
+  // "credential(s)" or "secret(s)" as a word of the name, between any characters that are not letters or
+  // digits: `credentials.backup.json`, `prod-credentials`, `Production secrets.json`, `secrets (prod)/`;
+  // not `secretary-notes.md` or `credentialing.md`.
+  /(^|[^a-z0-9])(credentials?|secrets?)([^a-z0-9]|$)/i,
   /^service[-_]?account.*\.json$/i,
 ];
 
@@ -131,10 +132,21 @@ function linkDestinations(text: string): Array<{ value: string; start: number; e
   return found;
 }
 
+/** A path written in a card's words, and what to try in its place when it names no file. */
+export interface PathCandidate {
+  path: string;
+  /**
+   * For a span set off whole (`"Read notes/report.md"`), its prose tokens (`notes/report.md`): tried only
+   * when the whole span is no file, so an existing file name with spaces wins over its pieces.
+   */
+  pieces: string[];
+}
+
 /**
- * The paths a text sets off — a Markdown link's destination, text in backticks or quotes — keeping their
+ * The spans a text sets off — a Markdown link's destination, text in backticks or quotes — keeping their
  * spaces and parentheses, and the text left for prose without those that end like a file name (whose
- * pieces would only be truncated paths). A quoted sentence stays in the prose, which finds the paths in it.
+ * pieces are tried only as the span's fallback). A quoted sentence that does not end like a file name
+ * stays in the prose, which finds the paths in it.
  */
 function setOffPaths(text: string): { spans: string[]; prose: string } {
   const spans: string[] = [];
@@ -156,26 +168,46 @@ function setOffPaths(text: string): { spans: string[]; prose: string } {
   return { spans, prose };
 }
 
+/** The tokens of some prose that look like files, without the punctuation around them. */
+function proseTokens(prose: string): string[] {
+  return prose.split(PATH_BREAKS).map((raw) => raw.replace(/^@/, "").replace(TRAILING, ""));
+}
+
+function looksLikePath(path: string): boolean {
+  return path !== "" && path.length <= 400 && !path.includes("://") && FILE_LIKE.test(path);
+}
+
 /**
  * The paths in some texts that could be files, in order, without repeats; at most `MAX_TEXT_PATHS`. What a
- * text sets off (`setOffPaths`) comes first, whole; then the tokens of the prose around it.
+ * text sets off (`setOffPaths`) comes first, whole, with its own tokens as its fallback; then the tokens
+ * of the prose around it.
  */
-export function pathsInText(texts: ReadonlyArray<string | null>): string[] {
-  const found: string[] = [];
+export function pathCandidates(texts: ReadonlyArray<string | null>): PathCandidate[] {
+  const found: PathCandidate[] = [];
+  const seen = new Set<string>();
   /** True once the cap is reached. */
-  const add = (candidate: string): boolean => {
+  const add = (candidate: string, pieces: string[]): boolean => {
     const path = candidate.replace(/^@/, "");
-    if (path === "" || path.length > 400 || path.includes("://") || !FILE_LIKE.test(path) || found.includes(path)) return false;
-    found.push(path);
+    if (!looksLikePath(path) || seen.has(path)) return false;
+    seen.add(path);
+    found.push({ path, pieces: pieces.filter((piece) => piece !== path && looksLikePath(piece)) });
     return found.length >= MAX_TEXT_PATHS;
   };
   for (const text of texts) {
     if (text === null) continue;
     const { spans, prose } = setOffPaths(text);
-    for (const span of spans) if (add(span.trim().replace(/:\d+(?::\d+)?$/, ""))) return found;
-    for (const raw of prose.split(PATH_BREAKS)) if (add(raw.replace(TRAILING, ""))) return found;
+    for (const span of spans) {
+      const path = span.trim().replace(/:\d+(?::\d+)?$/, "");
+      if (add(path, [...new Set(proseTokens(path))])) return found;
+    }
+    for (const token of proseTokens(prose)) if (add(token, [])) return found;
   }
   return found;
+}
+
+/** The paths of `pathCandidates`, whole. */
+export function pathsInText(texts: ReadonlyArray<string | null>): string[] {
+  return pathCandidates(texts).map((candidate) => candidate.path);
 }
 
 function isInside(root: string, candidate: string): boolean {
@@ -321,21 +353,34 @@ export interface CardFilesQuery {
   paths: readonly string[];
 }
 
-async function collect(home: string, query: CardFilesQuery): Promise<{ found: Found[]; more: boolean; written: string[] }> {
+async function collect(
+  home: string,
+  taskId: string | null,
+  candidates: readonly PathCandidate[],
+): Promise<{ found: Found[]; more: boolean; written: string[] }> {
   // A home not made yet has no files, rather than an error on every card at every refresh.
   const root = await realOrNull(home);
   if (root === null) return { found: [], more: false, written: [] };
-  const walked = query.taskId === null ? { files: [], more: false } : await walkTaskFolder(root, query.taskId);
+  const walked = taskId === null ? { files: [], more: false } : await walkTaskFolder(root, taskId);
   const seen = new Set(walked.files.map((file) => file.path));
   const found = [...walked.files];
   const written: string[] = [];
-  for (const path of query.paths.slice(0, MAX_TEXT_PATHS)) {
-    const shown = await resolveWrittenPath(root, path);
-    if (shown === null) continue;
-    written.push(shown);
-    if (seen.has(shown)) continue;
+  const keep = (shown: string) => {
+    if (!written.includes(shown)) written.push(shown);
+    if (seen.has(shown)) return;
     seen.add(shown);
     found.push({ path: shown, real: join(root, shown) });
+  };
+  for (const candidate of candidates.slice(0, MAX_TEXT_PATHS)) {
+    const whole = await resolveWrittenPath(root, candidate.path);
+    if (whole !== null) {
+      keep(whole);
+      continue;
+    }
+    for (const piece of candidate.pieces.slice(0, MAX_TEXT_PATHS)) {
+      const shown = await resolveWrittenPath(root, piece);
+      if (shown !== null) keep(shown);
+    }
   }
   return { found, more: walked.more, written };
 }
@@ -346,7 +391,7 @@ async function collect(home: string, query: CardFilesQuery): Promise<{ found: Fo
  */
 export async function summarizeCardFiles(home: string, taskId: string | null, texts: ReadonlyArray<string | null>): Promise<CardFiles> {
   const usableTask = taskId !== null && isTaskId(taskId) ? taskId : null;
-  const { found, more, written } = await collect(home, { taskId: usableTask, paths: pathsInText(texts) });
+  const { found, more, written } = await collect(home, usableTask, pathCandidates(texts));
   if (found.length === 0) return NO_FILES;
   return { taskId: usableTask, paths: written, count: found.length, more };
 }
@@ -356,7 +401,7 @@ export async function summarizeCardFiles(home: string, taskId: string | null, te
  * left out.
  */
 export async function listCardFiles(home: string, query: CardFilesQuery): Promise<{ files: CardFile[]; more: boolean }> {
-  const { found, more } = await collect(home, query);
+  const { found, more } = await collect(home, query.taskId, query.paths.map((path) => ({ path, pieces: [] })));
   const files: CardFile[] = [];
   for (const { path, real } of found) {
     const info = await stat(real).catch(() => null);

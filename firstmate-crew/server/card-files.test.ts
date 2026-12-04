@@ -45,7 +45,7 @@ async function touch(dir: string, path: string, seconds: number): Promise<void> 
 }
 
 describe("isHiddenName", () => {
-  it.each([".env", ".env.local", ".git", ".DS_Store", "AuthKey_ABC123.p8", "cert.pem", "server.key", "id_rsa", "id_ed25519.pub", "prod.env", "credentials.json", "secrets.md", "service-account-prod.json", "store.p12", "id_ed25519_sk", "id_ecdsa_sk", "id_ecdsa_sk.pub", "credentials.backup.json", "credentials-prod.json", "secrets.production.json", "prod-credentials", "secrets_production", "credential.txt", "app.secret.yaml"])(
+  it.each([".env", ".env.local", ".git", ".DS_Store", "AuthKey_ABC123.p8", "cert.pem", "server.key", "id_rsa", "id_ed25519.pub", "prod.env", "credentials.json", "secrets.md", "service-account-prod.json", "store.p12", "id_ed25519_sk", "id_ecdsa_sk", "id_ecdsa_sk.pub", "credentials.backup.json", "credentials-prod.json", "secrets.production.json", "prod-credentials", "secrets_production", "credential.txt", "app.secret.yaml", "credentials backup.json", "Production secrets.json", "secrets (production)", "my_secret"])(
     "hides %s",
     (name) => expect(isHiddenName(name)).toBe(true),
   );
@@ -307,5 +307,37 @@ describe("review pass 1", () => {
     expect(walked.files).toHaveLength(MAX_CARD_FILES);
     expect(read).toBeGreaterThan(0);
     expect(read).toBeLessThanOrEqual(2001);
+  });
+});
+
+describe("review pass 2", () => {
+  it("lists no credential or secret named with spaces or brackets, by its name, a folder's or a link's target", async () => {
+    const dir = await home({
+      "data/t/report.md": "r",
+      "data/t/secretary-notes.md": "s",
+      "data/t/credentialing.md": "c",
+      "data/t/credentials backup.json": "{}",
+      "data/t/Production secrets.json": "{}",
+      "data/t/secrets (production)/notes.md": "n",
+      "vault/Production secrets.json": "{}",
+    });
+    await symlink(join(dir, "vault/Production secrets.json"), join(dir, "data/t/plain.json"));
+    const written = ['"vault/Production secrets.json"', '"data/t/secrets (production)/notes.md"', '"data/t/credentials backup.json"', "data/t/plain.json"];
+    const listed = await listCardFiles(dir, { taskId: "t", paths: written.map((path) => path.replaceAll('"', "")) });
+    expect(listed.files.map((file) => file.path).sort()).toEqual(["data/t/credentialing.md", "data/t/report.md", "data/t/secretary-notes.md"]);
+    const summary = await summarizeCardFiles(dir, null, [written.join(" and ")]);
+    expect(summary).toEqual(NO_FILES);
+  });
+
+  it("finds the file a quoted instruction ends with, and still prefers a whole quoted file name to its pieces", async () => {
+    const dir = await home({
+      "notes/report.md": "r",
+      "notes/Final report (v2).md": "f",
+      "notes/Final": "a file the quote's first piece would name",
+    });
+    const instruction = await summarizeCardFiles(dir, null, ['Follow "Read notes/report.md".', "The note says 'see notes/report.md'."]);
+    expect(instruction).toMatchObject({ paths: ["notes/report.md"], count: 1 });
+    const whole = await summarizeCardFiles(dir, null, ['Read "notes/Final report (v2).md" first.']);
+    expect(whole).toMatchObject({ paths: ["notes/Final report (v2).md"], count: 1 });
   });
 });

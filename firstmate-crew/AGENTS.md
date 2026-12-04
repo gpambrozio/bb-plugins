@@ -125,10 +125,11 @@ Do not break these; each was paid for.
   `server/card-files.ts` lists `data/<task id>/` (a task id of the backlog's id shape; never `.`, `..` or a
   hidden name) and the paths a card's words name (its backlog line, kept whole as `BacklogItem.line`, its
   crewmate's status line, a suggestion's label and prompt). A path set off in backticks, quotes or a
-  Markdown link's destination is taken whole, spaces and brackets included, before the prose's tokens. A
+  Markdown link's destination is taken whole, spaces and brackets included, before the prose's tokens; its
+  own tokens are tried only when the whole names no file (`"Read notes/report.md"`). A
   link is followed only when its target is in the home; a hidden name (leading dot) or a key-like one
   (`*.p8`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519_sk`, `*.env`, a name with the word `credentials` or
-  `secrets` in it…) is skipped at every depth, file or folder, for the link's name and its target's; a
+  `secrets` in it between any non-alphanumeric characters…) is skipped at every depth, file or folder, for the link's name and its target's; a
   folder is walked once; and the walk stops at 200 files, 2,000 entries or six folders down, saying there
   are more. It streams each folder (`opendir`) and reads no entry past that budget, since the board's
   refresh walks every card's folder every ten seconds. Summaries are not cached: a folder's time changes
