@@ -602,6 +602,13 @@ and the mobile app's web view allow it only within a click — so call it before
 the click handler. bb's desktop app sets no permission handler on its main window, so reads work there
 without a prompt (read from its `app.asar`; `screen-sharing/AGENTS.md`).
 
+**bb's file preview shows most files.** `useBbNavigate().experimental_openFilePreview` opens a file as a
+tab of the surface's side panel, beside a plugin's tab: text and code, Markdown, CSV and HTML (each with a
+Preview / Raw toggle, HTML in a frame), images (with a full-screen lightbox) and video; anything else shows
+its name, type and size with a Download button (bb 0.50.1's `FilePreview` chunk). It is bb's web app, so
+it works from a phone through bb Connect, and it needs no plugin route to serve the file
+(`firstmate-crew/app/card-files.tsx`).
+
 **`@pierre/diffs` redraws on identity.** A `PatchDiff` whose `lineAnnotations` (or `options`) is a new
 object re-renders the whole file's diff, so keep both stable across re-renders (memoize them, share
 unchanged data after a refetch, and never pass a fresh `[]`), or every refresh flickers every file

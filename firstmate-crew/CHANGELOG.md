@@ -5,6 +5,20 @@ Notable changes to `firstmate`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.12.0
+
+### Added
+
+- **Files on every card.** A card whose task has produced files — reports, checklists, screenshots,
+  review passes, results — shows a **Files** button with their count. It opens a list of them, newest
+  first, with each one's folder, size and age; the first mate's own instructions to the worker are
+  folded away under them. Pick a file to open it in bb beside the board: Markdown, text, HTML, images and
+  video show there, also from a phone through bb Connect, and anything else offers a download. The list
+  is read again every time it opens, so new files show up straight away. Files the card's line or the
+  worker's last words name count too, and so do those a suggestion names. A card with no files has no
+  button. Only files inside the first mate's home are listed, never hidden ones or key files such as
+  `.env`.
+
 ## 0.11.0
 
 ### Added

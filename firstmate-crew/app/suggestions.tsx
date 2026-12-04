@@ -19,7 +19,8 @@ import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "
 
 import { Icon } from "../components/ui/icon";
 import type { rpcContract } from "../server";
-import type { Suggestion } from "../shared/types";
+import type { Suggestion, SuggestionCard as SuggestionWithFiles } from "../shared/types";
+import { CardFilesButton } from "./card-files";
 import { reportError } from "./notify";
 import { suggestionRemovals } from "./suggestion-removals";
 import { useMateSender } from "./use-mate-sender";
@@ -29,7 +30,7 @@ export function Suggestions({
   mateThreadId,
   onChanged,
 }: {
-  suggestions: readonly Suggestion[];
+  suggestions: readonly SuggestionWithFiles[];
   mateThreadId: string;
   onChanged: () => void;
 }) {
@@ -54,7 +55,7 @@ export function Suggestions({
   function remove(suggestion: Suggestion, method: "suggestion.remove" | "suggestion.dismiss"): void {
     void suggestionRemovals.run(suggestion, () =>
       rpc
-        .call(method, suggestion)
+        .call(method, { label: suggestion.label, prompt: suggestion.prompt })
         .then(onChanged)
         .catch(reportError),
     );
@@ -67,6 +68,7 @@ export function Suggestions({
         <SuggestionCard
           key={`${index}:${suggestion.label}`}
           suggestion={suggestion}
+          mateThreadId={mateThreadId}
           busy={suggestionRemovals.pending(suggestion)}
           sending={mate.sending}
           onPick={() => pick(suggestion)}
@@ -79,12 +81,14 @@ export function Suggestions({
 
 function SuggestionCard({
   suggestion,
+  mateThreadId,
   busy,
   sending,
   onPick,
   onRemove,
 }: {
-  suggestion: Suggestion;
+  suggestion: SuggestionWithFiles;
+  mateThreadId: string;
   busy: boolean;
   sending: boolean;
   onPick: () => void;
@@ -120,6 +124,13 @@ function SuggestionCard({
             </>
           )}
         </button>
+        <CardFilesButton
+          files={suggestion.files}
+          mateThreadId={mateThreadId}
+          subject={`the suggestion "${suggestion.label}"`}
+          compact
+          className="h-auto self-stretch rounded-none px-2 max-md:pointer-coarse:h-auto"
+        />
         {expanded || clipped.cut ? (
           <button
             type="button"

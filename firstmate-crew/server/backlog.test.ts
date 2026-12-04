@@ -109,6 +109,12 @@ describe("parseBacklog", () => {
     expect(none?.actions).toEqual([]);
   });
 
+  it("keeps the line as written, groups and actions included, for the paths the board looks for in it", () => {
+    const line = "fix-login - Fix login (note: see data/fix-login/phone.md) (actions: Read => Read notes/a.md) data/fix-login/report.md";
+    const [item] = parseBacklog(`## Done\n- [x] ${line}\n`);
+    expect(item?.line).toBe(line);
+  });
+
   it("drops an unclosed actions field and still reads the rest of the line", () => {
     const [item] = parseBacklog("## Queued\n- [ ] pick-db - Choose the database (kind: captain) (hold: which?) (actions: Postgres => Use (Postgres");
     expect(item).toMatchObject({ id: "pick-db", title: "Choose the database", kind: "captain", hold: "which?", actions: [] });

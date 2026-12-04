@@ -83,6 +83,19 @@ export function watchStatusText(watch: WatchSummary, now: number = Date.now()): 
   return parts.join(" · ");
 }
 
+/** A file's size for a list: "812 B", "4.2 KB", "13 MB". */
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
 /** A pull request's address without the host: "owner/repo/pull/12". */
 export function shortUrl(url: string): string {
   return url.replace(/^https?:\/\/(www\.)?github\.com\//, "");

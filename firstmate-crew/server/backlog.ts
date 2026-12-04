@@ -245,6 +245,7 @@ function parseItem(section: BacklogSection, line: string): BacklogItem | null {
     url,
     reportPath: reportPath ?? field(groups, "report"),
     outcome: outcome === null ? null : `${outcome[1]?.toLowerCase()} ${outcome[2]?.trim()}`.trim(),
+    line,
   };
 }
 

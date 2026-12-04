@@ -13,6 +13,7 @@ import { FLEET_TAG, INTRO_TAG, rpcContract } from "./shared/contract";
 import { STATE_DIR } from "./shared/types";
 import { AUTOCOMPACT_INTERVAL_MS, checkAutoCompact, FailureLog } from "./server/autocompact";
 import { bbProjects, bbThreads } from "./server/bb-ports";
+import { listCardFiles } from "./server/card-files";
 import { acknowledgeCharter, NEW_CHARTER_FILE, writeNewCharter } from "./server/charter-file";
 import { firstmateCli } from "./server/cli";
 import { endCrew, interruptCrew, noteCrew, relaunchCrew, steerCrew } from "./server/crew";
@@ -421,6 +422,7 @@ export default async function plugin(bb: BbPluginApi) {
       await acknowledgeCharter(await currentHome());
       return null;
     },
+    "card.files": async (query) => listCardFiles(await currentHome(), query),
     "watch.note": async ({ file }) => readWatchNote(await currentHome(), file),
     "watch.toggle": async ({ name, enabled }) => {
       // Read and written as one step, so two quick toggles cannot undo each other.

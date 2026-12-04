@@ -1,0 +1,232 @@
+import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { NO_FILES } from "../shared/types";
+import {
+  MAX_CARD_FILES,
+  MAX_TEXT_PATHS,
+  fileKind,
+  isHiddenName,
+  isTaskId,
+  listCardFiles,
+  pathsInText,
+  resolveWrittenPath,
+  summarizeCardFiles,
+} from "./card-files";
+
+const tempDirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function tempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+/** A home with the given files (relative path → content), each written with its folders. */
+async function home(files: Record<string, string> = {}): Promise<string> {
+  const dir = await tempDir("firstmate-card-files-");
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(join(dir, path, ".."), { recursive: true });
+    await writeFile(join(dir, path), content);
+  }
+  return dir;
+}
+
+async function touch(dir: string, path: string, seconds: number): Promise<void> {
+  await utimes(join(dir, path), seconds, seconds);
+}
+
+describe("isHiddenName", () => {
+  it.each([".env", ".env.local", ".git", ".DS_Store", "AuthKey_ABC123.p8", "cert.pem", "server.key", "id_rsa", "id_ed25519.pub", "prod.env", "credentials.json", "secrets.md", "service-account-prod.json", "store.p12"])(
+    "hides %s",
+    (name) => expect(isHiddenName(name)).toBe(true),
+  );
+
+  it.each(["report.md", "brief.md", "checklist-phone.md", "home.png", "result.json", "report.html", "pass-2.md", "backup.tar.gz", "environment.md", "keynote.md"])(
+    "shows %s",
+    (name) => expect(isHiddenName(name)).toBe(false),
+  );
+});
+
+describe("isTaskId", () => {
+  it("takes the backlog's id shape and nothing that leaves data/", () => {
+    expect(isTaskId("fix-login")).toBe(true);
+    expect(isTaskId("v0.2_release")).toBe(true);
+    for (const bad of ["", ".", "..", "../x", "a/b", ".hidden", "with space", "x".repeat(65)]) expect(isTaskId(bad)).toBe(false);
+  });
+});
+
+describe("fileKind", () => {
+  it("tells the first mate's instructions from what the work produced", () => {
+    for (const name of ["brief.md", "brief-2.md", "relaunch.md", "relaunch-3.md", "steer-1.md", "pass-2-request.md"]) expect(fileKind(name)).toBe("instruction");
+    for (const name of ["report.md", "pass-2.md", "briefing-notes.png", "checklist.md", "steering.png"]) expect(fileKind(name)).toBe("work");
+  });
+});
+
+describe("pathsInText", () => {
+  it("finds paths in prose, without the punctuation around them, once each", () => {
+    expect(
+      pathsInText([
+        "- [x] fix-login - Fix login (merged 2026-09-21) see data/fix-login/report.md, then `data/fix-login/phone.md`.",
+        "done: PR https://github.com/you/web/pull/42 (report: data/fix-login/report.md:12)",
+        null,
+      ]),
+    ).toEqual(["data/fix-login/report.md", "data/fix-login/phone.md"]);
+  });
+
+  it("leaves out URLs, words and versions with no folder or letter extension", () => {
+    expect(pathsInText(["merged https://x.io/a.md in v0.11.0 at 3.5 e.g. fine"])).toEqual([]);
+  });
+
+  it("stops at a cap", () => {
+    const many = Array.from({ length: MAX_TEXT_PATHS + 5 }, (_, index) => `data/x/f${index}.md`).join(" ");
+    expect(pathsInText([many])).toHaveLength(MAX_TEXT_PATHS);
+  });
+});
+
+describe("resolveWrittenPath", () => {
+  it("takes a file in the home written relative, absolute or under ~", async () => {
+    const dir = await home({ "data/t/report.md": "r" });
+    const root = await realpath(dir);
+    expect(await resolveWrittenPath(root, "data/t/report.md")).toBe("data/t/report.md");
+    expect(await resolveWrittenPath(root, "./data/t/../t/report.md")).toBe("data/t/report.md");
+    expect(await resolveWrittenPath(root, join(root, "data/t/report.md"))).toBe("data/t/report.md");
+    if (root.startsWith(homedir() + "/")) {
+      expect(await resolveWrittenPath(root, `~/${relative(homedir(), root)}/data/t/report.md`)).toBe("data/t/report.md");
+    }
+  });
+
+  it("refuses what is missing, a folder, outside the home, hidden or a secret", async () => {
+    const dir = await home({ "data/t/report.md": "r", "data/t/.env": "TOKEN=1", "data/t/AuthKey.p8": "key", "notes.md": "n" });
+    const outside = await tempDir("firstmate-outside-");
+    await writeFile(join(outside, "secret.md"), "no");
+    await symlink(outside, join(dir, "data", "escape"));
+    await symlink(join(dir, "data/t/.env"), join(dir, "data/t/env-link.md"));
+    const root = await realpath(dir);
+    for (const written of [
+      "data/t/missing.md",
+      "data/t",
+      "../outside.md",
+      "data/../../etc/passwd",
+      join(outside, "secret.md"),
+      "data/escape/secret.md",
+      "data/t/.env",
+      "data/t/AuthKey.p8",
+      "data/t/env-link.md",
+      "/etc/hosts",
+    ]) {
+      expect(await resolveWrittenPath(root, written), written).toBeNull();
+    }
+  });
+});
+
+describe("listCardFiles", () => {
+  it("lists the task's folder recursively, newest first, with name, folder, size and kind", async () => {
+    const dir = await home({
+      "data/fix-login/brief.md": "brief",
+      "data/fix-login/report.md": "a report",
+      "data/fix-login/shots/home.png": "png",
+      "data/other/report.md": "not this task",
+    });
+    await touch(dir, "data/fix-login/brief.md", 1_000);
+    await touch(dir, "data/fix-login/report.md", 3_000);
+    await touch(dir, "data/fix-login/shots/home.png", 2_000);
+
+    const { files, more } = await listCardFiles(dir, { taskId: "fix-login", paths: [] });
+    expect(more).toBe(false);
+    expect(files).toEqual([
+      { path: "data/fix-login/report.md", name: "report.md", folder: "data/fix-login", size: 8, modifiedMs: 3_000_000, kind: "work" },
+      { path: "data/fix-login/shots/home.png", name: "home.png", folder: "data/fix-login/shots", size: 3, modifiedMs: 2_000_000, kind: "work" },
+      { path: "data/fix-login/brief.md", name: "brief.md", folder: "data/fix-login", size: 5, modifiedMs: 1_000_000, kind: "instruction" },
+    ]);
+  });
+
+  it("adds the files the card's words name, once, and refuses the rest", async () => {
+    const dir = await home({ "data/t/report.md": "r", "notes/plan.md": "p" });
+    const { files } = await listCardFiles(dir, { taskId: "t", paths: ["data/t/report.md", "notes/plan.md", "../../etc/passwd", "/etc/hosts"] });
+    expect(files.map((file) => file.path).sort()).toEqual(["data/t/report.md", "notes/plan.md"]);
+  });
+
+  it("never lists hidden files, secrets, or anything a link leads to outside the home", async () => {
+    const dir = await home({
+      "data/t/report.md": "r",
+      "data/t/.env": "TOKEN=1",
+      "data/t/AuthKey_X.p8": "key",
+      "data/t/.git/config": "x",
+      "data/t/sub/cert.pem": "pem",
+      "data/shared/notes.md": "shared",
+    });
+    const outside = await tempDir("firstmate-outside-");
+    await writeFile(join(outside, "secret.md"), "no");
+    await symlink(outside, join(dir, "data/t/escape"));
+    await symlink(join(outside, "secret.md"), join(dir, "data/t/secret-link.md"));
+    await symlink(join(dir, "data/t/.env"), join(dir, "data/t/env.md"));
+    // A link inside the home is followed, and a loop is walked once.
+    await symlink(join(dir, "data/shared"), join(dir, "data/t/shared"));
+    await symlink(join(dir, "data/t"), join(dir, "data/t/sub/loop"));
+
+    const { files } = await listCardFiles(dir, { taskId: "t", paths: [] });
+    expect(files.map((file) => file.path).sort()).toEqual(["data/t/report.md", "data/t/shared/notes.md"]);
+  });
+
+  it("lists nothing for a task folder that is a link to the home itself", async () => {
+    const dir = await home({ "AGENTS.md": "charter", "data/backlog.md": "b" });
+    await symlink(dir, join(dir, "data", "loop"));
+    expect(await listCardFiles(dir, { taskId: "loop", paths: [] })).toEqual({ files: [], more: false });
+  });
+
+  it("is empty, not an error, for a home that does not exist yet", async () => {
+    const dir = join(await tempDir("firstmate-no-home-"), "FirstMate");
+    expect(await listCardFiles(dir, { taskId: "t", paths: ["data/t/report.md"] })).toEqual({ files: [], more: false });
+    expect(await summarizeCardFiles(dir, "t", ["data/t/report.md"])).toEqual(NO_FILES);
+  });
+
+  it("refuses a task id that would leave data/", async () => {
+    const dir = await home({ "AGENTS.md": "charter", "data/backlog.md": "b" });
+    for (const taskId of ["..", "../..", ".", "a/../..", ".hidden"]) {
+      expect((await listCardFiles(dir, { taskId, paths: [] })).files, taskId).toEqual([]);
+    }
+  });
+
+  it("stops at its cap and says there are more", async () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index < MAX_CARD_FILES + 3; index++) files[`data/big/f${String(index).padStart(3, "0")}.md`] = "x";
+    const dir = await home(files);
+    const listed = await listCardFiles(dir, { taskId: "big", paths: [] });
+    expect(listed.files).toHaveLength(MAX_CARD_FILES);
+    expect(listed.more).toBe(true);
+  });
+});
+
+describe("summarizeCardFiles", () => {
+  it("counts the task's folder and the paths its words name", async () => {
+    const dir = await home({ "data/t/report.md": "r", "data/t/brief.md": "b", "notes/plan.md": "p" });
+    expect(await summarizeCardFiles(dir, "t", ["- [x] t - Thing data/t/report.md notes/plan.md"])).toEqual({
+      taskId: "t",
+      paths: ["data/t/report.md", "notes/plan.md"],
+      count: 3,
+      more: false,
+    });
+  });
+
+  it("finds files from words alone, for a card with no task", async () => {
+    const dir = await home({ "data/old/report.html": "<p>r</p>" });
+    expect(await summarizeCardFiles(dir, null, ["Review data/old/report.html", "and nothing else"])).toEqual({
+      taskId: null,
+      paths: ["data/old/report.html"],
+      count: 1,
+      more: false,
+    });
+  });
+
+  it("is no files for a task with no folder and words that name none", async () => {
+    const dir = await home({ "data/backlog.md": "b" });
+    expect(await summarizeCardFiles(dir, "queued-task", ["- [ ] queued-task - Later data/missing.md"])).toEqual(NO_FILES);
+    expect(await summarizeCardFiles(dir, "../..", [null])).toEqual(NO_FILES);
+  });
+});

@@ -19,6 +19,7 @@ import { cn } from "../lib/utils";
 import type { rpcContract } from "../server";
 import type { BacklogAction, ColumnId, FleetCard } from "../shared/types";
 import { useAutoGrow } from "./auto-grow";
+import { CardFilesButton } from "./card-files";
 import { ClampedText } from "./clamped-text";
 import { ConfirmDialog } from "./confirm-dialog";
 import { useCardDraft } from "./drafts";
@@ -125,7 +126,12 @@ export function Card({
 
   return (
     <div className={cn("flex flex-col gap-2 rounded-lg border border-l-4 border-border bg-card p-3 text-card-foreground", TONES[card.column])}>
-      <ClampedText text={card.title} label="title" className="text-sm font-semibold" />
+      <div className="flex min-w-0 items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <ClampedText text={card.title} label="title" className="text-sm font-semibold" />
+        </div>
+        <CardFilesButton files={card.files} mateThreadId={mateThreadId} subject={subject.id} className="-mr-1 -mt-0.5" />
+      </div>
       {facts.length === 0 ? null : <div className="text-xs text-muted-foreground">{facts.join(" · ")}</div>}
       {card.report === null ? (
         backlog === null ? null : <div className="text-xs text-muted-foreground">Backlog: {backlog.section}</div>

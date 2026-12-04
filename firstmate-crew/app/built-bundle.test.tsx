@@ -44,6 +44,10 @@ beforeAll(async () => {
     tailwindMerge: await import("tailwind-merge"),
     radixAlertDialog: await import("@radix-ui/react-alert-dialog"),
     radixDialog: await import("@radix-ui/react-dialog"),
+    radixPopover: await import("@radix-ui/react-popover"),
+    // A bundle whose bb shims zod for plugin apps reads it from here too, as one built while shooting the
+    // screenshots did.
+    zod: await import("zod"),
     classVarianceAuthority: await import("class-variance-authority"),
   });
 });
