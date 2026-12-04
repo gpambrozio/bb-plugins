@@ -371,18 +371,24 @@ async function collect(
     seen.add(shown);
     found.push({ path: shown, real: join(root, shown) });
   };
+  // One budget for every written path a card keeps, whole or a fallback piece, so the board's summary and
+  // the popover's read (which sends the summary's paths back) find the same files, within the contract.
+  const full = () => written.length >= MAX_TEXT_PATHS;
   for (const candidate of candidates.slice(0, MAX_TEXT_PATHS)) {
+    if (full()) break;
     const whole = await resolveWrittenPath(root, candidate.path);
     if (whole !== null) {
       keep(whole);
       continue;
     }
     for (const piece of candidate.pieces.slice(0, MAX_TEXT_PATHS)) {
+      if (full()) break;
       const shown = await resolveWrittenPath(root, piece);
       if (shown !== null) keep(shown);
     }
   }
-  return { found, more: walked.more, written };
+  // A card whose words fill the budget may name more files; the summary and the popover both say so.
+  return { found, more: walked.more || full(), written };
 }
 
 /**

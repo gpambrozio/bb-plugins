@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { rpcContract } from "../shared/contract";
 import { NO_FILES } from "../shared/types";
 import {
   MAX_CARD_FILES,
@@ -339,5 +340,43 @@ describe("review pass 2", () => {
     expect(instruction).toMatchObject({ paths: ["notes/report.md"], count: 1 });
     const whole = await summarizeCardFiles(dir, null, ['Read "notes/Final report (v2).md" first.']);
     expect(whole).toMatchObject({ paths: ["notes/Final report (v2).md"], count: 1 });
+  });
+});
+
+describe("review pass 3: one budget for written paths", () => {
+  /** A summary of the card's words, the popover's read of it as the app sends it, and what that read lists. */
+  async function roundTrip(fileCount: number, quotes: string[]) {
+    const dir = await home(Object.fromEntries(Array.from({ length: fileCount }, (_, index) => [`notes/r${index}.md`, "r"])));
+    const summary = await summarizeCardFiles(dir, null, quotes);
+    const request = rpcContract["card.files"].input.parse({ taskId: summary.taskId, paths: summary.paths });
+    const listed = await listCardFiles(dir, request);
+    return { summary, listed };
+  }
+
+  /** A quoted instruction naming the given reports, so each is a fallback piece. */
+  const quote = (from: number, to: number) =>
+    `"Read ${Array.from({ length: to - from }, (_, index) => `notes/r${from + index}.md`).join(" and ")}"`;
+
+  it("keeps two quoted instructions naming 11 reports each to the budget, in the summary and the popover", async () => {
+    const { summary, listed } = await roundTrip(22, [quote(0, 11), quote(11, 22)]);
+    expect(summary.paths).toHaveLength(MAX_TEXT_PATHS);
+    expect(summary.count).toBe(MAX_TEXT_PATHS);
+    expect(listed.files).toHaveLength(summary.count);
+    expect([summary.more, listed.more]).toEqual([true, true]);
+  });
+
+  it("sends a valid read for three quoted instructions naming 20 reports each (60 paths, over the RPC's 50)", async () => {
+    const { summary, listed } = await roundTrip(60, [quote(0, 20), quote(20, 40), quote(40, 60)]);
+    expect(summary.paths.length).toBeLessThanOrEqual(50);
+    expect(summary.count).toBe(MAX_TEXT_PATHS);
+    expect(listed.files).toHaveLength(summary.count);
+    expect([summary.more, listed.more]).toEqual([true, true]);
+  });
+
+  it("says nothing is left out below the budget", async () => {
+    const { summary, listed } = await roundTrip(19, [quote(0, 10), quote(10, 19)]);
+    expect(summary.count).toBe(19);
+    expect(listed.files).toHaveLength(19);
+    expect([summary.more, listed.more]).toEqual([false, false]);
   });
 });
