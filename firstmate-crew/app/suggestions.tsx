@@ -21,6 +21,7 @@ import { Icon } from "../components/ui/icon";
 import type { rpcContract } from "../server";
 import type { Suggestion, SuggestionCard as SuggestionWithFiles } from "../shared/types";
 import { CardFilesButton } from "./card-files";
+import { ErrorBoundary } from "./error-boundary";
 import { reportError } from "./notify";
 import { suggestionRemovals } from "./suggestion-removals";
 import { useMateSender } from "./use-mate-sender";
@@ -65,15 +66,16 @@ export function Suggestions({
     <section className="flex flex-col gap-2">
       <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Suggestions</h3>
       {suggestions.map((suggestion, index) => (
-        <SuggestionCard
-          key={`${index}:${suggestion.label}`}
-          suggestion={suggestion}
-          mateThreadId={mateThreadId}
-          busy={suggestionRemovals.pending(suggestion)}
-          sending={mate.sending}
-          onPick={() => pick(suggestion)}
-          onRemove={() => remove(suggestion, "suggestion.dismiss")}
-        />
+        <ErrorBoundary key={`${index}:${suggestion.label}`} what={`the suggestion "${suggestion.label}"`} resetKey={suggestion}>
+          <SuggestionCard
+            suggestion={suggestion}
+            mateThreadId={mateThreadId}
+            busy={suggestionRemovals.pending(suggestion)}
+            sending={mate.sending}
+            onPick={() => pick(suggestion)}
+            onRemove={() => remove(suggestion, "suggestion.dismiss")}
+          />
+        </ErrorBoundary>
       ))}
     </section>
   );

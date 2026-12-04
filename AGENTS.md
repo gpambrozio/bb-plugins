@@ -636,6 +636,12 @@ operating system's. The app also has a compact viewport (`isCompactViewport` on 
 narrow window too. A throwing slot collapses to a "plugin crashed" chip instead of taking the app down,
 so a blank area is a crash to look for in the console, not a layout bug.
 
+**An updated app can be handed the previous version's data.** Installing a new version with the plugin's
+tab open, the new app rendered a read shaped by the old version (bb 0.50.1): `firstmate-crew` 0.12.0
+crashed whole on cards that had no `files`, a field 0.12.0 added. Read a field a release adds as possibly
+missing in the app, and put an error boundary around each item of a list, so one item cannot take the
+slot down (`firstmate-crew/app/error-boundary.tsx`).
+
 **A bb component the SDK does not export can be copied from bb** (MIT; `get-bb/bb`'s
 `apps/app/src`), with its source, commit and licence noted — `terminals/app/bb-tab-strip/` holds bb's
 tab strip that way (the SDK and the `@bb` registry have only its parts, at bb 0.48.1). A copy meets

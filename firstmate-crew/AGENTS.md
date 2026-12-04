@@ -133,6 +133,12 @@ Do not break these; each was paid for.
   no listed file: the app opens it with `experimental_openFilePreview` in the first mate's workspace, the
   home, so bb serves it with its own preview, which works through bb Connect. bb's sheet keeps the
   popover's content mounted after it closes, so the list is keyed by opening.
+- **The board draws whatever a read brings, card by card.** Installing 0.12.0 over 0.11.0 with the FirstMate
+  tab open crashed the whole tab: the board the old copy had read, with no `files` anywhere, reached the
+  new Files button. So a field added to `Fleet` is read as possibly missing in the app (`CardFilesButton`
+  takes `files: CardFiles | undefined`), and each card, each suggestion and each Files button sits in an
+  `ErrorBoundary` (`app/error-boundary.tsx`): what cannot be drawn is logged and becomes a note (a card)
+  or nothing (a suggestion, a button), and the next read of the board tries it again.
 - **One watch runner at a time, drained before the next.** `WatchRunner.stop()` resolves only once its
   ticks, runs, deliveries and saves have settled, and `server.ts` changes runners through `syncRunner`,
   one change at a time, so a delivery still sending cannot overwrite what a new runner saved.

@@ -22,6 +22,7 @@ import type { rpcContract } from "../server";
 import type { CardFile, CardFiles } from "../shared/types";
 import { fileSize, relativeTime } from "./format";
 import { errorText } from "./notify";
+import { ErrorBoundary } from "./error-boundary";
 import { useOpenHomeFile } from "./use-open-home-file";
 
 type Listing =
@@ -31,7 +32,10 @@ type Listing =
 
 /**
  * The button, or nothing for a card with no files. Opening a file needs the first mate's workspace, so a
- * card shown with no first mate aboard gets no button either.
+ * card shown with no first mate aboard gets no button either. A board read from an older copy of the
+ * plugin has no `files` at all: bb keeps the last read of the board across an update of the plugin, and
+ * the old server answers until the new one has loaded. Such a card has no button, and anything else that
+ * goes wrong in the Files list takes only the button away, never the card or the board.
  */
 export function CardFilesButton({
   files,
@@ -40,7 +44,8 @@ export function CardFilesButton({
   compact = false,
   className,
 }: {
-  files: CardFiles;
+  /** Missing on a board read from a copy of the plugin before Files. */
+  files: CardFiles | undefined;
   mateThreadId: string | null;
   /** What the card is, for the button's name: "Files of fix-login". */
   subject: string;
@@ -48,8 +53,12 @@ export function CardFilesButton({
   compact?: boolean;
   className?: string;
 }) {
-  if (files.count === 0 || mateThreadId === null) return null;
-  return <FilesPopover files={files} mateThreadId={mateThreadId} subject={subject} compact={compact} className={className} />;
+  if (files === undefined || !(files.count > 0) || mateThreadId === null) return null;
+  return (
+    <ErrorBoundary what={`the Files of ${subject}`} resetKey={files}>
+      <FilesPopover files={files} mateThreadId={mateThreadId} subject={subject} compact={compact} className={className} />
+    </ErrorBoundary>
+  );
 }
 
 function FilesPopover({
