@@ -11,7 +11,7 @@
 import type { PluginRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import { FleetSchema, SuggestionSchema, WatchNoteSchema, WatchSummarySchema } from "./types";
+import { CardFileSchema, FleetSchema, SuggestionSchema, WatchNoteSchema, WatchSummarySchema } from "./types";
 
 const Empty = z.object({});
 const Done = z.null();
@@ -61,6 +61,10 @@ export const rpcContract = {
   "suggestion.dismiss": { input: SuggestionSchema, output: z.array(SuggestionSchema) },
   "charter.compare": { input: Empty, output: z.object({ path: z.string() }) },
   "charter.acknowledge": { input: Empty, output: Done },
+  "card.files": {
+    input: z.object({ taskId: z.string().nullable(), paths: z.array(z.string()).max(50) }),
+    output: z.object({ files: z.array(CardFileSchema), more: z.boolean() }),
+  },
   "watch.note": { input: z.object({ file: z.string().min(1) }), output: WatchNoteSchema },
   "watch.toggle": { input: z.object({ name: z.string().min(1), enabled: z.boolean() }), output: z.array(WatchSummarySchema) },
 } satisfies PluginRpcContract;

@@ -602,6 +602,13 @@ and the mobile app's web view allow it only within a click — so call it before
 the click handler. bb's desktop app sets no permission handler on its main window, so reads work there
 without a prompt (read from its `app.asar`; `screen-sharing/AGENTS.md`).
 
+**bb's file preview shows most files.** `useBbNavigate().experimental_openFilePreview` opens a file as a
+tab of the surface's side panel, beside a plugin's tab: text and code, Markdown, CSV and HTML (each with a
+Preview / Raw toggle, HTML in a frame), images (with a full-screen lightbox) and video; anything else shows
+its name, type and size with a Download button (bb 0.50.1's `FilePreview` chunk). It is bb's web app, so
+it works from a phone through bb Connect, and it needs no plugin route to serve the file
+(`firstmate-crew/app/card-files.tsx`).
+
 **`@pierre/diffs` redraws on identity.** A `PatchDiff` whose `lineAnnotations` (or `options`) is a new
 object re-renders the whole file's diff, so keep both stable across re-renders (memoize them, share
 unchanged data after a refetch, and never pass a fresh `[]`), or every refresh flickers every file
@@ -628,6 +635,12 @@ bb's own light/dark choice: Tailwind's `dark:` variant compiles to `prefers-colo
 operating system's. The app also has a compact viewport (`isCompactViewport` on some slots); check a
 narrow window too. A throwing slot collapses to a "plugin crashed" chip instead of taking the app down,
 so a blank area is a crash to look for in the console, not a layout bug.
+
+**An updated app can be handed the previous version's data.** Installing a new version with the plugin's
+tab open, the new app rendered a read shaped by the old version (bb 0.50.1): `firstmate-crew` 0.12.0
+crashed whole on cards that had no `files`, a field 0.12.0 added. Read a field a release adds as possibly
+missing in the app, and put an error boundary around each item of a list, so one item cannot take the
+slot down (`firstmate-crew/app/error-boundary.tsx`).
 
 **A bb component the SDK does not export can be copied from bb** (MIT; `get-bb/bb`'s
 `apps/app/src`), with its source, commit and licence noted — `terminals/app/bb-tab-strip/` holds bb's

@@ -82,6 +82,8 @@ export const BacklogItemSchema = z.object({
   url: z.string().nullable(),
   reportPath: z.string().nullable(),
   outcome: z.string().nullable(),
+  /** The item as the first mate wrote it, after its checkbox: where the board looks for file paths. */
+  line: z.string(),
 });
 export type BacklogItem = z.infer<typeof BacklogItemSchema>;
 
@@ -103,6 +105,39 @@ export const CrewSummarySchema = z.object({
 export type CrewSummary = z.infer<typeof CrewSummarySchema>;
 
 /**
+ * Where a card's files are, as the board carries them: enough for its Files button and for the popover to
+ * ask for the list (`card.files`), which it reads again each time it opens. See `server/card-files.ts`.
+ */
+export const CardFilesSchema = z.object({
+  /** The task whose `data/<task>/` folder is listed, or null. */
+  taskId: z.string().nullable(),
+  /** Files named in the card's words (its backlog line, its status line), relative to the home. */
+  paths: z.array(z.string()),
+  /** How many files the card had when the board was read; 0 draws no button. */
+  count: z.number().int(),
+  /** The listing stopped at a cap, so there are more than `count`. */
+  more: z.boolean(),
+});
+export type CardFiles = z.infer<typeof CardFilesSchema>;
+
+/** A card with no files: no button. */
+export const NO_FILES: CardFiles = { taskId: null, paths: [], count: 0, more: false };
+
+/** One file in a card's Files popover. */
+export const CardFileSchema = z.object({
+  /** Relative to the home, the first mate's workspace, which is where bb opens it. */
+  path: z.string(),
+  name: z.string(),
+  /** Its folder, relative to the home. */
+  folder: z.string(),
+  size: z.number(),
+  modifiedMs: z.number(),
+  /** What the work produced, or the first mate's words to the crewmate (a brief, a relaunch, a steer). */
+  kind: z.enum(["work", "instruction"]),
+});
+export type CardFile = z.infer<typeof CardFileSchema>;
+
+/**
  * One card on the board: a backlog item, a crewmate, or — the usual case once work is under way — both,
  * joined by task id.
  */
@@ -119,6 +154,7 @@ export const FleetCardSchema = z.object({
   report: CrewReportSchema.nullable(),
   /** A pull request, from the report or the backlog line. */
   url: z.string().nullable(),
+  files: CardFilesSchema,
 });
 export type FleetCard = z.infer<typeof FleetCardSchema>;
 
@@ -140,6 +176,10 @@ export const SuggestionSchema = z.object({
   prompt: z.string(),
 });
 export type Suggestion = z.infer<typeof SuggestionSchema>;
+
+/** A suggestion as the board draws it: with the files its words name, if any. */
+export const SuggestionCardSchema = SuggestionSchema.extend({ files: CardFilesSchema });
+export type SuggestionCard = z.infer<typeof SuggestionCardSchema>;
 
 /** The home's folder of watch scripts, relative to the home. */
 export const WATCHES_DIR = "watches";
@@ -235,7 +275,7 @@ export const FleetSchema = z.object({
   mateMissing: z.boolean(),
   cards: z.array(FleetCardSchema),
   /** What the captain might do next, most likely first; empty hides the card and the tab. */
-  suggestions: z.array(SuggestionSchema),
+  suggestions: z.array(SuggestionCardSchema),
   charter: CharterStateSchema,
   /** The home's watch scripts, by name; empty hides the card. */
   watches: z.array(WatchSummarySchema),

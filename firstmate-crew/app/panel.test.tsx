@@ -8,7 +8,7 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Fleet } from "../shared/types";
+import { NO_FILES, type Fleet } from "../shared/types";
 import { Panel } from "./panel";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
@@ -47,6 +47,7 @@ const FLEET: Fleet = {
         url: "https://github.com/you/web/pull/42",
         reportPath: null,
         outcome: null,
+        line: "",
       },
       crew: {
         threadId: "thr_worker",
@@ -63,6 +64,7 @@ const FLEET: Fleet = {
       },
       report: { state: "done", text: "PR ready" },
       url: "https://github.com/you/web/pull/42",
+      files: NO_FILES,
     },
   ],
   suggestions: [],

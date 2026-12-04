@@ -8,7 +8,7 @@ import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { BacklogItem, CrewSummary, FleetCard } from "../shared/types";
+import { NO_FILES, type BacklogItem, type CrewSummary, type FleetCard } from "../shared/types";
 import { Card } from "./card";
 import { answerText } from "./format";
 
@@ -40,6 +40,7 @@ function backlog(overrides: Partial<BacklogItem> = {}): BacklogItem {
     url: null,
     reportPath: null,
     outcome: null,
+    line: "",
     ...overrides,
   };
 }
@@ -56,6 +57,7 @@ function cardOf(item: BacklogItem): FleetCard {
     crew: null,
     report: null,
     url: null,
+    files: NO_FILES,
   };
 }
 
@@ -369,6 +371,7 @@ describe("Answer box on a crewmate card", () => {
       },
       report: { state: "done", text: "PR https://github.com/you/web/pull/42" },
       url: "https://github.com/you/web/pull/42",
+      files: NO_FILES,
     };
   }
 
@@ -467,5 +470,21 @@ describe("Long card text", () => {
     } finally {
       restore();
     }
+  });
+});
+
+describe("Files on a card", () => {
+  function renderWithFiles(files: FleetCard["files"], mateThreadId: string | null = "thr_mate") {
+    return renderSlot({ component: Card }, { card: { ...cardOf(backlog()), files }, mateThreadId, onChanged: () => undefined }, { rpc: {} });
+  }
+
+  it("puts a Files button with the count beside the title of a card that has files", () => {
+    renderWithFiles({ taskId: "pick-db", paths: [], count: 3, more: false });
+    expect(screen.getByRole("button", { name: "Files of pick-db: 3" })).toBeTruthy();
+  });
+
+  it("draws no Files button on a card without files", () => {
+    renderWithFiles(NO_FILES);
+    expect(screen.queryByRole("button", { name: /^Files of/ })).toBeNull();
   });
 });

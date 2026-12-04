@@ -19,8 +19,10 @@ import { cn } from "../lib/utils";
 import type { rpcContract } from "../server";
 import type { BacklogAction, ColumnId, FleetCard } from "../shared/types";
 import { useAutoGrow } from "./auto-grow";
+import { CardFilesButton } from "./card-files";
 import { ClampedText } from "./clamped-text";
 import { ConfirmDialog } from "./confirm-dialog";
+import { ErrorBoundary } from "./error-boundary";
 import { useCardDraft } from "./drafts";
 import { STATE_WORDS, STATUS_WORDS, answerText, cardSubject, isRunning, parentNotificationsWarning, relativeTime, shortUrl } from "./format";
 import { reportError } from "./notify";
@@ -41,12 +43,7 @@ const END_WARNING =
 
 type WorkerLine = { kind: "steer" | "relaunch"; text: string };
 
-export function Card({
-  card,
-  onChanged,
-  mateThreadId = null,
-  showOpen = true,
-}: {
+type CardProps = {
   card: FleetCard;
   /** Called after an action lands, so the board refreshes without waiting for its poll. */
   onChanged: () => void;
@@ -54,7 +51,26 @@ export function Card({
   mateThreadId?: string | null;
   /** False where the worker's own thread is already in view. */
   showOpen?: boolean;
-}) {
+};
+
+/** A card that cannot be drawn says so in its place; the rest of the board stays. */
+export function Card(props: CardProps) {
+  return (
+    <ErrorBoundary what={`the card ${props.card.key}`} resetKey={props.card} fallback={(error) => <CardFailed card={props.card} error={error} />}>
+      <CardBody {...props} />
+    </ErrorBoundary>
+  );
+}
+
+function CardFailed({ card, error }: { card: FleetCard; error: Error }) {
+  return (
+    <div role="alert" className="rounded-lg border border-border border-l-4 border-l-destructive bg-card px-3 py-2 text-xs text-muted-foreground">
+      <span className="font-semibold text-foreground">{String(card.title ?? card.key)}</span>: this card could not be drawn ({error.message}).
+    </div>
+  );
+}
+
+function CardBody({ card, onChanged, mateThreadId = null, showOpen = true }: CardProps) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const mate = useMateSender();
@@ -125,7 +141,12 @@ export function Card({
 
   return (
     <div className={cn("flex flex-col gap-2 rounded-lg border border-l-4 border-border bg-card p-3 text-card-foreground", TONES[card.column])}>
-      <ClampedText text={card.title} label="title" className="text-sm font-semibold" />
+      <div className="flex min-w-0 items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <ClampedText text={card.title} label="title" className="text-sm font-semibold" />
+        </div>
+        <CardFilesButton files={card.files} mateThreadId={mateThreadId} subject={subject.id} className="-mr-1 -mt-0.5" />
+      </div>
       {facts.length === 0 ? null : <div className="text-xs text-muted-foreground">{facts.join(" · ")}</div>}
       {card.report === null ? (
         backlog === null ? null : <div className="text-xs text-muted-foreground">Backlog: {backlog.section}</div>
