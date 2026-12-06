@@ -105,6 +105,8 @@ export class VoiceController {
   /** Takes the listeners off the current microphone track. */
   private readonly micWatch: (() => void)[] = [];
   private micMuteTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Starts the wait again for each watched track still muted: called when the user unmutes. */
+  private readonly micRearm: (() => void)[] = [];
   /** What the shell was last told, so it hears each change once; null when it has heard of no session. */
   private toldShell: string | null = null;
   /** Whether this session's Media Session handlers are set, and the thread its metadata names. */
@@ -239,14 +241,14 @@ export class VoiceController {
    * The page-wide microphone mute changed (`togglemicrophone`, `isActivating` false for muted): in bb shell, an
    * AirPods stem press or the shell holding the session's own mute; in a browser, its own mute controls, where it
    * calls this at all. The same mute as the Mute button, and never an interruption: the track's `mute` that comes
-   * with it does not pause the session. A state the session is already in changes nothing.
+   * with it does not pause the session. A state the session is already in changes nothing; with no `isActivating`
+   * it toggles.
    */
   private mediaToggleMicrophone(details: MediaSessionActionDetails | undefined): void {
+    if (this.state.phase !== "live") return;
     const activating = (details as { isActivating?: unknown } | undefined)?.isActivating;
-    if (typeof activating !== "boolean" || this.state.phase !== "live") return;
-    if (!activating) this.clearMicMute();
-    if (this.state.muted !== activating) return;
-    this.toggleMute();
+    // A call with no state is a toggle.
+    this.setMuted(typeof activating === "boolean" ? !activating : !this.state.muted);
   }
 
   /** Pause: mutes, as the Mute button does. */
@@ -373,9 +375,13 @@ export class VoiceController {
       const muted = () => {
         this.clearMicMute();
         // The user's own mute, which bb shell holds as the capture's mute (a stem press, or the Mute button), is no
-        // interruption: the session stays live, muted.
+        // interruption: the session stays live, muted. The track's `mute` can come before the press says so, so the
+        // wait checks again at its end.
         if (this.state.muted) return;
-        this.micMuteTimer = setTimeout(() => this.micLost(attempt, "a call or another app took the microphone"), MIC_MUTED_PAUSE_MS);
+        this.micMuteTimer = setTimeout(() => {
+          this.micMuteTimer = null;
+          if (!this.state.muted && track.muted === true) this.micLost(attempt, "a call or another app took the microphone");
+        }, MIC_MUTED_PAUSE_MS);
       };
       const unmuted = () => this.clearMicMute();
       track.addEventListener("ended", ended);
@@ -388,6 +394,10 @@ export class VoiceController {
       });
       // Handed over already muted (the system still holds the microphone): the same wait.
       if (track.muted === true) muted();
+      // Unmuted by the user while the track stays muted: the mute was not only theirs (a call), so the same wait.
+      this.micRearm.push(() => {
+        if (track.muted === true) muted();
+      });
     }
   }
 
@@ -453,6 +463,7 @@ export class VoiceController {
     if (this.heartbeat !== null) clearInterval(this.heartbeat);
     this.heartbeat = null;
     for (const unwatch of this.micWatch.splice(0)) unwatch();
+    this.micRearm.splice(0);
     this.clearMicMute();
     this.leg?.close();
     this.leg = null;
@@ -501,9 +512,18 @@ export class VoiceController {
   }
 
   toggleMute(): void {
-    const muted = !this.state.muted;
+    this.setMuted(!this.state.muted);
+  }
+
+  /**
+   * Mutes or unmutes the microphone (the track is disabled, which fires no `mute`); nothing when already so. An
+   * unmute while a track is still muted by the system starts the interruption wait: that mute was not the user's.
+   */
+  private setMuted(muted: boolean): void {
+    if (muted === this.state.muted) return;
     for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !muted;
     this.set({ muted });
+    if (!muted) for (const rearm of this.micRearm) rearm();
   }
 
   async end(reason: string): Promise<void> {

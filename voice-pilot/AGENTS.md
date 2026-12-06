@@ -255,10 +255,13 @@ the voice.
   the browser does not know it) ends. `togglemicrophone` (`details.isActivating`, false for muted) is the
   page-wide microphone mute: bb shell holds an AirPods stem press, and the sessions' own `muted: true`, as
   WebKit's capture mute, and WebKit calls it and mutes the track (bb-shell-ios#16, its page contract's
-  "Background audio" → Mute). It is the Mute button's mute; a state already held changes nothing; it is ignored
-  unless live. **The user's own mute never pauses**: the microphone watch starts no interruption timer while the
-  session is muted, and a press's mute cancels one the track's `mute` started first; a call during a mute pauses
-  through the shell's `bbshell:audio-interruption` `ended: false`, which pauses a live session. Without the shell,
+  "Background audio" → Mute). It is the Mute button's mute (`setMuted`); a state already held changes nothing,
+  no `isActivating` toggles, and it is ignored unless live. **The user's own mute never pauses**: the microphone
+  watch starts no interruption wait while the session is muted, and a wait (the track's `mute` can come before the
+  press) pauses only if, at its end, the session is not muted and the track still is. An unmute with a track still
+  muted starts the wait (`micRearm`): that mute was a call's, so a call during a mute still pauses three seconds
+  after the unmute, and the track's own `unmute` cancels it. The shell's `bbshell:audio-interruption`
+  `ended: false` also pauses a live session. Without the shell,
   a browser's own mute controls mean the same thing where it calls the handler at all.
 - **The sideband primes once, on the first opening that takes** (`Call.primed`, not the retry count: a dropped
   first handshake once left a call with no tools and no greeting). A later reopening takes what was under way

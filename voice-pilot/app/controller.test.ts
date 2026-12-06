@@ -993,21 +993,70 @@ describe("the microphone mute from headphones (togglemicrophone)", () => {
     await voice.end("ended by you");
   });
 
-  it("ignores a press while paused and one with no state, and works in a browser, which may never send one", async () => {
+  it("toggles for a press with no state, ignores one while paused, and is cleared at End", async () => {
     const media = fakeMediaSession(WEBKIT);
     const { voice, tracks } = await liveIn("browser", media);
+    expect(typeof media.handlers.get("togglemicrophone")).toBe("function");
     press(media, undefined);
-    press(media, "false");
+    expect(voice.snapshot.muted).toBe(true);
+    expect(tracks[0]?.enabled).toBe(false);
+    press(media, undefined);
     expect(voice.snapshot.muted).toBe(false);
-    // One with no state is not the user's mute: a call's mute still pauses.
-    tracks[0]?.fire("mute");
-    press(media, undefined);
-    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS);
-    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "interruption" });
+    tracks[0]?.fire("ended");
+    expect(voice.snapshot.phase).toBe("paused");
     press(media, false);
     expect(voice.snapshot.muted).toBe(false);
     await voice.end("ended by you");
     expect(media.handlers.get("togglemicrophone")).toBeNull();
+  });
+
+  // A call while the user had muted: the track stays muted after they unmute, and that is not their mute.
+  it("pauses three seconds after an unmute that leaves the track muted, and not when its own unmute comes first", async () => {
+    bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls, tracks } = await liveIn("mobile", media);
+    press(media, false);
+    tracks[0]?.fire("mute");
+    press(media, true);
+    tracks[0]?.fire("unmute");
+    vi.advanceTimersByTime(10 * MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: false });
+
+    voice.toggleMute();
+    tracks[0]?.fire("mute");
+    // The Mute button again, then a call takes the microphone: the track stays muted when they unmute.
+    voice.toggleMute();
+    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS - 1);
+    expect(voice.snapshot.phase).toBe("live");
+    vi.advanceTimersByTime(1);
+    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "interruption" });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toMatchObject({ kind: "interruption" });
+    await voice.end("ended by you");
+  });
+
+  it("lets a press for the state the session is in leave a running wait alone", async () => {
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, tracks } = await liveIn("mobile", media);
+    tracks[0]?.fire("mute");
+    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS - 1_000);
+    press(media, true);
+    vi.advanceTimersByTime(1_000);
+    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "interruption" });
+    await voice.end("ended by you");
+  });
+
+  it("does not pause when the user mutes while a mute's wait runs, nor when the track unmuted meanwhile", async () => {
+    const { voice, tracks } = await liveIn("desktop", fakeMediaSession(WEBKIT));
+    tracks[0]?.fire("mute");
+    voice.toggleMute();
+    vi.advanceTimersByTime(10 * MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: true });
+    voice.toggleMute();
+    // The unmute found the track still muted and waits; the track's mute goes without its event.
+    if (tracks[0] !== undefined) tracks[0].muted = false;
+    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: false });
+    await voice.end("ended by you");
   });
 });
 
