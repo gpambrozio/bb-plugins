@@ -106,6 +106,12 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin voice-
   audio, a microphone unplugged), the session pauses the same way, with the card saying *Paused*, and keeps
   following your threads. Come back to bb, or tap **Resume**, and the voice says it is back and tells you
   what happened meanwhile. This works on the desktop and in a browser too.
+- **It keeps the conversation across pauses.** OpenAI cannot reconnect a call once its audio link is gone, so
+  each pause, and the renewal at the hour, starts a new call. Voice Pilot gives that call the conversation so
+  far: what you and the voice said, and the threads, news and answers it read, the most recent first up to
+  about 8,000 tokens (a long session's oldest part is left out). So the voice remembers what you were talking
+  about, and it knows why it paused, for how long, and whether any news came meanwhile. That text was already
+  sent to OpenAI in the same session; on an API key it is billed again as text input on each new call.
 - **In bb shell, it keeps going in the background.** bb shell is an iOS app around bb's page that can keep
   audio running. Where it does, switching to another app or locking the phone no longer pauses the session:
   the voice keeps talking and listening. A phone call still pauses it, and when the call ends the session

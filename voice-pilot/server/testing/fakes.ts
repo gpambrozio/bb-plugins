@@ -98,6 +98,14 @@ export class FakeSideband implements Sideband {
       .map((item) => item.content?.[0]?.text ?? "");
   }
 
+  /** Every message item the server added, in order: its role, content type and text. */
+  messages(): { role: string; type: string; text: string }[] {
+    return this.ofType("conversation.item.create")
+      .map((event) => event.item as { type?: string; role?: string; content?: { type?: string; text?: string }[] })
+      .filter((item) => item.type === "message")
+      .map((item) => ({ role: item.role ?? "", type: item.content?.[0]?.type ?? "", text: item.content?.[0]?.text ?? "" }));
+  }
+
   /** The outputs of every function call the server answered, parsed. */
   outputs(): Record<string, unknown>[] {
     return this.ofType("conversation.item.create")

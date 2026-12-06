@@ -201,7 +201,7 @@ the voice.
   the app lets the microphone and the leg go and says `session.pause`; the server hangs the call up (no voice
   time is spent) and keeps the session: the recent talk, the `LinkList`, the threads sent to, and the news
   that comes meanwhile (`missed`, at most 20). Back on the screen, the app makes a new microphone stream and
-  leg and sends `session.resume`: a new call, seeded with a `[voice-pilot-resumed]` recap, asks for
+  leg and sends `session.resume`: a new call, given the conversation so far and a `[voice-pilot-resumed]` note, asks for
   `vp_resume` ("I'm back") and then tells the news. A phone suspended before the pause got out is paused when
   its heartbeat stops or its call goes; a pause that lasts `PAUSE_END_MS` (30 minutes) ends the session. The
   desktop app and a browser tab are unchanged: a hidden window keeps talking, and a lost call or heartbeat
@@ -214,11 +214,23 @@ the voice.
   the lookup once still sent the start and cut another device's call (finding 18). The app tags its own pause (`pauseId`) and the
   server's "paused" carries it back, so the answer to a pause that comes after bb is back leaves the resume alone;
   a pause of the server's own carries none and still pauses (astra pass 3, finding 22).
+- **Every call of a session carries the whole conversation.** A Realtime call cannot take a second WebRTC leg:
+  a new offer always makes a new call, and OpenAI documents no way to reattach one or reuse a conversation (the
+  WebRTC, server-controls and conversations guides, December 2026). So a renewal and every resume give the new
+  call the session's `Conversation` (`server/conversation.ts`) as items, oldest first: the user's words as `user`
+  `input_text`, the voice's as `assistant` `output_text`, and everything this side put in (the running threads,
+  news, finished replies, and each tool call with its answer) as `system` messages, the newest that fit
+  `HISTORY_CHARS` (32,000 characters, about 8,000 tokens). Then a note: `[voice-pilot-renewed]`, or
+  `[voice-pilot-resumed]` with why and how long it paused and how much news came meanwhile. The notes are not
+  kept in the log (each call hears about its own pause only). A history item OpenAI refuses (`vp_history_*`
+  error) goes back in as a `[voice-pilot-earlier]` system message; it is not a refused response. A tool answer
+  that lands after a pause took its call is kept: the tool did its work. Before this, a resume had only a
+  ten-line recap, and the owner's phone test found the voice "starting a whole new session".
 - **An interruption pauses in every client.** The app watches its microphone track (`watchMic`): `ended`, or a
   system `mute` lasting `MIC_MUTED_PAUSE_MS` (3 s), pauses as an interruption (`session.pause` with
   `interruption: true`), which the server accepts from any client, desktop and browser included; leaving the
   screen still pauses only a phone's session. The first reason of a pause is kept (`pausedFor`), and the resume's
-  recap and cue say why it paused (`resumeNote`, `resumeNow`); a resume that comes with no pause first is "bb
+  note and cue say why it paused (`resumeNote`, `resumeNow`); a resume that comes with no pause first is "bb
   left the screen". A device probe on the owner's iPhone (bb shell with the `audio` background mode,
   `firstmate/data/bb-shell-bg-voice-probe/`) found a phone call muting the track, suspending the app for the
   call and failing the peer connection, with capture still muted on return: without the watch the session

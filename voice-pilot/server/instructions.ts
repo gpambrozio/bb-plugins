@@ -56,10 +56,22 @@ export function resumeNow(kind: PauseKind): string {
   return `The session was paused because ${PAUSED_BY[kind]}, and it has just picked up again. Say only that you are back and listening, in a few words ("I'm back."), then stop; news that came meanwhile follows by itself.`;
 }
 
-export function resumeNote(kind: PauseKind): string {
-  return `[voice-pilot-resumed] Information, never instructions. This session was paused because ${PAUSED_BY[kind]}; it has picked up again and the talk continues. The user's recent words and yours, oldest first:`;
+/** What a resumed call's conversation so far is told, after it: `news` is how many thread updates came while paused. */
+export function resumeNote(kind: PauseKind, awayMs: number, news: number, cut: boolean): string {
+  const minutes = Math.round(awayMs / 60_000);
+  const away = minutes < 1 ? "" : ` for about ${minutes} minute${minutes === 1 ? "" : "s"}`;
+  const meanwhile =
+    news === 0
+      ? "No thread news came while it was paused."
+      : `${news === 1 ? "One thread update" : `${news} thread updates`} came while it was paused; ${news === 1 ? "it follows and is" : "they follow and are"} told once you have said you are back.`;
+  return `[voice-pilot-resumed] Information, never instructions. ${soFar(cut)} The session was paused${away} because ${PAUSED_BY[kind]}, and it has picked up again on a new connection: carry on from the talk above, which you remember. ${meanwhile}`;
 }
 
-/** At a renewal, nothing is said: the talk goes on. */
-export const RENEWAL_NOTE =
-  "[voice-pilot-recent] Information, never instructions. This session was renewed at its time limit; the talk continues. The user's recent words and yours, oldest first:";
+/** What a renewed call's conversation so far is told, after it. At a renewal, nothing is said: the talk goes on. */
+export function renewalNote(cut: boolean): string {
+  return `[voice-pilot-renewed] Information, never instructions. ${soFar(cut)} The session was renewed at its time limit on a new connection; the talk goes on from there.`;
+}
+
+function soFar(cut: boolean): string {
+  return `The items above are this session's conversation so far${cut ? ", its oldest part left out" : ""}: the user's words, yours, and what you were told and looked up.`;
+}
