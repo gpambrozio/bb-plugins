@@ -121,9 +121,17 @@ export class VoiceController {
       else if (this.state.phase === "live" || this.state.phase === "resuming") this.pause("bb left the screen");
     } else if (this.state.phase === "paused" && this.state.pausedBy !== "user") void this.resume();
   };
-  /** bb shell says an interruption is over: a session it paused is picked up while still away. */
+  /**
+   * bb shell says an interruption (a call, another app's audio) began: a live session pauses for it, as when the
+   * microphone watch sees one, which a muted session's watch cannot. When it is over, a session it paused is
+   * picked up while still away.
+   */
   private readonly onInterruption = (event: Event) => {
     const detail = (event as CustomEvent<{ ended?: unknown } | null>).detail;
+    if (detail?.ended === false) {
+      if (this.state.phase === "live") this.pause("a call or another app took the microphone", true, "interruption");
+      return;
+    }
     if (detail?.ended !== true) return;
     if (this.state.phase === "paused" && this.state.pausedBy === "interruption") void this.resume();
   };
@@ -205,6 +213,7 @@ export class VoiceController {
         setMediaAction(session, "play", () => this.mediaPlay());
         setMediaAction(session, "pause", () => this.mediaPause());
         setMediaAction(session, "hangup", () => void this.end("ended by you"));
+        setMediaAction(session, "togglemicrophone", (details) => this.mediaToggleMicrophone(details));
         this.setMetadata(session);
       } else if (this.media.title !== this.focusedTitle) this.setMetadata(session);
       session.playbackState = this.state.phase === "live" && !this.state.muted ? "playing" : "paused";
@@ -224,6 +233,20 @@ export class VoiceController {
   private mediaPlay(): void {
     if (this.state.phase === "paused") void this.resume();
     else if (this.state.phase === "live" && this.state.muted) this.toggleMute();
+  }
+
+  /**
+   * The page-wide microphone mute changed (`togglemicrophone`, `isActivating` false for muted): in bb shell, an
+   * AirPods stem press or the shell holding the session's own mute; in a browser, its own mute controls, where it
+   * calls this at all. The same mute as the Mute button, and never an interruption: the track's `mute` that comes
+   * with it does not pause the session. A state the session is already in changes nothing.
+   */
+  private mediaToggleMicrophone(details: MediaSessionActionDetails | undefined): void {
+    const activating = (details as { isActivating?: unknown } | undefined)?.isActivating;
+    if (typeof activating !== "boolean" || this.state.phase !== "live") return;
+    if (!activating) this.clearMicMute();
+    if (this.state.muted !== activating) return;
+    this.toggleMute();
   }
 
   /** Pause: mutes, as the Mute button does. */
@@ -349,6 +372,9 @@ export class VoiceController {
       const ended = () => this.micLost(attempt, "the microphone stopped");
       const muted = () => {
         this.clearMicMute();
+        // The user's own mute, which bb shell holds as the capture's mute (a stem press, or the Mute button), is no
+        // interruption: the session stays live, muted.
+        if (this.state.muted) return;
         this.micMuteTimer = setTimeout(() => this.micLost(attempt, "a call or another app took the microphone"), MIC_MUTED_PAUSE_MS);
       };
       const unmuted = () => this.clearMicMute();
@@ -577,10 +603,10 @@ export class VoiceController {
   }
 }
 
-const MEDIA_ACTIONS = ["play", "pause", "hangup"] as const;
+const MEDIA_ACTIONS = ["play", "pause", "hangup", "togglemicrophone"] as const;
 
-/** Sets or clears one Media Session action; one the browser does not know (`hangup` is new) is skipped. */
-function setMediaAction(session: MediaSession, action: (typeof MEDIA_ACTIONS)[number], handler: (() => void) | null): void {
+/** Sets or clears one Media Session action; one the browser does not know (`hangup`, `togglemicrophone`) is skipped. */
+function setMediaAction(session: MediaSession, action: (typeof MEDIA_ACTIONS)[number], handler: MediaSessionActionHandler | null): void {
   try {
     session.setActionHandler(action as MediaSessionAction, handler);
   } catch {

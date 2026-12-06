@@ -124,7 +124,9 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin voice-
   mobile app and browsers work as described above.
 - **Lock screen and headphones.** Where the browser offers it, the lock screen and Control Center show *Voice
   Pilot* and the thread on screen. Pause mutes, play unmutes (or picks a paused session up), and hanging up
-  (where the device has that button) ends the session.
+  (where the device has that button) ends the session. In bb shell, pressing an AirPods stem mutes the
+  microphone, the same mute as the **Mute** button, and the next press unmutes it; muting never pauses the
+  session. bb's own app and browsers don't pass that press to the page.
 - **Background noise is not answered.** The voice answers once what you said has been written down and holds
   real words; a turn that was only noise, a cough or an "um" is dropped, and the log marks it *Ignored*. That
   check makes an answer start about a third of a second later than it otherwise would.

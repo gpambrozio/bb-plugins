@@ -36,7 +36,8 @@
 - In bb shell, which keeps audio going in the background, switching apps or locking the phone no longer
   pauses the session, and the end of a phone call picks it up by itself. The lock screen and headphones show
   Voice Pilot and the thread on screen: pause mutes, play unmutes or picks a paused session up, and hanging
-  up ends it.
+  up ends it. Pressing an AirPods stem mutes and unmutes the microphone, as the Mute button does, without
+  pausing the session.
 - Ask the voice to change how it behaves from now on ("call me Sam") and it proposes an edit of its own
   instructions instead of changing them: the Voice page shows what would change, and you apply it, tweak it
   first, or reject it. A pencil on the Voice entry in the sidebar says one is waiting. One waits at a time; a

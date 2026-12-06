@@ -631,13 +631,13 @@ function bbShell() {
   return { window, told };
 }
 
-/** A Media Session, as Safari and Chrome have; `knows` is the actions it takes. */
+/** A Media Session, as Safari and Chrome have; `knows` is the actions it takes (WebKit's adds `togglemicrophone`). */
 function fakeMediaSession(knows: string[] = ["play", "pause", "hangup"]) {
   const session = {
     metadata: null as { title?: string; artist?: string } | null,
     playbackState: "none",
-    handlers: new Map<string, (() => void) | null>(),
-    setActionHandler(action: string, handler: (() => void) | null) {
+    handlers: new Map<string, ((details?: unknown) => void) | null>(),
+    setActionHandler(action: string, handler: ((details?: unknown) => void) | null) {
       if (!knows.includes(action)) throw new TypeError(`Unknown action ${action}`);
       session.handlers.set(action, handler);
     },
@@ -856,6 +856,7 @@ describe("without bb shell: bb's own iOS app and browsers", () => {
     const media = fakeMediaSession(["play", "pause"]);
     const second = await liveIn("browser", media);
     expect(media.handlers.has("hangup")).toBe(false);
+    expect(media.handlers.has("togglemicrophone")).toBe(false);
     expect(media.playbackState).toBe("playing");
     await second.voice.end("ended by you");
     expect(media.playbackState).toBe("none");
@@ -910,6 +911,103 @@ describe("the Pause button", () => {
     expect(voice.snapshot.phase).toBe("paused");
     expect(calls.some((call) => call.method === "session.resume")).toBe(false);
     await voice.end("ended by you");
+  });
+});
+
+describe("the microphone mute from headphones (togglemicrophone)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const WEBKIT = ["play", "pause", "hangup", "togglemicrophone"];
+  const press = (media: ReturnType<typeof fakeMediaSession>, isActivating: unknown) => media.handlers.get("togglemicrophone")?.({ action: "togglemicrophone", isActivating });
+
+  // The owner's phone test: an AirPods stem press in bb shell did not mute. The shell now holds the press as the
+  // capture's mute, and WebKit tells the page with togglemicrophone while it mutes the track.
+  it("in bb shell, a press mutes as the Mute button does and never pauses; the next unmutes", async () => {
+    const { told } = bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls, tracks } = await liveIn("mobile", media);
+    press(media, false);
+    tracks[0]?.fire("mute");
+    expect(voice.snapshot.muted).toBe(true);
+    expect(tracks[0]?.enabled).toBe(false);
+    expect(told.at(-1)).toMatchObject({ state: "live", muted: true });
+    vi.advanceTimersByTime(10 * MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot.phase).toBe("live");
+    expect(calls.some((call) => call.method === "session.pause")).toBe(false);
+
+    // A change WebKit reports again (the session already muted) changes nothing.
+    press(media, false);
+    expect(voice.snapshot.muted).toBe(true);
+    tracks[0]?.fire("unmute");
+    press(media, true);
+    expect(voice.snapshot.muted).toBe(false);
+    expect(tracks[0]?.enabled).toBe(true);
+    expect(told.at(-1)).toMatchObject({ state: "live", muted: false });
+    press(media, true);
+    expect(voice.snapshot.muted).toBe(false);
+    await voice.end("ended by you");
+  });
+
+  it("does not pause when the track's mute comes before the press", async () => {
+    bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls, tracks } = await liveIn("mobile", media);
+    tracks[0]?.fire("mute");
+    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS - 100);
+    press(media, false);
+    vi.advanceTimersByTime(10 * MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: true });
+    expect(calls.some((call) => call.method === "session.pause")).toBe(false);
+    await voice.end("ended by you");
+  });
+
+  it("does not pause for the Mute button's mute the shell holds, and one press unmutes it", async () => {
+    bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls, tracks } = await liveIn("mobile", media);
+    voice.toggleMute();
+    tracks[0]?.fire("mute");
+    vi.advanceTimersByTime(10 * MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: true });
+    expect(calls.some((call) => call.method === "session.pause")).toBe(false);
+    press(media, true);
+    expect(voice.snapshot.muted).toBe(false);
+    await voice.end("ended by you");
+  });
+
+  it("still pauses a muted session for a call, when bb shell says one began", async () => {
+    const { window } = bbShell();
+    const { voice, calls } = await liveIn("mobile", fakeMediaSession(WEBKIT));
+    voice.toggleMute();
+    window.interruption(false);
+    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "interruption" });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toMatchObject({ kind: "interruption" });
+    window.interruption(true);
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    await voice.end("ended by you");
+  });
+
+  it("ignores a press while paused and one with no state, and works in a browser, which may never send one", async () => {
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, tracks } = await liveIn("browser", media);
+    press(media, undefined);
+    press(media, "false");
+    expect(voice.snapshot.muted).toBe(false);
+    // One with no state is not the user's mute: a call's mute still pauses.
+    tracks[0]?.fire("mute");
+    press(media, undefined);
+    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "interruption" });
+    press(media, false);
+    expect(voice.snapshot.muted).toBe(false);
+    await voice.end("ended by you");
+    expect(media.handlers.get("togglemicrophone")).toBeNull();
   });
 });
 

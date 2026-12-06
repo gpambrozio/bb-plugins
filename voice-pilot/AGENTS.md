@@ -252,7 +252,14 @@ the voice.
   interruption while still away, and a failure waits for the return. A missing or throwing piece changes nothing.
   The Media Session (where `navigator.mediaSession` exists) shows "Voice Pilot" and the thread on screen (the
   overlay reads its title); pause mutes, play unmutes or picks a paused session up, and `hangup` (skipped where
-  the browser does not know it) ends.
+  the browser does not know it) ends. `togglemicrophone` (`details.isActivating`, false for muted) is the
+  page-wide microphone mute: bb shell holds an AirPods stem press, and the sessions' own `muted: true`, as
+  WebKit's capture mute, and WebKit calls it and mutes the track (bb-shell-ios#16, its page contract's
+  "Background audio" → Mute). It is the Mute button's mute; a state already held changes nothing; it is ignored
+  unless live. **The user's own mute never pauses**: the microphone watch starts no interruption timer while the
+  session is muted, and a press's mute cancels one the track's `mute` started first; a call during a mute pauses
+  through the shell's `bbshell:audio-interruption` `ended: false`, which pauses a live session. Without the shell,
+  a browser's own mute controls mean the same thing where it calls the handler at all.
 - **The sideband primes once, on the first opening that takes** (`Call.primed`, not the retry count: a dropped
   first handshake once left a call with no tools and no greeting). A later reopening takes what was under way
   as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3). The
