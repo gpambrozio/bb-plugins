@@ -31,7 +31,7 @@ the voice.
 | `app/hook-file.ts`, `app/hook-editor.tsx`, `host/hook-file.ts` | The settings' **Open the script**, handed to the Voice page's file panel, and Voice Pilot's hook editor there: load and save on the hook's machine. |
 | `server/debug-log.ts`, `server/debug-store.ts`, `app/debug.tsx`, `app/debug-view.ts`, `app/open-settings.ts` | The session's log, the last five kept in the plugin's SQLite, its client-only RPCs, the side-panel tab with its session selector, the view the Voice page embeds, and its Settings button. |
 | `server/briefing/*` | briefing's server code from PR #127 at `da2a3d7`, without its CLI; `sdk-ports.ts` exports `toRow`, `chunks` and `ListRow` for `bb-port.ts`. |
-| `app.tsx`, `app/controller.ts`, `app/overlay.tsx`, `app/page.tsx`, `app/webrtc.ts`, `app/platform.ts` | The registrations; the per-window controller (with the microphone watch, bb shell's state and the Media Session); the toast (an app overlay that holds the call); the Voice page; the WebRTC leg; the client and bb shell's background-audio contract. |
+| `app.tsx`, `app/controller.ts`, `app/overlay.tsx`, `app/page.tsx`, `app/webrtc.ts`, `app/platform.ts` | The registrations; the per-window controller (with the microphone watch, the user's Pause, bb shell's state and the Media Session); the toast (an app overlay that holds the call; the live card draws its own Mute, Pause and End row); the Voice page; the WebRTC leg; the client and bb shell's background-audio contract. |
 | `scripts/e2e-desktop.ts` | The live run (below). |
 | `shots/shots.mjs` | README screenshots through `tools/shots` (no call: that dev bb cannot reach OpenAI). |
 
@@ -226,6 +226,14 @@ the voice.
   error) goes back in as a `[voice-pilot-earlier]` system message; it is not a refused response. A tool answer
   that lands after a pause took its call is kept: the tool did its work. Before this, a resume had only a
   ten-line recap, and the owner's phone test found the voice "starting a whole new session".
+- **The card's Pause is a pause of its own kind** (`pausedBy: "user"`, `session.pause` with `kind: "user"`, which
+  the server takes from any client, as an interruption): the microphone and the call go and the threads are still
+  followed, as for any pause, with the same replay, recap and thirty-minute end. Only Resume (the card's, the Voice
+  page's, or the Media Session's play) picks it up: bb coming back on the screen and the end of an interruption
+  leave it paused. bb's toast card draws two buttons at most (its action and cancel, bb 0.51), so the live card,
+  with Mute, Pause and End, draws its own row of bb's link-styled toast buttons as its description and sets
+  neither; End there dismisses its card itself, as bb's cancel does. Paused, the card is back to plain options
+  (Resume and End). `session.pause` still takes the older `interruption: true`.
 - **An interruption pauses in every client.** The app watches its microphone track (`watchMic`): `ended`, or a
   system `mute` lasting `MIC_MUTED_PAUSE_MS` (3 s), pauses as an interruption (`session.pause` with
   `interruption: true`), which the server accepts from any client, desktop and browser included; leaving the

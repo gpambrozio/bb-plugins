@@ -94,9 +94,10 @@ export function sessionHandlers(
       await sessions.end(sessionId, reason);
       return null;
     },
-    "session.pause": async ({ sessionId, reason, pauseId, interruption }, ctx) => {
+    "session.pause": async ({ sessionId, reason, pauseId, kind, interruption }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      return { paused: await sessions.pause(sessionId, reason, pauseId, interruption === true) };
+      // `interruption` is the app's older word for an interruption's pause, from before `kind`.
+      return { paused: await sessions.pause(sessionId, reason, pauseId, kind ?? (interruption === true ? "interruption" : "away")) };
     },
     "session.resume": async ({ sessionId, sdp }, ctx) => {
       requireApp(ctx?.experimental_caller);

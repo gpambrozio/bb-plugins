@@ -110,7 +110,7 @@ describe("starting and stopping", () => {
 describe("the sidebar badge", () => {
   it("says Live, Paused while bb was off the phone's screen, and nothing when idle", async () => {
     const { liveBadge } = await import("../app");
-    const idle = { phase: "idle" as const, muted: false, speaking: { user: false, voice: false }, note: null, opened: null };
+    const idle = { phase: "idle" as const, muted: false, speaking: { user: false, voice: false }, note: null, opened: null, pausedBy: null };
     expect(liveBadge({ ...idle, phase: "live" })?.text).toBe("Live");
     expect(liveBadge({ ...idle, phase: "paused" })?.text).toBe("Paused");
     expect(liveBadge({ ...idle, phase: "resuming" })?.text).toBe("…");

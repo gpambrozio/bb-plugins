@@ -945,7 +945,7 @@ describe("on the phone, a session leaving the screen", () => {
   // The device probe: a phone call took the microphone. The app pauses for it in any client, and the voice says why.
   it("pauses on the desktop too for an interruption, waits while paused, and the recap says what paused it", async () => {
     const { sessions, sessionId, clock, signals, realtime } = await started();
-    expect(await sessions.pause(sessionId, "a call or another app took the microphone", "pause_1", true)).toBe(true);
+    expect(await sessions.pause(sessionId, "a call or another app took the microphone", "pause_1", "interruption")).toBe(true);
     expect(realtime.hungUp).toEqual(["rtc_1"]);
     // No heartbeat while paused, and the session waits rather than ends.
     await clock.advance(ALIVE_TIMEOUT_MS + IDLE_CHECK_MS);
@@ -959,13 +959,33 @@ describe("on the phone, a session leaving the screen", () => {
     expect(state(signals)).toEqual(["live", "paused", "live"]);
 
     // Leaving the screen still pauses no desktop session.
-    await sessions.pause(sessionId, "bb left the screen", "pause_2", false);
+    await sessions.pause(sessionId, "bb left the screen", "pause_2", "away");
     expect(state(signals)).toEqual(["live", "paused", "live"]);
+  });
+
+  it("pauses for the user's Pause in any client, picks up with the talk and the reason, and ends after thirty minutes paused", async () => {
+    const { sessions, sessionId, sideband, clock, signals, realtime } = await started();
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_1", transcript: "Hold on a second." });
+    expect(await sessions.pause(sessionId, "paused by you", "pause_1", "user")).toBe(true);
+    expect(realtime.hungUp).toEqual(["rtc_1"]);
+    expect(state(signals)).toEqual(["live", "paused"]);
+    await sessions.resume(sessionId, "v=0 back");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    expect(next.messages().some((message) => message.role === "user" && message.text === "Hold on a second.")).toBe(true);
+    expect(next.messages().at(-1)?.text).toContain("because the user paused it");
+    const cue = next.ofType("response.create")[0] as { response: { instructions: string } };
+    expect(cue.response.instructions).toContain("paused because the user paused it");
+
+    await sessions.pause(sessionId, "paused by you", "pause_2", "user");
+    await clock.advance(PAUSE_END_MS + IDLE_CHECK_MS);
+    expect(state(signals)).toEqual(["live", "paused", "live", "paused", "ended"]);
   });
 
   it("keeps an interruption's reason for its pause, and gives it to no later one, on the phone", async () => {
     const { sessions, sessionId, realtime } = await started({ phone: true });
-    await sessions.pause(sessionId, "a call or another app took the microphone", "pause_1", true);
+    await sessions.pause(sessionId, "a call or another app took the microphone", "pause_1", "interruption");
     // Noticed again another way while paused (the app went quiet during the call), it is still the interruption's.
     await sessions.pause(sessionId, "the app stopped answering");
     await sessions.resume(sessionId, "v=0 back");
@@ -996,7 +1016,7 @@ describe("the conversation, across a pause or a renewal", () => {
     sideband.emit({ type: "response.output_audio_transcript.done", transcript: "The login thread is working." });
     sessions.news("finished", "thr_a", undefined, "Fixed the login test.");
     await settle();
-    expect(await sessions.pause(sessionId, "a call or another app took the microphone", "pause_1", true)).toBe(true);
+    expect(await sessions.pause(sessionId, "a call or another app took the microphone", "pause_1", "interruption")).toBe(true);
     await clock.advance(12 * 60_000);
     sessions.news("finished", "thr_a", undefined, "Opened the pull request.");
     await settle();

@@ -40,9 +40,11 @@ export interface VoiceState {
   note: string | null;
   /** What the voice last opened in this window, for the session card; null when nothing yet. */
   opened: { label: string; ok: boolean } | null;
+  /** Why the session is paused; null while it is not. */
+  pausedBy: PauseKind | null;
 }
 
-const IDLE: VoiceState = { phase: "idle", muted: false, speaking: { user: false, voice: false }, note: null, opened: null };
+const IDLE: VoiceState = { phase: "idle", muted: false, speaking: { user: false, voice: false }, note: null, opened: null, pausedBy: null };
 
 /** Opens a web link from this window: true when bb took it. */
 export type LinkOpener = (url: string) => boolean;
@@ -52,8 +54,11 @@ type WakeLock = { release(): Promise<void> };
 /** How long the microphone may stay muted by the system (a call, another app's audio) before the session pauses. */
 export const MIC_MUTED_PAUSE_MS = 3_000;
 
-/** Why a session is paused: its microphone was taken (a call, another app's audio, the microphone gone), or else. */
-type PauseKind = "interruption" | "away";
+/**
+ * Why a session is paused: its microphone was taken (a call, another app's audio, the microphone gone), the user
+ * tapped Pause, or bb left the screen.
+ */
+export type PauseKind = "interruption" | "away" | "user";
 
 /** The page's window, where there is one: tests and older clients may have none. */
 function pageWindow(): Window | null {
@@ -97,8 +102,6 @@ export class VoiceController {
   /** The pauses this window asked for whose "paused" has not come back yet, and how many it has asked for. */
   private readonly ownPauses = new Set<string>();
   private pauses = 0;
-  /** Why the session is paused; null while it is not. */
-  private pausedBy: PauseKind | null = null;
   /** Takes the listeners off the current microphone track. */
   private readonly micWatch: (() => void)[] = [];
   private micMuteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -108,20 +111,21 @@ export class VoiceController {
   private media: { title: string | null } | null = null;
   /**
    * bb's mobile app leaving the screen pauses a live session, unless bb shell keeps audio going, and coming back
-   * picks up a paused one (a pause for an interruption too, in any client).
+   * picks up a paused one (a pause for an interruption too, in any client). A pause the user asked for waits for
+   * their Resume.
    */
   private readonly onVisibility = () => {
     if (document.visibilityState === "hidden") {
       if (voicePlatform() !== "mobile" || shellKeepsAudio()) return;
       if (this.state.phase === "connecting") void this.end("bb left the screen");
       else if (this.state.phase === "live" || this.state.phase === "resuming") this.pause("bb left the screen");
-    } else if (this.state.phase === "paused") void this.resume();
+    } else if (this.state.phase === "paused" && this.state.pausedBy !== "user") void this.resume();
   };
   /** bb shell says an interruption is over: a session it paused is picked up while still away. */
   private readonly onInterruption = (event: Event) => {
     const detail = (event as CustomEvent<{ ended?: unknown } | null>).detail;
     if (detail?.ended !== true) return;
-    if (this.state.phase === "paused" && this.pausedBy === "interruption") void this.resume();
+    if (this.state.phase === "paused" && this.state.pausedBy === "interruption") void this.resume();
   };
 
   /** The overlay hands its RPC client over once mounted; commands and buttons use it. */
@@ -316,16 +320,22 @@ export class VoiceController {
     if (sessionId === null || (this.state.phase !== "live" && this.state.phase !== "resuming")) return;
     this.attempt += 1;
     this.release();
-    this.pausedBy = kind;
-    this.set({ phase: "paused", speaking: { user: false, voice: false }, note: null });
+    this.set({ phase: "paused", pausedBy: kind, speaking: { user: false, voice: false }, note: null });
     if (!tell) return;
     // The server's "paused" for this pause can come after bb is back and a resume has begun: tagged, it is
     // known as this pause's answer and leaves that resume alone (astra review pass 3, finding 22).
     const pauseId = `pause_${++this.pauses}`;
     this.ownPauses.add(pauseId);
-    // An interruption pauses a session in any client; leaving the screen, only the phone's.
-    const interruption = kind === "interruption" ? { interruption: true } : {};
-    void this.rpc?.call("session.pause", { sessionId, reason, pauseId, ...interruption }).catch(() => null);
+    // An interruption and the user's Pause pause a session in any client; leaving the screen, only the phone's.
+    void this.rpc?.call("session.pause", { sessionId, reason, pauseId, kind }).catch(() => null);
+  }
+
+  /**
+   * The card's Pause: the session pauses as for any other reason (the microphone and the call go, the threads are
+   * still followed, half an hour paused ends it), and only Resume picks it up, not bb coming back on the screen.
+   */
+  pauseByUser(): void {
+    this.pause("paused by you", true, "user");
   }
 
   /**
@@ -397,8 +407,7 @@ export class VoiceController {
       await leg.accept(answerSdp);
       await leg.connected();
       if (!current()) return;
-      this.pausedBy = null;
-      this.set({ phase: "live" });
+      this.set({ phase: "live", pausedBy: null });
       this.heartbeat = setInterval(() => void this.beat(), ALIVE_EVERY_MS);
       await this.keepAwake(attempt);
     } catch (error) {
@@ -560,7 +569,6 @@ export class VoiceController {
     pageWindow()?.removeEventListener?.(SHELL_INTERRUPTION_EVENT, this.onInterruption);
     this.release();
     this.sessionId = null;
-    this.pausedBy = null;
     this.set({ ...IDLE, note });
   }
 

@@ -495,7 +495,7 @@ describe("bb's mobile app leaving the screen", () => {
     asks[0]?.resolve(fakeStream().stream);
     await flush();
     expect(voice.snapshot.phase).toBe("paused");
-    expect(calls.filter((call) => call.method === "session.pause")).toEqual([{ method: "session.pause", input: { sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1" } }]);
+    expect(calls.filter((call) => call.method === "session.pause")).toEqual([{ method: "session.pause", input: { sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away" } }]);
   });
 
   // Astra review pass 3, finding 22: the server's answer to the app's own pause came after bb was back, and
@@ -524,7 +524,7 @@ describe("bb's mobile app leaving the screen", () => {
     expect(voice.active).toBe(true);
     expect(tracks[0]?.stopped).toBe(true);
     expect(legs[0]?.closed).toBe(true);
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1" });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away" });
     expect(calls.some((call) => call.method === "session.end")).toBe(false);
 
     page.show("visible");
@@ -699,7 +699,7 @@ describe("an interruption taking the microphone", () => {
       sessionId: "vp_1",
       reason: "a call or another app took the microphone",
       pauseId: "pause_1",
-      interruption: true,
+      kind: "interruption",
     });
     page.show("visible");
     await flush();
@@ -726,7 +726,7 @@ describe("an interruption taking the microphone", () => {
     const { voice, calls, tracks } = await liveIn("desktop");
     tracks[0]?.fire("ended");
     expect(voice.snapshot.phase).toBe("paused");
-    expect(calls.find((call) => call.method === "session.pause")?.input).toMatchObject({ reason: "the microphone stopped", interruption: true });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toMatchObject({ reason: "the microphone stopped", kind: "interruption" });
     page.show("visible");
     await flush();
     expect(voice.snapshot.phase).toBe("live");
@@ -814,7 +814,7 @@ describe("without bb shell: bb's own iOS app and browsers", () => {
     page.show("hidden");
     await flush();
     expect(voice.snapshot.phase).toBe("paused");
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1" });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away" });
     // An interruption's end picks up only a pause for an interruption.
     window.interruption(true);
     await flush();
@@ -859,6 +859,57 @@ describe("without bb shell: bb's own iOS app and browsers", () => {
     expect(media.playbackState).toBe("playing");
     await second.voice.end("ended by you");
     expect(media.playbackState).toBe("none");
+  });
+});
+
+describe("the Pause button", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each(["mobile", "desktop", "browser"] as const)("pauses a %s session, lets the microphone go, and only Resume picks it up", async (client) => {
+    const { voice, calls, tracks } = await liveIn(client);
+    voice.pauseByUser();
+    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user" });
+    expect(tracks[0]?.stopped).toBe(true);
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused by you", pauseId: "pause_1", kind: "user" });
+    // Leaving the screen and coming back does not undo the user's own pause.
+    page.show("hidden");
+    page.show("visible");
+    await flush();
+    expect(voice.snapshot.phase).toBe("paused");
+    expect(calls.some((call) => call.method === "session.resume")).toBe(false);
+
+    await voice.resume();
+    await flush();
+    expect(voice.snapshot).toMatchObject({ phase: "live", pausedBy: null });
+    expect(calls.filter((call) => call.method === "session.resume")).toHaveLength(1);
+    await voice.end("ended by you");
+  });
+
+  it("does nothing unless the session is live", async () => {
+    const { voice, calls } = await liveIn("desktop");
+    voice.pauseByUser();
+    voice.pauseByUser();
+    expect(calls.filter((call) => call.method === "session.pause")).toHaveLength(1);
+    await voice.end("ended by you");
+    voice.pauseByUser();
+    expect(voice.snapshot.phase).toBe("idle");
+  });
+
+  it("in bb shell, tells the shell it is paused, and the end of an interruption does not pick it up", async () => {
+    const { window, told } = bbShell();
+    const { voice, calls } = await liveIn("mobile");
+    voice.pauseByUser();
+    expect(told.at(-1)).toMatchObject({ state: "paused" });
+    window.interruption(true);
+    await flush();
+    expect(voice.snapshot.phase).toBe("paused");
+    expect(calls.some((call) => call.method === "session.resume")).toBe(false);
+    await voice.end("ended by you");
   });
 });
 

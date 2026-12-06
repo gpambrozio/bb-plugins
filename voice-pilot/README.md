@@ -88,7 +88,7 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin voice-
 
   ![Talk in a thread's header](docs/screenshots/thread-header-light.png)
 - While a session is up, a card in bb's notifications says whether it is connecting, listening, hearing you
-  or speaking, and what the voice last opened, with **Mute** (or **Unmute**) and **End**; the Voice page says the same with its own buttons,
+  or speaking, and what the voice last opened, with **Mute** (or **Unmute**), **Pause** and **End**; the Voice page says the same with its own buttons,
   and its sidebar entry shows *Live*. Saying "goodbye" ends it too. When a session ends, the card says why,
   with **Talk** to start again.
 - **After ten quiet minutes it asks whether to keep going.** At the next pause, never over you or over its
@@ -102,6 +102,11 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin voice-
   remembers what you were talking about, and then tells you what happened while you were away (a thread
   waiting on you, a finished turn). If it cannot pick up by itself, tap **Resume**. Half an hour away ends
   the session. On the desktop and in a browser tab nothing changes: a hidden window keeps talking.
+- **Pause it yourself.** **Pause** on the card (or on the Voice page) pauses the session on any device, the
+  same way as the pauses below: the microphone and the call stop, and it keeps following your threads. The card
+  then shows **Resume** where the buttons were, with **End**; only **Resume** (or play on the lock screen or
+  headphones) picks it up, not coming back to bb. The voice says it is back, remembers the conversation, and
+  tells you what happened meanwhile. Half an hour paused ends the session.
 - **A phone call pauses it too, anywhere.** When something takes the microphone (a phone call, another app's
   audio, a microphone unplugged), the session pauses the same way, with the card saying *Paused*, and keeps
   following your threads. Come back to bb, or tap **Resume**, and the voice says it is back and tells you

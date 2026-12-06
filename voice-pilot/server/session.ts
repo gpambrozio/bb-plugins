@@ -538,12 +538,13 @@ export class VoiceSession {
   /**
    * bb left the phone's screen (`reason` says how it was noticed), or an interruption took the microphone of the
    * window holding the call: the calls are hung up and the session waits for the app to come back. Answers whether
-   * the session is paused; one that is not `pausable` pauses only for an interruption, which any client can have.
+   * the session is paused; one that is not `pausable` pauses only for an interruption or the user's Pause, which any
+   * client can have.
    */
-  async pause(reason: string, pauseId?: string, interruption = false): Promise<boolean> {
-    if (this.ended || (!this.pausable && !interruption)) return false;
+  async pause(reason: string, pauseId?: string, kind: PauseKind = "away"): Promise<boolean> {
+    if (this.ended || (!this.pausable && kind === "away")) return false;
     // The first reason wins: a pause noticed again another way is still the same pause.
-    if (this.pausedAt === null) this.pausedFor = interruption ? "interruption" : "away";
+    if (this.pausedAt === null) this.pausedFor = kind;
     // A resume whose call is still being made: that call is hung up as it lands.
     this.generation += 1;
     if (this.pausedAt !== null && this.call === null) return true;
@@ -1257,12 +1258,12 @@ export class VoiceSessions {
   }
 
   /**
-   * bb left the screen of the phone holding the call, or an interruption took its microphone (`interruption`, any
-   * client): answers whether the session is paused (false when it is not live).
+   * bb left the screen of the phone holding the call, an interruption took its microphone, or the user tapped Pause
+   * (`kind`; the last two in any client): answers whether the session is paused (false when it is not live).
    */
-  async pause(sessionId: string, reason: string, pauseId?: string, interruption = false): Promise<boolean> {
+  async pause(sessionId: string, reason: string, pauseId?: string, kind: PauseKind = "away"): Promise<boolean> {
     if (this.live?.id !== sessionId) return false;
-    return this.live.pause(reason, pauseId, interruption);
+    return this.live.pause(reason, pauseId, kind);
   }
 
   /** The phone is back: a new call for the same session. */

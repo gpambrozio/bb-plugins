@@ -20,8 +20,8 @@ function setup() {
       return { answerSdp: "answer" };
     },
     end: async () => void calls.push("end"),
-    pause: async (_id: string, reason: string) => {
-      calls.push(`pause ${reason}`);
+    pause: async (_id: string, reason: string, _pauseId?: string, kind?: string) => {
+      calls.push(`pause ${reason}${kind === undefined || kind === "away" ? "" : ` (${kind})`}`);
       return true;
     },
     resume: async (_id: string, sdp: string) => {
@@ -133,6 +133,14 @@ describe("the session RPCs", () => {
     expect(await handlers["session.pause"]({ sessionId: "vp_1", reason: "bb left the screen" }, APP)).toEqual({ paused: true });
     expect(await handlers["session.resume"]({ sessionId: "vp_1", sdp: "v=0 offer 2" }, APP)).toEqual({ answerSdp: "answer again" });
     expect(calls).toEqual(["pause bb left the screen", "resume v=0 offer 2"]);
+  });
+
+  it("pause for the user's Pause and for an interruption, the older app's word for it included", async () => {
+    const { calls, handlers } = setup();
+    await handlers["session.pause"]({ sessionId: "vp_1", reason: "paused by you", kind: "user" }, APP);
+    await handlers["session.pause"]({ sessionId: "vp_1", reason: "a call", kind: "interruption" }, APP);
+    await handlers["session.pause"]({ sessionId: "vp_1", reason: "a call", interruption: true }, APP);
+    expect(calls).toEqual(["pause paused by you (user)", "pause a call (interruption)", "pause a call (interruption)"]);
   });
 });
 

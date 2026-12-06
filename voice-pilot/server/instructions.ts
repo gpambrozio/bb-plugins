@@ -44,12 +44,16 @@ export const GREETING_NOW = "The session has just started. Greet the user now, a
 export const CHECK_IN_NOW =
   "Nothing has been said for ten minutes. In one short sentence, say that ten minutes have passed and ask whether to keep listening, then stop and wait. If the user then says to stop, says no, or says goodbye, call end_session. If they say yes or anything like it, say in a few words that you are still listening.";
 
-/** Why a session was paused: bb left the screen, or an interruption (a call, another app's audio) took the microphone. */
-export type PauseKind = "away" | "interruption";
+/**
+ * Why a session was paused: bb left the screen, an interruption (a call, another app's audio) took the microphone,
+ * or the user paused it with the card's Pause button.
+ */
+export type PauseKind = "away" | "interruption" | "user";
 
 const PAUSED_BY: Record<PauseKind, string> = {
   away: "bb left their screen",
   interruption: "a phone call or another app's audio took the microphone",
+  user: "the user paused it",
 };
 
 export function resumeNow(kind: PauseKind): string {

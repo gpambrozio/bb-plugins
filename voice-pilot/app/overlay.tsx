@@ -1,18 +1,19 @@
 /**
  * The toast: a bb toast, in bb's own toast stack, while a session is connecting or live, with what is happening
- * (connecting, listening, hearing you, speaking, muted, paused), Mute or Unmute (Resume while paused) and End. When a session ends or Talk
+ * (connecting, listening, hearing you, speaking, muted, paused), Mute or Unmute, Pause and End (Resume and End while paused). When a session ends or Talk
  * fails it says why, with Talk again and Close. Otherwise there is no toast. It is an app overlay, mounted once
  * per window and drawing nothing itself, so it also hands the controller its RPC client, the server's session
  * signals, a way to show a thread in this window and the thread on its screen, and sends a debug-tab request
  * with no thread named to the Voice page. Adapted from firstmate-voice's pill.
  */
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { toast } from "sonner";
 import { useBbContext, useBbNavigate, useRealtime, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 
 import type { rpcContract } from "../server";
 import type { SessionSignal } from "../server/session";
 import { SESSION_CHANNEL } from "../shared/channel";
+import { Button } from "@/components/ui/button";
 import { voice, type VoiceState } from "./controller";
 import { bbThreadLink } from "./links";
 import { DEBUG_OPEN_WAIT_MS, debugOpen } from "./debug-view";
@@ -35,24 +36,31 @@ export function statusText(state: VoiceState): string {
 
 type ActionKind = "mute" | "unmute" | "talk" | "resume";
 type CancelKind = "end" | "close";
+/** A button of the live card's own row. */
+export type RowKind = "mute" | "unmute" | "pause" | "end";
 
-/** What the toast says and offers in a state, or null for no toast. */
+/**
+ * What the toast says and offers in a state, or null for no toast. bb's card draws two buttons at most (the action
+ * and the cancel), so the live card, which has three, draws them itself as a row under its words (`row`), with
+ * neither of the two.
+ */
 export interface VoiceToast {
   title: string;
   description: string | undefined;
   action: ActionKind | null;
   cancel: CancelKind | null;
+  row: RowKind[] | null;
 }
 
 export function voiceToast(state: VoiceState): VoiceToast | null {
   if (state.phase === "idle") {
-    return state.note === null ? null : { title: "Voice Pilot", description: state.note, action: "talk", cancel: "close" };
+    return state.note === null ? null : { title: "Voice Pilot", description: state.note, action: "talk", cancel: "close", row: null };
   }
   const title = `Voice Pilot · ${statusText(state)}`;
-  if (state.phase === "connecting" || state.phase === "resuming") return { title, description: undefined, action: null, cancel: "end" };
-  if (state.phase === "paused") return { title, description: state.note ?? PAUSED_NOTE, action: "resume", cancel: "end" };
-  if (state.phase === "ending") return { title, description: undefined, action: null, cancel: null };
-  return { title, description: openedText(state) ?? (state.muted ? MUTED_NOTE : undefined), action: state.muted ? "unmute" : "mute", cancel: "end" };
+  if (state.phase === "connecting" || state.phase === "resuming") return { title, description: undefined, action: null, cancel: "end", row: null };
+  if (state.phase === "paused") return { title, description: pausedNote(state), action: "resume", cancel: "end", row: null };
+  if (state.phase === "ending") return { title, description: undefined, action: null, cancel: null, row: null };
+  return { title, description: openedText(state) ?? (state.muted ? MUTED_NOTE : undefined), action: null, cancel: null, row: [state.muted ? "unmute" : "mute", "pause", "end"] };
 }
 
 /** What a muted session's card says, when it has nothing else to say. */
@@ -60,6 +68,18 @@ export const MUTED_NOTE = "The voice cannot hear you. Tap Unmute to talk again."
 
 /** What a paused session's card says. */
 export const PAUSED_NOTE = "bb left the screen. It picks up where you left off when you come back.";
+/** What a session paused by its Pause button says: only Resume picks it up. */
+export const USER_PAUSED_NOTE = "Paused. It still follows your threads; tap Resume to pick up where you left off.";
+/** What a session paused by a call or another app's audio says. */
+export const INTERRUPTED_NOTE = "A call or another app took the microphone. Come back to bb or tap Resume to pick up where you left off.";
+
+/** Why a paused session waits, as its card and the Voice page say it. */
+export function pausedNote(state: VoiceState): string {
+  if (state.note !== null) return state.note;
+  if (state.pausedBy === "user") return USER_PAUSED_NOTE;
+  if (state.pausedBy === "interruption") return INTERRUPTED_NOTE;
+  return PAUSED_NOTE;
+}
 
 /** What the voice last opened, as the session card says it. */
 export function openedText(state: VoiceState): string | undefined {
@@ -69,6 +89,26 @@ export function openedText(state: VoiceState): string | undefined {
 
 const ACTION_LABELS: Record<ActionKind, string> = { mute: "Mute", unmute: "Unmute", talk: "Talk", resume: "Resume" };
 const CANCEL_LABELS: Record<CancelKind, string> = { end: "End", close: "Close" };
+const ROW_LABELS: Record<RowKind, string> = { mute: "Mute", unmute: "Unmute", pause: "Pause", end: "End" };
+
+/** bb's own toast buttons: link-styled, small and muted (its card's action and cancel, bb 0.50.1). */
+const ROW_BUTTON = "h-auto shrink-0 px-0 py-0 text-xs text-muted-foreground underline underline-offset-4";
+
+/** The live card's words and its own row of buttons, drawn as the card's description. */
+function CardRow({ text, row, press }: { text: string | undefined; row: readonly RowKind[]; press(kind: RowKind): void }): ReactNode {
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-2">
+      {text === undefined ? null : <span>{text}</span>}
+      <div className="flex flex-wrap gap-2">
+        {row.map((kind) => (
+          <Button key={kind} type="button" variant="link" size="sm" className={ROW_BUTTON} onClick={() => press(kind)}>
+            {ROW_LABELS[kind]}
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function runAction(kind: ActionKind): void {
   if (kind === "talk") voice.talk();
@@ -110,6 +150,8 @@ function useVoiceToast(state: VoiceState): void {
   const description = shown?.description;
   const action = shown?.action ?? null;
   const cancel = shown?.cancel ?? null;
+  // A key, so the effect runs again only when the row changes, not for a new array.
+  const row = shown?.row?.join(" ") ?? null;
 
   useEffect(() => {
     if (title === null) {
@@ -120,11 +162,25 @@ function useVoiceToast(state: VoiceState): void {
       return;
     }
     const shownId = id();
+    const kinds = row === null ? null : (row.split(" ") as RowKind[]);
+    /** A press on the live card's row: End goes as a cancel does, taking its card; the others keep it up. */
+    const press = (kind: RowKind) => {
+      const now = current(shownId);
+      if (kind === "end") {
+        toast.dismiss(shownId);
+        gone(shownId);
+      }
+      // A press on a card that is no longer the one on screen, or for a state already past, does nothing.
+      if (!now || latest.current?.row?.includes(kind) !== true) return;
+      if (kind === "end") runCancel("end");
+      else if (kind === "pause") voice.pauseByUser();
+      else voice.toggleMute();
+    };
     toast(title, {
       id: shownId,
       duration: Infinity,
       dismissible: false,
-      description,
+      description: kinds === null ? description : <CardRow text={description} row={kinds} press={press} />,
       // An action that calls preventDefault keeps the toast up; it changes in place as the state does.
       action:
         action === null
@@ -151,7 +207,7 @@ function useVoiceToast(state: VoiceState): void {
             },
     });
     toastRef.current.up = true;
-  }, [title, description, action, cancel]);
+  }, [title, description, action, cancel, row]);
 
   // Unmounted (the plugin disabled, removed or reloaded): take the toast with it.
   useEffect(

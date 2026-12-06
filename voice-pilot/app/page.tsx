@@ -1,5 +1,5 @@
 /**
- * The Voice page: Voice Pilot's entry in bb's sidebar. Talk (or End) and Mute, what the session is doing
+ * The Voice page: Voice Pilot's entry in bb's sidebar. Talk (or End), Mute and Pause (Resume while paused), what the session is doing
  * (connecting, listening, hearing you, speaking), why the last one ended, and below it the session's log: what
  * you said and what the voice said, tool calls, questions answered and hooks run. It works the same on a phone,
  * where it is the easiest way in: the thread header folds its Talk button into a menu there.
@@ -13,14 +13,14 @@ import { voice, type VoiceState } from "./controller";
 import { DebugLogView } from "./debug";
 import { hookOpen, hookOpenFailed, openHookEditor } from "./hook-file";
 import { PromptEditCard } from "./prompt-edit";
-import { PAUSED_NOTE, statusText, useVoiceState } from "./overlay";
+import { pausedNote, statusText, useVoiceState } from "./overlay";
 
 /** The words under the buttons, for a state. */
 export function pageNote(state: VoiceState): string {
   if (state.phase === "idle") return state.note ?? "Tap Talk. It says hi, names the running threads, then listens. Say goodbye to end.";
   if (state.phase === "connecting") return "Connecting to OpenAI…";
   if (state.phase === "ending") return "Ending…";
-  if (state.phase === "paused") return state.note ?? PAUSED_NOTE;
+  if (state.phase === "paused") return pausedNote(state);
   if (state.phase === "resuming") return "Picking the session up again…";
   return state.muted ? "Your microphone is muted. Tap Unmute to talk again." : "Ask what's going on, what a thread said, or what waits on you.";
 }
@@ -70,6 +70,11 @@ export function VoicePage() {
             {state.phase === "live" && (
               <Button type="button" variant="outline" onClick={() => voice.toggleMute()}>
                 {state.muted ? "Unmute" : "Mute"}
+              </Button>
+            )}
+            {state.phase === "live" && (
+              <Button type="button" variant="outline" onClick={() => voice.pauseByUser()}>
+                Pause
               </Button>
             )}
             <Button type="button" variant={active ? "destructive" : "default"} disabled={state.phase === "ending"} onClick={() => voice.toggle()}>

@@ -25,6 +25,9 @@
 - On a phone, switching away from bb pauses the session instead of ending it. Come back to bb and the voice
   says it is back and carries on where you left off, then tells you what happened meanwhile; the card says
   Paused with Resume and End until then. A pause of half an hour ends the session.
+- A Pause button beside Mute and End pauses the session yourself, on any device: it stops listening, keeps
+  following your threads, and picks up with Resume, remembering the conversation and telling you what happened
+  meanwhile. Half an hour paused ends it.
 - A phone call, or anything else that takes the microphone, pauses the session the same way, on any device;
   the voice keeps following your threads and, once you are back, says so and tells you what happened.
 - After a pause, and at the hourly renewal, the voice remembers the whole conversation, not only the last few

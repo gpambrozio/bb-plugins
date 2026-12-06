@@ -482,7 +482,9 @@ dismisses it. Dismiss it in the overlay's unmount clean-up, and give the `id` a 
 reload mounts the new copy before the old one unmounts. bb's stack shows three toasts (sonner's default,
 bb 0.49): three newer ones hide an older persistent one until they expire, and in the collapsed stack
 only the front card takes clicks until the stack is hovered. `screen-sharing/app/sessions.tsx` is the
-example.
+example. bb's card draws two buttons at most, the action and the cancel, as small underlined links, but it
+draws a React node `description` as it is (read from bb 0.51's app bundle), so a card that needs a third
+button draws its own row there, with bb's classes, and sets neither (`voice-pilot/app/overlay.tsx`).
 
 `app.slots.settingsSection` requires an `id` (letters, digits, `-`, `_`), unlike the Paseo settings screen.
 
