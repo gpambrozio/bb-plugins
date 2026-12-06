@@ -8,9 +8,9 @@
  *   one the session read (a numbered link of `read_reply` or of a finished turn's reply); any other URL is
  *   one the model wrote, and opens only after the user says yes to a read-back of where it goes.
  * - **Sends** (`send_message`, `start_thread`, `stop_thread`, `answer_question`, `deny_request`) change
- *   bb, one at a time, rate-limited, and only on words of yours asking for it. A message or a new thread goes in
- *   the model's wording, with your own words since the last one beside it, word for word, for the agent only;
- *   the result says what went, for the voice to say back.
+ *   bb, one at a time (one within three seconds of the last waits out the gap), rate-limited, and only on words
+ *   of yours asking for it. A message or a new thread goes in the model's wording, with your own words since the
+ *   last one beside it, word for word, for the agent only; the result says what went, for the voice to say back.
  * - **Questions** are answered only after `read_question` read them in this session, with one of their own
  *   options that your words since name (by number or label), or your own words since it was read and since the
  *   last answer (`questions.ts`).
@@ -296,6 +296,14 @@ function fail(error: string): Result {
   return { ok: false, error };
 }
 
+/** A wait in words, rounded up: "about 20 seconds", "about 2 minutes". */
+export function roughly(ms: number): string {
+  const seconds = Math.max(1, Math.ceil(ms / 1_000));
+  if (seconds < 60) return `about ${seconds} second${seconds === 1 ? "" : "s"}`;
+  const minutes = Math.ceil(seconds / 60);
+  return `about ${minutes} minute${minutes === 1 ? "" : "s"}`;
+}
+
 function str(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -339,6 +347,9 @@ export class VoiceTools {
   private readonly gate = new SendGate();
   private readonly sendsShort: RateLimit;
   private readonly sendsLong: RateLimit;
+  /** A change waiting out the three seconds after the last one; `close` ends the wait unsent. */
+  private spacing: { timer: unknown; done: (go: boolean) => void } | null = null;
+  private closed = false;
 
   constructor(private readonly deps: ToolDeps) {
     this.wordsFrom = deps.clock.now();
@@ -583,11 +594,42 @@ export class VoiceTools {
     return this.deps.words(from, askedAt);
   }
 
-  /** One change to bb at a time, within the rate limits. */
+  /** The session ended: a change still waiting out its gap is not made. */
+  close(): void {
+    this.closed = true;
+    const spacing = this.spacing;
+    if (spacing === null) return;
+    this.deps.clock.clearTimeout(spacing.timer);
+    spacing.done(false);
+  }
+
+  /**
+   * One change to bb at a time, within the rate limits. A change within three seconds of the last waits out the
+   * rest of the gap and is then made, holding the one place while it waits, so a second is refused and a burst
+   * never piles up; the session's end drops it unsent. Past twelve in five minutes it is refused as too soon.
+   */
   private async sending(work: () => Promise<Result>): Promise<Result> {
-    if (!this.sendsShort.take() || !this.sendsLong.take()) return fail("Too many changes just now. Wait a moment and try again.");
-    const outcome = await this.gate.run(work);
+    const outcome = await this.gate.run(async () => {
+      const later = this.sendsLong.waitMs();
+      if (later > 0) return fail(`Too soon after the last few changes to bb. Try again in ${roughly(later)}.`);
+      if (!(await this.spaced(this.sendsShort.waitMs()))) return fail("The voice session ended before the change was made. Nothing was sent.");
+      this.sendsShort.take();
+      this.sendsLong.take();
+      return work();
+    });
     return outcome.ok ? outcome.value : fail("Another change is still on its way. Wait for it.");
+  }
+
+  /** Waits `ms`; answers whether the session is still open to make the change. */
+  private spaced(ms: number): Promise<boolean> {
+    if (this.closed || ms <= 0) return Promise.resolve(!this.closed);
+    return new Promise((resolve) => {
+      const done = (go: boolean) => {
+        this.spacing = null;
+        resolve(go && !this.closed);
+      };
+      this.spacing = { timer: this.deps.clock.setTimeout(() => done(true), ms), done };
+    });
   }
 
   /**

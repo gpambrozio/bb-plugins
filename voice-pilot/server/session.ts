@@ -569,6 +569,7 @@ export class VoiceSession {
   async end(reason: string): Promise<void> {
     if (this.ended) return;
     this.ended = true;
+    this.tools.close();
     this.muting?.done(false);
     // Not awaited: a hook never holds the call up. `VoiceSessions.dispose` waits for it, briefly.
     void this.hooks?.end(reason);

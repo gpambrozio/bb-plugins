@@ -209,6 +209,22 @@ describe("tools on the sideband", () => {
     await respond(sideband, { tool: { name: "send_message", args: { thread_id: "thr_a", message: "Add tests." } } });
     expect(bb.sends[0]?.note).toContain('"Tell it to add tests."');
   });
+
+  it("make no change still waiting out its gap once the session ends", async () => {
+    const { sideband, bb, clock, sessions, sessionId } = await started();
+    await clock.advance(1_000);
+    sideband.emit({ type: "input_audio_buffer.committed", item_id: "item_1" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_1", transcript: "Tell it to add tests." });
+    await respond(sideband, { tool: { name: "send_message", args: { thread_id: "thr_a", message: "Add tests." } } });
+    await clock.advance(1_000);
+    sideband.emit({ type: "input_audio_buffer.committed", item_id: "item_2" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_2", transcript: "Now stop it." });
+    await respond(sideband, { tool: { name: "stop_thread", args: { thread_id: "thr_a" } } });
+    await sessions.end(sessionId, "ended by the user");
+    await clock.advance(5_000);
+    expect(bb.sends).toHaveLength(1);
+    expect(bb.stops).toEqual([]);
+  });
 });
 
 describe("responses the voice makes by itself", () => {

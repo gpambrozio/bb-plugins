@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DebugLog } from "./debug-log";
 import { UtteranceLog } from "./policy";
 import { PromptEdits } from "./prompt-edits";
-import { TOOLS, VoiceTools, type ToolDeps } from "./tools";
+import { TOOLS, VoiceTools, roughly, type ToolDeps } from "./tools";
 import { FakeBb, FakeClock, commandApproval, fileChangeApproval, providerQuestion, thread } from "./testing/fakes";
 
 function setup(extra: Partial<ToolDeps> = {}) {
@@ -239,15 +239,12 @@ describe("sends", () => {
     expect(bb.sends[1]?.note).not.toContain("First thing.");
   });
 
-  it("refuse an empty message, an unknown thread, and a burst", async () => {
+  it("refuse an empty message and an unknown thread", async () => {
     const { run, bb, say } = setup();
     await say("Send it one.");
     expect(await run("send_message", { thread_id: "thr_a", message: "  " })).toMatchObject({ ok: false });
     expect(await run("send_message", { thread_id: "thr_zzz", message: "hi" })).toMatchObject({ ok: false });
-    expect(await run("send_message", { thread_id: "thr_a", message: "one" })).toMatchObject({ ok: true });
-    await say("And two.");
-    expect(await run("send_message", { thread_id: "thr_a", message: "two" })).toMatchObject({ ok: false, error: expect.stringContaining("Too many") });
-    expect(bb.sends.map((send) => send.message)).toEqual(["one"]);
+    expect(bb.sends).toEqual([]);
   });
 
   it("start a thread in a known project only", async () => {
@@ -717,5 +714,81 @@ describe("an edit of the voice's own instructions", () => {
   it("is refused where nothing can stage it", async () => {
     const { run } = setup();
     expect(await run("propose_instructions_edit", { summary: "x", text: "y" })).toMatchObject({ ok: false });
+  });
+});
+
+describe("changes close together", () => {
+  // A live run: a message to a thread a second after a stop was refused as "too many changes" (owner, live test).
+  it("wait out the three seconds after the last change, then go", async () => {
+    const { run, bb, say, clock } = setup();
+    await say("Stop the login thread.");
+    expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: true });
+    const stoppedAt = clock.now();
+    await say("And tell it to add tests.");
+    const sending = run("send_message", { thread_id: "thr_a", message: "Add tests." });
+    await clock.advance(1_000);
+    expect(bb.sends).toEqual([]);
+    await clock.advance(1_500);
+    expect(await sending).toMatchObject({ ok: true, sent: "Add tests." });
+    expect(bb.stops).toEqual(["thr_a"]);
+    expect(bb.sends.map((send) => send.message)).toEqual(["Add tests."]);
+    expect(clock.now() - stoppedAt).toBeGreaterThanOrEqual(3_000);
+  });
+
+  it("hold one place while waiting: a second change meanwhile is refused, not queued", async () => {
+    const { run, bb, say, clock } = setup();
+    await say("Send one.");
+    expect(await run("send_message", { thread_id: "thr_a", message: "one" })).toMatchObject({ ok: true });
+    await say("Send two.");
+    const second = run("send_message", { thread_id: "thr_a", message: "two" });
+    await say("Send three.");
+    expect(await run("send_message", { thread_id: "thr_a", message: "three" })).toMatchObject({ ok: false, error: expect.stringContaining("still on its way") });
+    await clock.advance(3_000);
+    expect(await second).toMatchObject({ ok: true });
+    expect(bb.sends.map((send) => send.message)).toEqual(["one", "two"]);
+  });
+
+  it("drop a waiting change unsent when the session ends", async () => {
+    const { run, bb, say, clock, tools } = setup();
+    await say("Send one.");
+    expect(await run("send_message", { thread_id: "thr_a", message: "one" })).toMatchObject({ ok: true });
+    await say("Send two.");
+    const second = run("send_message", { thread_id: "thr_a", message: "two" });
+    await clock.advance(500);
+    tools.close();
+    expect(await second).toMatchObject({ ok: false, error: expect.stringContaining("Nothing was sent") });
+    await clock.advance(5_000);
+    expect(bb.sends.map((send) => send.message)).toEqual(["one"]);
+  });
+
+  it("refuse past twelve in five minutes as too soon, saying roughly when", async () => {
+    const { run, bb, say, clock } = setup();
+    for (let index = 1; index <= 12; index += 1) {
+      await say(`Send ${index}.`);
+      expect(await run("send_message", { thread_id: "thr_a", message: `m${index}` })).toMatchObject({ ok: true });
+      await clock.advance(3_000);
+    }
+    await say("Send thirteen.");
+    const refused = await run("send_message", { thread_id: "thr_a", message: "m13" });
+    expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/^Too soon .*Try again in about 5 minutes\.$/u) });
+    expect(JSON.stringify(refused)).not.toContain("Too many");
+    expect(bb.sends).toHaveLength(12);
+    // Trying again when it said works.
+    await clock.advance(5 * 60_000 - 700);
+    await say("Send thirteen now.");
+    expect(await run("send_message", { thread_id: "thr_a", message: "m13" })).toMatchObject({ ok: true });
+  });
+});
+
+describe("roughly", () => {
+  it("rounds a wait up to seconds, then minutes", () => {
+    expect([roughly(200), roughly(1_000), roughly(20_400), roughly(60_000), roughly(61_000), roughly(150_000)]).toEqual([
+      "about 1 second",
+      "about 1 second",
+      "about 21 seconds",
+      "about 1 minute",
+      "about 2 minutes",
+      "about 3 minutes",
+    ]);
   });
 });

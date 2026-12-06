@@ -12,7 +12,9 @@
 - With several questions in one, the voice asks them one at a time and sends all the answers together, so
   each answer in your own words goes to its own question.
 - Send a message to a thread, start a thread in a project, stop a thread or show one on screen, by voice.
-  Nothing is merged, archived, deleted or published by voice.
+  Nothing is merged, archived, deleted or published by voice. Changes go one at a time: one asked for right
+  after another goes a moment later, and past a dozen in five minutes the voice says it's too soon and when to
+  try again.
 - Reads everything in a thread's reply, tables, cards and lists included, and opens a link you ask for (a
   web page in a new tab, a thread in bb); the session's card says what it opened. A web address that was not
   in anything it read is read back to you first.

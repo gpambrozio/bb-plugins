@@ -97,6 +97,20 @@ describe("limits", () => {
     expect(limit.take()).toBe(true);
   });
 
+  it("say how long until the next use", async () => {
+    const clock = new FakeClock();
+    const limit = new RateLimit(clock, 2, 1_000);
+    expect(limit.waitMs()).toBe(0);
+    limit.take();
+    await clock.advance(300);
+    limit.take();
+    expect(limit.waitMs()).toBe(700);
+    await clock.advance(700);
+    expect(limit.waitMs()).toBe(0);
+    limit.take();
+    expect(limit.waitMs()).toBe(300);
+  });
+
   it("refuse a second send while one is out", async () => {
     const gate = new SendGate();
     let release: () => void = () => undefined;

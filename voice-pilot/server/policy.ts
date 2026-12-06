@@ -9,7 +9,9 @@
  * - **A yes is yours.** A link the model wrote opens only once you have said yes after hearing it read back
  *   (`saidYes`), checked on your transcript, not on the model's say-so. An approval is never given by voice; a
  *   deny is sent only on your words asking for one (`askedToDeny`).
- * - **One send at a time,** and rate limits on sends, so a confused model cannot flood a thread.
+ * - **One send at a time,** and rate limits on sends, so a confused model cannot flood a thread. A change that
+ *   comes within three seconds of the last waits out the gap, holding the one place; past twelve in five minutes
+ *   it is refused as too soon.
  */
 import type { Clock } from "./ports";
 
@@ -187,11 +189,17 @@ export class RateLimit {
 
   /** Records a use and answers true, or answers false and records nothing. */
   take(): boolean {
+    if (this.waitMs() > 0) return false;
+    this.uses.push(this.clock.now());
+    return true;
+  }
+
+  /** How long until `take` would answer true: 0 when it would now. */
+  waitMs(): number {
     const now = this.clock.now();
     while (this.uses.length > 0 && now - (this.uses[0] ?? 0) >= this.windowMs) this.uses.shift();
-    if (this.uses.length >= this.limit) return false;
-    this.uses.push(now);
-    return true;
+    if (this.uses.length < this.limit) return 0;
+    return (this.uses[this.uses.length - this.limit] ?? now) + this.windowMs - now;
   }
 }
 
