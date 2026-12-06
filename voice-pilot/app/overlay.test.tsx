@@ -40,6 +40,7 @@ const fake = vi.hoisted(() => {
     },
     attach: vi.fn(),
     focus: vi.fn(),
+    titled: vi.fn(),
     onSignal: vi.fn(),
     talk: vi.fn(),
     toggleMute: vi.fn(),
@@ -281,9 +282,12 @@ describe("a debug-tab request with no thread named", () => {
 });
 
 describe("the window", () => {
-  it("tells the controller which thread is on its screen, and how to show one", async () => {
-    const view = renderSlot({ component: VoicePill }, {}, { rpc: stubs(), context: { threadId: "thr_shown" } });
+  it("tells the controller which thread is on its screen, its title, and how to show one", async () => {
+    const get = vi.fn(async ({ threadId }: { threadId: string }) => ({ id: threadId, title: "Fix the login test" }));
+    const view = renderSlot({ component: VoicePill }, {}, { rpc: stubs(), context: { threadId: "thr_shown" }, sdk: { threads: { get } } as never });
     await waitFor(() => expect(fake.voice.focus).toHaveBeenCalledWith("thr_shown"));
+    // For the lock screen and bb shell.
+    await waitFor(() => expect(fake.voice.titled).toHaveBeenCalledWith("thr_shown", "Fix the login test"));
     const navigate = vi.mocked(fake.voice.attach).mock.calls[0]?.[2] as (id: string) => void;
     act(() => navigate("thr_next"));
     expect(view.navigateCalls).toContainEqual(expect.objectContaining({ method: "toThread", threadId: "thr_next" }));

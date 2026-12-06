@@ -25,15 +25,32 @@ vi.mock("./webrtc", () => ({
     return leg;
   },
 }));
-vi.mock("./platform", () => ({ voicePlatform: () => platform.value }));
+vi.mock("./platform", async (original) => ({ ...(await original<typeof import("./platform")>()), voicePlatform: () => platform.value }));
 
-const { VoiceController } = await import("./controller");
+const { MIC_MUTED_PAUSE_MS, VoiceController } = await import("./controller");
 
 class FakeTrack {
   stopped = false;
   enabled = true;
+  muted = false;
+  private readonly handlers = new Map<string, Set<() => void>>();
   stop(): void {
     this.stopped = true;
+  }
+  addEventListener(type: string, handler: () => void): void {
+    if (!this.handlers.has(type)) this.handlers.set(type, new Set());
+    this.handlers.get(type)?.add(handler);
+  }
+  removeEventListener(type: string, handler: () => void): void {
+    this.handlers.get(type)?.delete(handler);
+  }
+  /** The system mutes, unmutes or ends the track, as a phone call does. */
+  fire(type: "mute" | "unmute" | "ended"): void {
+    if (type !== "ended") this.muted = type === "mute";
+    for (const handler of this.handlers.get(type) ?? []) handler();
+  }
+  get watched(): number {
+    return [...this.handlers.values()].reduce((sum, set) => sum + set.size, 0);
   }
 }
 
@@ -580,5 +597,303 @@ describe("bb's mobile app leaving the screen", () => {
     expect(voice.snapshot.phase).toBe("live");
     expect(calls.some((call) => call.method === "session.pause" || call.method === "session.end")).toBe(false);
     await voice.end("ended by you");
+  });
+});
+
+/** A page window: bb shell's globals when given, and its `bbshell:audio-interruption` event. */
+function fakeWindow(globals: Record<string, unknown> = {}) {
+  const listeners = new Map<string, Set<(event: Event) => void>>();
+  const target = {
+    ...globals,
+    addEventListener(type: string, listener: (event: Event) => void) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)?.add(listener);
+    },
+    removeEventListener(type: string, listener: (event: Event) => void) {
+      listeners.get(type)?.delete(listener);
+    },
+    interruption(ended: boolean) {
+      for (const listener of listeners.get("bbshell:audio-interruption") ?? []) listener({ detail: { ended } } as unknown as Event);
+    },
+    listening: (type: string) => listeners.get(type)?.size ?? 0,
+  };
+  vi.stubGlobal("window", target);
+  return target;
+}
+
+/** bb shell with its background audio on, and what it was told. */
+function bbShell() {
+  const told: Record<string, unknown>[] = [];
+  const window = fakeWindow({
+    bbShell: { backgroundAudio: { available: true } },
+    webkit: { messageHandlers: { bbShellBackgroundAudio: { postMessage: (message: Record<string, unknown>) => told.push(message) } } },
+  });
+  return { window, told };
+}
+
+/** A Media Session, as Safari and Chrome have; `knows` is the actions it takes. */
+function fakeMediaSession(knows: string[] = ["play", "pause", "hangup"]) {
+  const session = {
+    metadata: null as { title?: string; artist?: string } | null,
+    playbackState: "none",
+    handlers: new Map<string, (() => void) | null>(),
+    setActionHandler(action: string, handler: (() => void) | null) {
+      if (!knows.includes(action)) throw new TypeError(`Unknown action ${action}`);
+      session.handlers.set(action, handler);
+    },
+  };
+  vi.stubGlobal(
+    "MediaMetadata",
+    class {
+      constructor(init: { title?: string; artist?: string }) {
+        Object.assign(this, init);
+      }
+    },
+  );
+  return session;
+}
+
+/** A live session with every microphone prompt answered at once, and a Media Session when given. */
+async function liveIn(client: "mobile" | "desktop" | "browser", media?: ReturnType<typeof fakeMediaSession>) {
+  platform.value = client;
+  const tracks: FakeTrack[] = [];
+  vi.stubGlobal("navigator", {
+    mediaDevices: {
+      getUserMedia: async () => {
+        const { track, stream } = fakeStream();
+        tracks.push(track);
+        return stream;
+      },
+    },
+    ...(media === undefined ? {} : { mediaSession: media }),
+  });
+  const harness = fakeRpc();
+  const voice = new VoiceController();
+  voice.attach(harness.rpc);
+  voice.talk();
+  await flush();
+  expect(voice.snapshot.phase).toBe("live");
+  return { ...harness, voice, tracks };
+}
+
+describe("an interruption taking the microphone", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // The device probe: a phone call muted the microphone track, suspended the app and failed the call; the session
+  // stayed live and deaf.
+  it.each(["mobile", "desktop", "browser"] as const)("pauses a %s session whose microphone stays muted, and picks it up on return", async (client) => {
+    const { voice, calls, tracks } = await liveIn(client);
+    tracks[0]?.fire("mute");
+    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS - 1);
+    expect(voice.snapshot.phase).toBe("live");
+    vi.advanceTimersByTime(1);
+    expect(voice.snapshot.phase).toBe("paused");
+    expect(tracks[0]?.stopped).toBe(true);
+    expect(tracks[0]?.watched).toBe(0);
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({
+      sessionId: "vp_1",
+      reason: "a call or another app took the microphone",
+      pauseId: "pause_1",
+      interruption: true,
+    });
+    page.show("visible");
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2" });
+    // The new microphone is watched in turn.
+    expect(tracks[1]?.watched).toBe(3);
+    await voice.end("ended by you");
+  });
+
+  it("lets a short mute pass, and the Mute button is no interruption", async () => {
+    const { voice, calls, tracks } = await liveIn("mobile");
+    tracks[0]?.fire("mute");
+    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS - 500);
+    tracks[0]?.fire("unmute");
+    voice.toggleMute();
+    vi.advanceTimersByTime(10 * MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot.phase).toBe("live");
+    expect(calls.some((call) => call.method === "session.pause")).toBe(false);
+    await voice.end("ended by you");
+  });
+
+  it("pauses at once when the microphone ends, and not for a track it already let go", async () => {
+    const { voice, calls, tracks } = await liveIn("desktop");
+    tracks[0]?.fire("ended");
+    expect(voice.snapshot.phase).toBe("paused");
+    expect(calls.find((call) => call.method === "session.pause")?.input).toMatchObject({ reason: "the microphone stopped", interruption: true });
+    page.show("visible");
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    // The old track's events reach nothing any more.
+    tracks[0]?.fire("ended");
+    tracks[0]?.fire("mute");
+    vi.advanceTimersByTime(10 * MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot.phase).toBe("live");
+    await voice.end("ended by you");
+  });
+});
+
+describe("in bb shell, which keeps audio going off the screen", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps talking when bb leaves the screen, and tells the shell each change of state, mute and title", async () => {
+    const { told } = bbShell();
+    const { voice, calls } = await liveIn("mobile");
+    page.show("hidden");
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    expect(calls.some((call) => call.method === "session.pause")).toBe(false);
+    voice.toggleMute();
+    voice.focus("thr_a");
+    voice.titled("thr_a", "Fix the login test");
+    voice.titled("thr_b", "Not on screen");
+    await voice.end("ended by you");
+    expect(told).toEqual([
+      { id: "voice-pilot", state: "live", muted: false, title: "Voice Pilot" },
+      { id: "voice-pilot", state: "live", muted: true, title: "Voice Pilot" },
+      { id: "voice-pilot", state: "live", muted: true, title: "Fix the login test" },
+      { id: "voice-pilot", state: "ended", muted: true, title: "Fix the login test" },
+    ]);
+  });
+
+  it("picks an interrupted session up when the shell says the interruption ended, still away", async () => {
+    const { window, told } = bbShell();
+    const { voice, calls, tracks } = await liveIn("mobile");
+    page.show("hidden");
+    tracks[0]?.fire("mute");
+    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot.phase).toBe("paused");
+    expect(told.at(-1)).toMatchObject({ state: "paused" });
+    window.interruption(false);
+    await flush();
+    expect(voice.snapshot.phase).toBe("paused");
+    window.interruption(true);
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    expect(calls.filter((call) => call.method === "session.resume")).toHaveLength(1);
+    expect(told.at(-1)).toMatchObject({ state: "live" });
+    await voice.end("ended by you");
+    expect(window.listening("bbshell:audio-interruption")).toBe(0);
+  });
+
+  it("stays paused when picking up after the interruption fails, until bb is back on the screen", async () => {
+    const { window } = bbShell();
+    const { voice, resume, tracks } = await liveIn("mobile");
+    page.show("hidden");
+    tracks[0]?.fire("ended");
+    resume.fail = new Error("The audio connection to OpenAI failed.");
+    window.interruption(true);
+    await flush();
+    expect(voice.snapshot.phase).toBe("paused");
+    expect(voice.snapshot.note).toContain("Tap Resume to try again");
+    resume.fail = null;
+    page.show("visible");
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    await voice.end("ended by you");
+  });
+});
+
+describe("without bb shell: bb's own iOS app and browsers", () => {
+  it("pauses on leaving the screen as before, tells no shell and never throws, in a WKWebView with other handlers", async () => {
+    const postMessage = vi.fn();
+    // bb's own iOS app is a WKWebView too: its handlers are not the shell's.
+    const window = fakeWindow({ webkit: { messageHandlers: { bbNative: { postMessage } } }, bb: { native: {} } });
+    const { voice, calls } = await liveIn("mobile");
+    page.show("hidden");
+    await flush();
+    expect(voice.snapshot.phase).toBe("paused");
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1" });
+    // An interruption's end picks up only a pause for an interruption.
+    window.interruption(true);
+    await flush();
+    expect(voice.snapshot.phase).toBe("paused");
+    page.show("visible");
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    await voice.end("ended by you");
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+
+  it("pauses as before when the shell's flag is there but off, and shrugs off a shell handler that throws", async () => {
+    fakeWindow({
+      bbShell: { backgroundAudio: { available: false } },
+      webkit: {
+        messageHandlers: {
+          bbShellBackgroundAudio: {
+            postMessage: () => {
+              throw new Error("gone");
+            },
+          },
+        },
+      },
+    });
+    const { voice } = await liveIn("mobile");
+    page.show("hidden");
+    await flush();
+    expect(voice.snapshot.phase).toBe("paused");
+    page.show("visible");
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    await voice.end("ended by you");
+  });
+
+  it("works with no Media Session, and with one that does not know hang up", async () => {
+    const { voice } = await liveIn("browser");
+    voice.toggleMute();
+    await voice.end("ended by you");
+    const media = fakeMediaSession(["play", "pause"]);
+    const second = await liveIn("browser", media);
+    expect(media.handlers.has("hangup")).toBe(false);
+    expect(media.playbackState).toBe("playing");
+    await second.voice.end("ended by you");
+    expect(media.playbackState).toBe("none");
+  });
+});
+
+describe("the Media Session", () => {
+  it("shows the session on the lock screen, and play, pause and hang up control it", async () => {
+    const media = fakeMediaSession();
+    const { voice, calls, tracks } = await liveIn("mobile", media);
+    expect(media.metadata).toEqual({ title: "Voice Pilot" });
+    expect(media.playbackState).toBe("playing");
+    voice.focus("thr_a");
+    voice.titled("thr_a", "Fix the login test");
+    expect(media.metadata).toEqual({ title: "Voice Pilot", artist: "Fix the login test" });
+
+    media.handlers.get("pause")?.();
+    expect(voice.snapshot.muted).toBe(true);
+    expect(tracks[0]?.enabled).toBe(false);
+    expect(media.playbackState).toBe("paused");
+    media.handlers.get("play")?.();
+    expect(voice.snapshot.muted).toBe(false);
+    expect(media.playbackState).toBe("playing");
+
+    // Play picks a paused session up.
+    tracks[0]?.fire("ended");
+    expect(voice.snapshot.phase).toBe("paused");
+    expect(media.playbackState).toBe("paused");
+    media.handlers.get("play")?.();
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+
+    media.handlers.get("hangup")?.();
+    await flush();
+    expect(voice.snapshot.phase).toBe("idle");
+    expect(calls.find((call) => call.method === "session.end")?.input).toEqual({ sessionId: "vp_1", reason: "ended by you" });
+    expect(media.metadata).toBeNull();
+    expect(media.playbackState).toBe("none");
+    expect([...media.handlers.values()].every((handler) => handler === null)).toBe(true);
   });
 });

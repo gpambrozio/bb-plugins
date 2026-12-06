@@ -31,7 +31,7 @@ the voice.
 | `app/hook-file.ts`, `app/hook-editor.tsx`, `host/hook-file.ts` | The settings' **Open the script**, handed to the Voice page's file panel, and Voice Pilot's hook editor there: load and save on the hook's machine. |
 | `server/debug-log.ts`, `server/debug-store.ts`, `app/debug.tsx`, `app/debug-view.ts`, `app/open-settings.ts` | The session's log, the last five kept in the plugin's SQLite, its client-only RPCs, the side-panel tab with its session selector, the view the Voice page embeds, and its Settings button. |
 | `server/briefing/*` | briefing's server code from PR #127 at `da2a3d7`, without its CLI; `sdk-ports.ts` exports `toRow`, `chunks` and `ListRow` for `bb-port.ts`. |
-| `app.tsx`, `app/controller.ts`, `app/overlay.tsx`, `app/page.tsx`, `app/webrtc.ts`, `app/platform.ts` | The registrations; the per-window controller; the toast (an app overlay that holds the call); the Voice page; the WebRTC leg. |
+| `app.tsx`, `app/controller.ts`, `app/overlay.tsx`, `app/page.tsx`, `app/webrtc.ts`, `app/platform.ts` | The registrations; the per-window controller (with the microphone watch, bb shell's state and the Media Session); the toast (an app overlay that holds the call); the Voice page; the WebRTC leg; the client and bb shell's background-audio contract. |
 | `scripts/e2e-desktop.ts` | The live run (below). |
 | `shots/shots.mjs` | README screenshots through `tools/shots` (no call: that dev bb cannot reach OpenAI). |
 
@@ -214,6 +214,25 @@ the voice.
   the lookup once still sent the start and cut another device's call (finding 18). The app tags its own pause (`pauseId`) and the
   server's "paused" carries it back, so the answer to a pause that comes after bb is back leaves the resume alone;
   a pause of the server's own carries none and still pauses (astra pass 3, finding 22).
+- **An interruption pauses in every client.** The app watches its microphone track (`watchMic`): `ended`, or a
+  system `mute` lasting `MIC_MUTED_PAUSE_MS` (3 s), pauses as an interruption (`session.pause` with
+  `interruption: true`), which the server accepts from any client, desktop and browser included; leaving the
+  screen still pauses only a phone's session. The first reason of a pause is kept (`pausedFor`), and the resume's
+  recap and cue say why it paused (`resumeNote`, `resumeNow`); a resume that comes with no pause first is "bb
+  left the screen". A device probe on the owner's iPhone (bb shell with the `audio` background mode,
+  `firstmate/data/bb-shell-bg-voice-probe/`) found a phone call muting the track, suspending the app for the
+  call and failing the peer connection, with capture still muted on return: without the watch the session
+  stayed live and deaf. The Mute button disables the track, which fires no `mute`. A pause on the desktop
+  closes the hooks' talking and speaking pairs (`reconnected`); listening goes on until it picks up or ends.
+- **bb shell is feature-detected, piece by piece, and everything else behaves as before** (`app/platform.ts`).
+  `window.bbShell.backgroundAudio.available === true` means hidden keeps the microphone and audio, so leaving the
+  screen pauses nothing there; the shell's own `webkit.messageHandlers.bbShellBackgroundAudio` handler (never
+  just `messageHandlers`: bb's own iOS app is a WKWebView too) hears `{ id: "voice-pilot", state, muted, title }`
+  on each change; a `bbshell:audio-interruption` event with `ended: true` picks up a session paused for an
+  interruption while still away, and a failure waits for the return. A missing or throwing piece changes nothing.
+  The Media Session (where `navigator.mediaSession` exists) shows "Voice Pilot" and the thread on screen (the
+  overlay reads its title); pause mutes, play unmutes or picks a paused session up, and `hangup` (skipped where
+  the browser does not know it) ends.
 - **The sideband primes once, on the first opening that takes** (`Call.primed`, not the retry count: a dropped
   first handshake once left a call with no tools and no greeting). A later reopening takes what was under way
   as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3). The

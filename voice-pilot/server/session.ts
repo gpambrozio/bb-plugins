@@ -22,7 +22,8 @@
  *   the threads it sent to, the news that came meanwhile). When the app comes back it sends a new offer
  *   (`resume`): a new call, seeded with a recap, says it is back and then the news. A pause that lasts
  *   `PAUSE_END_MS` ends the session. A phone that went before it could say so (no heartbeat, or the call
- *   gone) is paused the same way.
+ *   gone) is paused the same way. An interruption that took the microphone (a phone call, another app's audio)
+ *   pauses a session in any client, desktop and browser included, and the voice says why when it is back.
  * - Transcripts live in memory for the session only, and never reach the plugin log. The debug log
  *   (`debug-log.ts`) keeps them, with everything else, for the app only: in memory while the session runs,
  *   and in the plugin's own database on this machine for the last five sessions (`debug-store.ts`).
@@ -35,7 +36,7 @@ import { DebugLog, EMPTY_DEBUG_PAGE, type DebugPage } from "./debug-log";
 import type { DebugArchive, DebugSessionInfo } from "./debug-store";
 import { greetingItem } from "./greeting";
 import type { HookRunner, HookTarget, SessionHooks } from "./hooks";
-import { CHECK_IN_NOW, GREETING_NOW, RENEWAL_NOTE, RESUME_NOTE, RESUME_NOW, standingInstructions } from "./instructions";
+import { CHECK_IN_NOW, GREETING_NOW, RENEWAL_NOTE, resumeNote, resumeNow, standingInstructions, type PauseKind } from "./instructions";
 import { UtteranceLog, isNoise } from "./policy";
 import { errorText, type Clock, type Log, type RealtimeEvent, type RealtimePort, type Sideband } from "./ports";
 import { LinkList, parts, readableReply } from "./rich";
@@ -310,6 +311,8 @@ export class VoiceSession {
   pausable = false;
   /** When the session was paused; null while it is not. */
   private pausedAt: number | null = null;
+  /** Why it was paused, for what the voice is told when it picks up. */
+  private pausedFor: PauseKind = "away";
   /** News that came while paused, to be put to the next call when the app comes back. */
   private missed: ((call: Call) => void)[] = [];
   /** The voice's mute, waiting for the window to say its microphone is off. */
@@ -513,11 +516,14 @@ export class VoiceSession {
   }
 
   /**
-   * bb left the phone's screen (`reason` says how it was noticed): the calls are hung up and the session waits
-   * for the app to come back. Answers whether the session is paused; one that is not `pausable` is not.
+   * bb left the phone's screen (`reason` says how it was noticed), or an interruption took the microphone of the
+   * window holding the call: the calls are hung up and the session waits for the app to come back. Answers whether
+   * the session is paused; one that is not `pausable` pauses only for an interruption, which any client can have.
    */
-  async pause(reason: string, pauseId?: string): Promise<boolean> {
-    if (this.ended || !this.pausable) return false;
+  async pause(reason: string, pauseId?: string, interruption = false): Promise<boolean> {
+    if (this.ended || (!this.pausable && !interruption)) return false;
+    // The first reason wins: a pause noticed again another way is still the same pause.
+    if (this.pausedAt === null) this.pausedFor = interruption ? "interruption" : "away";
     // A resume whose call is still being made: that call is hung up as it lands.
     this.generation += 1;
     if (this.pausedAt !== null && this.call === null) return true;
@@ -529,9 +535,11 @@ export class VoiceSession {
     const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
     this.call = null;
     this.retiring = null;
-    this.debug.add("session", `Paused: ${reason}. It picks up when bb is back on the screen`);
+    this.debug.add("session", `Paused: ${reason}. It picks up when the app is back`);
     this.deps.log.info(`Voice session ${this.id} paused: ${reason}.`);
     this.deps.publish({ sessionId: this.id, type: "state", state: "paused", reason, ...(pauseId === undefined ? {} : { pauseId }) });
+    // A desktop paused by an interruption has hooks: the talking and speaking pairs close, as after a lost call.
+    this.hooks?.reconnected();
     await Promise.all(calls.map((call) => this.hangup(call)));
     return true;
   }
@@ -703,7 +711,7 @@ export class VoiceSession {
       // Sent all at once, with no wait between: the socket is open for all of it.
       call.primed = true;
       const recap = this.exchanges.slice(-RECAP_ITEMS).map((item) => `${item.who === "user" ? "User" : "Voice"}: ${item.text}`);
-      const note = why === "renew" ? RENEWAL_NOTE : RESUME_NOTE;
+      const note = why === "renew" ? RENEWAL_NOTE : resumeNote(this.pausedFor);
       if (recap.length > 0) call.addItem(`${note}\n${recap.join("\n")}`);
       // The old call stays up until the app says the new leg connected (`renewed`).
       if (why === "renew") return;
@@ -714,7 +722,8 @@ export class VoiceSession {
       call.announcer.responseStarted();
       const missed = this.missed.splice(0);
       for (const fn of missed) fn(call);
-      call.send({ type: "response.create", event_id: "vp_resume", response: { instructions: `${this.standing}\n\nNow: ${RESUME_NOW}`, metadata: { vp_auto: "resume" }, ...SPEAK_ONLY } });
+      call.send({ type: "response.create", event_id: "vp_resume", response: { instructions: `${this.standing}\n\nNow: ${resumeNow(this.pausedFor)}`, metadata: { vp_auto: "resume" }, ...SPEAK_ONLY } });
+      this.pausedFor = "away";
       return;
     }
     let item: string;
@@ -1207,10 +1216,13 @@ export class VoiceSessions {
     if (this.live?.id === sessionId) await this.live.end(reason);
   }
 
-  /** bb left the screen of the phone holding the call: answers whether the session is paused (false when it is not live). */
-  async pause(sessionId: string, reason: string, pauseId?: string): Promise<boolean> {
+  /**
+   * bb left the screen of the phone holding the call, or an interruption took its microphone (`interruption`, any
+   * client): answers whether the session is paused (false when it is not live).
+   */
+  async pause(sessionId: string, reason: string, pauseId?: string, interruption = false): Promise<boolean> {
     if (this.live?.id !== sessionId) return false;
-    return this.live.pause(reason, pauseId);
+    return this.live.pause(reason, pauseId, interruption);
   }
 
   /** The phone is back: a new call for the same session. */

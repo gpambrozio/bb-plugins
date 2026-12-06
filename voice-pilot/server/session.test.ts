@@ -854,6 +854,7 @@ describe("on the phone, a session leaving the screen", () => {
     const cue = next.ofType("response.create")[0] as { event_id: string; response: { instructions: string } };
     expect(cue.event_id).toBe("vp_resume");
     expect(cue.response.instructions).toContain("Say only that you are back and listening");
+    expect(cue.response.instructions).toContain("paused because bb left their screen");
     expect(state(signals)).toEqual(["live", "paused", "live"]);
     expect(sessions.current()?.isPaused).toBe(false);
   });
@@ -933,6 +934,45 @@ describe("on the phone, a session leaving the screen", () => {
     expect(await sessions.pause(sessionId, "bb left the screen")).toBe(false);
     await clock.advance(ALIVE_TIMEOUT_MS + IDLE_CHECK_MS);
     expect(state(signals)).toEqual(["live", "ended"]);
+  });
+
+  // The device probe: a phone call took the microphone. The app pauses for it in any client, and the voice says why.
+  it("pauses on the desktop too for an interruption, waits while paused, and the recap says what paused it", async () => {
+    const { sessions, sessionId, clock, signals, realtime } = await started();
+    expect(await sessions.pause(sessionId, "a call or another app took the microphone", "pause_1", true)).toBe(true);
+    expect(realtime.hungUp).toEqual(["rtc_1"]);
+    // No heartbeat while paused, and the session waits rather than ends.
+    await clock.advance(ALIVE_TIMEOUT_MS + IDLE_CHECK_MS);
+    expect(state(signals)).toEqual(["live", "paused"]);
+    await sessions.resume(sessionId, "v=0 back");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    const cue = next.ofType("response.create")[0] as { response: { instructions: string } };
+    expect(cue.response.instructions).toContain("paused because a phone call or another app's audio took the microphone");
+    expect(state(signals)).toEqual(["live", "paused", "live"]);
+
+    // Leaving the screen still pauses no desktop session.
+    await sessions.pause(sessionId, "bb left the screen", "pause_2", false);
+    expect(state(signals)).toEqual(["live", "paused", "live"]);
+  });
+
+  it("keeps an interruption's reason for its pause, and gives it to no later one, on the phone", async () => {
+    const { sessions, sessionId, realtime } = await started({ phone: true });
+    await sessions.pause(sessionId, "a call or another app took the microphone", "pause_1", true);
+    // Noticed again another way while paused (the app went quiet during the call), it is still the interruption's.
+    await sessions.pause(sessionId, "the app stopped answering");
+    await sessions.resume(sessionId, "v=0 back");
+    realtime.last.open();
+    await settle();
+    const back = realtime.last.ofType("response.create")[0] as { response: { instructions: string } };
+    expect(back.response.instructions).toContain("paused because a phone call or another app's audio took the microphone");
+    // A phone suspended before its pause got out comes back with a new offer and no pause.
+    await sessions.resume(sessionId, "v=0 back again");
+    realtime.last.open();
+    await settle();
+    const cue = realtime.last.ofType("response.create")[0] as { response: { instructions: string } };
+    expect(cue.response.instructions).toContain("paused because bb left their screen");
   });
 });
 

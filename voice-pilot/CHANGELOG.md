@@ -25,6 +25,12 @@
 - On a phone, switching away from bb pauses the session instead of ending it. Come back to bb and the voice
   says it is back and carries on where you left off, then tells you what happened meanwhile; the card says
   Paused with Resume and End until then. A pause of half an hour ends the session.
+- A phone call, or anything else that takes the microphone, pauses the session the same way, on any device;
+  the voice keeps following your threads and, once you are back, says so and tells you what happened.
+- In bb shell, which keeps audio going in the background, switching apps or locking the phone no longer
+  pauses the session, and the end of a phone call picks it up by itself. The lock screen and headphones show
+  Voice Pilot and the thread on screen: pause mutes, play unmutes or picks a paused session up, and hanging
+  up ends it.
 - Ask the voice to change how it behaves from now on ("call me Sam") and it proposes an edit of its own
   instructions instead of changing them: the Voice page shows what would change, and you apply it, tweak it
   first, or reject it. A pencil on the Voice entry in the sidebar says one is waiting. One waits at a time; a

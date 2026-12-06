@@ -203,7 +203,21 @@ export function VoicePill() {
       ),
     [rpc, machine, navigate],
   );
-  useEffect(() => voice.focus(threadId), [threadId]);
+  useEffect(() => {
+    voice.focus(threadId ?? null);
+    if (threadId === undefined || threadId === null) return;
+    // Its title, for the lock screen and bb shell; a thread that cannot be read is shown without one.
+    let gone = false;
+    sdk.threads
+      .get({ threadId })
+      .then((thread) => {
+        if (!gone) voice.titled(threadId, thread.title ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [threadId, sdk]);
   useRealtime(SESSION_CHANNEL, (payload) => voice.onSignal(payload as SessionSignal));
   useDebugRouting();
   useVoiceToast(state);

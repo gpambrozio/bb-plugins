@@ -102,6 +102,18 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin voice-
   remembers what you were talking about, and then tells you what happened while you were away (a thread
   waiting on you, a finished turn). If it cannot pick up by itself, tap **Resume**. Half an hour away ends
   the session. On the desktop and in a browser tab nothing changes: a hidden window keeps talking.
+- **A phone call pauses it too, anywhere.** When something takes the microphone (a phone call, another app's
+  audio, a microphone unplugged), the session pauses the same way, with the card saying *Paused*, and keeps
+  following your threads. Come back to bb, or tap **Resume**, and the voice says it is back and tells you
+  what happened meanwhile. This works on the desktop and in a browser too.
+- **In bb shell, it keeps going in the background.** bb shell is an iOS app around bb's page that can keep
+  audio running. Where it does, switching to another app or locking the phone no longer pauses the session:
+  the voice keeps talking and listening. A phone call still pauses it, and when the call ends the session
+  picks up by itself, still in the background; if it cannot, it waits for you to come back to bb. bb's own
+  mobile app and browsers work as described above.
+- **Lock screen and headphones.** Where the browser offers it, the lock screen and Control Center show *Voice
+  Pilot* and the thread on screen. Pause mutes, play unmutes (or picks a paused session up), and hanging up
+  (where the device has that button) ends the session.
 - **Background noise is not answered.** The voice answers once what you said has been written down and holds
   real words; a turn that was only noise, a cough or an "um" is dropped, and the log marks it *Ignored*. That
   check makes an answer start about a third of a second later than it otherwise would.
@@ -263,7 +275,9 @@ and web-address parameters named like a key, token, secret or password. Your Ope
   checked. The pause was checked with a headless page passing for the mobile app, not on a phone: whether
   bb's mobile app lets the microphone and the voice start again on return without a tap is not known yet;
   **Resume** is there for
-  when it does not.
+  when it does not. bb shell's background audio was checked on an iPhone with a test page (the microphone,
+  the call and the playback stayed up in other apps and with the phone locked; a phone call muted the
+  microphone and stopped the app until it ended), not yet with Voice Pilot itself.
 
 ## License
 

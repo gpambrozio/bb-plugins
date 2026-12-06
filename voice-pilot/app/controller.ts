@@ -12,13 +12,20 @@
  * server keeps the session, and coming back makes a new leg on a new microphone stream (`session.resume`),
  * the way a renewal does; Resume does the same by hand when that fails. Talk also names the window's bb client
  * and, in bb's desktop app, its machine (`app/machine.ts`), where the server runs the voice hooks.
+ *
+ * In every client, the microphone itself is watched: a track that ends, or stays muted for `MIC_MUTED_PAUSE_MS`
+ * (a phone call, another app's audio), pauses the session the same way, as an interruption, and coming back picks
+ * it up. In bb shell (`app/platform.ts`), which keeps audio going off the screen, leaving the screen pauses
+ * nothing; the shell is told the session's state, and the end of an interruption picks the session up while still
+ * away, or else coming back does. Where the page has a Media Session, the lock screen and headphones show the
+ * session and play, pause and hang up control it.
  */
 import type { PluginRpcClient } from "@get-bb/plugin-sdk/app";
 
 import type { rpcContract } from "../server";
 import type { SessionSignal } from "../server/session";
 import { ALIVE_EVERY_MS } from "../shared/channel";
-import { voicePlatform } from "./platform";
+import { SHELL_INTERRUPTION_EVENT, shellKeepsAudio, tellShell, voicePlatform, type ShellAudioState } from "./platform";
 import { openLeg, type Leg, type SpeakingState } from "./webrtc";
 
 type Rpc = PluginRpcClient<typeof rpcContract>;
@@ -42,6 +49,26 @@ export type LinkOpener = (url: string) => boolean;
 
 type WakeLock = { release(): Promise<void> };
 
+/** How long the microphone may stay muted by the system (a call, another app's audio) before the session pauses. */
+export const MIC_MUTED_PAUSE_MS = 3_000;
+
+/** Why a session is paused: its microphone was taken (a call, another app's audio, the microphone gone), or else. */
+type PauseKind = "interruption" | "away";
+
+/** The page's window, where there is one: tests and older clients may have none. */
+function pageWindow(): Window | null {
+  return typeof window === "undefined" ? null : window;
+}
+
+/** The page's Media Session, where it has one. */
+function mediaSession(): MediaSession | null {
+  try {
+    return (globalThis.navigator as Navigator | undefined)?.mediaSession ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export class VoiceController {
   private state: VoiceState = IDLE;
   private readonly listeners = new Set<() => void>();
@@ -54,6 +81,8 @@ export class VoiceController {
   private openLink: LinkOpener | null = null;
   /** The thread on this window's screen, as the overlay last said. */
   private focusedThread: string | null = null;
+  /** Its title, once the overlay has read it, for the lock screen and the shell. */
+  private focusedTitle: string | null = null;
   private sessionId: string | null = null;
   private stream: MediaStream | null = null;
   private leg: Leg | null = null;
@@ -68,13 +97,31 @@ export class VoiceController {
   /** The pauses this window asked for whose "paused" has not come back yet, and how many it has asked for. */
   private readonly ownPauses = new Set<string>();
   private pauses = 0;
-  /** bb's mobile app leaving the screen pauses a live session, and coming back picks it up. */
+  /** Why the session is paused; null while it is not. */
+  private pausedBy: PauseKind | null = null;
+  /** Takes the listeners off the current microphone track. */
+  private readonly micWatch: (() => void)[] = [];
+  private micMuteTimer: ReturnType<typeof setTimeout> | null = null;
+  /** What the shell was last told, so it hears each change once; null when it has heard of no session. */
+  private toldShell: string | null = null;
+  /** Whether this session's Media Session handlers are set, and the thread its metadata names. */
+  private media: { title: string | null } | null = null;
+  /**
+   * bb's mobile app leaving the screen pauses a live session, unless bb shell keeps audio going, and coming back
+   * picks up a paused one (a pause for an interruption too, in any client).
+   */
   private readonly onVisibility = () => {
-    if (voicePlatform() !== "mobile") return;
     if (document.visibilityState === "hidden") {
+      if (voicePlatform() !== "mobile" || shellKeepsAudio()) return;
       if (this.state.phase === "connecting") void this.end("bb left the screen");
       else if (this.state.phase === "live" || this.state.phase === "resuming") this.pause("bb left the screen");
     } else if (this.state.phase === "paused") void this.resume();
+  };
+  /** bb shell says an interruption is over: a session it paused is picked up while still away. */
+  private readonly onInterruption = (event: Event) => {
+    const detail = (event as CustomEvent<{ ended?: unknown } | null>).detail;
+    if (detail?.ended !== true) return;
+    if (this.state.phase === "paused" && this.pausedBy === "interruption") void this.resume();
   };
 
   /** The overlay hands its RPC client over once mounted; commands and buttons use it. */
@@ -89,8 +136,17 @@ export class VoiceController {
   focus(threadId: string | null): void {
     if (threadId === this.focusedThread) return;
     this.focusedThread = threadId;
+    this.focusedTitle = null;
+    this.outside();
     const sessionId = this.sessionId;
     if (sessionId !== null && this.state.phase === "live") void this.rpc?.call("session.focus", { sessionId, threadId }).catch(() => null);
+  }
+
+  /** The title of a thread the overlay read: shown on the lock screen and told to the shell while it is on screen. */
+  titled(threadId: string, title: string | null): void {
+    if (threadId !== this.focusedThread || title === this.focusedTitle) return;
+    this.focusedTitle = title;
+    this.outside();
   }
 
   get snapshot(): VoiceState {
@@ -105,6 +161,70 @@ export class VoiceController {
   private set(next: Partial<VoiceState>): void {
     this.state = { ...this.state, ...next };
     for (const listener of this.listeners) listener();
+    this.outside();
+  }
+
+  /** What lives outside the page follows the state: bb shell, and the Media Session. */
+  private outside(): void {
+    this.tellShellState();
+    this.syncMedia();
+  }
+
+  /** bb shell hears the session's state, mute and title whenever one changes; nothing where there is no shell. */
+  private tellShellState(): void {
+    const { phase, muted } = this.state;
+    const state: ShellAudioState["state"] | null =
+      phase === "live" ? "live" : phase === "paused" || phase === "resuming" ? "paused" : phase === "connecting" ? null : "ended";
+    if (state === null || (state === "ended" && this.toldShell === null)) return;
+    const message: ShellAudioState = { id: "voice-pilot", state, muted, title: this.focusedTitle ?? "Voice Pilot" };
+    const key = JSON.stringify(message);
+    if (key === this.toldShell) return;
+    this.toldShell = state === "ended" ? null : key;
+    tellShell(message);
+  }
+
+  /** The lock screen and headphones: "Voice Pilot" and the thread on screen, with play, pause and hang up. */
+  private syncMedia(): void {
+    const session = mediaSession();
+    if (session === null) return;
+    try {
+      if (!this.active) {
+        if (this.media === null) return;
+        this.media = null;
+        session.metadata = null;
+        session.playbackState = "none";
+        for (const action of MEDIA_ACTIONS) setMediaAction(session, action, null);
+        return;
+      }
+      if (this.media === null) {
+        this.media = { title: null };
+        setMediaAction(session, "play", () => this.mediaPlay());
+        setMediaAction(session, "pause", () => this.mediaPause());
+        setMediaAction(session, "hangup", () => void this.end("ended by you"));
+        this.setMetadata(session);
+      } else if (this.media.title !== this.focusedTitle) this.setMetadata(session);
+      session.playbackState = this.state.phase === "live" && !this.state.muted ? "playing" : "paused";
+    } catch {
+      // A Media Session that refuses something leaves the session as it is.
+    }
+  }
+
+  private setMetadata(session: MediaSession): void {
+    const Metadata = (globalThis as { MediaMetadata?: typeof MediaMetadata }).MediaMetadata;
+    this.media = { title: this.focusedTitle };
+    if (typeof Metadata !== "function") return;
+    session.metadata = new Metadata({ title: "Voice Pilot", ...(this.focusedTitle === null ? {} : { artist: this.focusedTitle }) });
+  }
+
+  /** Play: picks a paused session up, or unmutes. */
+  private mediaPlay(): void {
+    if (this.state.phase === "paused") void this.resume();
+    else if (this.state.phase === "live" && this.state.muted) this.toggleMute();
+  }
+
+  /** Pause: mutes, as the Mute button does. */
+  private mediaPause(): void {
+    if (this.state.phase === "live" && !this.state.muted) this.toggleMute();
   }
 
   /** A session is up here: connecting, live, or paused while bb was off the phone's screen. */
@@ -135,6 +255,7 @@ export class VoiceController {
     // From Talk on, not from live: bb's phone app leaving the screen while it connects ends the attempt, where a
     // listener added once live missed it and the session ran on until its heartbeat ran out (astra pass 2, 19).
     document.addEventListener("visibilitychange", this.onVisibility);
+    pageWindow()?.addEventListener?.(SHELL_INTERRUPTION_EVENT, this.onInterruption);
     void this.connect(rpc, audio, this.attempt);
   }
 
@@ -158,6 +279,7 @@ export class VoiceController {
       // The controller holds the microphone and the leg from the moment they exist, so an End while the
       // server is still making the call lets them go at once (review pass 3).
       this.stream = stream;
+      this.watchMic(stream, attempt);
       leg = await this.newLeg(stream, audio);
       if (!current()) return void (await abandon("ended while connecting"));
       this.leg = leg;
@@ -175,7 +297,7 @@ export class VoiceController {
       this.set({ phase: "live" });
       this.heartbeat = setInterval(() => void this.beat(), ALIVE_EVERY_MS);
       // Left the screen just as it connected: paused now, not at the heartbeat's end.
-      if (voicePlatform() === "mobile" && document.visibilityState === "hidden") return this.pause("bb left the screen");
+      if (voicePlatform() === "mobile" && !shellKeepsAudio() && document.visibilityState === "hidden") return this.pause("bb left the screen");
       await this.keepAwake(attempt);
     } catch (error) {
       // The server made the call but this side cannot hold it: hang it up now, not at the heartbeat's end.
@@ -189,18 +311,59 @@ export class VoiceController {
    * the one that paused it. A phone suspended before the word got out is paused there all the same, when its
    * heartbeat stops.
    */
-  pause(reason: string, tell = true): void {
+  pause(reason: string, tell = true, kind: PauseKind = "away"): void {
     const sessionId = this.sessionId;
     if (sessionId === null || (this.state.phase !== "live" && this.state.phase !== "resuming")) return;
     this.attempt += 1;
     this.release();
+    this.pausedBy = kind;
     this.set({ phase: "paused", speaking: { user: false, voice: false }, note: null });
     if (!tell) return;
     // The server's "paused" for this pause can come after bb is back and a resume has begun: tagged, it is
     // known as this pause's answer and leaves that resume alone (astra review pass 3, finding 22).
     const pauseId = `pause_${++this.pauses}`;
     this.ownPauses.add(pauseId);
-    void this.rpc?.call("session.pause", { sessionId, reason, pauseId }).catch(() => null);
+    // An interruption pauses a session in any client; leaving the screen, only the phone's.
+    const interruption = kind === "interruption" ? { interruption: true } : {};
+    void this.rpc?.call("session.pause", { sessionId, reason, pauseId, ...interruption }).catch(() => null);
+  }
+
+  /**
+   * Watches this attempt's microphone: a track that ends, or that the system keeps muted for `MIC_MUTED_PAUSE_MS`
+   * (a phone call, another app's audio), pauses the session as an interruption. Without it, a call left the
+   * session live and deaf. The Mute button disables the track, which mutes nothing here.
+   */
+  private watchMic(stream: MediaStream, attempt: number): void {
+    for (const track of stream.getAudioTracks()) {
+      if (typeof track.addEventListener !== "function") continue;
+      const ended = () => this.micLost(attempt, "the microphone stopped");
+      const muted = () => {
+        this.clearMicMute();
+        this.micMuteTimer = setTimeout(() => this.micLost(attempt, "a call or another app took the microphone"), MIC_MUTED_PAUSE_MS);
+      };
+      const unmuted = () => this.clearMicMute();
+      track.addEventListener("ended", ended);
+      track.addEventListener("mute", muted);
+      track.addEventListener("unmute", unmuted);
+      this.micWatch.push(() => {
+        track.removeEventListener("ended", ended);
+        track.removeEventListener("mute", muted);
+        track.removeEventListener("unmute", unmuted);
+      });
+      // Handed over already muted (the system still holds the microphone): the same wait.
+      if (track.muted === true) muted();
+    }
+  }
+
+  private clearMicMute(): void {
+    if (this.micMuteTimer !== null) clearTimeout(this.micMuteTimer);
+    this.micMuteTimer = null;
+  }
+
+  /** The microphone was taken from this attempt: paused as an interruption, if it is still the current one. */
+  private micLost(attempt: number, reason: string): void {
+    this.clearMicMute();
+    if (attempt === this.attempt) this.pause(reason, true, "interruption");
   }
 
   /** Back on the screen, or Resume tapped: a new microphone stream and leg for the paused session. */
@@ -225,6 +388,7 @@ export class VoiceController {
       for (const track of stream.getAudioTracks()) track.enabled = !this.state.muted;
       if (!current()) return drop();
       this.stream = stream;
+      this.watchMic(stream, attempt);
       leg = await this.newLeg(stream, audio);
       if (!current()) return drop();
       this.leg = leg;
@@ -233,6 +397,7 @@ export class VoiceController {
       await leg.accept(answerSdp);
       await leg.connected();
       if (!current()) return;
+      this.pausedBy = null;
       this.set({ phase: "live" });
       this.heartbeat = setInterval(() => void this.beat(), ALIVE_EVERY_MS);
       await this.keepAwake(attempt);
@@ -252,6 +417,8 @@ export class VoiceController {
   private release(): void {
     if (this.heartbeat !== null) clearInterval(this.heartbeat);
     this.heartbeat = null;
+    for (const unwatch of this.micWatch.splice(0)) unwatch();
+    this.clearMicMute();
     this.leg?.close();
     this.leg = null;
     for (const track of this.stream?.getTracks() ?? []) track.stop();
@@ -390,13 +557,26 @@ export class VoiceController {
   private teardown(note: string): void {
     this.attempt += 1;
     document.removeEventListener("visibilitychange", this.onVisibility);
+    pageWindow()?.removeEventListener?.(SHELL_INTERRUPTION_EVENT, this.onInterruption);
     this.release();
     this.sessionId = null;
+    this.pausedBy = null;
     this.set({ ...IDLE, note });
   }
 
   dismiss(): void {
     this.set({ note: null });
+  }
+}
+
+const MEDIA_ACTIONS = ["play", "pause", "hangup"] as const;
+
+/** Sets or clears one Media Session action; one the browser does not know (`hangup` is new) is skipped. */
+function setMediaAction(session: MediaSession, action: (typeof MEDIA_ACTIONS)[number], handler: (() => void) | null): void {
+  try {
+    session.setActionHandler(action as MediaSessionAction, handler);
+  } catch {
+    // Not an action this browser knows.
   }
 }
 
