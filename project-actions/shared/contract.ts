@@ -4,7 +4,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 import { LIMITS } from "./actions-file";
-import { ActionsListSchema, EditorFileSchema, RunOutcomeSchema, SaveResultSchema } from "./views";
+import { ActionsListSchema, EditorFileSchema, RunOutcomeSchema, RunResultSchema, SaveResultSchema } from "./views";
 
 const ThreadInput = z.object({ threadId: z.string().min(1).max(200) });
 
@@ -13,6 +13,8 @@ export const rpcContract = defineRpcContract({
   list: { input: ThreadInput, output: ActionsListSchema },
   /** Starts an action in a terminal of the thread, or answers the terminal it is still running in. */
   run: { input: ThreadInput.extend({ name: z.string().min(1).max(200) }), output: RunOutcomeSchema },
+  /** How a run's terminal ended, for a terminal the app could not show. */
+  runResult: { input: ThreadInput.extend({ terminalId: z.string().min(1).max(200) }), output: RunResultSchema },
   /** The thread's actions file as the editor opens it. */
   read: { input: ThreadInput, output: EditorFileSchema },
   /**

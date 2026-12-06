@@ -9,7 +9,7 @@ import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Suggestion } from "../shared/types";
+import { NO_FILES, type Suggestion } from "../shared/types";
 import { Suggestions } from "./suggestions";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -27,7 +27,7 @@ function renderList(suggestions: readonly Suggestion[] = [LAND, TIDY], ask: () =
   const changed: unknown[] = [];
   const view = renderSlot(
     { component: Suggestions },
-    { suggestions, mateThreadId: "thr_mate", onChanged: () => changed.push(null) },
+    { suggestions: suggestions.map((suggestion) => ({ ...suggestion, files: NO_FILES })), mateThreadId: "thr_mate", onChanged: () => changed.push(null) },
     {
       rpc: {
         "mate.ask": ask,
@@ -118,6 +118,26 @@ describe("Suggestions", () => {
     renderList();
     expect(screen.getByRole("button", { name: `Show the whole suggestion: ${LAND.label}` })).toBeTruthy();
     expect(screen.queryByRole("button", { name: `Show the whole suggestion: ${TIDY.label}` })).toBeNull();
+  });
+});
+
+describe("Files on a suggestion", () => {
+  it("puts a Files button beside a suggestion whose words name files, outside its send button, and none on the others", () => {
+    renderSlot(
+      { component: Suggestions },
+      {
+        suggestions: [
+          { ...LAND, files: { taskId: null, paths: ["data/web-42/report.md"], count: 1, more: false } },
+          { ...TIDY, files: NO_FILES },
+        ],
+        mateThreadId: "thr_mate",
+        onChanged: () => undefined,
+      },
+      { rpc: {} },
+    );
+    const files = screen.getAllByRole("button", { name: /^Files of/ });
+    expect(files.map((button) => button.getAttribute("aria-label"))).toEqual([`Files of the suggestion "${LAND.label}": 1`]);
+    expect(sendButton(LAND).contains(files[0] ?? null)).toBe(false);
   });
 });
 

@@ -14,7 +14,8 @@ crew metadata read against bb 0.46.0 and SDK 0.6.37, which it needs since 0.5.0;
 against bb 0.46.1's server and the same SDK; the board's live reads, the `experimental_tab`, compact-first
 sends and the host toolchain (0.7.0) against SDK 0.6.94, built with bb 0.47.1 (which it needs since 0.7.0)
 and 0.48.0; the Notify parent guard (0.8.0) against bb 0.48.1, with the same SDK; quiet shipshape (0.9.0)
-against bb 0.48.1's bundled push-notifications plugin, read from its build (not staged live).
+against bb 0.48.1's bundled push-notifications plugin, read from its build (not staged live); a card's
+Files (0.12.0) against bb 0.50.1, shot live in the screenshot harness's dev bb.
 
 ## Orientation
 
@@ -36,6 +37,7 @@ against bb 0.48.1's bundled push-notifications plugin, read from its build (not 
 | `server/home.ts`, `charter.ts`, `charter-file.ts` | Preparing the home; rendering `AGENTS.md`; the charter following the plugin until edited. |
 | `server/backlog.ts`, `suggestions.ts`, `crew-report.ts` | Parsing `data/backlog.md`, `data/suggestions.md` and `data/suggestions-dismissed.md`, and a worker's closing status line. |
 | `server/files.ts` | Confinement to the home (through symlinks) and `replaceTextIfUnchanged`. |
+| `server/card-files.ts` | A card's files: its task's `data/<task>/` folder and the paths its words name, confined and filtered, for the board's Files button. |
 | `server/watch-schedule.ts`, `watch-files.ts`, `watch-run.ts`, `watches.ts`, `watch-delivery.ts`, `watch-notes.ts` | Crontab parsing, which files are watches, one script run (through bb's host toolchain), the runner and its queue, when the queue reaches the first mate, and the line the captain sees with the saved note behind it. |
 | `server/serialize.ts` | One-at-a-time per key. |
 | `server/log.ts` | The `Log` every server module logs through, wired to `bb.log` in `server.ts`. |
@@ -43,6 +45,7 @@ against bb 0.48.1's bundled push-notifications plugin, read from its build (not 
 | `server/testing/` | `createFakeSdk` and the other fakes. |
 | `skills/fm/` | The `/fm` skill bb puts in every thread: it pipes the user's request, base64, into `tell --message-base64-stdin`. Its test is `server/fm-skill.test.ts`, because bb copies the skill's folder into threads whole. |
 | `templates/` | **Everything the plugin writes into the home**, laid out as it lands there, plus `messages/` (what the plugin says to the first mate) and `parts/` (pieces inside other files). The first mate's behaviour is `templates/data/charter.md`. |
+| `app/card-files.tsx` | A card's Files button and its list (a popover, a sheet on a phone), opening a file in bb's preview. |
 | `app.tsx`, `app/` | The "FirstMate" action tab (`experimental_tab`; `panel.tsx` branches on the thread), the board and cards, the settings section, the command palette entries, and the overlay that expands watch notes in chat. `use-fleet.ts` is the board's one read. |
 | `app/intro.tsx`, `app/intro-store.ts`, `app/local-host.ts`, `app/folder-browser.tsx` | The first-run guide: the offer's toast and the setup dialog (an app overlay), the window's own state (open, "Later", which thread gets the board), the composer contribution that opens the FirstMate tab in the new first mate's pane, the desktop app's machine lookup for Browse, and the in-dialog folder browser. |
 | `components/ui/`, `lib/`, `hooks/` | Vendored shadcn components and helpers. |
@@ -118,6 +121,32 @@ Do not break these; each was paid for.
   of `data/charter.md` and the built-in watches go through `updateInHome`: a copy that changes between
   being assessed and replaced is read and assessed again, so an edit saved meanwhile is kept. The runner's saves go in the order
   they are asked for, each taking its snapshot when its turn comes.
+- **A card's Files lists only what is in the home and may be shown, and the plugin never serves a file.**
+  `server/card-files.ts` lists `data/<task id>/` (a task id of the backlog's id shape; never `.`, `..` or a
+  hidden name) and the paths a card's words name (its backlog line, kept whole as `BacklogItem.line`, its
+  crewmate's status line, a suggestion's label and prompt). A path set off in backticks, quotes or a
+  Markdown link's destination is taken whole, spaces and brackets included, before the prose's tokens; its
+  own tokens are tried only when the whole names no file (`"Read notes/report.md"`). Whole or piece, a card
+  keeps at most 20 written paths, one budget the summary and the popover's read share, and filling it
+  counts as "more" in both, so the paths the board sends back always fit `card.files`. A
+  link is followed only when its target is in the home; a hidden name (leading dot) or a key-like one
+  (`*.p8`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519_sk`, `*.env`, a name with the word `credentials` or
+  `secrets` in it between any non-alphanumeric characters…) is skipped at every depth, file or folder, for the link's name and its target's; a
+  folder is walked once; and the walk stops at 200 files, 2,000 entries or six folders down, saying there
+  are more. It streams each folder (`opendir`) and reads no entry past that budget, since the board's
+  refresh walks every card's folder every ten seconds. Summaries are not cached: a folder's time changes
+  only with its own entries, so a cache would miss a file written deeper down. The
+  fleet carries each card's count and written paths only, for its button; the list with sizes and times is
+  read when the popover opens (`card.files`), which checks every path it is sent again. The plugin reads
+  no listed file: the app opens it with `experimental_openFilePreview` in the first mate's workspace, the
+  home, so bb serves it with its own preview, which works through bb Connect. bb's sheet keeps the
+  popover's content mounted after it closes, so the list is keyed by opening.
+- **The board draws whatever a read brings, card by card.** Installing 0.12.0 over 0.11.0 with the FirstMate
+  tab open crashed the whole tab: the board the old copy had read, with no `files` anywhere, reached the
+  new Files button. So a field added to `Fleet` is read as possibly missing in the app (`CardFilesButton`
+  takes `files: CardFiles | undefined`), and each card, each suggestion and each Files button sits in an
+  `ErrorBoundary` (`app/error-boundary.tsx`): what cannot be drawn is logged and becomes a note (a card)
+  or nothing (a suggestion, a button), and the next read of the board tries it again.
 - **One watch runner at a time, drained before the next.** `WatchRunner.stop()` resolves only once its
   ticks, runs, deliveries and saves have settled, and `server.ts` changes runners through `syncRunner`,
   one change at a time, so a delivery still sending cannot overwrite what a new runner saved.

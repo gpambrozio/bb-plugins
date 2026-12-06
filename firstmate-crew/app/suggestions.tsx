@@ -19,7 +19,9 @@ import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "
 
 import { Icon } from "../components/ui/icon";
 import type { rpcContract } from "../server";
-import type { Suggestion } from "../shared/types";
+import type { Suggestion, SuggestionCard as SuggestionWithFiles } from "../shared/types";
+import { CardFilesButton } from "./card-files";
+import { ErrorBoundary } from "./error-boundary";
 import { reportError } from "./notify";
 import { suggestionRemovals } from "./suggestion-removals";
 import { useMateSender } from "./use-mate-sender";
@@ -29,7 +31,7 @@ export function Suggestions({
   mateThreadId,
   onChanged,
 }: {
-  suggestions: readonly Suggestion[];
+  suggestions: readonly SuggestionWithFiles[];
   mateThreadId: string;
   onChanged: () => void;
 }) {
@@ -54,7 +56,7 @@ export function Suggestions({
   function remove(suggestion: Suggestion, method: "suggestion.remove" | "suggestion.dismiss"): void {
     void suggestionRemovals.run(suggestion, () =>
       rpc
-        .call(method, suggestion)
+        .call(method, { label: suggestion.label, prompt: suggestion.prompt })
         .then(onChanged)
         .catch(reportError),
     );
@@ -64,14 +66,16 @@ export function Suggestions({
     <section className="flex flex-col gap-2">
       <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Suggestions</h3>
       {suggestions.map((suggestion, index) => (
-        <SuggestionCard
-          key={`${index}:${suggestion.label}`}
-          suggestion={suggestion}
-          busy={suggestionRemovals.pending(suggestion)}
-          sending={mate.sending}
-          onPick={() => pick(suggestion)}
-          onRemove={() => remove(suggestion, "suggestion.dismiss")}
-        />
+        <ErrorBoundary key={`${index}:${suggestion.label}`} what={`the suggestion "${suggestion.label}"`} resetKey={suggestion}>
+          <SuggestionCard
+            suggestion={suggestion}
+            mateThreadId={mateThreadId}
+            busy={suggestionRemovals.pending(suggestion)}
+            sending={mate.sending}
+            onPick={() => pick(suggestion)}
+            onRemove={() => remove(suggestion, "suggestion.dismiss")}
+          />
+        </ErrorBoundary>
       ))}
     </section>
   );
@@ -79,12 +83,14 @@ export function Suggestions({
 
 function SuggestionCard({
   suggestion,
+  mateThreadId,
   busy,
   sending,
   onPick,
   onRemove,
 }: {
-  suggestion: Suggestion;
+  suggestion: SuggestionWithFiles;
+  mateThreadId: string;
   busy: boolean;
   sending: boolean;
   onPick: () => void;
@@ -120,6 +126,13 @@ function SuggestionCard({
             </>
           )}
         </button>
+        <CardFilesButton
+          files={suggestion.files}
+          mateThreadId={mateThreadId}
+          subject={`the suggestion "${suggestion.label}"`}
+          compact
+          className="h-auto self-stretch rounded-none px-2 max-md:pointer-coarse:h-auto"
+        />
         {expanded || clipped.cut ? (
           <button
             type="button"

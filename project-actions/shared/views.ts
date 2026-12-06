@@ -14,6 +14,8 @@ export const ActionSchema = z.object({
   /** Relative to the workspace root, normalised (`web/app`); null for the root itself. */
   cwd: z.string().nullable(),
   description: z.string().nullable(),
+  /** Close the action's terminal by itself when the command exits with status 0. */
+  closeOnSuccess: z.boolean(),
 });
 export type Action = z.infer<typeof ActionSchema>;
 
@@ -52,6 +54,15 @@ export const RunOutcomeSchema = z.object({
   outcome: z.enum(["started", "focused", "restarted"]),
 });
 export type RunOutcome = z.infer<typeof RunOutcomeSchema>;
+
+/**
+ * How a run's terminal ended, read from bb when the app could not show it: succeeded (its process exited
+ * with 0, which the wrapper does only for an action that closes on success and whose command ran and
+ * succeeded); ended any other way (closed by hand, stopped, a failure, its machine gone); still open; or
+ * unknown to bb, or not this thread's.
+ */
+export const RunResultSchema = z.object({ result: z.enum(["succeeded", "ended", "open", "unknown"]) });
+export type RunResult = z.infer<typeof RunResultSchema>;
 
 /**
  * The actions file as the editor opens it: its text (null when there is none yet), the hash a save

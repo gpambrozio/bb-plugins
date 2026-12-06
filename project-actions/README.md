@@ -33,7 +33,7 @@ _An action still running says so. Picking it again shows its terminal instead of
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/invalid-dark.png">
-  <img alt="The menu of a project whose actions file has a mistake: The actions file has a problem. Unknown field &quot;comand&quot;; an action has name, command, cwd and description. .bb/actions.json, line 6, column 7 (actions[1].comand). Try again, and How to write the actions file" src="docs/screenshots/invalid-light.png">
+  <img alt="The menu of a project whose actions file has a mistake: The actions file has a problem. Unknown field &quot;comand&quot;; an action has name, command, cwd, description and closeOnSuccess. .bb/actions.json, line 6, column 7 (actions[1].comand). Try again, and How to write the actions file" src="docs/screenshots/invalid-light.png">
 </picture>
 
 _A mistake in the file is shown with the line, the column and the action it is in._
@@ -47,12 +47,12 @@ _A project without the file explains how to add one, and **Add actions** opens t
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/editor-dark.png">
-  <img alt="The Edit actions tab beside a thread: a note that the file is saved in this thread's workspace and needs committing to reach other branches, Form and JSON views, and each action as a card with Name, Folder, Command and Description fields, move up, move down and delete buttons; Run tests' folder ../tests is marked &quot;cwd&quot; must stay inside the project (no ..)" src="docs/screenshots/editor-light.png">
+  <img alt="The Edit actions tab beside a thread: a note that the file is saved in this thread's workspace and needs committing to reach other branches, Form and JSON views, and each action as a card with Name, Folder, Command and Description fields and a Close the terminal when the command succeeds box, move up, move down and delete buttons; Run tests' folder ../tests is marked &quot;cwd&quot; must stay inside the project (no ..)" src="docs/screenshots/editor-light.png">
 </picture>
 
 _The editor checks each change as the menu does and will not save a file with a mistake._
 
-![Picking Dev server from the menu starts it in a terminal and the menu then marks it Running; Run tests runs in a second terminal and ends with its exit code; Edit actions… opens the editor beside the thread, where a Lint action is added with its command and description and saved into the worktree; the menu lists Lint at once, and picking it runs it in a third terminal](docs/screenshots/demo.gif)
+![Picking Dev server from the menu starts it in a terminal and the menu then marks it Running; Run tests runs in a second terminal and ends with its exit code; Edit actions… opens the editor beside the thread, where a Lint action is added with its command and description, Close the terminal when the command succeeds is ticked, and it is saved into the worktree; the menu lists Lint at once, and picking it runs it in a third terminal, which closes by itself when the lint succeeds](docs/screenshots/demo.gif)
 
 ## The actions file
 
@@ -64,7 +64,7 @@ _The editor checks each change as the menu does and will not save a file with a 
     { "name": "Dev server", "command": "npm run dev", "description": "Vite on http://localhost:5173" },
     { "name": "Run tests", "command": "npm test" },
     { "name": "Storybook", "command": "npm run storybook", "cwd": "packages/ui" },
-    { "name": "Seed database", "command": "./scripts/seed.sh --reset", "description": "Sample data for local work" }
+    { "name": "Seed database", "command": "./scripts/seed.sh --reset", "description": "Sample data for local work", "closeOnSuccess": true }
   ]
 }
 ```
@@ -75,6 +75,7 @@ _The editor checks each change as the menu does and will not save a file with a 
 | `command` | required | What runs, as you would type it in a terminal. It runs in your `$SHELL`, which first reads the startup files a terminal you open yourself reads: with zsh, bash, sh, dash or ksh your login files and your `~/.zshrc` or `~/.bashrc` load, so your `PATH`, environment variables, aliases and functions from it, and your shell's syntax, such as `&&`, work. fish reads its `config.fish` as a login shell. Other shells run as login shells (`$SHELL -l -c`). It may span lines, as a short script (`"npm ci\nnpm run build"`). |
 | `cwd` | optional | The folder to run in, relative to the repository's root (`packages/ui`). One line. It cannot leave the repository, through a symlink either. The root by default. |
 | `description` | optional | One line under the name in the menu, in place of the command. |
+| `closeOnSuccess` | optional | `true` closes the action's terminal by itself when the command succeeds (exits with code 0). A failure, or a command stopped with Ctrl+C, keeps the terminal open with how it ended, as without it. `false` by default. |
 
 The file is strict JSON: no comments and no trailing commas, so `jq` and other tools read it too. An
 optional `$schema` key is allowed. Anything else, such as a misspelt field, is refused with where it is,
@@ -91,13 +92,14 @@ editor** when the file has a mistake) opens the editor in a tab beside the threa
 own copy of `.bb/actions.json`, on the machine that holds the workspace.
 
 - **Form or JSON.** The form lists each action with its name, command (several lines if you like: Enter
-  adds one), folder and description; add one,
+  adds one), folder, description and a **Close the terminal when the command succeeds** box; add one,
   move it up or down, or delete it. The JSON view shows the same file as text. A file the form cannot
   hold, such as one with a syntax error, opens as JSON to be fixed there.
 - **Checked as the menu checks it.** Each mistake shows on its field with the menu's own message, and Save
   stays off until the file is valid. A new action shows no errors until you start filling it in.
 - **Stable formatting.** The form writes 2-space JSON with a trailing newline, each action's fields in the
-  order name, command, cwd, description, and leaves out empty optional fields; a `$schema` key is kept.
+  order name, command, cwd, description, closeOnSuccess, and leaves out empty optional fields (and
+  `closeOnSuccess` when it is off); a `$schema` key is kept.
 - **Saved in the workspace, not committed.** Saving creates `.bb/` and the file when needed. The change
   is in this thread's worktree only: commit it to share it with other branches.
 - **No lost edits.** If the file changed on disk since the editor opened it, the save is refused and the
@@ -114,6 +116,13 @@ workspace (or its `cwd`), and opens it in bb's terminal panel beside the thread.
 - **Finished?** The terminal stays open with the output and a line saying how it ended, such as
   *[Run tests ended with exit code 0. Press Enter to close this terminal.]*, and the menu says
   *Finished*. Picking it again closes that terminal and starts a fresh run.
+- **Closes on success?** An action with `closeOnSuccess` closes its terminal as soon as its command exits
+  with code 0, so a one-off script, a seed or a build does not leave a tab behind. If it fails (any other
+  exit code, a folder outside the project), or you stop it with Ctrl+C, its terminal stays open like any
+  other action's, and so does one your shell's startup files stop before the command runs, even with
+  code 0. A command that catches Ctrl+C and still exits with 0 counts as a success. If it is done before
+  bb shows its terminal, a note says it finished. This works with zsh, bash, sh, dash, ksh and fish as
+  your shell; with any other shell the terminal always stays open.
 - **Stopping one:** Ctrl+C in its terminal stops the whole command, a script of several lines included,
   and shows how it ended; closing the terminal's tab ends it.
 - **Your shell's startup files run first**, as in any terminal you open, so anything they print shows

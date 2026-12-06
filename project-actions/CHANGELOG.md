@@ -5,6 +5,17 @@ Notable changes to `project-actions`. The other plugins in this repository versi
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.0
+
+### Added
+
+- **Actions can close their terminal when they succeed.** Tick *Close the terminal when the command
+  succeeds* for an action in the editor (or set `"closeOnSuccess": true` in the actions file), and its
+  terminal closes by itself once the command finishes without an error. If the command fails, or you stop
+  it with Ctrl+C, or your shell's startup files stop it before the command runs, the terminal stays open
+  with how it ended, as before. Off unless you turn it on, so
+  existing actions behave as they did.
+
 ## 0.1.1
 
 ### Fixed

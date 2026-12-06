@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { BacklogItem, CrewSummary, Fleet, FleetCard } from "../shared/types";
+import { NO_FILES, type BacklogItem, type CrewSummary, type Fleet, type FleetCard } from "../shared/types";
 import { Board } from "./board";
 import { CrewPanel } from "./crew-panel";
 import { DRAFTS_KEY, DRAFT_KEEP_MS, pruneDrafts, readDraft, writeDraft } from "./drafts";
@@ -37,13 +37,14 @@ function item(id: string, overrides: Partial<BacklogItem> = {}): BacklogItem {
     url: null,
     reportPath: null,
     outcome: null,
+    line: "",
     ...overrides,
   };
 }
 
 function backlogCard(id: string): FleetCard {
   const backlog = item(id);
-  return { key: `backlog:queued:${id}:0`, column: "blocked", taskId: id, title: backlog.title, project: "web", kind: "captain", backlog, crew: null, report: null, url: null };
+  return { key: `backlog:queued:${id}:0`, column: "blocked", taskId: id, title: backlog.title, project: "web", kind: "captain", backlog, crew: null, report: null, url: null, files: NO_FILES };
 }
 
 function crew(threadId: string): CrewSummary {
@@ -63,7 +64,7 @@ function crew(threadId: string): CrewSummary {
 }
 
 function workerCard(threadId: string): FleetCard {
-  return { key: `crew:${threadId}`, column: "idle", taskId: null, title: "A worker", project: "web", kind: "ship", backlog: null, crew: crew(threadId), report: null, url: null };
+  return { key: `crew:${threadId}`, column: "idle", taskId: null, title: "A worker", project: "web", kind: "ship", backlog: null, crew: crew(threadId), report: null, url: null, files: NO_FILES };
 }
 
 function fleetOf(cards: FleetCard[]): Fleet {

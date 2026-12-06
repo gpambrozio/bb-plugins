@@ -129,6 +129,7 @@ export default async function plugin(bb: BbPluginApi) {
     read: ({ threadId }) => service.read(threadId),
     save: ({ threadId, text, expectedSha256 }) => answer("Saving the actions file", () => service.save(threadId, text, expectedSha256)),
     run: ({ threadId, name }) => answer(`Starting "${name}"`, () => service.run(threadId, name)),
+    runResult: ({ threadId, terminalId }) => service.runResult(threadId, terminalId),
   });
 
   // A thread's terminals end with it; so does the record of its runs.

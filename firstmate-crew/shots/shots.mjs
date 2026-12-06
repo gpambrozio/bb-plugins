@@ -16,7 +16,8 @@
 // takes the caller's thread from BB_THREAD_ID). Nothing is sent from the browser: the guide's start is
 // the plugin's own RPC, which spawns on the scripted agent.
 import { createHash } from "node:crypto";
-import { chmodSync, readFileSync } from "node:fs";
+import { chmodSync, readFileSync, utimesSync } from "node:fs";
+import { crc32, deflateSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { THREAD_EVENTS, writeTree } from "../../tools/shots/lib/seed.mjs";
@@ -185,7 +186,7 @@ ${line(dates, " (mode: reviewed-PR)")}
 
 - Land web#42 :: Merge https://github.com/acme/web/pull/42
 - Review loop on api#17 :: Run a review loop on https://github.com/acme/api/pull/17 until it comes back clean: fix what it finds, rerun the load test in scripts/load.js, and tell me whether the limits still hold at twice today's peak traffic
-- Rerun nightly :: Rerun the nightly end-to-end suite with twice the memory
+- Rerun nightly :: Rerun the nightly end-to-end suite with twice the memory; its last failure is in data/nightly-e2e/failure.log
 `;
   const projects = `# Projects
 
@@ -215,6 +216,83 @@ function inertPrWatch() {
 exit 0
 `;
 }
+
+/**
+ * A PNG of a phone screen: the sign-in page a deep link now lands back on. Drawn here rather than kept as
+ * a file in the repo.
+ */
+function phoneShot() {
+  const width = 300;
+  const height = 520;
+  const pixel = (x, y) => {
+    const card = x > 24 && x < width - 24 && y > 150 && y < 360;
+    const field = card && x > 48 && x < width - 48 && ((y > 196 && y < 228) || (y > 244 && y < 276));
+    const button = card && x > 48 && x < width - 48 && y > 300 && y < 336;
+    const bar = y < 64;
+    if (field) return [241, 243, 247];
+    if (button) return [37, 99, 235];
+    if (card) return [255, 255, 255];
+    if (bar) return [30, 41, 59];
+    const t = y / height;
+    return [Math.round(224 - 40 * t), Math.round(231 - 30 * t), 255];
+  };
+  const rows = [];
+  for (let y = 0; y < height; y++) {
+    const row = Buffer.alloc(1 + width * 3);
+    for (let x = 0; x < width; x++) Buffer.from(pixel(x, y)).copy(row, 1 + x * 3);
+    rows.push(row);
+  }
+  const chunk = (type, data) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(Buffer.concat(rows))), chunk("IEND", Buffer.alloc(0))]);
+}
+
+const REPORT = `# Login redirect: report
+
+**Outcome:** fixed in https://github.com/acme/web/pull/42, green.
+
+## Cause
+
+The session cookie was written after the redirect, so the dashboard saw no session yet and sent the
+visitor home.
+
+## Fix
+
+- Set the cookie before redirecting (\`src/auth/login.ts\`).
+- A new test signs in from a deep link and checks the page it lands on.
+
+## Checked
+
+| Where | Result |
+| --- | --- |
+| Desktop, Chrome | lands on the page asked for |
+| Phone, Safari | lands on the page asked for (see the checklist) |
+`;
+
+/**
+ * Files the crew's work left in the home, by task, as `data/<task>/` holds them; each with how many
+ * minutes ago it was written. The briefs are written beside them by the seed.
+ */
+const TASK_FILES = {
+  "data/login-redirect/report.md": [REPORT, 4],
+  "data/login-redirect/checklist-phone.md": ["# Phone checklist\n\n- [x] Deep link to /orders signs in and lands on /orders\n- [x] Back button returns to the sign-in page\n- [ ] Face ID prompt (needs a device)\n", 9],
+  "data/login-redirect/screens/signed-in.png": [null, 12],
+  "data/login-redirect/results.json": [JSON.stringify({ suite: "auth", passed: 48, failed: 0, durationSeconds: 31 }, null, 2) + "\n", 15],
+  "data/login-redirect/steer-1.md": ["Keep the change to the login handler; leave the session store alone.\n", 50],
+  "data/rate-limit/report.html": [`<!doctype html><title>Rate limiting</title><h1>Rate limiting</h1><p>100 requests a minute per key, then 429 with Retry-After.</p>\n`, 30],
+  "data/slow-dashboard/report.md": ["# Slow dashboard\n\nThe dashboard ran one query per widget. One batched query brings the load from 4.1 s to 0.6 s.\n", 7 * 24 * 60],
+  "data/nightly-e2e/failure.log": ["nightly e2e — run 3 of 3\nchromium: out of memory after 41 of 212 specs\n", 70],
+};
 
 /** Waits until the first mate has taken every turn bb gave it and stays idle for a moment. */
 async function mateSettled(bb, mateId) {
@@ -256,8 +334,12 @@ export async function seed({ seed }) {
       dropped: 0,
     }),
     ...briefs,
+    ...Object.fromEntries(Object.entries(TASK_FILES).map(([path, [text]]) => [path, text ?? phoneShot()])),
   });
   chmodSync(join(home, "watches", "pr-watch"), 0o755);
+  const now = Date.now() / 1000;
+  for (const [path, [, minutes]] of Object.entries(TASK_FILES)) utimesSync(join(home, path), now - minutes * 60, now - minutes * 60);
+  for (const path of Object.keys(briefs)) utimesSync(join(home, path), now - 3600, now - 3600);
 }
 
 /**
@@ -322,6 +404,11 @@ const LAYOUTS = {
 /** The first mate's thread with the board open in its panel, as the captain opens it: + → FirstMate. */
 async function openBoard(shots, variant, mateId, layout) {
   const page = await shots.page(variant, "/");
+  return showBoard(page, variant, mateId, layout);
+}
+
+/** `openBoard` on a page already open (a video's). */
+async function showBoard(page, variant, mateId, layout) {
   await page.evaluate(({ order, folds }) => {
     localStorage.setItem("firstmate.order", JSON.stringify(order));
     localStorage.setItem("firstmate.folds", JSON.stringify(folds));
@@ -344,6 +431,20 @@ async function openBoard(shots, variant, mateId, layout) {
   await page.mouse.move(2, (variant.viewport.height ?? 800) - 2);
   await page.waitForTimeout(600);
   return page;
+}
+
+/** A card on the board, by its title. */
+const cardByTitle = (page, title) => page.getByText(title, { exact: true }).last().locator("xpath=ancestor::div[contains(@class,'border-l-4')][1]");
+
+/** The card whose files the shots open, and a card beside it with none. */
+const LOGIN_CARD = "Fix the login redirect";
+const NO_FILES_CARD = "Postgres or SQLite for the analytics store?";
+
+/** Opens a card's Files list and waits for its rows. */
+async function openFiles(page, title, firstRow) {
+  await cardByTitle(page, title).getByRole("button", { name: /^Files of / }).click();
+  await page.getByRole("button", { name: `Open ${firstRow}` }).waitFor();
+  await page.waitForTimeout(400);
 }
 
 /** The board, once the guide has opened the FirstMate tab beside the first mate's chat. */
@@ -483,6 +584,60 @@ export async function shoot({ bb, seed, shots, VARIANTS }) {
     await shots.still(page, file, { around: [header("Working"), card("Add dark mode"), card("Upgrade the date library to version 4")], pad: 16 });
     await shots.closePage(page);
   }
+
+  // A card's Files: the list beside its card (and a card with none under it), then a report open in bb's preview.
+  for (const [variant, file] of [
+    [wide(VARIANTS.desktopLight), "files-light.png"],
+    [wide(VARIANTS.desktopDark), "files-dark.png"],
+  ]) {
+    const page = await openBoard(shots, variant, mateId, "calls");
+    await openFiles(page, LOGIN_CARD, "data/login-redirect/report.md");
+    const blocked = page.getByRole("button", { name: /^Blocked \(\d+\)/i }).first();
+    await shots.still(page, file, { around: [blocked, cardByTitle(page, LOGIN_CARD), cardByTitle(page, NO_FILES_CARD), page.locator("[data-radix-popper-content-wrapper]")], pad: 16 });
+    if (file === "files-light.png") {
+      await page.getByRole("button", { name: "Open data/login-redirect/report.md" }).click();
+      await page.getByText("Desktop, Chrome").last().waitFor({ timeout: 20_000 });
+      await page.mouse.move(2, (variant.viewport.height ?? 800) - 2);
+      await page.waitForTimeout(800);
+      await shots.still(page, "files-preview-light.png");
+    }
+    await shots.closePage(page);
+  }
+
+  // At phone width the list is a sheet over the board.
+  {
+    const page = await openBoard(shots, VARIANTS.phoneLight, mateId, "calls");
+    await openFiles(page, LOGIN_CARD, "data/login-redirect/report.md");
+    await page.waitForTimeout(600);
+    await shots.still(page, "files-phone-light.png");
+    await shots.closePage(page);
+  }
+
+  // The demo: the Files list, the first mate's instructions unfolded, a report and a screenshot opened in bb.
+  await shots.video(
+    "files-demo",
+    { ...wide(VARIANTS.desktopLight), viewport: { width: 1440, height: 900 } },
+    async (page) => {
+      await showBoard(page, { viewport: { width: 1440, height: 900 } }, mateId, "calls");
+      await page.waitForTimeout(1500);
+      await openFiles(page, LOGIN_CARD, "data/login-redirect/report.md");
+      await page.waitForTimeout(1800);
+      await page.getByRole("button", { name: "The first mate's instructions (2)" }).click();
+      await page.waitForTimeout(1800);
+      await page.getByRole("button", { name: "Open data/login-redirect/report.md" }).click();
+      await page.getByText("Desktop, Chrome").last().waitFor({ timeout: 20_000 });
+      await page.waitForTimeout(3000);
+      // Back to the board's tab, and the phone screenshot from the same list.
+      // The panel's tab strip comes after the chat's own "FirstMate" folder chip in the page.
+      await page.getByText("FirstMate", { exact: true }).last().click();
+      await openFiles(page, LOGIN_CARD, "data/login-redirect/screens/signed-in.png");
+      await page.waitForTimeout(1200);
+      await page.getByRole("button", { name: "Open data/login-redirect/screens/signed-in.png" }).click();
+      await page.locator("img[alt*='signed-in']").last().waitFor({ timeout: 20_000 });
+      await page.waitForTimeout(3000);
+    },
+    { formats: ["gif"], gifWidth: 800, fps: 10 },
+  );
 
   // At phone width the board takes the screen over the chat.
   for (const [variant, file] of [

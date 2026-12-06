@@ -8,6 +8,7 @@
  */
 import {
   CREW_METADATA,
+  NO_FILES,
   type BacklogItem,
   type CharterState,
   type ColumnId,
@@ -17,6 +18,7 @@ import {
   type FleetCard,
   type WatchSummary,
 } from "../shared/types";
+import { summarizeCardFiles } from "./card-files";
 import { readCharterState } from "./charter-file";
 import { parseCrewReport, reportUrl } from "./crew-report";
 import { isHomeReady, readBacklog, readSuggestions } from "./home";
@@ -162,6 +164,7 @@ export function buildCards(backlog: readonly BacklogItem[], crew: readonly CrewM
       crew: summary,
       report,
       url: (report === null ? null : reportUrl(report.text)) ?? item?.url ?? null,
+      files: NO_FILES,
     });
   }
 
@@ -178,6 +181,7 @@ export function buildCards(backlog: readonly BacklogItem[], crew: readonly CrewM
       crew: null,
       report: null,
       url: item.url,
+      files: NO_FILES,
     });
   });
   return cards;
@@ -287,13 +291,32 @@ export async function loadFleet(deps: FleetDeps): Promise<Fleet> {
     }),
   );
 
+  // Each card's files, from its task's folder and the paths its words name. One that cannot be read is logged
+  // and drawn without a Files button.
+  const filesOf = (what: string, taskId: string | null, texts: Array<string | null>) =>
+    orFallback(deps.log, `the files of ${what}`, NO_FILES, () => summarizeCardFiles(home, taskId, texts), home);
+  const [cards, suggestionCards] = await Promise.all([
+    Promise.all(
+      buildCards(backlog, crew).map(async (card) => ({
+        ...card,
+        files: await filesOf(card.taskId ?? card.key, card.taskId, [card.backlog?.line ?? null, card.report?.text ?? null]),
+      })),
+    ),
+    Promise.all(
+      suggestions.map(async (suggestion) => ({
+        ...suggestion,
+        files: await filesOf(`the suggestion "${suggestion.label}"`, null, [suggestion.label, suggestion.prompt]),
+      })),
+    ),
+  ]);
+
   return {
     home,
     homeReady,
     mate: mate === null ? null : { threadId: mate.id, status: mate.status, title: mate.title },
     mateMissing: storedMateId !== null && mate === null,
-    cards: buildCards(backlog, crew),
-    suggestions,
+    cards,
+    suggestions: suggestionCards,
     charter,
     watches,
   };

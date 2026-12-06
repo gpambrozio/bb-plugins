@@ -39,6 +39,14 @@ _Crew cards: Steer, Interrupt, Relaunch and End for each worker, and a warning w
 parent is set so that the first mate isn't told when it finishes._
 
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/files-dark.png">
+  <img width="560" alt="A card's Files list open beside it: report.md, checklist-phone.md, signed-in.png and results.json, each with its folder, size and age, and the first mate's instructions folded; the card below, with no files, has no Files button" src="docs/screenshots/files-light.png">
+</picture>
+
+_A card's Files: what the work on its task left in the first mate's home, newest first. Pick one to open
+it in bb, beside the board._
+
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/board-phone-dark.png">
   <img width="240" alt="The FirstMate board on a phone-width screen, with suggestions and a blocked card's Merge and Hold buttons" src="docs/screenshots/board-phone-light.png">
 </picture>
@@ -155,6 +163,13 @@ Press **FirstMate** on the first mate's thread. Each card is a worker, a backlog
 - **End** archives the worker. If its task is not in Done, it asks first: bb removes the worktree after
   its grace period, and only committed work can be restored.
 - **Open thread** goes to the worker's own thread.
+- **Files** lists, newest first, what the work on a card's task has left in the first mate's home (its
+  report, checklists, screenshots, review passes, results), and any file the card's line or the worker's
+  last words name, with the first mate's own instructions to the worker folded away below. The list is
+  read again each time it opens. Pick a file to open it in bb, beside the board: Markdown, text, HTML,
+  images and video show there, from a phone through bb Connect too, and anything else offers a download.
+  A card with no files has no button. Hidden files and key files (`.env`, `*.p8`, `*.pem` and the like)
+  are never listed, nor anything outside the home. Suggestions that name a file get the button too.
 - **The captain's call.** A card waiting on you shows what the first mate needs, and under it a button for
   each answer it expects ("Merge", "Hold"). Pressing one sends that answer to the first mate as if you had
   typed it, as a suggestion does, and brings its chat into view. For anything else, type in the card's
@@ -196,7 +211,7 @@ panel to read or edit any of it.
 | `data/suggestions.md` | The suggestion buttons. |
 | `data/suggestions-dismissed.md` | The suggestions you trashed, the newest 50; the board writes it. Delete a line to let that suggestion back. |
 | `data/learnings.md` | Facts worth keeping across sessions. |
-| `data/<task>/` | Each task's brief, and a scout's report. |
+| `data/<task>/` | Each task's brief, and what the work leaves: reports, checklists, screenshots. A card's **Files** lists them. |
 | `watches/` | The scripts the plugin runs on a schedule. |
 
 The plugin never overwrites `captain.md`, `opening.md`, or the records once written.

@@ -8,13 +8,17 @@ import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testi
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RpcContract } from "../shared/contract";
-import { FORMAT_URL, type ActionsList, type RunOutcome } from "../shared/views";
+import { FORMAT_URL, type ActionsList, type RunOutcome, type RunResult } from "../shared/views";
 import { ActionsHeaderButton, type HeaderActionProps } from "./actions-menu";
 import { EDITOR_TAB } from "./tabs";
 
-const toasts = vi.hoisted(() => ({ error: [] as { message: string; description?: string }[] }));
+const toasts = vi.hoisted(() => ({ error: [] as { message: string; description?: string }[], success: [] as string[], info: [] as string[] }));
 vi.mock("sonner", () => ({
-  toast: { error: (message: string, options?: { description?: string }) => void toasts.error.push({ message, description: options?.description }) },
+  toast: {
+    error: (message: string, options?: { description?: string }) => void toasts.error.push({ message, description: options?.description }),
+    success: (message: string) => void toasts.success.push(message),
+    info: (message: string) => void toasts.info.push(message),
+  },
 }));
 
 beforeAll(() => {
@@ -38,6 +42,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   toasts.error.length = 0;
+  toasts.success.length = 0;
+  toasts.info.length = 0;
 });
 
 afterEach(() => cleanup());
@@ -45,13 +51,20 @@ afterEach(() => cleanup());
 const READY: ActionsList = {
   state: "ready",
   actions: [
-    { name: "Dev server", command: "npm run dev", cwd: null, description: "Vite on :5173", status: "running" },
-    { name: "Run tests", command: "npm test", cwd: "web", description: null, status: "idle" },
-    { name: "Lint", command: "npm run lint", cwd: null, description: null, status: "finished" },
+    { name: "Dev server", command: "npm run dev", cwd: null, description: "Vite on :5173", closeOnSuccess: false, status: "running" },
+    { name: "Run tests", command: "npm test", cwd: "web", description: null, closeOnSuccess: false, status: "idle" },
+    { name: "Lint", command: "npm run lint", cwd: null, description: null, closeOnSuccess: false, status: "finished" },
   ],
 };
 
-function render(options: { list?: () => Promise<ActionsList>; run?: (input: { threadId: string; name: string }) => Promise<RunOutcome>; openTerminal?: () => boolean } = {}) {
+function render(
+  options: {
+    list?: () => Promise<ActionsList>;
+    run?: (input: { threadId: string; name: string }) => Promise<RunOutcome>;
+    runResult?: () => Promise<RunResult>;
+    openTerminal?: () => boolean;
+  } = {},
+) {
   const calls: { method: string; input: unknown }[] = [];
   const rpc: PluginRpcTestHandlers<RpcContract> = {
     list: async (input) => {
@@ -61,6 +74,10 @@ function render(options: { list?: () => Promise<ActionsList>; run?: (input: { th
     run: async (input) => {
       calls.push({ method: "run", input });
       return (options.run ?? (async () => ({ terminalId: "term_1", outcome: "started" as const })))(input);
+    },
+    runResult: async (input) => {
+      calls.push({ method: "runResult", input });
+      return (options.runResult ?? (async () => ({ result: "unknown" as const })))();
     },
     read: async () => ({ state: "unavailable", message: "not used here" }),
     save: async () => ({ outcome: "conflict" }),
@@ -114,6 +131,24 @@ describe("the Project actions menu", () => {
     const menu = await openMenu();
     fireEvent.click(await within(menu).findByRole("menuitem", { name: /Lint/ }));
     await waitFor(() => expect(toasts.error[0]?.message).toMatch(/bb could not show its terminal/));
+  });
+
+  it("says an action finished only when bb says its terminal exited by itself with 0", async () => {
+    const { calls } = render({ openTerminal: () => false, runResult: async () => ({ result: "succeeded" }) });
+    const menu = await openMenu();
+    fireEvent.click(await within(menu).findByRole("menuitem", { name: /Lint/ }));
+    await waitFor(() => expect(toasts.success).toEqual(['"Lint" finished successfully.']));
+    expect(calls.at(-1)).toEqual({ method: "runResult", input: { threadId: "thr_1", terminalId: "term_1" } });
+    expect(toasts.error).toEqual([]);
+  });
+
+  it("does not call a terminal closed by hand a success", async () => {
+    render({ openTerminal: () => false, runResult: async () => ({ result: "ended" }) });
+    const menu = await openMenu();
+    fireEvent.click(await within(menu).findByRole("menuitem", { name: /Lint/ }));
+    await waitFor(() => expect(toasts.info).toEqual(['"Lint" ended before bb could show its terminal.']));
+    expect(toasts.success).toEqual([]);
+    expect(toasts.error).toEqual([]);
   });
 
   it("explains how to add actions when the project has no actions file", async () => {
