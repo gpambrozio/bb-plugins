@@ -205,7 +205,14 @@ the voice.
   that comes meanwhile (`missed`, at most 20). Back on the screen, the app makes a new microphone stream and
   leg and sends `session.resume`: a new call, given the conversation so far and a `[voice-pilot-resumed]` note, asks for
   `vp_resume` ("I'm back") and then tells the news. A phone suspended before the pause got out is paused when
-  its heartbeat stops or its call goes; a pause that lasts `PAUSE_END_MS` (30 minutes) ends the session. The
+  its heartbeat stops or its call goes; a pause that lasts `PAUSE_END_MS` (30 minutes) ends the session.
+  The window and the server keep in step (astra review 2, pass 1): the heartbeat runs while paused too, and on a
+  return to the screen or a page restored from the back-forward cache; `session.alive` says whether the server has
+  the session paused with no call (`hasNoCall`), so a live window that missed the pause pauses, and a paused window
+  whose pause the server missed tells it again. A resume the server made a call for but the device could not
+  connect to is paused on the server again (`tellPaused`). A microphone lost while a Talk connects is kept
+  (`lostWhileConnecting`) and pauses the session once it is live; an interruption's end off the screen picks a
+  session up only where the shell keeps audio going. The
   desktop app and a browser tab are unchanged: a hidden window keeps talking, and a lost call or heartbeat
   ends the session. Pause runs no hooks: the mobile app has none. A pause, a resume and a renewal each start a new
   call attempt (`generation`), and a call that lands for an older attempt is hung up instead of installed: two
@@ -271,7 +278,7 @@ the voice.
   the page captures (bb shell's page contract, Background audio → Mute) and the shell lets its mute go when the
   capture stops unless the sessions report `muted`, so stopping the microphone would leave the resume press
   nowhere to go: the pause keeps the stream (`pause`'s `hold`, `holdMic`), its tracks disabled and only `ended`
-  watched, with no leg and no heartbeat, and the shell hears `state: "paused", muted: true` (`holdsMic()`), so it
+  watched, with no leg (the heartbeat still checks the session), and the shell hears `state: "paused", muted: true` (`holdsMic()`), so it
   keeps the capture muted and the next press is an unmute. `resume()` puts the held stream on the new leg with no
   second `getUserMedia`. A held track that ends lets the hold go (Resume then asks for a new microphone); End and the
   server's end stop it. The Mute button's mute, which the shell echoes as `isActivating: false`, stays a mute: a
@@ -331,7 +338,9 @@ the voice.
   review, finding 14).
 - **The window holding the call is the one the voice drives.** `open_thread` publishes an `open` signal with
   the session id; only the controller holding that session navigates. The window reports the thread on its
-  screen at Talk, on every heartbeat and when it changes, for `current_thread`.
+  screen at Talk, on every heartbeat, when it changes (paused or picking up too) and with the resume's offer, so a
+  resumed call's first tool acts on the thread on screen now (astra review 2, pass 1, finding 1). The shell's
+  title is cut to `SHELL_TITLE_MAX`: a longer one made it refuse the whole report.
 
 ## Decisions
 
