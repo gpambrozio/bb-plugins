@@ -13,7 +13,12 @@
 
 /** The most of the conversation a new call is given, in characters: about 8,000 tokens of a 32,000-token window. */
 export const HISTORY_CHARS = 32_000;
-/** The most of one turn kept. */
+/**
+ * The most of one tool call's arguments or answer kept (a tool's answer is capped at 4,000 characters already).
+ * Words are kept up to the whole budget instead, and a longer turn loses its middle, never its end: cut at 4,000
+ * characters as it was added, a long dictation lost the correction at its end before the budget was even
+ * considered, and the replay said nothing was cut (astra review 2, pass 1, finding 17).
+ */
 export const TURN_CHARS = 4_000;
 /** What the log keeps: a little more than a call is given, so the oldest turns go first. */
 const KEEP_CHARS = 2 * HISTORY_CHARS;
@@ -21,6 +26,9 @@ const KEEP_CHARS = 2 * HISTORY_CHARS;
 export type Turn =
   | { kind: "user" | "voice" | "context"; text: string }
   | { kind: "tool"; name: string; args: string; output: string };
+
+/** A turn as kept: `cut` when part of it was left out. */
+type Kept = Turn & { cut?: true };
 
 /** A conversation item for `conversation.item.create`. */
 export type HistoryItem = {
@@ -31,6 +39,14 @@ export type HistoryItem = {
 
 function cut(text: string): string {
   return text.length > TURN_CHARS ? `${text.slice(0, TURN_CHARS)}…` : text;
+}
+
+/** `text` within `max` characters, its start and its end kept and the middle left out, saying how much. */
+function cutMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const marker = ` … [${text.length - max} characters left out] … `;
+  const head = Math.floor((max - marker.length) / 4);
+  return `${text.slice(0, head)}${marker}${text.slice(text.length - (max - marker.length - head))}`;
 }
 
 function message(role: HistoryItem["role"], text: string): HistoryItem {
@@ -56,32 +72,43 @@ function size(turn: Turn): number {
 }
 
 export class Conversation {
-  private readonly turns: Turn[] = [];
+  private readonly turns: Kept[] = [];
   private chars = 0;
   private dropped = false;
 
   add(turn: Turn): void {
-    const kept: Turn =
-      turn.kind === "tool" ? { ...turn, args: cut(turn.args), output: cut(turn.output) } : { kind: turn.kind, text: cut(turn.text.trim()) };
-    if (kept.kind !== "tool" && kept.text === "") return;
+    let kept: Kept;
+    if (turn.kind === "tool") {
+      kept = { ...turn, args: cut(turn.args), output: cut(turn.output) };
+      if (kept.args !== turn.args || kept.output !== turn.output) kept.cut = true;
+    } else {
+      const text = turn.text.trim();
+      if (text === "") return;
+      kept = { kind: turn.kind, text: cutMiddle(text, HISTORY_CHARS) };
+      if (kept.text !== text) kept.cut = true;
+    }
     this.turns.push(kept);
     this.chars += size(kept);
     while (this.chars > KEEP_CHARS && this.turns.length > 1) {
-      this.chars -= size(this.turns.shift() as Turn);
+      this.chars -= size(this.turns.shift() as Kept);
       this.dropped = true;
     }
   }
 
-  /** The newest turns that fit `budget`, oldest first, and whether older ones were left out. */
+  /**
+   * The newest turns that fit `budget`, whole, counted from the newest, oldest first; and whether anything was
+   * left out: older turns, or part of a turn kept.
+   */
   history(budget = HISTORY_CHARS): { items: HistoryItem[]; cut: boolean } {
     let used = 0;
     let first = this.turns.length;
     while (first > 0) {
-      const next = size(this.turns[first - 1] as Turn);
+      const next = size(this.turns[first - 1] as Kept);
       if (used + next > budget) break;
       used += next;
       first -= 1;
     }
-    return { items: this.turns.slice(first).map(historyItem), cut: first > 0 || this.dropped };
+    const kept = this.turns.slice(first);
+    return { items: kept.map(({ cut: _, ...turn }) => historyItem(turn as Turn)), cut: first > 0 || this.dropped || kept.some((turn) => turn.cut === true) };
   }
 }

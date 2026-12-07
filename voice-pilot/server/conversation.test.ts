@@ -23,13 +23,39 @@ describe("the conversation a new call is given", () => {
     ]);
   });
 
-  it("leaves out empty words and cuts a very long turn", () => {
+  it("leaves out empty words, and cuts a tool's very long answer and says so", () => {
     const conversation = new Conversation();
     conversation.add({ kind: "user", text: "   " });
-    conversation.add({ kind: "voice", text: "x".repeat(TURN_CHARS + 50) });
-    const { items } = conversation.history();
+    conversation.add({ kind: "tool", name: "read_reply", args: "{}", output: "x".repeat(TURN_CHARS + 50) });
+    const { items, cut } = conversation.history();
     expect(items).toHaveLength(1);
-    expect(items[0]?.content[0]?.text).toBe(`${"x".repeat(TURN_CHARS)}…`);
+    expect(items[0]?.content[0]?.text).toContain(`${"x".repeat(TURN_CHARS)}…`);
+    expect(cut).toBe(true);
+  });
+
+  // Astra review 2, pass 1, finding 17: a long dictation lost its end (the correction) at 4,000 characters,
+  // with the budget far from full, and the replay said nothing was cut.
+  it("keeps a long turn whole while the budget has room, its end included", () => {
+    const conversation = new Conversation();
+    const dictation = `${"Rename the login tests and move them. ".repeat(150)}Actually, no: keep their names and only move them.`;
+    expect(dictation.length).toBeGreaterThan(TURN_CHARS + 1_000);
+    conversation.add({ kind: "user", text: dictation });
+    const { items, cut } = conversation.history();
+    expect(items[0]?.content[0]?.text).toBe(dictation);
+    expect(cut).toBe(false);
+  });
+
+  it("cuts a turn longer than the whole budget in the middle, keeping its end, and says so", () => {
+    const conversation = new Conversation();
+    const huge = `START ${"w".repeat(HISTORY_CHARS * 2)} keep only the last one.`;
+    conversation.add({ kind: "user", text: huge });
+    const { items, cut } = conversation.history();
+    const text = items[0]?.content[0]?.text ?? "";
+    expect(text.length).toBeLessThanOrEqual(HISTORY_CHARS);
+    expect(text.startsWith("START ")).toBe(true);
+    expect(text.endsWith("keep only the last one.")).toBe(true);
+    expect(text).toContain("characters left out");
+    expect(cut).toBe(true);
   });
 
   it("keeps the newest turns that fit, oldest first, and says when older ones were left out", () => {
