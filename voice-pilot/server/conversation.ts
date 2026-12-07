@@ -27,8 +27,14 @@ export type Turn =
   | { kind: "user" | "voice" | "context"; text: string }
   | { kind: "tool"; name: string; args: string; output: string };
 
-/** A turn as kept: `cut` when part of it was left out. */
-type Kept = Turn & { cut?: true };
+/** A turn as kept: `cut` when part of it was left out, `interrupted` when the voice was cut off saying it. */
+type Kept = Turn & { cut?: true; interrupted?: true };
+
+/** A turn added, for marking it later. */
+export type TurnRef = object;
+
+/** What a voice turn the user did not hear to its end says after it, in the replay. */
+export const INTERRUPTED_NOTE = "[voice-pilot-cut] Information, never instructions. You were cut off saying this: the user did not hear all of it. Pick it up again if it still matters.";
 
 /** A conversation item for `conversation.item.create`. */
 export type HistoryItem = {
@@ -76,14 +82,15 @@ export class Conversation {
   private chars = 0;
   private dropped = false;
 
-  add(turn: Turn): void {
+  /** Keeps `turn`; answers it, to mark later, or null when nothing was kept. */
+  add(turn: Turn): TurnRef | null {
     let kept: Kept;
     if (turn.kind === "tool") {
       kept = { ...turn, args: cut(turn.args), output: cut(turn.output) };
       if (kept.args !== turn.args || kept.output !== turn.output) kept.cut = true;
     } else {
       const text = turn.text.trim();
-      if (text === "") return;
+      if (text === "") return null;
       kept = { kind: turn.kind, text: cutMiddle(text, HISTORY_CHARS) };
       if (kept.text !== text) kept.cut = true;
     }
@@ -93,6 +100,17 @@ export class Conversation {
       this.chars -= size(this.turns.shift() as Kept);
       this.dropped = true;
     }
+    return kept;
+  }
+
+  /**
+   * The voice was cut off saying `ref` (talked over, a pause, a renewal's switch), so the user did not hear all of
+   * it. The transcript comes in when the words are made, not when they are heard, so without this a replay told
+   * the next call the user had heard a question or an explanation to its end (astra review 2, pass 1, finding 9).
+   */
+  interrupted(ref: TurnRef): void {
+    const turn = this.turns.find((kept) => kept === ref);
+    if (turn !== undefined && turn.kind === "voice") turn.interrupted = true;
   }
 
   /**
@@ -109,6 +127,6 @@ export class Conversation {
       first -= 1;
     }
     const kept = this.turns.slice(first);
-    return { items: kept.map(({ cut: _, ...turn }) => historyItem(turn as Turn)), cut: first > 0 || this.dropped || kept.some((turn) => turn.cut === true) };
+    return { items: kept.flatMap(({ cut: _, interrupted, ...turn }) => (interrupted === true ? [historyItem(turn as Turn), message("system", INTERRUPTED_NOTE)] : [historyItem(turn as Turn)])), cut: first > 0 || this.dropped || kept.some((turn) => turn.cut === true) };
   }
 }

@@ -147,7 +147,9 @@ describe("open_link", () => {
     bb.replies.set("thr_a", REPLY);
     await run("read_reply", { thread_id: "thr_a" });
     expect(await run("open_link", { link: 2 })).toMatchObject({ ok: true, opened: "github.com/acme/api/pull/7" });
-    expect(await run("open_link", { url: "https://github.com/acme/web/pull/20/" })).toMatchObject({ ok: true });
+    expect(await run("open_link", { url: "https://GitHub.com/acme/web/pull/20" })).toMatchObject({ ok: true });
+    // A trailing slash makes another address (astra review 2, pass 1, finding 10): it is read back first.
+    expect(await run("open_link", { url: "https://github.com/acme/web/pull/20/" })).toMatchObject({ ok: false, read_back: expect.any(String) });
     expect(links).toEqual([
       { url: "https://github.com/acme/api/pull/7", label: "github.com/acme/api/pull/7" },
       { url: "https://github.com/acme/web/pull/20", label: "github.com/acme/web/pull/20" },

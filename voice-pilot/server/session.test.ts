@@ -1164,6 +1164,32 @@ describe("the conversation, across a pause or a renewal", () => {
     expect(realtime.last.messages().at(-1)?.text).toContain("its oldest part left out");
   });
 
+  // Astra review 2, pass 1, finding 9: a reply's transcript is kept when it is made, so a reply the user paused or
+  // talked over was replayed as heard to its end.
+  it("marks what the voice was cut off saying, by a pause or by the user talking over it, and only that", async () => {
+    const { sessions, sessionId, sideband, realtime } = await started({ phone: true });
+    const say = (id: string, transcript: string) => {
+      sideband.emit({ type: "response.created", response: { id, metadata: null } });
+      sideband.emit({ type: "response.output_audio_transcript.done", response_id: id, transcript });
+      sideband.emit({ type: "response.done", response: { id, status: "completed", metadata: null } });
+    };
+    say("resp_heard", "The tests pass.");
+    sideband.emit({ type: "output_audio_buffer.stopped", response_id: "resp_heard" });
+    say("resp_over", "There are three options: first, keep it.");
+    sideband.emit({ type: "output_audio_buffer.cleared", response_id: "resp_over" });
+    say("resp_paused", "Which of the two do you want, A or B?");
+    await settle();
+    await sessions.pause(sessionId, "bb left the screen");
+    await sessions.resume(sessionId, "v=0 back");
+    realtime.last.open();
+    await settle();
+    const messages = realtime.last.messages();
+    const after = (text: string) => messages[messages.findIndex((message) => message.text === text) + 1]?.text ?? "";
+    expect(after("The tests pass.")).not.toMatch(/cut off/u);
+    expect(after("There are three options: first, keep it.")).toMatch(/^\[voice-pilot-cut\].*did not hear all of it/u);
+    expect(after("Which of the two do you want, A or B?")).toMatch(/^\[voice-pilot-cut\]/u);
+  });
+
   it("puts a turn OpenAI refuses back in as information, without holding up the voice", async () => {
     const { sessions, sessionId, sideband, realtime } = await started({ phone: true });
     sideband.emit({ type: "response.output_audio_transcript.done", transcript: "It is fixing the test." });
