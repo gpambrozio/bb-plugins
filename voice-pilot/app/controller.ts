@@ -853,10 +853,11 @@ export class VoiceController {
     }, CALL_AUDIO_REPORT_MS);
   }
 
-  private newLeg(stream: MediaStream, audio: HTMLAudioElement): Promise<Leg> {
+  private newLeg(stream: MediaStream, audio: HTMLAudioElement, microphone = true): Promise<Leg> {
     return openLeg({
       stream,
       audio,
+      microphone,
       onSpeaking: (speaking) => this.set({ speaking: { ...this.state.speaking, ...speaking } }),
       onFailed: () => {
         if (this.state.phase !== "live") return;
@@ -1024,7 +1025,9 @@ export class VoiceController {
     let next: Leg | null = null;
     const current = () => attempt === this.attempt && this.sessionId === sessionId && this.state.phase === "live";
     try {
-      next = await this.newLeg(stream, audio);
+      // The old leg keeps the microphone until the switch: one leg hears each word, never both (astra review 2, pass 5,
+      // finding 42); what is said meanwhile goes to the new call through the server.
+      next = await this.newLeg(stream, audio, false);
       const { answerSdp } = await rpc.call("session.renew", { sessionId, sdp: next.offer });
       await next.accept(answerSdp);
       await next.connected();
@@ -1042,6 +1045,7 @@ export class VoiceController {
       const old = this.leg;
       this.leg = next;
       old?.close();
+      await next.useMicrophone(true);
       // Each connected leg is reported, a renewal's too (astra review 2, pass 1, finding 13).
       this.reportCallAudio(next, stream, audio, attempt, sessionId, "renew", { refused: null }, false);
     } catch {

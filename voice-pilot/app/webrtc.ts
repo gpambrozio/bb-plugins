@@ -16,6 +16,11 @@ export interface Leg {
   send(event: Record<string, unknown>): boolean;
   /** Hears every event on the data channel until the returned function is called. */
   watch(listener: (event: RealtimeEvent) => void): () => void;
+  /**
+   * Whether the microphone's audio goes out on this leg. A renewal's new leg starts without it and takes it at the
+   * switch, so the two calls never hear the same words (astra review 2, pass 5, finding 42).
+   */
+  useMicrophone(on: boolean): Promise<void>;
   /** The connection's statistics, for the debug log; empty when they cannot be read. */
   stats(): Promise<RTCStatsReport | null>;
   /** How the play of the reply's stream went, once the leg attached it to the audio element. */
@@ -40,9 +45,12 @@ export async function openLeg(options: {
   audio: HTMLAudioElement;
   onSpeaking(state: Partial<SpeakingState>): void;
   onFailed(): void;
+  /** False: the leg starts without the microphone's audio (`useMicrophone`). */
+  microphone?: boolean;
 }): Promise<Leg> {
   const pc = new RTCPeerConnection();
-  for (const track of options.stream.getAudioTracks()) pc.addTrack(track, options.stream);
+  const senders = options.stream.getAudioTracks().map((track) => ({ track, sender: pc.addTrack(track, options.stream) }));
+  if (options.microphone === false) await Promise.all(senders.map(({ sender }) => sender.replaceTrack(null)));
   const channel = pc.createDataChannel("oai-events");
   const listeners = new Set<(event: RealtimeEvent) => void>();
   channel.onmessage = (message) => {
@@ -133,6 +141,9 @@ export async function openLeg(options: {
     watch: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    useMicrophone: async (on) => {
+      await Promise.all(senders.map(({ track, sender }) => sender.replaceTrack(on ? track : null)));
     },
     stats: () => pc.getStats().catch(() => null),
     playback: () => ({ ...playback }),

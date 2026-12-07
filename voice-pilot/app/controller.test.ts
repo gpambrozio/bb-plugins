@@ -14,6 +14,11 @@ class FakeLeg {
   readonly sent: Record<string, unknown>[] = [];
   private readonly listeners = new Set<(event: { type: string; [key: string]: unknown }) => void>();
   statsReport: unknown = null;
+  /** Whether the microphone's audio goes out on it. */
+  microphone = true;
+  async useMicrophone(on: boolean): Promise<void> {
+    this.microphone = on;
+  }
   /** How the leg's own play of its stream went. */
   playbackState: { played: boolean | null; refused: string | null } = { played: null, refused: null };
   playback() {
@@ -52,9 +57,10 @@ class FakeLeg {
 }
 
 vi.mock("./webrtc", () => ({
-  openLeg: async (options: { onFailed(): void }) => {
+  openLeg: async (options: { onFailed(): void; microphone?: boolean }) => {
     const leg = new FakeLeg();
     leg.onFailed = options.onFailed;
+    leg.microphone = options.microphone !== false;
     legs.push(leg);
     return leg;
   },
@@ -339,6 +345,34 @@ describe("the voice controller", () => {
     expect(legs[0]?.closed).toBe(true);
     expect(legs[1]?.closed).toBe(false);
     expect(voice.snapshot.phase).toBe("live");
+    await voice.end("ended by you");
+  });
+
+  // Astra review 2, pass 5, finding 42: both legs sent the microphone until the switch, so one sentence reached both
+  // calls and was answered twice. The new leg takes the microphone only at the switch.
+  it("gives a renewal's new leg the microphone only at the switch", async () => {
+    const { rpc: base } = fakeRpc();
+    let release = () => undefined as void;
+    const rpc = {
+      call: async (method: string, input: Record<string, unknown>) => {
+        if (method === "session.renewed") await new Promise<void>((resolve) => (release = resolve));
+        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
+      },
+    };
+    const asks = pendingMicrophone();
+    const voice = new VoiceController();
+    voice.attach(rpc as never);
+    voice.talk();
+    asks[0]?.resolve(fakeStream().stream);
+    await flush();
+    voice.onSignal({ sessionId: "vp_1", type: "renew" });
+    await flush();
+    expect(legs[1]?.microphone).toBe(false);
+    expect(legs[0]?.closed).toBe(false);
+    release();
+    await flush();
+    expect(legs[0]?.closed).toBe(true);
+    expect(legs[1]?.microphone).toBe(true);
     await voice.end("ended by you");
   });
 
