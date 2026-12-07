@@ -70,6 +70,27 @@ describe("askedToDeny", () => {
 });
 
 describe("UtteranceLog", () => {
+  // Astra review 2, pass 3, finding 31: a failed transcript, or one that never came, is no silence.
+  it("says an answer is complete only when every utterance in it was transcribed", async () => {
+    const clock = new FakeClock();
+    const log = new UtteranceLog(clock);
+    const start = clock.now() - 1;
+    log.committed("a");
+    log.transcribed("a", "Deny it.");
+    expect(await log.complete(start, clock.now())).toBe(true);
+    await clock.advance(1);
+    log.committed("b");
+    log.failed("b");
+    expect(await log.complete(start, clock.now())).toBe(false);
+    expect(await log.between(start, clock.now())).toBe("Deny it.");
+    await clock.advance(1);
+    const later = clock.now() - 1;
+    log.committed("c");
+    const waiting = log.complete(later, clock.now());
+    await clock.advance(TRANSCRIPT_WAIT_MS);
+    expect(await waiting).toBe(false);
+  });
+
   it("gives what was said between two moments, word for word and in order", async () => {
     const clock = new FakeClock();
     const log = new UtteranceLog(clock);

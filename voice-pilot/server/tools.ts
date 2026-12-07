@@ -220,6 +220,11 @@ export interface ToolDeps {
   bb: BbPort;
   clock: Clock;
   debug: DebugLog;
+  /**
+   * Whether every utterance after `from` and by `to` was transcribed: false when one failed or never came, so
+   * words may be missing. Without it, every answer counts as complete.
+   */
+  complete?(from: number, to: number): Promise<boolean>;
   /** What the user said after `from` and by `to`, word for word; null for nothing. */
   words(from: number, to: number): Promise<string | null>;
   /** Shows a thread in the window holding the call; `label` is what its session card says was opened. */
@@ -332,6 +337,9 @@ interface ReadEntry {
   /** Where the user's words for the next free-text answer start: the read, then each answer saved. */
   wordsFrom: number;
 }
+
+/** What a decision on words that are not all there answers: they are spent, and a fresh answer is asked for. */
+const INCOMPLETE = "Part of what the user said since could not be transcribed, so their answer may be missing words (a \"no, wait\"). Ask them again, and wait for a fresh answer.";
 
 /** One session's tools: what was read, a link that waits for a yes, and the limits on sends. */
 export class VoiceTools {
@@ -597,8 +605,18 @@ export class VoiceTools {
     // The yes is to this read-back only: said after all of it was heard, before the voice said anything else
     // (another question it asked after takes the words said after it), and in words no other answer used.
     const to = Math.min(askedAt, heard.until ?? askedAt);
-    const words = await this.deps.words(Math.max(heard.heardAt, this.consumedTo), to);
+    const from = Math.max(heard.heardAt, this.consumedTo);
+    const words = await this.deps.words(from, to);
+    if (!(await this.answerComplete(from, to))) return { expired: INCOMPLETE };
     return { yes: saidYes(words), words };
+  }
+
+  /**
+   * Whether the user's words after `from` and by `to` are all there: a decision (a denial, a yes to a read-back)
+   * is taken only on a fresh, complete answer, never on what is left of one whose transcript failed or never came.
+   */
+  private async answerComplete(from: number, to: number): Promise<boolean> {
+    return this.deps.complete === undefined || (await this.deps.complete(from, to));
   }
 
   /** The user's own words for the request behind a send, word for word: null when there are none. */
@@ -855,7 +873,12 @@ export class VoiceTools {
     if (pending.kind !== "approval") return fail(pending.kind === "question" ? "That is a question: use answer_question." : "That cannot be answered by voice; the user answers it in bb.");
     if (!pending.canDeny) return fail("bb does not offer to deny it. It is decided in bb.");
     // On the user's own words since it was read, asking to deny it: never on the model's say-so.
-    const words = await this.deps.words(Math.max(wordsFrom, this.consumedTo), askedAt);
+    const from = Math.max(wordsFrom, this.consumedTo);
+    const words = await this.deps.words(from, askedAt);
+    if (!(await this.answerComplete(from, askedAt))) {
+      this.read.set(`${pending.threadId}/${pending.interactionId}`, { ...found.entry, wordsFrom: askedAt });
+      return fail(INCOMPLETE);
+    }
     if (!askedToDeny(words)) {
       // Words that were no plain denial are spent, so the answer to asking again starts after them (astra review 2,
       // pass 2, finding 19): "maybe deny it" kept refusing a clear "deny it" after it.

@@ -22,6 +22,7 @@ function setup(extra: Partial<ToolDeps> = {}) {
     clock,
     debug,
     words: (from, to) => utterances.between(from, to),
+    complete: (from, to) => utterances.complete(from, to),
     open: (id) => opened.push(id),
     openLink: async (url, label) => {
       links.push({ url, label });
@@ -44,12 +45,19 @@ function setup(extra: Partial<ToolDeps> = {}) {
     utterances.committed(`u${n}`);
     utterances.transcribed(`u${n}`, text);
   };
+  /** The user says something whose transcription fails. */
+  const garbled = async () => {
+    await clock.advance(500);
+    n += 1;
+    utterances.committed(`u${n}`);
+    utterances.failed(`u${n}`);
+  };
   /** A tool call from a response that starts now. */
   const run = async (name: string, args: Record<string, unknown> = {}) => {
     await clock.advance(200);
     return tools.run(name, args, clock.now());
   };
-  return { clock, bb, debug, tools, opened, links, sent, say, run, ended: () => ended, muted: () => muted, focus: (id: string | null) => (focused = id) };
+  return { clock, bb, debug, tools, opened, links, sent, say, garbled, run, ended: () => ended, muted: () => muted, focus: (id: string | null) => (focused = id) };
 }
 
 describe("the tool list", () => {
@@ -183,6 +191,17 @@ describe("open_link", () => {
     await say("yes, open it");
     expect(await run("open_link", { url })).toMatchObject({ ok: true, opened: "github.com/acme/web/pulls" });
     expect(links).toEqual([{ url, label: "github.com/acme/web/pulls" }]);
+  });
+
+  // Astra review 2, pass 3, finding 31: a yes followed by words whose transcript failed is no complete answer.
+  it("does not open on a yes when part of the answer could not be transcribed", async () => {
+    const { run, say, garbled, links } = setup();
+    const url = "https://github.com/acme/web/pulls";
+    await run("open_link", { url });
+    await say("yes, open it");
+    await garbled();
+    expect(await run("open_link", { url })).toMatchObject({ ok: false, error: expect.stringContaining("could not be transcribed") });
+    expect(links).toEqual([]);
   });
 
   // Astra review pass 6, finding 31: the read-back used the card's short label, so two addresses differing in scheme
@@ -668,6 +687,19 @@ describe("approvals", () => {
     await say("Deny it.");
     expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: true, sent: "deny it" });
     expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "deny" }]);
+  });
+
+  // Astra review 2, pass 3, finding 31: "Deny it" and then an utterance whose transcript failed ("No, wait", for all
+  // anyone knows) denied. A decision takes a fresh, complete answer.
+  it("are not denied when part of the answer could not be transcribed, and are on a fresh one", async () => {
+    const { run, bb, say, garbled } = withApproval();
+    await run("read_question", { thread_id: "thr_a" });
+    await say("Deny it.");
+    await garbled();
+    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("could not be transcribed") });
+    expect(bb.decisions).toEqual([]);
+    await say("Deny it.");
+    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: true, sent: "deny it" });
   });
 
   it("need a read first, and a deny bb offers", async () => {

@@ -21,6 +21,8 @@ export interface Utterance {
   committedAt: number;
   /** The transcript; null until transcription completes. */
   text: string | null;
+  /** Its transcription failed: words may have been said that no transcript holds. */
+  failed?: true;
 }
 
 /** How long a read of your words waits for a committed utterance's transcript. */
@@ -51,9 +53,22 @@ export class UtteranceLog {
     this.wake();
   }
 
-  /** A transcription that failed counts as empty, so nothing waits on it. */
+  /** A transcription that failed counts as empty, so nothing waits on it, and is marked: it is no silence. */
   failed(itemId: string): void {
     this.transcribed(itemId, "");
+    const item = this.items.find((entry) => entry.itemId === itemId);
+    if (item !== undefined) item.failed = true;
+  }
+
+  /**
+   * Whether every utterance after `from` and by `to` has its transcript, once those still on their way have had
+   * `TRANSCRIPT_WAIT_MS`: false when one failed or never came. A denial or a yes is taken only on a complete answer:
+   * "Deny it" followed by an utterance whose transcript failed ("No, wait", for all anyone knows) once denied
+   * (astra review 2, pass 3, finding 31).
+   */
+  async complete(from: number, to: number): Promise<boolean> {
+    await this.until(() => this.within(from, to).every((item) => item.text !== null), TRANSCRIPT_WAIT_MS);
+    return this.within(from, to).every((item) => item.text !== null && item.failed !== true);
   }
 
   private within(from: number, to: number): Utterance[] {

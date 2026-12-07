@@ -387,6 +387,7 @@ export class VoiceSession {
       clock: deps.clock,
       debug: this.debug,
       words: (from, to) => this.utterances.between(from, to),
+      complete: (from, to) => this.utterances.complete(from, to),
       open: (threadId, label) => {
         this.debug.add("session", `Showing a thread in the window holding the call: ${threadId}`);
         this.deps.publish({ sessionId: this.id, type: "open", threadId, ...(label === undefined ? {} : { label }) });
