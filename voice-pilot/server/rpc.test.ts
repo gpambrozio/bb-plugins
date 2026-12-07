@@ -8,6 +8,9 @@ import { sessionHandlers } from "./rpc";
 const APP = { experimental_caller: { kind: "client" } } as never;
 const PLUGIN = { experimental_caller: { kind: "plugin", pluginId: "not-allowed" } } as never;
 
+/** Whether the fake session is paused with no call, for `session.alive`. */
+const serverPaused = { value: false };
+
 function setup() {
   const calls: string[] = [];
   const sessions = {
@@ -26,14 +29,15 @@ function setup() {
       return true;
     },
     report: (_id: string, title: string, facts: Record<string, unknown>) => void calls.push(`report ${title} ${JSON.stringify(facts)}`),
-    resume: async (_id: string, sdp: string) => {
-      calls.push(`resume ${sdp}`);
+    resume: async (_id: string, sdp: string, threadId?: string | null) => {
+      calls.push(`resume ${sdp}${threadId === undefined ? "" : ` on ${threadId}`}`);
       return { answerSdp: "answer again" };
     },
     alive: (_id: string, threadId?: string | null) => {
       calls.push(`alive ${threadId}`);
       return true;
     },
+    paused: () => serverPaused.value,
     focus: (_id: string, threadId: string | null) => void calls.push(`focus ${threadId}`),
     current: () => {
       calls.push("current");
@@ -98,7 +102,7 @@ describe("the session RPCs", () => {
   it("serve bb's app, with the thread on its screen", async () => {
     const { calls, handlers } = setup();
     expect(await handlers["session.start"]({ sdp: "v=0 offer", threadId: "thr_a" }, APP)).toEqual({ sessionId: "vp_1", answerSdp: "answer" });
-    expect(await handlers["session.alive"]({ sessionId: "vp_1", threadId: "thr_b" }, APP)).toEqual({ live: true });
+    expect(await handlers["session.alive"]({ sessionId: "vp_1", threadId: "thr_b" }, APP)).toEqual({ live: true, paused: false });
     expect(await handlers["session.focus"]({ sessionId: "vp_1", threadId: null }, APP)).toBeNull();
     expect(await handlers["debug.log"]({ afterSeq: 3 }, APP)).toMatchObject({ sessionId: "vp_1" });
     expect(await handlers["debug.log"]({ afterSeq: 0, sessionId: "vp_0" }, APP)).toMatchObject({ sessionId: "vp_0" });
@@ -136,6 +140,16 @@ describe("the session RPCs", () => {
     expect(await handlers["session.pause"]({ sessionId: "vp_1", reason: "bb left the screen" }, APP)).toEqual({ paused: true });
     expect(await handlers["session.resume"]({ sessionId: "vp_1", sdp: "v=0 offer 2" }, APP)).toEqual({ answerSdp: "answer again" });
     expect(calls).toEqual(["pause bb left the screen", "resume v=0 offer 2"]);
+  });
+
+  // Astra review 2, pass 1, findings 1 and 6.
+  it("take the thread on screen with a resume, and say whether the session is paused here", async () => {
+    const { calls, handlers } = setup();
+    await handlers["session.resume"]({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: "thr_b" }, APP);
+    expect(calls).toEqual(["resume v=0 offer 2 on thr_b"]);
+    serverPaused.value = true;
+    expect(await handlers["session.alive"]({ sessionId: "vp_1" }, APP)).toEqual({ live: true, paused: true });
+    serverPaused.value = false;
   });
 
   it("pause for the user's Pause and for an interruption, the older app's word for it included", async () => {

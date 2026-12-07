@@ -404,6 +404,11 @@ export class VoiceSession {
     return this.ended;
   }
 
+  /** Paused, with no call made for a resume yet: what a window still showing a live session has missed. */
+  get hasNoCall(): boolean {
+    return this.pausedAt !== null && this.call === null;
+  }
+
   get isPaused(): boolean {
     return this.pausedAt !== null;
   }
@@ -611,8 +616,12 @@ export class VoiceSession {
    * away, which says it is back. An app that went away without the pause reaching the server resumes the
    * same way: the call it left is hung up first.
    */
-  async resume(sdp: string): Promise<string> {
+  async resume(sdp: string, threadId?: string | null): Promise<string> {
     if (this.ended) throw new Error("This voice session has ended.");
+    // The thread on the window's screen now: it changed while paused, where the window tells nobody, so a tool
+    // the new call runs first ("stop this thread") once acted on the thread of before the pause (astra review 2,
+    // pass 1, finding 1).
+    if (threadId !== undefined) this.focusedThread = threadId;
     const generation = ++this.generation;
     const away = this.pausedAt === null ? null : this.clock.now() - this.pausedAt;
     // Paused until the new call is primed: news that comes meanwhile waits for it.
@@ -1339,8 +1348,13 @@ export class VoiceSessions {
   }
 
   /** The phone is back: a new call for the same session. */
-  async resume(sessionId: string, sdp: string): Promise<{ answerSdp: string }> {
-    return { answerSdp: await this.find(sessionId).resume(sdp) };
+  async resume(sessionId: string, sdp: string, threadId?: string | null): Promise<{ answerSdp: string }> {
+    return { answerSdp: await this.find(sessionId).resume(sdp, threadId) };
+  }
+
+  /** Whether `sessionId`, the live session, is paused here with no call: a window still live has missed it. */
+  paused(sessionId: string): boolean {
+    return this.live?.id === sessionId && this.live.hasNoCall;
   }
 
   /** Thread news for the live session, if any. */

@@ -397,6 +397,36 @@ describe("the note beside a message", () => {
   });
 });
 
+describe("the thread on screen across a pause (astra review 2, pass 1, finding 1)", () => {
+  it("is the one the resume names, from the new call's first tool", async () => {
+    const { sessions, sessionId, realtime, bb } = await started({ phone: true });
+    bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
+    await sessions.pause(sessionId, "paused by you", undefined, "user");
+    await sessions.resume(sessionId, "v=0 back", "thr_b");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    await respond(next, { tool: { name: "current_thread" } });
+    expect(next.outputs().at(-1)).toMatchObject({ title: "Docs" });
+  });
+});
+
+describe("whether a session is paused, for a window that may have missed it (astra review 2, pass 1, finding 6)", () => {
+  it("is true only while paused with no call: not once a resume has made its call", async () => {
+    const { sessions, sessionId, realtime } = await started({ phone: true });
+    expect(sessions.paused(sessionId)).toBe(false);
+    await sessions.pause(sessionId, "the app stopped answering");
+    expect(sessions.paused(sessionId)).toBe(true);
+    expect(sessions.paused("vp_other")).toBe(false);
+    await sessions.resume(sessionId, "v=0 back");
+    // The new call is made, and still being primed: the window holding it is not to pause.
+    expect(sessions.paused(sessionId)).toBe(false);
+    realtime.last.open();
+    await settle();
+    expect(sessions.paused(sessionId)).toBe(false);
+  });
+});
+
 describe("a request's words across a renewal", () => {
   // Astra review 2, pass 1, finding 2: counted on the new call's responses alone, the request reached back past
   // the renewal, and an unrelated talk went to the thread with it.

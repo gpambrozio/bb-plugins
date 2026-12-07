@@ -18,8 +18,16 @@ export interface Leg {
   watch(listener: (event: RealtimeEvent) => void): () => void;
   /** The connection's statistics, for the debug log; empty when they cannot be read. */
   stats(): Promise<RTCStatsReport | null>;
+  /** How the play of the reply's stream went, once the leg attached it to the audio element. */
+  playback(): LegPlayback;
   close(): void;
 }
+
+/**
+ * The audio element's play of the stream the leg attached: `played` is null until the track came, then whether it
+ * played; `refused` names why it did not (`NotAllowedError` off the screen, say).
+ */
+export type LegPlayback = { played: boolean | null; refused: string | null };
 
 /** A server event from the data channel. */
 export type RealtimeEvent = { type: string; [key: string]: unknown };
@@ -49,9 +57,22 @@ export async function openLeg(options: {
     if (type === "output_audio_buffer.started") options.onSpeaking({ voice: true });
     if (type === "output_audio_buffer.stopped" || type === "output_audio_buffer.cleared") options.onSpeaking({ voice: false });
   };
+  const playback: LegPlayback = { played: null, refused: null };
   pc.ontrack = (event) => {
     options.audio.srcObject = event.streams[0] ?? new MediaStream([event.track]);
-    void options.audio.play().catch(() => undefined);
+    // Kept for the debug log: a resume in the background once got its track and then was refused playback,
+    // and nothing said so (astra review 2, pass 1, finding 13).
+    options.audio.play().then(
+      () => {
+        playback.played = true;
+        playback.refused = null;
+      },
+      (error: unknown) => {
+        playback.played = false;
+        const name = (error as { name?: unknown } | null)?.name;
+        playback.refused = typeof name === "string" ? name.slice(0, 60) : "Error";
+      },
+    );
   };
   let failed = false;
   const waiters: { resolve(): void; reject(error: Error): void }[] = [];
@@ -86,6 +107,7 @@ export async function openLeg(options: {
       return () => listeners.delete(listener);
     },
     stats: () => pc.getStats().catch(() => null),
+    playback: () => ({ ...playback }),
     close: () => {
       failed = true;
       listeners.clear();

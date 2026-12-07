@@ -74,7 +74,7 @@ const REPORT_TITLES = {
 } as const;
 
 export function sessionHandlers(
-  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "report" | "alive" | "muted" | "focus" | "current" | "debugPage" | "debugSessions">,
+  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "report" | "alive" | "paused" | "muted" | "focus" | "current" | "debugPage" | "debugSessions">,
   hooks: HooksRpcPort,
 ): Omit<ExperimentalPluginRpcHandlersWithContext<typeof rpcContract>, PromptMethods> {
   return {
@@ -110,13 +110,14 @@ export function sessionHandlers(
       sessions.report(sessionId, REPORT_TITLES[what], facts);
       return null;
     },
-    "session.resume": async ({ sessionId, sdp }, ctx) => {
+    "session.resume": async ({ sessionId, sdp, threadId }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      return sessions.resume(sessionId, sdp);
+      return sessions.resume(sessionId, sdp, threadId);
     },
     "session.alive": async ({ sessionId, threadId, muted }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      return { live: sessions.alive(sessionId, threadId, muted) };
+      const live = sessions.alive(sessionId, threadId, muted);
+      return live ? { live, paused: sessions.paused(sessionId) } : { live };
     },
     "session.muted": async ({ sessionId, muted }, ctx) => {
       requireApp(ctx?.experimental_caller);

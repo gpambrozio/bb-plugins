@@ -56,9 +56,17 @@ export const rpcContract = defineRpcContract({
     output: z.null(),
   },
   /** The phone is back: a new offer for the paused session's next call. */
-  "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp }), output: z.object({ answerSdp: z.string() }) },
-  /** The app still holds the call: the thread on its screen, and whether its microphone is muted. */
-  "session.alive": { input: z.object({ sessionId: z.string(), threadId: ThreadId.optional(), muted: z.boolean().optional() }), output: z.object({ live: z.boolean() }) },
+  /** The app is back with a new offer, and the thread on its screen now, which its tools use from the start. */
+  "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp, threadId: ThreadId.optional() }), output: z.object({ answerSdp: z.string() }) },
+  /**
+   * The app still holds the session: the thread on its screen, and whether its microphone is muted. The answer
+   * says whether the session goes on, and whether it is paused here, so a window that missed a pause or an end
+   * (bb's link was down) catches up.
+   */
+  "session.alive": {
+    input: z.object({ sessionId: z.string(), threadId: ThreadId.optional(), muted: z.boolean().optional() }),
+    output: z.object({ live: z.boolean(), paused: z.boolean().optional() }),
+  },
   /** The window answered the voice's mute: whether its microphone track is now disabled. */
   "session.muted": { input: z.object({ sessionId: z.string(), muted: z.boolean() }), output: z.null() },
   /** The thread on the screen of the window holding the call changed. */
