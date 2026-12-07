@@ -241,8 +241,7 @@ the voice.
   `interruption: true`), which the server accepts from any client, desktop and browser included; leaving the
   screen still pauses only a phone's session. The first reason of a pause is kept (`pausedFor`), and the resume's
   note and cue say why it paused (`resumeNote`, `resumeNow`); a resume that comes with no pause first is "bb
-  left the screen". A device probe on the owner's iPhone (bb shell with the `audio` background mode,
-  `firstmate/data/bb-shell-bg-voice-probe/`) found a phone call muting the track, suspending the app for the
+  left the screen". A device probe on the owner's iPhone (bb shell with the `audio` background mode) found a phone call muting the track, suspending the app for the
   call and failing the peer connection, with capture still muted on return: without the watch the session
   stayed live and deaf. The Mute button disables the track, which fires no `mute`. A pause on the desktop
   closes the hooks' talking and speaking pairs (`reconnected`); listening goes on until it picks up or ends.

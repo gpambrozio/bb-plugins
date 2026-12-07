@@ -22,7 +22,7 @@
     "sessionLog": [
       "Paused: bb left the screen. It picks up when bb is back on the screen",
       "The app is back after 10 s: a new call picks the session up",
-      "Call rtc_u7_EoI9Up3oN6WWzfqFjo5GmIBZs85omJuA made (back from a pause) over the ChatGPT subscription, with this session",
+      "Call rtc_fixture1 made (back from a pause) over the ChatGPT subscription, with this session",
       "The cue that the voice is back asked for (the standing instructions, then this)",
       "Muted the microphone, as the user asked"
     ]

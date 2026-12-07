@@ -16,39 +16,39 @@
     "read_question"
   ],
   "resolution": {
-    "id": "pint_magxcex6w4",
-    "threadId": "thr_cwynh28dnw",
+    "id": "pint_fixture2",
+    "threadId": "thr_fixture1",
     "status": "resolved",
     "statusReason": null,
     "createdAt": 1795477414506,
     "expiresAt": null,
     "resolvedAt": 1795477462157,
-    "turnId": "da9acae3be-t8",
+    "turnId": "turn-fixture2-t8",
     "providerId": "claude-code",
-    "providerThreadId": "9656a422-0534-47bc-82ea-cfa9d0443957",
-    "providerRequestId": "d0ebe3e9-437f-4b70-a621-8e301fefa367:interaction-3",
+    "providerThreadId": "provider-id-fixture-1",
+    "providerRequestId": "provider-id-fixture-3:interaction-3",
     "origin": {
       "kind": "provider",
       "providerId": "claude-code",
-      "providerThreadId": "9656a422-0534-47bc-82ea-cfa9d0443957",
-      "providerRequestId": "d0ebe3e9-437f-4b70-a621-8e301fefa367:interaction-3"
+      "providerThreadId": "provider-id-fixture-1",
+      "providerRequestId": "provider-id-fixture-3:interaction-3"
     },
     "payload": {
       "kind": "user_question",
       "questions": [
         {
-          "id": "toolu_0157j8vXpHKzZQB2FjdEUFCi:question-1",
+          "id": "toolu_fixture2:question-1",
           "prompt": "Which font should the receipts use?",
           "shortLabel": "Font",
           "multiSelect": false,
           "options": [
             {
-              "value": "toolu_0157j8vXpHKzZQB2FjdEUFCi:question-1:option-1",
+              "value": "toolu_fixture2:question-1:option-1",
               "label": "Serif",
               "description": "Use a serif font for receipts."
             },
             {
-              "value": "toolu_0157j8vXpHKzZQB2FjdEUFCi:question-1:option-2",
+              "value": "toolu_fixture2:question-1:option-2",
               "label": "Sans",
               "description": "Use a sans-serif font for receipts."
             }
@@ -61,9 +61,9 @@
     "resolution": {
       "kind": "user_answer",
       "answers": {
-        "toolu_0157j8vXpHKzZQB2FjdEUFCi:question-1": {
+        "toolu_fixture2:question-1": {
           "selected": [
-            "toolu_0157j8vXpHKzZQB2FjdEUFCi:question-1:option-2"
+            "toolu_fixture2:question-1:option-2"
           ]
         }
       }

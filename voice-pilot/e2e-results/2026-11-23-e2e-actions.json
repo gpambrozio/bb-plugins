@@ -15,39 +15,39 @@
     "read_question"
   ],
   "resolution": {
-    "id": "pint_7msp5u2vg6",
-    "threadId": "thr_cwynh28dnw",
+    "id": "pint_fixture1",
+    "threadId": "thr_fixture1",
     "status": "resolved",
     "statusReason": null,
     "createdAt": 1795477905887,
     "expiresAt": null,
     "resolvedAt": 1795477944327,
-    "turnId": "dad1a19efc-t5",
+    "turnId": "turn-fixture1-t5",
     "providerId": "claude-code",
-    "providerThreadId": "9656a422-0534-47bc-82ea-cfa9d0443957",
-    "providerRequestId": "22784fac-7d5d-47ef-98bd-3906ff5f51fb:interaction-3",
+    "providerThreadId": "provider-id-fixture-1",
+    "providerRequestId": "provider-id-fixture-2:interaction-3",
     "origin": {
       "kind": "provider",
       "providerId": "claude-code",
-      "providerThreadId": "9656a422-0534-47bc-82ea-cfa9d0443957",
-      "providerRequestId": "22784fac-7d5d-47ef-98bd-3906ff5f51fb:interaction-3"
+      "providerThreadId": "provider-id-fixture-1",
+      "providerRequestId": "provider-id-fixture-2:interaction-3"
     },
     "payload": {
       "kind": "user_question",
       "questions": [
         {
-          "id": "toolu_0181yuXgAGsNRBwCFE2U9b9H:question-1",
+          "id": "toolu_fixture1:question-1",
           "prompt": "Which language should the receipts use?",
           "shortLabel": "Language",
           "multiSelect": false,
           "options": [
             {
-              "value": "toolu_0181yuXgAGsNRBwCFE2U9b9H:question-1:option-1",
+              "value": "toolu_fixture1:question-1:option-1",
               "label": "English",
               "description": "Print receipts in English."
             },
             {
-              "value": "toolu_0181yuXgAGsNRBwCFE2U9b9H:question-1:option-2",
+              "value": "toolu_fixture1:question-1:option-2",
               "label": "Spanish",
               "description": "Print receipts in Spanish."
             }
@@ -60,9 +60,9 @@
     "resolution": {
       "kind": "user_answer",
       "answers": {
-        "toolu_0181yuXgAGsNRBwCFE2U9b9H:question-1": {
+        "toolu_fixture1:question-1": {
           "selected": [
-            "toolu_0181yuXgAGsNRBwCFE2U9b9H:question-1:option-2"
+            "toolu_fixture1:question-1:option-2"
           ]
         }
       }
@@ -80,7 +80,7 @@
     ]
   },
   "started": {
-    "threadId": "thr_r3a49fstpa",
+    "threadId": "thr_fixture2",
     "said": [
       "Okay, I\u2019ll look up the project and start that new thread with your request.",
       "Started a new thread in Demo shop to write a one-line footer for the receipts.",

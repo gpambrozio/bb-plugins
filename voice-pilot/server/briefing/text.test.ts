@@ -16,7 +16,7 @@ describe("plain", () => {
   });
 
   it("removes ids written on their own and message links", () => {
-    expect(plain("Worker thr_q69fijvepr in proj_c5y4rpwir9 replied in thr_abc#msg=42")).toBe("Worker in replied in");
+    expect(plain("Worker thr_k2m8x4q9wz in proj_r7d3n5t1yb replied in thr_abc#msg=42")).toBe("Worker in replied in");
   });
 
   it("keeps the word thread when no id follows it", () => {

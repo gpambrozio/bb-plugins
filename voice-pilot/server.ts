@@ -148,7 +148,7 @@ export const SETTINGS = {
     type: "boolean",
     label: "Headphone mute pauses the session",
     description:
-      "Off: an AirPods stem press (or another headphone or lock-screen microphone mute) only mutes, as the Mute button does. On: it pauses the session, as the Pause button does, and the next press picks it up. While paused this way the microphone stays open but switched off, so the press can reach Voice Pilot; nothing you say is sent.",
+      "Off: an AirPods stem press (or another headphone or lock-screen microphone mute) only mutes, as the Mute button does. On: it pauses the session, as the Pause button does, and the next press picks it up. While paused this way the microphone stays open but switched off, so the press can reach Voice Pilot; nothing you say is sent. For now only bb shell's development builds pass the press to Voice Pilot.",
     default: false,
   },
   instructions: {

@@ -36,8 +36,9 @@
 - In bb shell, which keeps audio going in the background, switching apps or locking the phone no longer
   pauses the session, and the end of a phone call picks it up by itself. The lock screen and headphones show
   Voice Pilot and the thread on screen: pause mutes, play unmutes or picks a paused session up, and hanging
-  up ends it. Pressing an AirPods stem mutes and unmutes the microphone, as the Mute button does, without
-  pausing the session.
+  up ends it. In bb shell's development builds, pressing an AirPods stem mutes and unmutes the microphone, as
+  the Mute button does, without pausing the session; its App Store and TestFlight builds don't pass the press
+  on yet.
 - A new setting, Headphone mute pauses the session, makes that press (or another headphone or lock-screen
   microphone mute) pause the session instead, as the Pause button does; the next press picks it up, remembering
   the conversation. It is off by default.
