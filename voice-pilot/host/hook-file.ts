@@ -12,8 +12,15 @@
  * Saves to one file run one at a time, and each reads and compares through one open descriptor of the file that
  * is already there, and renames only while the path still names that same file: two windows saving the same
  * loaded text once both passed the check and one edit was lost, and a path looked up twice could be replaced in
- * between (review pass 3).
+ * between (review pass 3). Right before the rename it checks the file's bytes, size and times once more: another
+ * editor saving in place keeps the same file, and its edit was once renamed away unseen (astra review 2, pass 2,
+ * finding 25). Another process can still write in the instant between that check and the rename; nothing short of
+ * a lock every editor honours closes it.
+ *
+ * A rename makes a new file, so it would cut a hard link (a hook linked from a dotfiles checkout stops following
+ * it) and drop an access control list. A file with either is not saved, and the editor says why (finding 26).
  */
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { open, readFile, realpath, rename, stat, unlink, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -65,8 +72,27 @@ const saving = new Map<string, Promise<unknown>>();
 export type WriteBytes = (handle: FileHandle, bytes: Uint8Array, offset: number) => Promise<number>;
 const writeBytes: WriteBytes = async (handle, bytes, offset) => (await handle.write(bytes, offset, bytes.length - offset, offset)).bytesWritten;
 
+/** Whether `path` has an access control list, by `ls`: macOS lists its entries with `-e`, Linux marks it `+`. */
+export type HasAcl = (path: string) => Promise<boolean>;
+const hasAcl: HasAcl = (path) =>
+  new Promise((resolve, reject) => {
+    const darwin = process.platform === "darwin";
+    execFile("ls", darwin ? ["-lde", "--", path] : ["-ld", "--", path], { timeout: 5_000 }, (error, stdout) => {
+      if (error !== null) reject(new Error(`Its permissions could not be checked: ${reasonOf(error)}`));
+      else resolve(darwin ? /\n\s*\d+: /u.test(stdout) : /^\S{10}\+/u.test(stdout));
+    });
+  });
+
+/** What a save does to the disk, replaced in tests. */
+export interface SaveIo {
+  write: WriteBytes;
+  hasAcl: HasAcl;
+}
+
 /** Saves `content` to hook file `name` when it still has `expectedSha256`; keeps its mode. */
-export function writeHookFile(input: HookWrite, home: string = homedir(), write: WriteBytes = writeBytes): Promise<HookWriteResult> {
+export function writeHookFile(input: HookWrite, home: string = homedir(), io: Partial<SaveIo> = {}): Promise<HookWriteResult> {
+  const write = io.write ?? writeBytes;
+  const acl = io.hasAcl ?? hasAcl;
   // The limit the editor loads by is bytes on disk, not characters: a save past it would report success and then
   // not load again (astra review pass 3, finding 24). Nothing is touched; the draft stays open.
   const bytes = Buffer.byteLength(input.content, "utf8");
@@ -75,7 +101,7 @@ export function writeHookFile(input: HookWrite, home: string = homedir(), write:
   }
   const file = fileOf(input.name, home);
   const before = saving.get(file) ?? Promise.resolve();
-  const run = before.then(() => writeNow(input, file, write));
+  const run = before.then(() => writeNow(input, file, write, acl));
   const settled = run.catch(() => undefined);
   saving.set(file, settled);
   void settled.then(() => {
@@ -84,7 +110,7 @@ export function writeHookFile(input: HookWrite, home: string = homedir(), write:
   return run;
 }
 
-async function writeNow(input: HookWrite, file: string, write: WriteBytes): Promise<HookWriteResult> {
+async function writeNow(input: HookWrite, file: string, write: WriteBytes, acl: HasAcl): Promise<HookWriteResult> {
   let handle: FileHandle;
   try {
     // "r+" opens the file that is there, following a link to it, and never makes one; a file this user may not
@@ -102,6 +128,12 @@ async function writeNow(input: HookWrite, file: string, write: WriteBytes): Prom
     const mode = held.mode & 0o7777;
     const bytes = Buffer.from(input.content, "utf8");
     const real = await realpath(file);
+    if (held.nlink > 1) {
+      return { outcome: "failed", reason: "It has other hard links (from a dotfiles folder, say), and saving here would cut them. Edit it where it is kept. Nothing was saved." };
+    }
+    if (await acl(real)) {
+      return { outcome: "failed", reason: "It has an access control list, which saving here would drop. Edit it in another editor. Nothing was saved." };
+    }
     temp = join(dirname(real), `.${basename(real)}.voice-pilot-${randomUUID().slice(0, 8)}.tmp`);
     const out = await open(temp, "wx", 0o600);
     try {
@@ -117,10 +149,12 @@ async function writeNow(input: HookWrite, file: string, write: WriteBytes): Prom
     }
     const landed = await readFile(temp);
     if (!landed.equals(bytes)) throw new Error(`The new script did not land whole (${landed.length} of ${bytes.length} bytes).`);
-    // Renamed over the real file only while the path still names the file whose hash was checked.
+    // Renamed over the real file only while the path still names the file whose hash was checked, and that file
+    // is still as it was then: an editor saving in place keeps the file and changes its bytes and times.
     const now = await stat(real).catch(() => null);
-    if (now === null || now.ino !== held.ino || now.dev !== held.dev) {
-      return { outcome: "conflict", currentSha256: now === null ? null : sha256(await readFile(real)) };
+    const nowSha = now === null ? null : sha256(await readFile(real));
+    if (now === null || now.ino !== held.ino || now.dev !== held.dev || now.size !== held.size || now.mtimeMs !== held.mtimeMs || now.ctimeMs !== held.ctimeMs || nowSha !== currentSha256) {
+      return { outcome: "conflict", currentSha256: nowSha };
     }
     await rename(temp, real);
     temp = null;

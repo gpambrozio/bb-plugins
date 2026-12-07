@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -141,7 +142,7 @@ describe("saving the hook script from the editor", () => {
       if (offset > 0) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
       return (await handle.write(bytes, 0, Math.ceil(bytes.length / 2), 0)).bytesWritten;
     };
-    const result = await writeHookFile({ name: "hook.sh", content: "#!/bin/sh\necho the new, longer script\n", expectedSha256: sha(old) }, at, fullDisk);
+    const result = await writeHookFile({ name: "hook.sh", content: "#!/bin/sh\necho the new, longer script\n", expectedSha256: sha(old) }, at, { write: fullDisk });
     expect(result).toMatchObject({ outcome: "failed", reason: expect.stringMatching(/ENOSPC.*left as it was/u) });
     expect(readFileSync(file, "utf8")).toBe(old);
     expect(modeOf(file)).toBe(0o755);
@@ -153,11 +154,53 @@ describe("saving the hook script from the editor", () => {
     const at = home();
     const file = put(at, "hook.sh", "a");
     const oneByte: WriteBytes = async (handle, bytes, offset) => (await handle.write(bytes, offset, 1, offset)).bytesWritten;
-    await expect(writeHookFile({ name: "hook.sh", content: "#!/bin/sh\necho new\n", expectedSha256: sha("a") }, at, oneByte)).resolves.toMatchObject({ outcome: "written" });
+    await expect(writeHookFile({ name: "hook.sh", content: "#!/bin/sh\necho new\n", expectedSha256: sha("a") }, at, { write: oneByte })).resolves.toMatchObject({ outcome: "written" });
     expect(readFileSync(file, "utf8")).toBe("#!/bin/sh\necho new\n");
     const stuck: WriteBytes = async () => 0;
-    await expect(writeHookFile({ name: "hook.sh", content: "other", expectedSha256: sha("#!/bin/sh\necho new\n") }, at, stuck)).resolves.toMatchObject({ outcome: "failed" });
+    await expect(writeHookFile({ name: "hook.sh", content: "other", expectedSha256: sha("#!/bin/sh\necho new\n") }, at, { write: stuck })).resolves.toMatchObject({ outcome: "failed" });
     expect(readFileSync(file, "utf8")).toBe("#!/bin/sh\necho new\n");
+  });
+
+  // Astra review 2, pass 2, finding 25: an editor saving in place while the new script was written kept the same
+  // file, so the save renamed its edit away without a conflict.
+  it("writes nothing over an edit saved in place while the new script was being written", async () => {
+    const at = home();
+    const file = put(at, "hook.sh", "as loaded");
+    const meanwhile: WriteBytes = async (handle, bytes, offset) => {
+      writeFileSync(file, "saved in place elsewhere");
+      return (await handle.write(bytes, offset, bytes.length - offset, offset)).bytesWritten;
+    };
+    const result = await writeHookFile({ name: "hook.sh", content: "mine", expectedSha256: sha("as loaded") }, at, { write: meanwhile });
+    expect(result).toEqual({ outcome: "conflict", currentSha256: sha("saved in place elsewhere") });
+    expect(readFileSync(file, "utf8")).toBe("saved in place elsewhere");
+    expect(readdirSync(join(at, ".config", "voice-pilot"))).toEqual(["hook.sh"]);
+  });
+
+  // Finding 26: a rename makes a new file, which cut a hard link to a dotfiles checkout and dropped an ACL.
+  it("does not save a hook with other hard links or an access control list, and says why", async () => {
+    const at = home();
+    const kept = join(at, "dotfiles-hook.sh");
+    writeFileSync(kept, "linked");
+    linkSync(kept, join(at, ".config", "voice-pilot", "hook.sh"));
+    const linked = await writeHookFile({ name: "hook.sh", content: "mine", expectedSha256: sha("linked") }, at);
+    expect(linked).toMatchObject({ outcome: "failed", reason: expect.stringContaining("hard links") });
+    expect(readFileSync(kept, "utf8")).toBe("linked");
+    expect(statSync(kept).nlink).toBe(2);
+
+    const other = home();
+    const file = put(other, "hook.sh", "plain");
+    const withAcl = await writeHookFile({ name: "hook.sh", content: "mine", expectedSha256: sha("plain") }, other, { hasAcl: async () => true });
+    expect(withAcl).toMatchObject({ outcome: "failed", reason: expect.stringContaining("access control list") });
+    expect(readFileSync(file, "utf8")).toBe("plain");
+  });
+
+  it.runIf(process.platform === "darwin")("finds a real access control list on macOS", async () => {
+    const at = home();
+    const file = put(at, "hook.sh", "plain");
+    execFileSync("chmod", ["+a", "everyone allow read", file]);
+    const result = await writeHookFile({ name: "hook.sh", content: "mine", expectedSha256: sha("plain") }, at);
+    expect(result).toMatchObject({ outcome: "failed", reason: expect.stringContaining("access control list") });
+    expect(readFileSync(file, "utf8")).toBe("plain");
   });
 
   it("takes a hook file's name only, never a path", () => {
