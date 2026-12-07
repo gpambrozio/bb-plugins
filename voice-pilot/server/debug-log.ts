@@ -310,7 +310,9 @@ export class DebugLog {
 
   add(kind: DebugKind, title: string, text?: string): void {
     this.seq += 1;
-    const entry: DebugEntry = { seq: this.seq, at: this.now(), kind, title: scrub(title).slice(0, 300) };
+    // A title is scrubbed as a text is, JSON in it included, before it is cut: a free-text answer in a title once kept a
+    // numeric password its text had lost (astra review 2, pass 2, finding 7).
+    const entry: DebugEntry = { seq: this.seq, at: this.now(), kind, title: scrub(scrubEmbedded(title)).slice(0, 300) };
     if (text !== undefined && text !== "") {
       const clean = scrubText(text);
       entry.text = clean.length > DEBUG_MAX_TEXT ? `${clean.slice(0, DEBUG_MAX_TEXT)}… (${clean.length - DEBUG_MAX_TEXT} more characters cut)` : clean;

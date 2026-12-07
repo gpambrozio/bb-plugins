@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { DEBUG_MAX_ENTRIES, DEBUG_MAX_TEXT, DebugLog, scrub, scrubText } from "./debug-log";
+import { DEBUG_MAX_ENTRIES, DEBUG_MAX_TEXT, type DebugEntry, DebugLog, scrub, scrubText } from "./debug-log";
 
 describe("the debug log", () => {
   it("numbers and times each entry, in order", () => {
@@ -83,6 +83,19 @@ describe("the debug log", () => {
     const embedded = scrubText(`Here is the config: {"password": 482915, "port": 8080}`);
     expect(embedded).not.toContain("482915");
     expect(embedded).toContain("8080");
+  });
+
+  it("keeps no value under a secret-named key in an entry's title either (astra review 2, pass 2, finding 7)", () => {
+    const kept: DebugEntry[] = [];
+    const sink = { begin: () => {}, append: (_id: string, entry: DebugEntry) => kept.push(entry), drop: () => {}, end: () => {} };
+    const log = new DebugLog("s", 0, () => 0, sink);
+    const answer = `"{"password": 482915, "port": 8080}"`;
+    log.add("question", `Answered "Fix the login test": ${answer}`, answer);
+    const [entry] = log.page(0).entries;
+    expect(entry?.title).not.toContain("482915");
+    expect(entry?.title).toContain("8080");
+    expect(entry?.text).not.toContain("482915");
+    expect(kept[0]?.title).not.toContain("482915");
   });
 
   it("keeps no cookie, quoted or not, in text or under a key of structured data", () => {
