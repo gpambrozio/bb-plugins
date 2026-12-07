@@ -101,6 +101,22 @@ function nameWords(text: string): string[] {
   return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => word.length >= 3);
 }
 
+/**
+ * Words that say what happened to a thread, for a scripted announcement: "I sent your message to Fix the login test"
+ * named the thread of a waiting announcement and said nothing of its waiting, and passed (astra review 2, pass 5,
+ * finding 43). A finished turn is told from its reply, in the model's words: its name is enough.
+ */
+const NEWS_WORDS: Partial<Record<ThreadNews, RegExp>> = {
+  waiting: /\b(?:wait\w*|question\w*|asks?|asking|needs?\s+(?:you|your)|input|answer\w*|approv\w*|decision|decide)\b/iu,
+  failed: /\b(?:fail\w*|error\w*|crash\w*|broke\w*|stopped)\b/iu,
+};
+
+/** Whether `said` tells subject's news: names its thread and, for a scripted one, says what happened to it. */
+export function tellsNews(said: string, subject: Subject): boolean {
+  const news = NEWS_WORDS[subject.news];
+  return namesThread(said, subject.title) && (news === undefined || news.test(said));
+}
+
 /** Whether `said` names the thread titled `title`: at least half of the title's words are in it. */
 export function namesThread(said: string, title: string): boolean {
   const wanted = [...new Set(nameWords(title))];
@@ -285,7 +301,7 @@ export class Announcer {
 
   /** Whether a done announcement's words missed what it is about; one that did is queued again while it may be. */
   private judge(item: Announcement): boolean {
-    if (item.offScript || item.said === "" || item.about.every((subject) => namesThread(item.said, subject.title))) return item.offScript;
+    if (item.offScript || item.said === "" || item.about.every((subject) => tellsNews(item.said, subject))) return item.offScript;
     item.offScript = true;
     const again = item.tries < 2;
     this.output.offScript?.(item.id, item.said, again);

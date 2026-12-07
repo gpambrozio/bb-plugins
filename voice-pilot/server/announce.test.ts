@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Announcer, announcementCue, namesThread } from "./announce";
+import { Announcer, announcementCue, namesThread, tellsNews } from "./announce";
 
 describe("an announcement's words", () => {
   // What the voice said for the owner's announcements that answered the talk instead (2026-12-07), and what it said
@@ -44,5 +44,29 @@ describe("an announcement's words", () => {
     expect(missed).toEqual([true, false]);
     expect(asked).toHaveLength(2);
     expect(announcer.pending()).toBe(0);
+  });
+});
+
+describe("a scripted announcement's words", () => {
+  // Astra review 2, pass 5, finding 43: a reply that named the waiting thread but not its waiting passed.
+  it("say what happened to the thread as well as naming it", () => {
+    const waiting = { title: "Fix the login test", project: "web", news: "waiting" as const };
+    expect(tellsNews("I sent your message to Fix the login test.", waiting)).toBe(false);
+    expect(tellsNews("Fix the login test in web is waiting on you. Want me to read it?", waiting)).toBe(true);
+    expect(tellsNews("Fix the login test has a question for you.", waiting)).toBe(true);
+    const failed = { title: "Fix the login test", project: "web", news: "failed" as const };
+    expect(tellsNews("Fix the login test is waiting on you.", failed)).toBe(false);
+    expect(tellsNews("Fix the login test in web failed.", failed)).toBe(true);
+    // A finished turn is told in the model's words: its name is enough.
+    expect(tellsNews("Fix the login test: the agent pushed the fix.", { title: "Fix the login test", project: "web", news: "finished", replied: true })).toBe(true);
+  });
+
+  it("make it said again when they name the thread but not its news", () => {
+    const asked: string[] = [];
+    const announcer = new Announcer({ respond: (_instructions, id) => asked.push(id) });
+    const id = announcer.enqueue("Say it.", { about: [{ title: "Fix the login test", project: "web", news: "waiting" }] });
+    announcer.said(id, "I sent your message to Fix the login test.");
+    announcer.responseDone("completed", id);
+    expect(asked).toEqual([id, id]);
   });
 });
