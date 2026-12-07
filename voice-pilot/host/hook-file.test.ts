@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { HOOK_EDIT_MAX, HookWriteSchema } from "../shared/hooks";
-import { readHookFile, writeHookFile } from "./hook-file";
+import { readHookFile, writeHookFile, type WriteBytes } from "./hook-file";
 
 const dirs: string[] = [];
 function home(): string {
@@ -130,6 +130,34 @@ describe("saving the hook script from the editor", () => {
     const result = await writeHookFile({ name: "hook", content: "b", expectedSha256: sha("a") }, at);
     expect(result).toMatchObject({ outcome: "failed", reason: expect.stringMatching(/EACCES/u) });
     expect(readFileSync(file, "utf8")).toBe("a");
+  });
+
+  // Astra review 2, pass 1, finding 15: truncated first, a full disk or a short write left an empty or partial hook.
+  it("leaves the old script whole when the new one cannot be written in full, and says so", async () => {
+    const at = home();
+    const old = "#!/bin/sh\necho old and working\n";
+    const file = put(at, "hook.sh", old);
+    const fullDisk: WriteBytes = async (handle, bytes, offset) => {
+      if (offset > 0) throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      return (await handle.write(bytes, 0, Math.ceil(bytes.length / 2), 0)).bytesWritten;
+    };
+    const result = await writeHookFile({ name: "hook.sh", content: "#!/bin/sh\necho the new, longer script\n", expectedSha256: sha(old) }, at, fullDisk);
+    expect(result).toMatchObject({ outcome: "failed", reason: expect.stringMatching(/ENOSPC.*left as it was/u) });
+    expect(readFileSync(file, "utf8")).toBe(old);
+    expect(modeOf(file)).toBe(0o755);
+    // Nothing is left behind beside it.
+    expect(readdirSync(join(at, ".config", "voice-pilot"))).toEqual(["hook.sh"]);
+  });
+
+  it("writes the whole script through short writes, and never reports a write that stopped short", async () => {
+    const at = home();
+    const file = put(at, "hook.sh", "a");
+    const oneByte: WriteBytes = async (handle, bytes, offset) => (await handle.write(bytes, offset, 1, offset)).bytesWritten;
+    await expect(writeHookFile({ name: "hook.sh", content: "#!/bin/sh\necho new\n", expectedSha256: sha("a") }, at, oneByte)).resolves.toMatchObject({ outcome: "written" });
+    expect(readFileSync(file, "utf8")).toBe("#!/bin/sh\necho new\n");
+    const stuck: WriteBytes = async () => 0;
+    await expect(writeHookFile({ name: "hook.sh", content: "other", expectedSha256: sha("#!/bin/sh\necho new\n") }, at, stuck)).resolves.toMatchObject({ outcome: "failed" });
+    expect(readFileSync(file, "utf8")).toBe("#!/bin/sh\necho new\n");
   });
 
   it("takes a hook file's name only, never a path", () => {
