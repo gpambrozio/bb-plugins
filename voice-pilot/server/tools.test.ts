@@ -23,7 +23,10 @@ function setup(extra: Partial<ToolDeps> = {}) {
     debug,
     words: (from, to) => utterances.between(from, to),
     complete: (from, to) => utterances.complete(from, to),
-    open: (id) => opened.push(id),
+    open: async (id) => {
+      opened.push(id);
+      return true;
+    },
     openLink: async (url, label) => {
       links.push({ url, label });
       return true;
@@ -177,6 +180,21 @@ describe("open_link", () => {
       bb.replies.set("thr_a", REPLY);
       await run("read_reply", { thread_id: "thr_a" });
       expect(await run("open_link", { link: 2 }), String(answer)).toMatchObject(expected);
+    }
+  });
+
+  // Astra review 2, pass 3, finding 27: a thread shown, by open_thread or a thread link, was said as shown with no
+  // window to show it.
+  it("says a thread was shown only when the window holding the call says so", async () => {
+    for (const [answer, expected] of [
+      [false, { ok: false, error: expect.stringContaining("could not open it") }],
+      [null, { ok: true, unconfirmed: true }],
+    ] as const) {
+      const { run, bb } = setup({ open: async () => answer });
+      expect(await run("open_thread", { thread_id: "thr_a" }), String(answer)).toMatchObject(expected);
+      bb.replies.set("thr_a", "See @thread:thr_a.");
+      await run("read_reply", { thread_id: "thr_a" });
+      expect(await run("open_link", { link: 1 }), String(answer)).toMatchObject(expected);
     }
   });
 

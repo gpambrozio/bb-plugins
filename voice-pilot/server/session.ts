@@ -129,7 +129,7 @@ export type SessionSignal =
   /** `pauseId`: the app's own pause this one answers, so a late one never pauses a resume begun since. */
   | { sessionId: string; type: "state"; state: "live" | "paused" | "ended"; reason?: string; pauseId?: string }
   | { sessionId: string; type: "renew" }
-  | { sessionId: string; type: "open"; threadId: string; label?: string }
+  | { sessionId: string; type: "open"; threadId: string; label?: string; openId: string }
   /** `openId`: what the window's answer (`session.opened`) names. */
   | { sessionId: string; type: "open-link"; url: string; label: string; openId: string }
   | { sessionId: string; type: "mute" };
@@ -390,9 +390,9 @@ export class VoiceSession {
       complete: (from, to) => this.utterances.complete(from, to),
       open: (threadId, label) => {
         this.debug.add("session", `Showing a thread in the window holding the call: ${threadId}`);
-        this.deps.publish({ sessionId: this.id, type: "open", threadId, ...(label === undefined ? {} : { label }) });
+        return this.inWindow((openId) => ({ sessionId: this.id, type: "open", threadId, ...(label === undefined ? {} : { label }), openId }));
       },
-      openLink: (url, label) => this.openLink(url, label),
+      openLink: (url, label) => this.inWindow((openId) => ({ sessionId: this.id, type: "open-link", url, label, openId })),
       mute: () => this.mute(),
       ...(deps.stageInstructions === undefined ? {} : { stageInstructions: deps.stageInstructions }),
       links: this.links,
@@ -510,8 +510,11 @@ export class VoiceSession {
     if (value === true) this.muting?.done(true);
   }
 
-  /** Asks the window holding the call to open `url`; answers whether it said it did, or null after `OPEN_ACK_MS`. */
-  private openLink(url: string, label: string): Promise<boolean | null> {
+  /**
+   * Asks the window holding the call to show something (a thread, a link), by the signal `signal` makes for its
+   * `openId`; answers whether it said it did, or null after `OPEN_ACK_MS`.
+   */
+  private inWindow(signal: (openId: string) => SessionSignal): Promise<boolean | null> {
     this.openCounter += 1;
     const openId = `open_${this.openCounter}`;
     return new Promise((resolve) => {
@@ -522,7 +525,7 @@ export class VoiceSession {
       };
       const timer = this.clock.setTimeout(() => done(null), OPEN_ACK_MS);
       this.opening.set(openId, done);
-      this.deps.publish({ sessionId: this.id, type: "open-link", url, label, openId });
+      this.deps.publish(signal(openId));
     });
   }
 

@@ -876,7 +876,10 @@ export class VoiceController {
     if (signal.type === "renew") void this.renew();
     else if (signal.type === "open") {
       this.navigate?.(signal.threadId);
-      if (signal.label !== undefined) this.set({ opened: { label: signal.label, ok: this.navigate !== null } });
+      const ok = this.navigate !== null;
+      if (signal.label !== undefined) this.set({ opened: { label: signal.label, ok } });
+      // The voice says it showed the thread only once this window says so (astra review 2, pass 3, finding 27).
+      void this.rpc?.call("session.opened", { sessionId: signal.sessionId, openId: signal.openId, ok }).catch(() => null);
     } else if (signal.type === "open-link") {
       let ok = false;
       try {

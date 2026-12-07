@@ -143,9 +143,13 @@ describe("tools on the sideband", () => {
   });
 
   it("open a thread in the window holding the call", async () => {
-    const { sideband, signals, sessionId } = await started();
+    const { sideband, signals, sessionId, sessions } = await started();
     await respond(sideband, { tool: { name: "open_thread", args: { thread_id: "thr_a" } } });
-    expect(signals).toContainEqual({ sessionId, type: "open", threadId: "thr_a", label: "Fix the login test" });
+    expect(signals).toContainEqual({ sessionId, type: "open", threadId: "thr_a", label: "Fix the login test", openId: "open_1" });
+    // Answered once the window says it showed it (astra review 2, pass 3, finding 27).
+    sessions.opened(sessionId, "open_1", true);
+    await settle();
+    expect(toolAnswer(sideband)).toEqual({ ok: true, opened: "Fix the login test" });
   });
 
   it("open a link read in the session from the window holding the call", async () => {

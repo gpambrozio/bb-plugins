@@ -310,9 +310,11 @@ describe("the voice controller", () => {
       { sessionId: "vp_1", openId: "open_1", ok: true },
       { sessionId: "vp_1", openId: "open_2", ok: false },
     ]);
-    voice.onSignal({ sessionId: "vp_1", type: "open", threadId: "thr_a", label: "Fix the login test" });
+    voice.onSignal({ sessionId: "vp_1", type: "open", threadId: "thr_a", label: "Fix the login test", openId: "open_9" });
     expect(threads).toEqual(["thr_a"]);
     expect(voice.snapshot.opened).toEqual({ label: "Fix the login test", ok: true });
+    // A thread shown is answered too (astra review 2, pass 3, finding 27).
+    expect(calls.filter((call) => call.method === "session.opened").at(-1)?.input).toEqual({ sessionId: "vp_1", openId: "open_9", ok: true });
     // Another session's signal opens nothing here.
     voice.onSignal({ sessionId: "vp_other", type: "open-link", url: "https://example.com/x", label: "example.com/x", openId: "open_3" });
     expect(urls).toHaveLength(2);
@@ -468,8 +470,8 @@ describe("the window's screen", () => {
     voice.focus("thr_b");
     voice.focus("thr_b");
     expect(calls.filter((call) => call.method === "session.focus").map((call) => call.input)).toEqual([{ sessionId: "vp_1", threadId: "thr_b" }]);
-    voice.onSignal({ sessionId: "vp_1", type: "open", threadId: "thr_c" });
-    voice.onSignal({ sessionId: "vp_other", type: "open", threadId: "thr_d" });
+    voice.onSignal({ sessionId: "vp_1", type: "open", threadId: "thr_c", openId: "open_1" });
+    voice.onSignal({ sessionId: "vp_other", type: "open", threadId: "thr_d", openId: "open_2" });
     expect(shown).toEqual(["thr_c"]);
     await voice.end("ended by you");
   });
