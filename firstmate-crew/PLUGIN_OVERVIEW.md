@@ -4,13 +4,13 @@ You tell the first mate what you want done; it sends each task to a worker, a bb
 
 - **A first mate in bb's own chat.** It is an ordinary pinned thread, so you read its tool calls and talk to it like any other thread. Its workers appear under it in the sidebar.
 - **A board of the crew.** A FirstMate tab on the first mate's thread sorts every worker into Queued, Working, Blocked, Parked, Done, Failed and Idle, with its last word on what it is doing and a link to its pull request.
+- **The task on each worker's thread.** A line under its header shows its task, column and last word, and leads back to the board.
 - **Control from each card.** Steer a worker with a word, interrupt its turn, relaunch it in the same worktree, or end it. Ending a worker whose task is not done asks first.
 - **Answers on every card.** A card waiting on your call carries a button for each answer the first mate expects, and every card has a box to type your own words about it; either goes straight to the first mate.
 - **Where things stand, on demand.** Bearings gives the state of everything, from the board or the command palette.
 - **Next steps as buttons.** The first mate offers what you will probably want next; pressing one sends it as if you had typed it.
-- **/fm from any thread.** Type `/fm` and a request in any thread, say `/fm run a review loop on this`, and the first mate gets it word for word with that thread's id, project and branch, so it knows which work you mean.
-- **Autocompact, if you want it.** Switch it on for the first mate, the crew or both, and a conversation that has sat idle long enough with a large context is compacted, so the next turn does not resend all of it. You set the token threshold and the idle time.
-- **Compact and Restart on the board.** Compact frees room in the first mate's conversation. Restart starts it afresh on the same thread; its records and the workers carry over.
+- **/fm from any thread.** Type `/fm` and a request in any thread, and the first mate gets it word for word with that thread's id, project and branch.
+- **Autocompact, if you want it.** Switch it on for the first mate, the crew or both, and a conversation that has sat idle long enough with a large context is compacted, so the next turn does not resend all of it.- **Compact and Restart on the board.** Compact frees room in the first mate's conversation. Restart starts it afresh on the same thread; its records and the workers carry over.
 - **Quiet shipshape, if you want it.** No notification when the first mate's whole reply is "Captain, shipshape."
 
 ## How it works
@@ -21,7 +21,7 @@ Watches are small scripts in the home that run on a schedule while bb is running
 
 ## Requirements
 
-- bb 0.47 or newer.
+- bb 0.51 or newer.
 - A capable model for the first mate, such as Claude Sonnet or better. Workers use the provider and model you set in the settings, or the first mate chooses.
 - `git` for your projects, and for the pull request watch the `gh` command, logged in.
 

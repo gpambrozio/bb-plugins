@@ -2,7 +2,7 @@
  * The FirstMate tab on any thread. What it shows depends on the thread: the board on the first mate's,
  * the worker's card on a crewmate's, and on any other an offer to adopt it or a way to the first mate.
  */
-import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
+import { experimental_useTabVisible, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -13,7 +13,6 @@ import { Board } from "./board";
 import { CrewPanel } from "./crew-panel";
 import { openIntro } from "./intro-store";
 import { reportError } from "./notify";
-import { useTabVisible } from "./tab-visible";
 import { useFleet } from "./use-fleet";
 
 function Notice({ title, children }: { title: string; children?: React.ReactNode }) {
@@ -89,7 +88,7 @@ function PanelBody({ fleet, threadId, reload }: { fleet: Fleet; threadId: string
 }
 
 export function Panel({ threadId }: { threadId: string }) {
-  const { fleet, error, reload } = useFleet(useTabVisible());
+  const { fleet, error, reload } = useFleet(experimental_useTabVisible());
 
   if (fleet === null) {
     return <p className="text-sm text-muted-foreground">{error ?? "Loading…"}</p>;

@@ -158,6 +158,19 @@ export const FleetCardSchema = z.object({
 });
 export type FleetCard = z.infer<typeof FleetCardSchema>;
 
+/**
+ * What the row under a crewmate's thread header shows (`crew.header`): its card's task, title, column and
+ * last status line, and the first mate whose board it is on. Null for any thread that is not crew.
+ */
+export const CrewHeaderSchema = z.object({
+  mateThreadId: z.string(),
+  taskId: z.string().nullable(),
+  title: z.string(),
+  column: ColumnIdSchema,
+  report: CrewReportSchema.nullable(),
+});
+export type CrewHeader = z.infer<typeof CrewHeaderSchema>;
+
 export const ProjectSchema = z.object({
   name: z.string(),
   mode: z.string().nullable(),

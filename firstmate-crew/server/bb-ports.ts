@@ -111,6 +111,8 @@ function reasoningOf(level: string | undefined): ReasoningLevel | undefined {
 
 /** The most threads bb answers for in one `experimental_listPluginMetadata` request. */
 const METADATA_BATCH = 200;
+/** A page of `threads.list`, which requires a `limit` from SDK 0.6.216 (bb 0.51); bb's own default is 200. */
+const THREAD_PAGE = 200;
 /** bb refuses a thread event page of more than 100 rows (`THREAD_EVENT_LIST_PAGE_SIZE`). */
 const EVENT_PAGE = 100;
 /** How far back `lastAgentMessage` looks: completed items, a page at a time, newest first. */
@@ -168,7 +170,13 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
       }
     },
     async children(parentId, signal) {
-      const rows = await sdk.threads.list({ parentThreadId: parentId, archived: false, signal });
+      // Page by page until one comes back short, so a crew past a page is never cut off.
+      const rows: Awaited<ReturnType<PluginBbSdk["threads"]["list"]>> = [];
+      for (let offset = 0; ; offset += THREAD_PAGE) {
+        const page = await sdk.threads.list({ parentThreadId: parentId, archived: false, limit: THREAD_PAGE, offset, signal });
+        rows.push(...page);
+        if (page.length < THREAD_PAGE) break;
+      }
       return rows.filter(isLive).map(toInfo);
     },
     async metadata(id) {

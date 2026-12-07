@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
 /**
- * The app as bb built it (`dist/app.js`), run on a bb whose runtime has `experimental_useTabVisible`. A
- * git install is built once, by the bb it was installed on, and keeps that bundle after bb is upgraded; a
- * bundle built by bb 0.47, whose list of the SDK's exports has no such hook, must still pause a hidden
- * board on bb 0.48. CI builds `dist/` with its pinned bb before it runs the tests; without a build there
- * is nothing to load, and this is skipped.
+ * The app as bb built it (`dist/app.js`): what a git install runs, with the SDK's app members read from the
+ * runtime bb hands the bundle. A hidden board must read nothing (`experimental_useTabVisible`). CI builds
+ * `dist/` with its pinned bb before it runs the tests; without a build there is nothing to load, and this
+ * is skipped.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";

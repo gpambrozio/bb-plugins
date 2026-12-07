@@ -141,6 +141,41 @@ describe("renderCharter", () => {
     expect(charter).toContain("A stop by hand");
   });
 
+  // bb 0.50.1's notice for a question a plugin's form asks a crewmate, and bb 0.51's for a failed turn
+  // (its server's child-thread notifications); each must stay on one line, as bb writes it.
+  it("quotes bb's words for a plugin's pending request and for a failed turn's reason", async () => {
+    const [charter] = await renderAll();
+    expect(charter).toContain("`Pending plugin request: <title>` and `Interaction: <id>`");
+    expect(charter).toContain("\"failed: <reason>\"");
+    const rule = charter!.indexOf("A **`Pending plugin request`**");
+    expect(rule).toBeGreaterThan(-1);
+    const text = charter!.slice(rule, charter!.indexOf("\n\n", rule));
+    for (const words of ["does not hold the crewmate's turn", "bb thread interactions list <id>", "bb thread interactions answer", "never answer for them"]) {
+      expect(text).toContain(words);
+    }
+  });
+
+  // bb 0.50's "Resume interrupted threads after a restart" resumes a crewmate by itself; a "carry on" on top
+  // of it would be a duplicate.
+  it("checks whether bb already resumed a crewmate before telling it to carry on after a restart", async () => {
+    const [charter] = await renderAll();
+    const rule = charter!.indexOf("because its host daemon restarted");
+    const text = charter!.slice(rule, charter!.indexOf("\n- ", rule));
+    expect(text).toContain("Resume interrupted\n  threads after a restart");
+    expect(text.indexOf("`bb thread show <id>`")).toBeGreaterThan(-1);
+    expect(text.indexOf("`bb thread show <id>`")).toBeLessThan(text.indexOf("`bb thread tell`"));
+  });
+
+  it("pages the crew list past bb's 200 rows and stops a runaway background command before the crewmate", async () => {
+    const [charter] = await renderAll();
+    expect(charter).toContain("It lists at most 200 threads");
+    expect(charter).toContain("--offset 200");
+    const ladder = charter!.slice(charter!.indexOf("**The stuck-crewmate ladder:**"));
+    const background = ladder.indexOf("bb thread background-tasks stop <task id> <id>");
+    expect(background).toBeGreaterThan(-1);
+    expect(background).toBeLessThan(ladder.indexOf("`bb thread stop <id>`"));
+  });
+
   // A crewmate the captain stopped may still show `paused`, or no status line at all, from before the
   // stop; the rules that nudge or run the ladder on those must not resume it without asking.
   it("checks for a stop by hand before any nudge, resend or relaunch, whatever the stale status line", async () => {

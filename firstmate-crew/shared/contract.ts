@@ -11,7 +11,7 @@
 import type { PluginRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import { CardFileSchema, FleetSchema, SuggestionSchema, WatchNoteSchema, WatchSummarySchema } from "./types";
+import { CardFileSchema, CrewHeaderSchema, FleetSchema, SuggestionSchema, WatchNoteSchema, WatchSummarySchema } from "./types";
 
 const Empty = z.object({});
 const Done = z.null();
@@ -24,6 +24,8 @@ export const INTRO_TAG = "intro";
 
 export const rpcContract = {
   "fleet.load": { input: Empty, output: FleetSchema, tags: () => [FLEET_TAG] },
+  /** One crewmate's card, for the row under its thread's header; null for any other thread. */
+  "crew.header": { input: ThreadRef, output: CrewHeaderSchema.nullable(), tags: () => [FLEET_TAG] },
   "intro.status": {
     input: Empty,
     output: z.object({ offer: z.boolean(), homeDirectory: z.string() }),
