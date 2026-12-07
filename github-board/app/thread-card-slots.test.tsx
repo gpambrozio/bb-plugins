@@ -1,19 +1,26 @@
 // @vitest-environment jsdom
 /**
- * The card on a thread's Info tab and sidebar row, through the SDK's app
- * harness, and how the app registers both on bb 0.48 and on bb 0.47, whose
- * slots have no sidebar row item.
+ * The card on a thread's Info tab, thread context and sidebar row, through the
+ * SDK's app harness, and how the app registers them with and without bb 0.51's
+ * thread context item slot.
  */
-import { cleanup, screen, waitFor } from "@testing-library/react";
-import type { PluginAppSlots, PluginSidebarThread } from "@get-bb/plugin-sdk/app";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import type {
+  ExperimentalThreadContextSegmentProps,
+  PluginAppSlots,
+  PluginSidebarThread,
+} from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { boardPageTitle } from "./board-panel";
 import {
   registerThreadCard,
+  ThreadCardContextRow,
+  ThreadCardContextSegment,
   ThreadCardInfoRow,
   ThreadCardRowItem,
+  useThreadCardVisible,
   useThreadCards,
 } from "./thread-card-slots";
 
@@ -79,6 +86,87 @@ describe("ThreadCardInfoRow", () => {
     });
     await screen.findByText("octo/widgets#42");
     expect(screen.queryByRole("link")).toBeNull();
+  });
+});
+
+describe("the thread context card row", () => {
+  it("shows repo#number and the title, and opens the card on GitHub", async () => {
+    const getPluginMetadata = vi.fn(async () => ({ card }));
+    const view = renderSlot({ component: ThreadCardContextRow }, infoProps, {
+      sdk: { threads: { getPluginMetadata } },
+    });
+    const row = await screen.findByTestId("bb-thread-context-card-row");
+    expect(row.textContent).toBe("widgets#42: Crash on empty input");
+    expect(row.getAttribute("title")).toBe("octo/widgets#42: Crash on empty input");
+    expect(row.getAttribute("data-icon")).toBe("Github");
+    fireEvent.click(row);
+    expect(view.inspection.navigateCalls).toEqual([{ method: "openUrl", url: card.url }]);
+    expect(getPluginMetadata).toHaveBeenCalledWith(expect.objectContaining({ threadId: "thr_a" }));
+  });
+
+  it("shows nothing for a thread the board did not start", async () => {
+    const getPluginMetadata = vi.fn(async () => ({}));
+    const view = renderSlot({ component: ThreadCardContextRow }, infoProps, {
+      sdk: { threads: { getPluginMetadata } },
+    });
+    await waitFor(() => expect(getPluginMetadata).toHaveBeenCalled());
+    expect(view.container.textContent).toBe("");
+  });
+
+  it("is not a button for a card whose URL is not http or https", async () => {
+    renderSlot({ component: ThreadCardContextRow }, infoProps, {
+      sdk: { threads: { getPluginMetadata: async () => ({ card: { ...card, url: "javascript:alert(1)" } }) } },
+    });
+    const row = await screen.findByTestId("bb-thread-context-card-row");
+    expect(row.tagName).toBe("DIV");
+  });
+});
+
+describe("the thread context row segment", () => {
+  const segmentProps = (segments: number): ExperimentalThreadContextSegmentProps => ({
+    ...infoProps,
+    segments: Array.from({ length: segments }, (_, index) => ({ key: `p/${index}`, pluginId: "p" })),
+    isExpanded: false,
+    onToggle: () => {},
+    toggleRef: () => {},
+    collapseRef: () => {},
+  });
+
+  it("links repo#number to GitHub and adds the title while it is the row's only segment", async () => {
+    renderSlot({ component: ThreadCardContextSegment }, segmentProps(1), {
+      sdk: { threads: { getPluginMetadata: async () => ({ card }) } },
+    });
+    const link = await screen.findByRole("link", { name: "Open octo/widgets#42 on GitHub" });
+    expect(link.textContent).toBe("widgets#42");
+    expect(link.getAttribute("href")).toBe(card.url);
+    expect(screen.getByText("Crash on empty input")).toBeTruthy();
+  });
+
+  it("leaves the title to its tooltip beside other segments", async () => {
+    const view = renderSlot({ component: ThreadCardContextSegment }, segmentProps(2), {
+      sdk: { threads: { getPluginMetadata: async () => ({ card }) } },
+    });
+    await screen.findByRole("link", { name: "Open octo/widgets#42 on GitHub" });
+    expect(screen.queryByText("Crash on empty input")).toBeNull();
+    expect(view.container.querySelector("[title]")?.getAttribute("title")).toBe(
+      "octo/widgets#42: Crash on empty input",
+    );
+  });
+
+  it("is visible only for a thread with a card", async () => {
+    const getPluginMetadata = vi.fn(
+      async ({ threadId }: { threadId: string }): Promise<Record<string, typeof card>> =>
+        threadId === "thr_a" ? { card } : {},
+    );
+    const fakes = { sdk: { threads: { getPluginMetadata } } };
+    function Visibility({ threadId }: { threadId: string }) {
+      return <span data-testid={threadId}>{String(useThreadCardVisible({ ...infoProps, threadId }))}</span>;
+    }
+    renderSlot({ component: Visibility }, { threadId: "thr_a" }, fakes);
+    renderSlot({ component: Visibility }, { threadId: "thr_b" }, fakes);
+    await waitFor(() => expect(screen.getByTestId("thr_a").textContent).toBe("true"));
+    await waitFor(() => expect(getPluginMetadata).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("thr_b").textContent).toBe("false");
   });
 });
 
@@ -167,18 +255,35 @@ describe("the sidebar row item", () => {
 });
 
 describe("registerThreadCard", () => {
-  it("registers the Info tab row and the sidebar row item on bb 0.48", async () => {
+  it("registers the Info tab row, the sidebar row item and the thread context item", async () => {
     const app = await loadPluginApp(() => import("../app"));
     expect(app.threadInfoRows.map((row) => [row.id, row.group])).toEqual([["card", "1_thread"]]);
     expect(app.threadRowMetadata.map((item) => item.id)).toEqual(["card"]);
     expect(app.threadRowMetadata[0]!.useData).toBe(useThreadCards);
+    expect(app.threadContextItems).toEqual([
+      {
+        id: "card",
+        group: "1_thread",
+        banner: {
+          title: "GitHub card",
+          summary: ThreadCardContextSegment,
+          useVisible: useThreadCardVisible,
+        },
+        card: { kind: "row", component: ThreadCardContextRow },
+      },
+    ]);
   });
 
-  it("registers only the Info tab row on bb 0.47, whose slots have no row item", () => {
+  it("leaves out only the thread context item on a bb whose slots have none", () => {
     const threadInfoRow = vi.fn();
-    const slots = { experimental_threadInfoRow: threadInfoRow } as unknown as PluginAppSlots;
+    const threadRowMetadata = vi.fn();
+    const slots = {
+      experimental_threadInfoRow: threadInfoRow,
+      experimental_threadRowMetadata: threadRowMetadata,
+    } as unknown as PluginAppSlots;
     expect(() => registerThreadCard(slots)).not.toThrow();
     expect(threadInfoRow).toHaveBeenCalledTimes(1);
+    expect(threadRowMetadata).toHaveBeenCalledTimes(1);
   });
 });
 

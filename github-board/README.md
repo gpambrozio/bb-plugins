@@ -25,8 +25,9 @@ whatever is open on repositories you own, and what is assigned to you anywhere.
   recent threads, those in the card's repository first. Picking a thread that is not on screen opens it
   in the board's place, as the sidebar does, and adds the card there. It never replaces what you typed.
 - A filter narrows the board to some repositories. It, and the detail panel's width, are remembered.
-- A thread started with Send to chat shows its card in the thread's **Info** tab — `owner/repo#123`,
-  which opens it on GitHub, and the title. On bb 0.48, with bb's thread row metadata experiment on and
+- A thread started with Send to chat shows its card — `owner/repo#123`, which opens it on GitHub, and
+  the title — in the thread's context card at the pane's upper right, or above the composer where the
+  pane has no context card (a narrow pane, a phone, a thread in a panel), and in its **Info** tab. With
   Organize → Rows → Metadata enabled, the sidebar row shows it too.
 
 ## Screenshots
@@ -39,10 +40,16 @@ _The board: issues, draft pull requests and open pull requests across the reposi
 
 _**Send to chat** starts a thread from a card with its column's prompt template._
 
+![A thread started from a card, with the card as a row of the thread context card at the upper right](docs/screenshots/thread-context-card-light.png)
+
+_The thread then shows its card in the thread context card, or above the composer on a phone or a narrow pane._
+
+![The card's row in the thread context card moving above the composer as the window narrows](docs/screenshots/thread-context.gif)
+
 ## What you need
 
-- bb 0.47 or later. On bb 0.46, install with `@^0.5.0` instead of `@>=0.6.0`; on bb 0.45, with
-  `@^0.4.0`; on bb 0.44, with `@^0.1.0`, which has everything but Add to chat.
+- bb 0.51 or later. On bb 0.47 to 0.50, install with `@^0.6.0` instead of `@>=0.6.0`; on bb 0.46, with
+  `@^0.5.0`; on bb 0.45, with `@^0.4.0`; on bb 0.44, with `@^0.1.0`, which has everything but Add to chat.
 - The GitHub CLI, [`gh`](https://cli.github.com), installed and signed in (`gh auth login`) **on the
   machine running the bb server**. The board uses that login; it stores no token of its own. It finds
   `gh` as bb finds its own tools: on the login shell's PATH, Homebrew, `~/.local/bin`, mise, asdf or
@@ -79,7 +86,8 @@ After installing or signing in to `gh` for the first time, the board works on it
   `origin` alone.
 - Pull request review comments (on the diff) are not shown; the conversation is.
 - A thread started from a card has no card row in its transcript, because bb has no way for a plugin to
-  add one. The card is in the prompt, the thread's plugin metadata and its Info tab. A thread a card
+  add one. The card is in the prompt, the thread's plugin metadata, its context card
+  or the row above its composer, and its Info tab. A thread a card
   was added to with Add to chat carries no card.
 
 ## Develop

@@ -100,7 +100,7 @@ async function openMenu(view: ReturnType<typeof renderSlot>) {
 describe("AddToChatButton", () => {
   it("adds the card's prompt to a chat on screen, after the draft, and sends nothing", async () => {
     // thr_a is in widgets, so widgets' issue template is the one used.
-    const view = renderButton({ scope: { kind: "thread", threadId: "thr_a" } });
+    const view = renderButton({ scope: { kind: "thread", threadId: "thr_a", projectId: "proj_w", environmentId: null } });
 
     const menu = await openMenu(view);
     await clickWhenEnabled(within(menu).getByRole("menuitem", { name: "Refactor the lexer" }));
@@ -156,7 +156,7 @@ describe("AddToChatButton", () => {
   });
 
   it("keeps every chat disabled until the templates have loaded, and never writes anything else", async () => {
-    const view = renderButton({ scope: { kind: "thread", threadId: "thr_a" }, getPrompts: () => new Promise(() => {}) });
+    const view = renderButton({ scope: { kind: "thread", threadId: "thr_a", projectId: "proj_w", environmentId: null }, getPrompts: () => new Promise(() => {}) });
 
     const menu = await openMenu(view);
     expect(within(menu).getByText("Loading prompt templates…")).toBeTruthy();
@@ -174,7 +174,7 @@ describe("AddToChatButton", () => {
 
   it("says why when the templates could not load", async () => {
     const view = renderButton({
-      scope: { kind: "thread", threadId: "thr_a" },
+      scope: { kind: "thread", threadId: "thr_a", projectId: "proj_w", environmentId: null },
       getPrompts: () => Promise.reject(new Error("storage is down")),
     });
 
@@ -186,7 +186,7 @@ describe("AddToChatButton", () => {
   });
 
   it("opens a thread that is not on screen in place, with no split, and leaves the card pending for it", async () => {
-    const view = renderButton({ scope: { kind: "thread", threadId: "thr_a" } });
+    const view = renderButton({ scope: { kind: "thread", threadId: "thr_a", projectId: "proj_w", environmentId: null } });
 
     const menu = await openMenu(view);
     await clickWhenEnabled(within(menu).getByRole("menuitem", { name: /Tune the cache/ }));
@@ -212,7 +212,7 @@ describe("AddToChatButton", () => {
   });
 
   it("takes one thread at a time: a second pick waits, with the reason, while chats on screen still work", async () => {
-    const view = renderButton({ scope: { kind: "thread", threadId: "thr_a" } });
+    const view = renderButton({ scope: { kind: "thread", threadId: "thr_a", projectId: "proj_w", environmentId: null } });
 
     let menu = await openMenu(view);
     await clickWhenEnabled(within(menu).getByRole("menuitem", { name: /Tune the cache/ }));
@@ -270,7 +270,7 @@ function renderControl(targets: ChatTargets<ReturnType<typeof fakeComposer>>, lo
 
 describe("AddToChatControl", () => {
   it("lets the user pick among several chats on screen and writes only to that one", async () => {
-    const first = fakeComposer("thread:thr_a", { kind: "thread", threadId: "thr_a" });
+    const first = fakeComposer("thread:thr_a", { kind: "thread", threadId: "thr_a", projectId: "proj_w", environmentId: null });
     const second = fakeComposer("new-thread", { kind: "new-thread", projectId: "proj_w" });
     // The composer's editor, outside the menu: picking must leave the caret there.
     const editor = document.body.appendChild(document.createElement("textarea"));
@@ -305,7 +305,7 @@ describe("AddToChatControl", () => {
   });
 
   it("waits for the sidebar before writing to a thread's composer, whose project it names", async () => {
-    const thread = fakeComposer("thread:thr_a", { kind: "thread", threadId: "thr_a" });
+    const thread = fakeComposer("thread:thr_a", { kind: "thread", threadId: "thr_a", projectId: "proj_w", environmentId: null });
     const fresh = fakeComposer("new-thread", { kind: "new-thread", projectId: "proj_w" });
     const { view } = renderControl(
       {

@@ -23,9 +23,9 @@ plugin here shares.
 | `shared/settings.ts` | The default prompts, `normalizePrompts`, `templateFor` and `renderTemplate`. |
 | `shared/image-host.ts` | Which image URLs the server fetches, and which get the token; used by both halves. |
 | `shared/launch.ts`, `shared/remotes.ts` | A card's and a git remote's repository id (`<host>/<owner>/<name>`); a new thread's title. |
-| `app.tsx` | The nav panel and its page title, the settings section, two palette commands, and the thread card slots. |
+| `app.tsx` | The nav panel and its page title, the settings section, the app overlay, two palette commands (which open the board through their `run` context's `navigate`, bb 0.51), and the thread card slots. |
 | `app/board-panel.tsx` | The page: toolbar, columns or tabs, the detail panel and the send dialog. |
-| `app/thread-card.ts`, `app/thread-card-slots.tsx` | A thread's card, read back from its plugin metadata, in its Info tab and on its sidebar row. |
+| `app/thread-card.ts`, `app/thread-card-slots.tsx` | A thread's card, read back from its plugin metadata, in its Info tab, its thread context and on its sidebar row. |
 | `app/state.ts` | The board (with its module-scope copy), display prefs and prompts, each kept current by realtime. |
 | `app/board-logic.ts` | What the board draws: filter, issue folding, empty columns, pill wording. Pure and tested. |
 | `app/card.tsx`, `app/pills.tsx`, `app/label-menu.tsx` | A card, its pills, and its right-click label menu. |
@@ -119,7 +119,7 @@ when you add a query.
   (`normalizePrompts`, on the server); an override stores only what it overrides; an unknown
   placeholder is left standing.
 - **Edits patch every cache.** A label toggle or a branch update patches the server's cached board,
-  and the server publishes `item-patched`. The listener is in the app overlay (`AppBridge`), mounted
+  and the server publishes `item-patched`. The listener is in the app overlay (`BoardOverlay`), mounted
   once per window, so the module-scope board takes the patch even while no board is on screen; the
   mounted board takes it through `setMountedBoard`, which is also how an answer reaches a board
   remounted since the press. Mounting the board always runs a non-forced load underneath the
@@ -218,7 +218,8 @@ recently updated first. `chatTargets` in `app/add-to-chat.ts` makes that list.
   pick added another pane beside the board until the window was a pile of splits; keeping a thread
   beside the board is the user's call, from the sidebar. (SDK 0.6.34 made
   `experimental_useSidebarThreadActions`, which 0.4 used, internal; that set `engines.bb` to `>=0.46`,
-  and *The card on a thread* raised it to `>=0.47`.) Navigating unmounts the
+  *The card on a thread* raised it to `>=0.47`, and its thread context item and the commands' `navigate`
+  to `>=0.51`.) Navigating unmounts the
   board; that is why `PendingAddToChat` (`app/pending-add-delivery.tsx`), in the app overlay, delivers
   the card once a `thread`-scoped composer for that thread appears, and gives up with a toast after
   15 s. The deadline is checked again at delivery, so a late timer or a remounted overlay never writes
@@ -251,22 +252,36 @@ recently updated first. `chatTargets` in `app/add-to-chat.ts` makes that list.
 `send` stores `{ card }` as the thread's plugin metadata; `app/thread-card-slots.tsx` reads it back.
 Add to chat writes no metadata, so only threads the board started have a card.
 
-- **Info tab row** (`experimental_threadInfoRow`, bb 0.47, group `thread`): one `getPluginMetadata`
-  per mounted Info tab, aborted on unmount; renders null without a card, and on a failed read (logged
-  to the console — the row is an extra). The reference links to GitHub through `UrlLink`, only for an
+- **One read per surface.** `useThreadCard` does one `getPluginMetadata` per mounted surface, aborted on
+  unmount; every surface renders null without a card, and on a failed read (logged to the console —
+  each is an extra). A reference links to GitHub, through `UrlLink` or `navigate.openUrl`, only for an
   http or https URL (`isOpenableLink`).
+- **Info tab row** (`experimental_threadInfoRow`, bb 0.47, group `thread`): `owner/repo#123` and the title.
+- **Thread context item** (`experimental_threadContextItem`, bb 0.51, group `thread`): both parts, like
+  bb's own Parent thread item. The **card** part is a row of the thread context card
+  (`experimental_ThreadContextCardRow`: the GitHub mark, `repo#123: title`, opening the card on GitHub),
+  which bb shows to everyone from 0.51, but only in a thread pane wide enough for it — never on a phone
+  or in a panel. The **banner** part is a segment of the context row above the composer, which bb draws
+  only in the panes that show no card, so the two never show together; without it, a thread on a phone
+  would show its card only in the Info tab. The segment shows `repo#123`, linked, and the title only
+  while it is the row's only segment, as bb's Parent thread does. Its `useVisible` reads the card too
+  (a second read in a pane that shows it), because a segment that renders null still counts in every
+  other segment's `segments`, and bb's Parent thread folds to an icon beside another segment.
 - **Sidebar row item** (`experimental_threadRowMetadata`, bb 0.48): bb's sidebar draws the metadata line
-  only while the `threadRowMetadata` experiment is on (off by default) and the user turns on Organize →
-  Rows → Metadata, and calls `useData` only while a list draws one — so with either off the plugin does
-  no work at all. `useThreadCards` runs once for the app: it reads only threads whose `originPluginId`
-  is this plugin's, each once (a card never changes after the spawn), 200 per
+  only while the user turns on Organize → Rows → Metadata (bb 0.50 took it out of the
+  `threadRowMetadata` experiment), and calls `useData` only while a list draws one — so with it off
+  the plugin does no work at all. `useThreadCards` runs once for the app: it reads only threads whose
+  `originPluginId` is this plugin's, each once (a card never changes after the spawn), 200 per
   `experimental_listPluginMetadata` call. A failed batch is read again on the next list bb hands over,
   not on a timer.
-- **The row item's slot is feature-checked** (`registerThreadCard`): bb 0.47's slots have no
-  `experimental_threadRowMetadata`, and raising `engines.bb` to 0.48 for an experiment-gated badge would
-  cost every 0.47 user the Info row. The Info row and `navPanel.experimental_usePageTitle` (the
-  template page names itself) are not checked: bb 0.46's collector throws on the unknown `navPanel` key,
-  so `engines.bb` is `>=0.47`.
+- **Only the thread context item's slot is feature-checked** (`registerThreadCard`): `engines.bb` is
+  `>=0.51`, which has it, but it is experimental, so a bb that drops it loses only the context item
+  rather than the whole app. The other slots, and `navPanel.experimental_usePageTitle` (the template
+  page names itself), are older than 0.51 and registered directly.
+- **Shots:** `shots/shots.mjs` (`npm run shots -- github-board` in `tools/shots`) draws a thread started
+  through the plugin's own `send` RPC on the scripted agent, with a made-up card; it needs no `gh`. The
+  card shows only beside a transcript wide enough for both, so the desktop stills are 1680 px wide.
+  `board.png` and `send-to-chat.png` predate it: the dev bb has no `gh`, so it cannot draw a board.
 - The cards' parse (`cardFromMetadata`) reads only the four fields it draws, so a card written by
   another version of the board, whose other fields differ, still shows.
 
