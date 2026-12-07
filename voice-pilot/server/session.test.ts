@@ -637,6 +637,34 @@ describe("announcements", () => {
     expect(kinds.indexOf("conversation.item.create")).toBeLessThan(kinds.indexOf("response.create"));
   });
 
+  // Astra review 2, pass 6, finding 49: the renewal's switch waited for bb to say the carried question was still open,
+  // and the window gives the new leg the microphone only once the switch is answered.
+  it("answer a renewal's switch without waiting for bb to check the news it carries", async () => {
+    const { sessions, sideband, realtime, sessionId, bb } = await quiet();
+    bb.pending.set("thr_a", [providerQuestion("thr_a", "int_1")]);
+    sideband.emit({ type: "output_audio_buffer.started", response_id: "resp_reply" });
+    sessions.news("waiting", "thr_a", "int_1");
+    await settle();
+    await sessions.renew(sessionId, "v=0 renewal");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    let release = () => undefined as void;
+    const interactions = bb.interactions.bind(bb);
+    bb.interactions = async (threadId: string) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return interactions(threadId);
+    };
+    let switched = false;
+    void sessions.renewed(sessionId).then(() => (switched = true));
+    await settle();
+    expect(switched).toBe(true);
+    expect(realtime.hungUp).toEqual(["rtc_1"]);
+    release();
+    await settle();
+    expect(announcements(next)).toHaveLength(1);
+  });
+
   // Astra review 2, pass 4, finding 38: the news was checked against bb before the resumed call had the conversation;
   // a slow bb left the new call answering the user with no talk at all.
   it("give a resumed call the talk as soon as it opens, before the news is checked against bb", async () => {

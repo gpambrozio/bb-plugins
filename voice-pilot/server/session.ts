@@ -34,7 +34,7 @@
  * - **The voice hooks** (`hooks.ts`) run the owner's hook file on their machine as listening, the voice's
  *   speech and your talking start and stop, from the same sideband events; nothing here waits for them.
  */
-import { Announcer, finishedAnnouncement, newsAnnouncement, newsItem, type ThreadNews, type Wait } from "./announce";
+import { Announcer, finishedAnnouncement, newsAnnouncement, newsItem, type ThreadNews, type Unheard, type Wait } from "./announce";
 import type { BbPort, ThreadInfo } from "./bb-port";
 import { Conversation, message, type HistoryItem, type TurnRef } from "./conversation";
 import { DebugLog, EMPTY_DEBUG_PAGE, type DebugPage } from "./debug-log";
@@ -560,6 +560,13 @@ export class VoiceSession {
       if (next.primed) this.answerHandover(next, answer);
       else next.answerOnPrime = answer;
     }
+    // Checked against bb on their own: the window gives the new leg the microphone once this answers, and a slow bb
+    // once left the session with no microphone on either call until it had (astra review 2, pass 6, finding 49).
+    void this.carryUnheard(unheard);
+  }
+
+  /** Announcements a renewal's old call did not get to say, still worth saying, for the call now live. */
+  private async carryUnheard(unheard: readonly Unheard[]): Promise<void> {
     for (const item of await this.stillDue(unheard)) this.onCall((next) => void next.announcer.enqueue(item.instructions, item), item.wait);
   }
 
