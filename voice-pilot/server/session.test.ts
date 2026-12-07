@@ -4,7 +4,7 @@ import { RULES, ownInstructions } from "./instructions";
 import { PromptEdits } from "./prompt-edits";
 import { HISTORY_CHARS } from "./conversation";
 import { ALIVE_TIMEOUT_MS, CHECK_IN_WAIT_MS, GOODBYE_MS, MUTE_ACK_MS, IDLE_CHECK_MS, IDLE_END_MS, PAUSE_CUE_MS, PAUSE_END_MS, VoiceSessions, WORDS_WAIT_MS, type AnnounceLevel, type SessionSignal } from "./session";
-import { FakeBb, FakeClock, FakeRealtime, fileChangeApproval, quietLog, settle, thread, type FakeSideband } from "./testing/fakes";
+import { FakeBb, FakeClock, FakeRealtime, fileChangeApproval, providerQuestion, quietLog, settle, thread, type FakeSideband } from "./testing/fakes";
 
 async function setup(options: { announce?: AnnounceLevel; instructions?: string } = {}) {
   const realtime = new FakeRealtime();
@@ -544,7 +544,8 @@ describe("announcements", () => {
   // Astra review 2, pass 2, finding 24: a waiting thread's announcement queued behind the voice's reply went with
   // the call a pause hung up, and bb repeating the event did not bring it back.
   it("still say a thread waiting on the user when a pause took the call before it was said", async () => {
-    const { sessions, sideband, realtime, sessionId } = await quiet({ phone: true });
+    const { sessions, sideband, realtime, sessionId, bb } = await quiet({ phone: true });
+    bb.pending.set("thr_a", [providerQuestion("thr_a", "int_1")]);
     sideband.emit({ type: "output_audio_buffer.started", response_id: "resp_reply" });
     sessions.news("waiting", "thr_a", "int_1");
     await settle();
@@ -559,6 +560,51 @@ describe("announcements", () => {
     const said = announcements(next).map((event) => (event.response as { instructions: string }).instructions);
     expect(said).toHaveLength(1);
     expect(said[0]).toContain('"Fix the login test in web is waiting on you."');
+  });
+
+  // Astra review 2, pass 3, finding 33: the same, across the hourly renewal: the question queued behind the old
+  // call's reply went with it, and bb repeating the event did not bring it back.
+  it("still say a thread waiting on the user when the hourly renewal took the call before it was said", async () => {
+    const { sessions, sideband, realtime, sessionId, bb } = await quiet();
+    bb.pending.set("thr_a", [providerQuestion("thr_a", "int_1")]);
+    sideband.emit({ type: "output_audio_buffer.started", response_id: "resp_reply" });
+    sessions.news("waiting", "thr_a", "int_1");
+    await settle();
+    await sessions.renew(sessionId, "v=0 renewal");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    // The old leg's reply ends during the handover: nothing new starts on that leg.
+    sideband.emit({ type: "output_audio_buffer.stopped", response_id: "resp_reply" });
+    await settle();
+    expect(announcements(sideband)).toHaveLength(0);
+    await sessions.renewed(sessionId);
+    await settle();
+    const said = announcements(next).map((event) => (event.response as { instructions: string }).instructions);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('"Fix the login test in web is waiting on you."');
+  });
+
+  // Astra review 2, pass 3, finding 34: a question answered in bb while the session was paused was announced on the
+  // way back as waiting on the user.
+  it("leave out a waiting question answered in bb before the call that was to say it", async () => {
+    const { sessions, sideband, realtime, sessionId, bb } = await quiet({ phone: true });
+    bb.pending.set("thr_a", [providerQuestion("thr_a", "int_1"), providerQuestion("thr_a", "int_2")]);
+    // One queued behind the voice's reply and carried by the pause, one that came while paused.
+    sideband.emit({ type: "output_audio_buffer.started", response_id: "resp_reply" });
+    sessions.news("waiting", "thr_a", "int_1");
+    await settle();
+    await sessions.pause(sessionId, "bb left the screen");
+    sessions.news("waiting", "thr_a", "int_2");
+    await settle();
+    bb.pending.set("thr_a", []);
+    await sessions.resume(sessionId, "v=0 back");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    expect(next.messages().some((message) => message.text.includes("No thread news came while it was paused."))).toBe(true);
+    await respond(next, { metadata: { vp_auto: "resume" } });
+    expect(announcements(next)).toHaveLength(0);
   });
 
   it("say a finished turn only for a thread messaged by voice, unless set to all root threads", async () => {
@@ -1376,6 +1422,23 @@ describe("the conversation, across a pause or a renewal", () => {
     const messages = realtime.last.messages();
     const at = messages.findIndex((message) => message.text === "Here are the five steps: first, back it up.");
     expect(messages[at + 1]?.text).toMatch(/^\[voice-pilot-cut\]/u);
+  });
+
+  // Astra review 2, pass 3, finding 9: the old call's events were ignored once the new call existed, so a reply that
+  // played to its end on the old leg during the handover was told to the new call as cut off.
+  it("tells a renewed call nothing was cut when the old leg's reply played to its end during the handover", async () => {
+    const { sessions, sessionId, sideband, realtime } = await started();
+    sideband.emit({ type: "response.created", response: { id: "resp_long", metadata: null } });
+    sideband.emit({ type: "response.output_audio_transcript.done", response_id: "resp_long", transcript: "Here are the five steps: first, back it up." });
+    sideband.emit({ type: "response.done", response: { id: "resp_long", status: "completed", metadata: null } });
+    await settle();
+    await sessions.renew(sessionId, "v=0 renewal");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    sideband.emit({ type: "output_audio_buffer.stopped", response_id: "resp_long" });
+    await sessions.renewed(sessionId);
+    expect(next.items().some((item) => item.startsWith("[voice-pilot-cut]"))).toBe(false);
   });
 
   it("puts a turn OpenAI refuses back in as information, without holding up the voice", async () => {

@@ -19,6 +19,21 @@ export interface Announcement {
   tries: number;
   /** A finished turn, which may be told with others queued beside it. */
   finished?: FinishedTurn;
+  /** The bb interaction a thread waits on the user for, which it announces. */
+  wait?: Wait;
+}
+
+/** A thread's pending interaction: a waiting announcement names it, so a late one is told only while it is pending. */
+export interface Wait {
+  threadId: string;
+  interactionId: string;
+}
+
+/** An announcement not heard on a call that goes, for the next. */
+export interface Unheard {
+  instructions: string;
+  finished?: FinishedTurn;
+  wait?: Wait;
 }
 
 /** A finished turn to tell: its thread, and whether its reply is in the conversation. */
@@ -101,14 +116,16 @@ export class Announcer {
   /** The announcement whose response is done and whose audio may still be playing, until that audio ends. */
   private played: Announcement | null = null;
   private counter = 0;
+  /** The call is being replaced: what is under way plays out, nothing new starts. */
+  private retired = false;
 
   constructor(private readonly output: AnnouncerOutput) {}
 
   /** Queues an announcement; answers its id, which tags the response (or responses, on a retry) that say it. */
-  enqueue(instructions: string, finished?: FinishedTurn): string {
+  enqueue(instructions: string, finished?: FinishedTurn, wait?: Wait): string {
     this.counter += 1;
     const id = `vp_ann_${this.counter}`;
-    this.queue.push({ id, instructions, tries: 0, ...(finished === undefined ? {} : { finished }) });
+    this.queue.push({ id, instructions, tries: 0, ...(finished === undefined ? {} : { finished }), ...(wait === undefined ? {} : { wait }) });
     this.pump();
     return id;
   }
@@ -121,12 +138,20 @@ export class Announcer {
    * The call is going: every announcement not yet heard to its end, oldest first (the one being said, then the
    * waiting ones), taken out of this announcer for the next call to say. `except` stays behind.
    */
-  takeUnheard(except: string | null = null): { instructions: string; finished?: FinishedTurn }[] {
+  takeUnheard(except: string | null = null): Unheard[] {
     const unheard = [this.played, this.live, ...this.queue].filter((item): item is Announcement => item !== null && item.id !== except);
     this.played = null;
     this.live = null;
     this.queue.splice(0);
-    return unheard.map(({ instructions, finished }) => (finished === undefined ? { instructions } : { instructions, finished }));
+    return unheard.map(({ instructions, finished, wait }) => ({ instructions, ...(finished === undefined ? {} : { finished }), ...(wait === undefined ? {} : { wait }) }));
+  }
+
+  /**
+   * The call is being replaced (the hourly renewal): what it is saying plays out, and its end still counts as heard,
+   * but nothing new starts on it. What is left goes to the new call when the old one is hung up (`takeUnheard`).
+   */
+  retire(): void {
+    this.retired = true;
   }
 
   /** Drops announcement `id` if it is still waiting for a gap; answers whether it was. */
@@ -192,7 +217,7 @@ export class Announcer {
 
   /** Sends the next announcement when there is a gap. */
   pump(): void {
-    if (this.speaking || this.responding || this.playing || this.live !== null) return;
+    if (this.retired || this.speaking || this.responding || this.playing || this.live !== null) return;
     let next = this.queue.shift();
     if (next === undefined) return;
     if (next.finished !== undefined) {

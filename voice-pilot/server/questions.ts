@@ -171,6 +171,14 @@ function approvalWhat(subject: Record<string, unknown>): { what: string; detail:
 }
 
 /** One of bb's pending interactions as the voice handles it; null when it is no longer pending. */
+/** Whether bb's pending interactions (`interactions`, as it gives them) still include `interactionId`. */
+export function stillPending(interactions: readonly unknown[], interactionId: string): boolean {
+  return interactions.some((interaction) => {
+    const base = Base.safeParse(interaction);
+    return base.success && base.data.id === interactionId && base.data.status === "pending";
+  });
+}
+
 export function parsePending(interaction: unknown): Pending | null {
   const base = Base.safeParse(interaction);
   if (!base.success || base.data.status !== "pending") return null;
