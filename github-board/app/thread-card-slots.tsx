@@ -1,17 +1,24 @@
 /**
  * The card a thread was started on, where bb shows a thread: a row in its
- * Info tab (bb 0.47), and an item on its sidebar row's metadata line (bb
- * 0.48, behind bb's `threadRowMetadata` experiment). Both read the card the
- * board's `send` stored as the thread's plugin metadata; a thread without one
- * — Add to chat writes none — shows nothing.
+ * Info tab, an item on its sidebar row's metadata line (drawn while the user
+ * turns on Organize → Rows → Metadata), and its thread context (bb 0.51) — a
+ * row in the thread context card, and a segment of the context row above the
+ * composer in panes that show no card. All read the card the board's `send`
+ * stored as the thread's plugin metadata; a thread without one — Add to chat
+ * writes none — shows nothing.
  */
 import { useEffect, useRef, useState } from "react";
 import {
   experimental_DetailRow as DetailRow,
+  experimental_ThreadContextCardRow as ThreadContextCardRow,
   experimental_THREAD_INFO_ROW_GROUPS,
   experimental_usePluginId,
   UrlLink,
+  useBbNavigate,
   useSdk,
+  type ExperimentalThreadContextCardProps,
+  type ExperimentalThreadContextSegmentInput,
+  type ExperimentalThreadContextSegmentProps,
   type ExperimentalThreadInfoProps,
   type ExperimentalThreadRowMetadataDataInput,
   type ExperimentalThreadRowMetadataProps,
@@ -22,8 +29,12 @@ import { Icon } from "@/components/ui/icon";
 import { isOpenableLink } from "./link";
 import { batches, cardFromMetadata, cardReference, threadsToRead, type ThreadCard } from "./thread-card";
 
-/** The Info tab row: the card's reference, linked to GitHub, and its title. */
-export function ThreadCardInfoRow({ threadId }: ExperimentalThreadInfoProps) {
+/**
+ * The card of one thread, read once per mount and again when the thread
+ * changes; null while it loads, for a thread without a card, and when the read
+ * fails (logged to the console — every surface that shows it is an extra).
+ */
+export function useThreadCard(threadId: string): ThreadCard | null {
   const sdk = useSdk();
   const sdkRef = useRef(sdk);
   sdkRef.current = sdk;
@@ -38,13 +49,19 @@ export function ThreadCardInfoRow({ threadId }: ExperimentalThreadInfoProps) {
       },
       (error: unknown) => {
         if (controller.signal.aborted) return;
-        // The row is an extra; without the metadata it shows nothing.
+        // Every surface that shows the card is an extra; without it, it shows nothing.
         console.warn(`github-board: could not read the card of thread ${threadId}: ${describe(error)}`);
       },
     );
     return () => controller.abort();
   }, [threadId]);
 
+  return card;
+}
+
+/** The Info tab row: the card's reference, linked to GitHub, and its title. */
+export function ThreadCardInfoRow({ threadId }: ExperimentalThreadInfoProps) {
+  const card = useThreadCard(threadId);
   if (card === null) return null;
   const reference = cardReference(card);
   return (
@@ -72,9 +89,66 @@ export function ThreadCardInfoRow({ threadId }: ExperimentalThreadInfoProps) {
 export type ThreadCards = ReadonlyMap<string, ThreadCard | null>;
 
 /**
+ * The thread context card's row: the GitHub mark and `repo#123: title`, which
+ * opens the card on GitHub, with the full reference and title in its tooltip.
+ */
+export function ThreadCardContextRow({ threadId }: ExperimentalThreadContextCardProps) {
+  const card = useThreadCard(threadId);
+  const navigate = useBbNavigate();
+  if (card === null) return null;
+  const reference = cardReference(card);
+  return (
+    <ThreadContextCardRow
+      icon="Github"
+      label={`${shortReference(card)}: ${card.title}`}
+      title={`${reference}: ${card.title}`}
+      onClick={isOpenableLink(card.url) ? () => navigate.openUrl(card.url) : undefined}
+    />
+  );
+}
+
+/**
+ * The context row's segment, in panes that show no thread context card (a
+ * narrow pane, a phone, a thread inside a panel): the GitHub mark and
+ * `repo#123`, linked to GitHub, followed by the title while it is the row's
+ * only segment, as bb's own Parent thread segment does.
+ */
+export function ThreadCardContextSegment({ threadId, segments }: ExperimentalThreadContextSegmentProps) {
+  const card = useThreadCard(threadId);
+  if (card === null) return null;
+  const reference = cardReference(card);
+  const short = shortReference(card);
+  return (
+    <div
+      className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+      title={`${reference}: ${card.title}`}
+    >
+      <Icon name="Github" className="size-3.5 shrink-0" aria-hidden />
+      {isOpenableLink(card.url) ? (
+        <UrlLink
+          href={card.url}
+          className="shrink-0 text-foreground/90 underline underline-offset-2"
+          aria-label={`Open ${reference} on GitHub`}
+        >
+          {short}
+        </UrlLink>
+      ) : (
+        <span className="shrink-0">{short}</span>
+      )}
+      {segments.length === 1 ? <span className="min-w-0 truncate">{card.title}</span> : null}
+    </div>
+  );
+}
+
+/** Hides the context row's segment for a thread without a card, so bb leaves it out of `segments`. */
+export function useThreadCardVisible({ threadId }: ExperimentalThreadContextSegmentInput): boolean {
+  return useThreadCard(threadId) !== null;
+}
+
+/**
  * The cards of every listed thread the board started, read in batches of 200.
  * bb calls it once for the whole app, and only while a list draws a metadata
- * line — never while the experiment or the user's Metadata row option is off.
+ * line — never while the user's Metadata row option is off.
  * A card never changes after the spawn, so each thread is read once; a failed
  * batch is read again the next time bb hands over the list.
  */
@@ -125,7 +199,6 @@ export function ThreadCardRowItem({ thread, data }: ExperimentalThreadRowMetadat
   const card = data.get(thread.id);
   if (card === undefined || card === null) return null;
   const reference = cardReference(card);
-  const name = card.repository.slice(card.repository.lastIndexOf("/") + 1);
   return (
     <span
       className="inline-flex min-w-0 items-center gap-1 text-muted-foreground"
@@ -133,17 +206,15 @@ export function ThreadCardRowItem({ thread, data }: ExperimentalThreadRowMetadat
       aria-label={`GitHub card ${reference}: ${card.title}`}
     >
       <Icon name="Github" className="size-3 shrink-0" aria-hidden />
-      <span className="truncate">
-        {name}#{card.number}
-      </span>
+      <span className="truncate">{shortReference(card)}</span>
     </span>
   );
 }
 
 /**
- * Registers both surfaces. The sidebar item's slot is new in bb 0.48, so on
- * bb 0.47 it is left out rather than raising the plugin's minimum bb for an
- * item behind an experiment.
+ * Registers every surface. The thread context item's slot is experimental and
+ * new in bb 0.51; it is feature-checked so that a bb without it loses only the
+ * context item, not the plugin's whole app.
  */
 export function registerThreadCard(slots: PluginAppSlots): void {
   slots.experimental_threadInfoRow({
@@ -151,14 +222,26 @@ export function registerThreadCard(slots: PluginAppSlots): void {
     group: experimental_THREAD_INFO_ROW_GROUPS.thread,
     component: ThreadCardInfoRow,
   });
-  const partial = slots as Partial<Pick<PluginAppSlots, "experimental_threadRowMetadata">>;
-  if (typeof partial.experimental_threadRowMetadata === "function") {
-    partial.experimental_threadRowMetadata<ThreadCards>({
+  slots.experimental_threadRowMetadata<ThreadCards>({
+    id: "card",
+    useData: useThreadCards,
+    component: ThreadCardRowItem,
+  });
+  const partial = slots as Partial<Pick<PluginAppSlots, "experimental_threadContextItem">>;
+  if (typeof partial.experimental_threadContextItem === "function") {
+    partial.experimental_threadContextItem({
       id: "card",
-      useData: useThreadCards,
-      component: ThreadCardRowItem,
+      title: "GitHub card",
+      group: experimental_THREAD_INFO_ROW_GROUPS.thread,
+      banner: { summary: ThreadCardContextSegment, useVisible: useThreadCardVisible },
+      card: { row: ThreadCardContextRow },
     });
   }
+}
+
+/** `repo#123`, the reference without its owner. */
+function shortReference(card: ThreadCard): string {
+  return `${card.repository.slice(card.repository.lastIndexOf("/") + 1)}#${card.number}`;
 }
 
 function describe(error: unknown): string {

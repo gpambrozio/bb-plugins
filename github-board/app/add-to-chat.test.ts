@@ -60,24 +60,24 @@ describe("composerProjectId", () => {
   });
 
   it("is the project of the thread a composer writes to", () => {
-    expect(composerProjectId({ kind: "thread", threadId: "thr_a" }, threads)).toBe("proj_w");
-    expect(composerProjectId({ kind: "queued-message", threadId: "thr_a", queuedMessageId: "q1" }, threads)).toBe(
+    expect(composerProjectId({ kind: "thread", threadId: "thr_a", projectId: "proj_w", environmentId: null }, threads)).toBe("proj_w");
+    expect(composerProjectId({ kind: "queued-message", threadId: "thr_a", queuedMessageId: "q1", projectId: "proj_w", environmentId: null }, threads)).toBe(
       "proj_w",
     );
   });
 
   it("is unknown for a thread the sidebar does not list", () => {
-    expect(composerProjectId({ kind: "thread", threadId: "thr_hidden" }, threads)).toBeNull();
+    expect(composerProjectId({ kind: "thread", threadId: "thr_hidden", projectId: "proj_w", environmentId: null }, threads)).toBeNull();
   });
 });
 
 describe("composerLabel", () => {
   it("names a thread's composer after the thread", () => {
-    expect(composerLabel({ kind: "thread", threadId: "thr_a" }, names)).toBe("Refactor the lexer");
+    expect(composerLabel({ kind: "thread", threadId: "thr_a", projectId: "proj_w", environmentId: null }, names)).toBe("Refactor the lexer");
   });
 
   it("names a queued-message editor after its thread", () => {
-    expect(composerLabel({ kind: "queued-message", threadId: "thr_a", queuedMessageId: "q1" }, names)).toBe(
+    expect(composerLabel({ kind: "queued-message", threadId: "thr_a", queuedMessageId: "q1", projectId: "proj_w", environmentId: null }, names)).toBe(
       "Queued message in Refactor the lexer",
     );
   });
@@ -89,7 +89,7 @@ describe("composerLabel", () => {
   });
 
   it("falls back for a thread the sidebar does not list", () => {
-    expect(composerLabel({ kind: "thread", threadId: "thr_hidden" }, names)).toBe("A thread");
+    expect(composerLabel({ kind: "thread", threadId: "thr_hidden", projectId: "proj_w", environmentId: null }, names)).toBe("A thread");
   });
 });
 
@@ -140,7 +140,7 @@ describe("chatTargets", () => {
   };
 
   it("lists the chats on screen first, in bb's order, named for the picker", () => {
-    const thr = composer({ kind: "thread", threadId: "a" });
+    const thr = composer({ kind: "thread", threadId: "a", projectId: "proj_w", environmentId: null });
     const fresh = composer({ kind: "new-thread", projectId: "proj_w" });
     const targets = chatTargets({ ...base, composers: [thr, fresh] });
     expect(targets.onScreen).toEqual([
@@ -151,7 +151,7 @@ describe("chatTargets", () => {
 
   it("never offers the Send to chat dialog's composer while the dialog is open", () => {
     const dialog = composer({ kind: "new-thread", projectId: "proj_w" });
-    const thr = composer({ kind: "thread", threadId: "a" });
+    const thr = composer({ kind: "thread", threadId: "a", projectId: "proj_w", environmentId: null });
     const targets = chatTargets({ ...base, composers: [thr, dialog], sendDialogOpen: true });
     expect(targets.onScreen.map((target) => target.composer)).toEqual([thr]);
     expect(chatTargets({ ...base, composers: [dialog], sendDialogOpen: true }).onScreen).toEqual([]);
@@ -171,7 +171,7 @@ describe("chatTargets", () => {
     const targets = chatTargets({
       ...base,
       threads: [...base.threads, thread("h", "proj_w", 900, { isHidden: true }), thread("x", "proj_w", 900, { isArchived: true })],
-      composers: [composer({ kind: "thread", threadId: "c" })],
+      composers: [composer({ kind: "thread", threadId: "c", projectId: "proj_w", environmentId: null })],
     });
     expect(targets.threads.map((target) => target.threadId)).toEqual(["b", "a", "d"]);
   });
@@ -179,7 +179,7 @@ describe("chatTargets", () => {
   it("keeps a thread whose queued message is being edited among the threads", () => {
     const targets = chatTargets({
       ...base,
-      composers: [composer({ kind: "queued-message", threadId: "c", queuedMessageId: "q1" })],
+      composers: [composer({ kind: "queued-message", threadId: "c", queuedMessageId: "q1", projectId: "proj_w", environmentId: null })],
     });
     expect(targets.threads.map((target) => target.threadId)).toContain("c");
   });
