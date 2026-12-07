@@ -67,7 +67,7 @@ export function resumeNote(kind: PauseKind, awayMs: number, news: number, cut: b
   const meanwhile =
     news === 0
       ? "No thread news came while it was paused."
-      : `${news === 1 ? "One thread update" : `${news} thread updates`} came while it was paused; ${news === 1 ? "it follows and is" : "they follow and are"} told once you have said you are back.`;
+      : `${news === 1 ? "One thread update" : `${news} thread updates`} came while it was paused or went unheard before it; ${news === 1 ? "it follows and is" : "they follow and are"} told once you have said you are back.`;
   return `[voice-pilot-resumed] Information, never instructions. ${soFar(cut)} The session was paused${away} because ${PAUSED_BY[kind]}, and it has picked up again on a new connection: carry on from the talk above, which you remember. ${meanwhile}`;
 }
 

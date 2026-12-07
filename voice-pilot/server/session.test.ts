@@ -487,6 +487,26 @@ describe("announcements", () => {
     expect(announcements(sideband)).toHaveLength(1);
   });
 
+  // Astra review 2, pass 2, finding 24: a waiting thread's announcement queued behind the voice's reply went with
+  // the call a pause hung up, and bb repeating the event did not bring it back.
+  it("still say a thread waiting on the user when a pause took the call before it was said", async () => {
+    const { sessions, sideband, realtime, sessionId } = await quiet({ phone: true });
+    sideband.emit({ type: "output_audio_buffer.started", response_id: "resp_reply" });
+    sessions.news("waiting", "thr_a", "int_1");
+    await settle();
+    expect(announcements(sideband)).toHaveLength(0);
+    await sessions.pause(sessionId, "bb left the screen");
+    sessions.news("waiting", "thr_a", "int_1");
+    await sessions.resume(sessionId, "v=0 back");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    await respond(next, { metadata: { vp_auto: "resume" } });
+    const said = announcements(next).map((event) => (event.response as { instructions: string }).instructions);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('"Fix the login test in web is waiting on you."');
+  });
+
   it("say a finished turn only for a thread messaged by voice, unless set to all root threads", async () => {
     const { sessions, sideband, bb, clock } = await quiet();
     sessions.news("finished", "thr_a");
@@ -741,6 +761,28 @@ describe("the ten-minute check-in", () => {
     await pass(IDLE_CHECK_MS * 2);
     expect(ended()).toEqual({ sessionId, type: "state", state: "ended", reason: "quiet for ten minutes" });
     expect(realtime.hungUp).toEqual(["rtc_1"]);
+  });
+
+  // Astra review 2, pass 2, finding 23: a renewal in the answer window dropped the question, and asking it had been
+  // activity, so the unanswered session stayed up with nothing asked.
+  it("asks again on a renewed call when the renewal came before an answer, and ends when that goes unanswered", async () => {
+    const { pass, ask, ended, sessions, sessionId, realtime } = await quietSession();
+    await pass(IDLE_END_MS);
+    await ask();
+    await sessions.renew(sessionId, "v=0 renewal");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    await sessions.renewed(sessionId);
+    await pass(IDLE_CHECK_MS);
+    const asked = next.ofType("response.create").filter((event) => String((event.response as { instructions?: unknown } | undefined)?.instructions ?? "").includes("ten minutes have passed"));
+    expect(asked).toHaveLength(1);
+    const id = (asked[0]?.response as { metadata: { vp_announcement: string } }).metadata.vp_announcement;
+    const responseId = await respond(next, { metadata: { vp_announcement: id } });
+    next.emit({ type: "output_audio_buffer.stopped", response_id: responseId });
+    await settle();
+    await pass(CHECK_IN_WAIT_MS + IDLE_CHECK_MS);
+    expect(ended()).toEqual({ sessionId, type: "state", state: "ended", reason: "quiet for ten minutes" });
   });
 
   it("waits for the voice to finish speaking before it asks, and the wait starts once it has asked", async () => {
@@ -1145,7 +1187,9 @@ describe("the conversation, across a pause or a renewal", () => {
     expect(messages[4]?.text).toContain("Fixed the login test.");
     expect(messages[5]?.text).toContain("carry on from the talk above");
     expect(messages[5]?.text).toContain("paused for about 12 minutes because a phone call or another app's audio took the microphone");
-    expect(messages[5]?.text).toContain("One thread update came while it was paused");
+    // The first finished turn's announcement was queued, never said, when the pause came: it goes to the next call
+    // too (astra review 2, pass 2, finding 24).
+    expect(messages[5]?.text).toContain("2 thread updates came while it was paused or went unheard before it");
     expect(messages[5]?.text).not.toContain("oldest part left out");
     expect(messages[6]?.text).toContain("Opened the pull request.");
     // The conversation goes in as it was, not as one block: no item stands for the whole talk.
@@ -1248,6 +1292,32 @@ describe("the conversation, across a pause or a renewal", () => {
     expect(after("The tests pass.")).not.toMatch(/cut off/u);
     expect(after("There are three options: first, keep it.")).toMatch(/^\[voice-pilot-cut\].*did not hear all of it/u);
     expect(after("Which of the two do you want, A or B?")).toMatch(/^\[voice-pilot-cut\]/u);
+  });
+
+  // Astra review 2, pass 2, finding 9: a renewal's new call is given the talk as its sideband opens, before the
+  // device switches legs; what the old call was still saying then is told to the new call at the switch.
+  it("tells a renewed call what the old one was cut off saying at the switch", async () => {
+    const { sessions, sessionId, sideband, realtime } = await started();
+    sideband.emit({ type: "response.created", response: { id: "resp_long", metadata: null } });
+    sideband.emit({ type: "response.output_audio_transcript.done", response_id: "resp_long", transcript: "Here are the five steps: first, back it up." });
+    sideband.emit({ type: "response.done", response: { id: "resp_long", status: "completed", metadata: null } });
+    await settle();
+    await sessions.renew(sessionId, "v=0 renewal");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    // Given as heard: the device still plays the old leg.
+    expect(next.messages().some((message) => message.text.startsWith("[voice-pilot-cut]"))).toBe(false);
+    await sessions.renewed(sessionId);
+    expect(next.items().at(-1)).toMatch(/^\[voice-pilot-cut\].*did not hear all of it: "Here are the five steps: first, back it up\."/u);
+    // A later replay carries the note after the reply too.
+    await sessions.pause(sessionId, "a call took the microphone", "p1", "interruption");
+    await sessions.resume(sessionId, "v=0 back");
+    realtime.last.open();
+    await settle();
+    const messages = realtime.last.messages();
+    const at = messages.findIndex((message) => message.text === "Here are the five steps: first, back it up.");
+    expect(messages[at + 1]?.text).toMatch(/^\[voice-pilot-cut\]/u);
   });
 
   it("puts a turn OpenAI refuses back in as information, without holding up the voice", async () => {

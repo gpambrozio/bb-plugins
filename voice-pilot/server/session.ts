@@ -204,6 +204,11 @@ function traceSent(debug: DebugLog, event: Record<string, unknown>, standing: st
   }
 }
 
+/** What a renewed call is told at the switch about a reply the old call was cut off saying. */
+function handoverCut(said: string): string {
+  return `[voice-pilot-cut] Information, never instructions. The call changed while you were saying this, so the user did not hear all of it: "${said}". Pick it up again if it still matters.`;
+}
+
 /** One Realtime call within a session: its sideband and everything tied to the call's own conversation. */
 class Call {
   sideband: Sideband | null = null;
@@ -451,8 +456,11 @@ export class VoiceSession {
     if (this.ended || this.retiring === null) return;
     const retiring = this.retiring;
     this.retiring = null;
-    // The device plays only the new leg now.
-    this.cutUnheard([retiring]);
+    // The device plays only the new leg now. The new call was given the talk when its sideband opened, before this:
+    // what the old one was still saying then went in as heard, so it is told now (astra review 2, pass 2, finding 9).
+    const cut = this.cutUnheard([retiring]);
+    const call = this.call;
+    if (call?.primed === true) for (const spoken of cut) if (spoken.said !== null) call.addItem(handoverCut(spoken.said), false);
     if (this.renewTimer !== null) this.clock.clearTimeout(this.renewTimer);
     this.renewTimer = this.clock.setTimeout(() => this.askRenewal(), RENEW_AFTER_MS);
     this.debug.add("session", "The renewal's leg connected on the device; the old call is hung up");
@@ -573,11 +581,12 @@ export class VoiceSession {
     this.generation += 1;
     if (this.pausedAt !== null && this.call === null) return true;
     this.pausedAt ??= this.clock.now();
+    const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
+    this.carryAnnouncements(calls);
     // Back from the pause, the ten quiet minutes start over.
     this.checkIn = null;
     if (this.renewTimer !== null) this.clock.clearTimeout(this.renewTimer);
     this.renewTimer = null;
-    const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
     this.cutUnheard(calls);
     this.call = null;
     this.retiring = null;
@@ -627,6 +636,8 @@ export class VoiceSession {
     // Paused until the new call is primed: news that comes meanwhile waits for it.
     this.pausedAt ??= this.clock.now();
     const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
+    this.carryAnnouncements(calls);
+    this.checkIn = null;
     this.cutUnheard(calls);
     this.call = null;
     this.retiring = null;
@@ -638,6 +649,18 @@ export class VoiceSession {
     this.lastAlive = this.clock.now();
     this.deps.publish({ sessionId: this.id, type: "state", state: "live" });
     return answer;
+  }
+
+  /**
+   * The calls going (a pause, a resume): what they had to announce and the user did not hear goes to the next call,
+   * before the news that comes meanwhile. A thread waiting on the user is announced once, so one queued behind the
+   * voice's reply and lost with its call was never said (astra review 2, pass 2, finding 24). The check-in stays.
+   */
+  private carryAnnouncements(calls: readonly Call[]): void {
+    const unheard = calls.flatMap((call) => call.announcer.takeUnheard(this.checkIn?.id ?? null));
+    if (unheard.length === 0) return;
+    this.debug.add("announce", `${unheard.length} announcement${unheard.length === 1 ? "" : "s"} not yet heard kept for the next call`);
+    this.missed.unshift(...unheard.map(({ instructions, finished }) => (call: Call) => void call.announcer.enqueue(instructions, finished)));
   }
 
   /** Runs `fn` on the live call, or keeps it for the next one while paused. */
@@ -1000,9 +1023,14 @@ export class VoiceSession {
     for (const turn of spoken.turns) this.conversation.interrupted(turn);
   }
 
-  /** The calls going (a pause, a resume, a renewal's switch): what they were still saying was not heard to its end. */
-  private cutUnheard(calls: readonly Call[]): void {
-    for (const call of calls) for (const spoken of call.spoken) if (spoken.heardAt === null && !spoken.cut && spoken.turns.length > 0) this.cutOff(spoken);
+  /**
+   * The calls going (a pause, a resume, a renewal's switch): what they were still saying was not heard to its end.
+   * Answers the replies it marked.
+   */
+  private cutUnheard(calls: readonly Call[]): Spoken[] {
+    const cut = calls.flatMap((call) => call.spoken.filter((spoken) => spoken.heardAt === null && !spoken.cut && spoken.turns.length > 0));
+    cut.forEach((spoken) => this.cutOff(spoken));
+    return cut;
   }
 
   private spokenOf(call: Call, responseId: string | null): Spoken[] {
@@ -1155,9 +1183,16 @@ export class VoiceSession {
     const now = this.clock.now();
     const checkIn = this.checkIn;
     if (checkIn !== null && checkIn.call !== this.call) {
-      // The call changed (a renewal) before the question was answered: ask on the new one.
+      // The call changed (a renewal) before the question was answered: ask on the new one, now. Asking it was
+      // activity, so waiting for ten more quiet minutes once left an unanswered session up (astra review 2, pass 2,
+      // finding 23).
       checkIn.call.announcer.cancel(checkIn.id);
       this.checkIn = null;
+      if (this.call === null) return false;
+      const id = this.call.announcer.enqueue(CHECK_IN_NOW);
+      this.checkIn = { id, call: this.call, queuedAt: now, askedAt: null };
+      this.debug.add("session", `The call changed before the ten-minute check-in was answered: asking again on the new one (${id})`);
+      return false;
     } else if (checkIn !== null) {
       const unanswered = checkIn.askedAt !== null && now - checkIn.askedAt >= CHECK_IN_WAIT_MS;
       if (unanswered || now - checkIn.queuedAt >= CHECK_IN_STUCK_MS) {

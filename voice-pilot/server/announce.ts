@@ -117,6 +117,18 @@ export class Announcer {
     return this.queue.length;
   }
 
+  /**
+   * The call is going: every announcement not yet heard to its end, oldest first (the one being said, then the
+   * waiting ones), taken out of this announcer for the next call to say. `except` stays behind.
+   */
+  takeUnheard(except: string | null = null): { instructions: string; finished?: FinishedTurn }[] {
+    const unheard = [this.played, this.live, ...this.queue].filter((item): item is Announcement => item !== null && item.id !== except);
+    this.played = null;
+    this.live = null;
+    this.queue.splice(0);
+    return unheard.map(({ instructions, finished }) => (finished === undefined ? { instructions } : { instructions, finished }));
+  }
+
   /** Drops announcement `id` if it is still waiting for a gap; answers whether it was. */
   cancel(id: string): boolean {
     const at = this.queue.findIndex((item) => item.id === id);
