@@ -73,7 +73,7 @@ export const TOOLS: readonly ToolSpec[] = [
     parameters: { type: "object", properties: { query: { type: "string", description: "A few words of the thread's topic or title." } }, required: ["query"], additionalProperties: false },
   },
   { name: "list_projects", description: "The projects in bb, by name, with their ids.", parameters: NONE },
-  { name: "current_thread", description: "The thread on the user's screen right now, if any: for \"this thread\".", parameters: NONE },
+  { name: "current_thread", description: "The thread on the user's screen as they spoke, if any: for \"this thread\". When the screen changed while or after they spoke, it gives the threads it showed instead: then ask which one they mean.", parameters: NONE },
   {
     name: "open_thread",
     description: "Shows a thread on the user's screen, in the window the voice is in.",
@@ -236,8 +236,11 @@ export interface ToolDeps {
   openLink?(url: string, label: string): Promise<boolean | null>;
   /** The session's numbered links, shared with the announcements of finished turns. */
   links?: LinkList;
-  /** The thread on that window's screen, if any. */
-  focused(): string | null;
+  /**
+   * The thread on that window's screen now, if any, and every thread that was on it from the start of the words the
+   * response asked at `askedAt` answers (`onScreen`, the one now included; `null` for a screen with no thread).
+   */
+  focused(askedAt: number): { threadId: string | null; onScreen: (string | null)[] };
   /** Ends the session once the goodbye has been heard. */
   end(): void;
   /** Mutes the microphone of the window holding the call, as its Mute button does; answers whether it said so. */
@@ -412,7 +415,19 @@ export class VoiceTools {
       case "list_projects":
         return { ok: true, projects: (await bb.projects()).slice(0, 40).map((project) => ({ project_id: project.id, name: project.name })) };
       case "current_thread": {
-        const id = this.deps.focused();
+        const { threadId: id, onScreen } = this.deps.focused(askedAt);
+        // "This thread" is the one on screen as the user said it: a move after their words, before this call, once
+        // made "stop this thread" stop the thread moved to (astra review 2, pass 6, finding 40). Which one they meant
+        // is theirs to say.
+        if (onScreen.length > 1) {
+          const threads = (await Promise.all(onScreen.map((onIt) => (onIt === null ? null : bb.thread(onIt))))).filter((thread): thread is ThreadInfo => thread !== null);
+          return {
+            ok: true,
+            moved: true,
+            threads: threads.map(named),
+            note: `The user's screen changed while or after they spoke, so "this thread" may be ${onScreen.includes(null) ? "none of them, or " : ""}any of these. Do not act on any yet: ask the user which one they mean, by name, and act only on the one they name.`,
+          };
+        }
         if (id === null) return { ok: true, note: "No thread is on the user's screen." };
         const thread = await bb.thread(id);
         return thread === null ? { ok: true, note: "No thread is on the user's screen." } : { ok: true, ...named(thread) };

@@ -17,6 +17,8 @@ function setup(extra: Partial<ToolDeps> = {}) {
   let ended = 0;
   let muted = 0;
   let focused: string | null = null;
+  /** Every thread on screen since the user's words began, when it differs from the one on screen now. */
+  let onScreen: (string | null)[] | null = null;
   const tools = new VoiceTools({
     bb,
     clock,
@@ -31,7 +33,7 @@ function setup(extra: Partial<ToolDeps> = {}) {
       links.push({ url, label });
       return true;
     },
-    focused: () => focused,
+    focused: () => ({ threadId: focused, onScreen: onScreen ?? [focused] }),
     end: () => (ended += 1),
     mute: async () => {
       muted += 1;
@@ -68,7 +70,7 @@ function setup(extra: Partial<ToolDeps> = {}) {
     await clock.advance(200);
     return tools.run(name, args, clock.now());
   };
-  return { clock, bb, debug, tools, opened, links, sent, say, sayLate, garbled, run, ended: () => ended, muted: () => muted, focus: (id: string | null) => (focused = id) };
+  return { clock, bb, debug, tools, opened, links, sent, say, sayLate, garbled, run, ended: () => ended, muted: () => muted, focus: (id: string | null) => (focused = id), moved: (threads: (string | null)[] | null) => (onScreen = threads) };
 }
 
 describe("the tool list", () => {

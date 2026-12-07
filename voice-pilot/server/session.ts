@@ -354,6 +354,8 @@ class Call {
   }
 }
 
+/** Changes of the thread on screen, and starts of speech, kept to tell what was on screen as the user spoke. */
+const SCREENS_KEPT = 20;
 /** Told to a renewed call when words said into the old leg at the switch could not be made out. */
 const HANDOVER_LOST =
   "[voice-pilot-renewed] Information, never instructions. Something the user said just as the connection was renewed could not be made out. Ask them, in a few words, to say it again.";
@@ -400,6 +402,10 @@ export class VoiceSession {
   private cueTimer: unknown = null;
   /** The thread on the screen of the window holding the call, as the app last said. */
   private focusedThread: string | null = null;
+  /** When the thread on screen changed, and from which (newest last, the last `SCREENS_KEPT`). */
+  private screenChanges: { at: number; from: string | null }[] = [];
+  /** When the user started speaking (newest last, the last `SCREENS_KEPT`). */
+  private speechStarts: number[] = [];
   /** The newest of the window's numbered reports of the thread on screen (`focus`). */
   private focusSeq = -1;
   /** Threads this session sent to or started: their finished turns are announced. */
@@ -455,7 +461,7 @@ export class VoiceSession {
       mute: () => this.mute(),
       ...(deps.stageInstructions === undefined ? {} : { stageInstructions: deps.stageInstructions }),
       links: this.links,
-      focused: () => this.focusedThread,
+      focused: (askedAt) => this.onScreenSince(askedAt),
       end: () => this.later(GOODBYE_MS, () => void this.end("ended by voice")),
     });
   }
@@ -647,8 +653,25 @@ export class VoiceSession {
       if (focusSeq < this.focusSeq) return false;
       this.focusSeq = focusSeq;
     }
+    if (threadId !== this.focusedThread) {
+      this.screenChanges.push({ at: this.clock.now(), from: this.focusedThread });
+      if (this.screenChanges.length > SCREENS_KEPT) this.screenChanges.shift();
+    }
     this.focusedThread = threadId;
     return true;
+  }
+
+  /**
+   * The thread on screen now, and every one on screen from the start of the words a response asked at `askedAt`
+   * answers (the last utterance committed by then, from its speech's start) until now.
+   */
+  private onScreenSince(askedAt: number): { threadId: string | null; onScreen: (string | null)[] } {
+    const now = this.focusedThread;
+    const spokenAt = this.utterances.lastCommitBefore(askedAt);
+    if (spokenAt === null) return { threadId: now, onScreen: [now] };
+    const began = this.speechStarts.filter((at) => at <= spokenAt).at(-1) ?? spokenAt;
+    const before = this.screenChanges.filter((change) => change.at >= began).map((change) => change.from);
+    return { threadId: now, onScreen: [...new Set([...before, now])] };
   }
 
   /**
@@ -1113,6 +1136,8 @@ export class VoiceSession {
     this.trace(call, event);
     switch (event.type) {
       case "input_audio_buffer.speech_started":
+        this.speechStarts.push(this.clock.now());
+        if (this.speechStarts.length > SCREENS_KEPT) this.speechStarts.shift();
         // Not activity yet: a cough starts speech too. Words reset the ten minutes once transcribed.
         call.userTalking = true;
         call.announcer.userSpeaking(true);
