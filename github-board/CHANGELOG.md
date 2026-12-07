@@ -5,6 +5,22 @@ Notable changes to `github-board`. The other plugins in this repository version 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.7.0
+
+### Added
+
+- **A thread started from a card shows that card in its thread context**: as a row in the card at the
+  thread's upper right, `repo#123` and the title, which opens the card on GitHub; and, where the
+  thread has no such card (a narrow window, a phone, a thread shown in a panel), above the composer.
+  A thread a card was only added to shows nothing there.
+
+### Changed
+
+- **Needs bb 0.51 or newer.** On an older bb, installs stay on 0.6.1.
+- The two palette commands open the board in the window that ran them.
+- The card on a thread's sidebar row no longer needs an experiment: it shows whenever Organize → Rows
+  → Metadata is enabled.
+
 ## 0.6.1
 
 ### Changed
