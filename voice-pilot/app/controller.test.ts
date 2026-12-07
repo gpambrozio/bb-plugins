@@ -47,11 +47,14 @@ class FakeLeg {
   close(): void {
     this.closed = true;
   }
+  /** The peer failed, as WebRTC reports it. */
+  onFailed: () => void = () => undefined;
 }
 
 vi.mock("./webrtc", () => ({
-  openLeg: async () => {
+  openLeg: async (options: { onFailed(): void }) => {
     const leg = new FakeLeg();
+    leg.onFailed = options.onFailed;
     legs.push(leg);
     return leg;
   },
@@ -1973,5 +1976,52 @@ describe("astra review 2, pass 3", () => {
     expect(own.voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user" });
     expect(own.calls.filter((call) => call.method === "session.resume")).toEqual([]);
     await own.voice.end("ended by you");
+  });
+
+  // Finding 20: when telling the server about a thread opened during the start failed, the call went live on the
+  // thread of before.
+  it("does not go live when the server cannot be told the thread on screen, and offers Talk again", async () => {
+    platform.value = "desktop";
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => fakeStream().stream } });
+    const { rpc: base, calls } = fakeRpc();
+    let release = () => undefined as void;
+    const rpc = {
+      call: async (method: string, input: Record<string, unknown>) => {
+        if (method === "session.start") await new Promise<void>((resolve) => (release = resolve));
+        if (method === "session.focus") throw new Error("bb is unreachable");
+        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
+      },
+    };
+    const voice = new VoiceController();
+    voice.attach(rpc as never);
+    voice.focus("thr_a");
+    voice.talk();
+    await flush();
+    voice.focus("thr_b");
+    release();
+    await flush();
+    expect(voice.snapshot.phase).toBe("idle");
+    expect(voice.snapshot.note).toContain("which thread is on screen");
+    expect(calls.find((call) => call.method === "session.end")?.input).toMatchObject({ sessionId: "vp_1" });
+    expect(legs.at(-1)?.closed).toBe(true);
+  });
+
+  // Finding 32: a phone call can mute the microphone and fail the peer together; within the three-second mute wait,
+  // the failure ended the session, with nothing left to pick up.
+  it("pauses for the interruption, not ends, when the peer fails while the system holds the microphone", async () => {
+    const { voice, calls, tracks } = await liveIn("mobile");
+    tracks[0]?.fire("mute");
+    legs[0]?.onFailed();
+    await flush();
+    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "interruption" });
+    expect(calls.some((call) => call.method === "session.end")).toBe(false);
+    expect(calls.find((call) => call.method === "session.pause")?.input).toMatchObject({ kind: "interruption" });
+    await voice.end("ended by you");
+    // With the microphone working, a failed peer still ends it.
+    const plain = await liveIn("desktop");
+    legs.at(-1)?.onFailed();
+    await flush();
+    expect(plain.voice.snapshot.phase).toBe("idle");
+    expect(plain.calls.find((call) => call.method === "session.end")?.input).toMatchObject({ reason: "the audio connection dropped" });
   });
 });

@@ -416,14 +416,10 @@ export class VoiceController {
       made = started.sessionId;
       if (!current()) return void (await abandon("ended while connecting"));
       this.sessionId = started.sessionId;
-      // Another thread came on screen while the start was out: the server hears of it before any tool can act on the
-      // thread of before (astra review 2, pass 2, finding 20). From here `focus` tells it as it changes.
-      if (this.focusedThread !== startedIn) {
-        await rpc.call("session.focus", { sessionId: started.sessionId, threadId: this.focusedThread }).catch(() => null);
-        if (!current()) return void (await abandon("ended while connecting"));
-      }
       await leg.accept(started.answerSdp);
       await leg.connected();
+      if (!current()) return void (await abandon("ended while connecting"));
+      await this.confirmFocus(rpc, started.sessionId, startedIn);
       if (!current()) return void (await abandon("ended while connecting"));
       this.set({ phase: "live" });
       this.startBeat();
@@ -625,6 +621,24 @@ export class VoiceController {
     return null;
   }
 
+  /**
+   * Before a call goes live, the server has the thread on screen now: `told` is the one it was given with the start or
+   * the resume, and any other is told again and answered. A thread opened while a Talk connected once reached the
+   * server only at the next heartbeat, and when telling it failed the call went live all the same, so "stop this
+   * thread" could stop the one of before (astra review 2, passes 2 and 3, finding 20). Throws when the server cannot
+   * be told: the start ends, offering Talk again, and a resume goes back to paused.
+   */
+  private async confirmFocus(rpc: Rpc, sessionId: string, told: string | null): Promise<void> {
+    while (this.focusedThread !== told) {
+      told = this.focusedThread;
+      try {
+        await rpc.call("session.focus", { sessionId, threadId: told });
+      } catch (error) {
+        throw new Error(`bb could not be told which thread is on screen (${error instanceof Error ? error.message : String(error)}).`);
+      }
+    }
+  }
+
   /** Back on the screen, or Resume tapped: a new microphone stream and leg for the paused session. */
   async resume(): Promise<void> {
     const rpc = this.rpc;
@@ -660,11 +674,14 @@ export class VoiceController {
       leg = await this.newLeg(stream, audio);
       if (!current()) return drop();
       this.leg = leg;
-      const { answerSdp } = await rpc.call("session.resume", { sessionId, sdp: leg.offer, threadId: this.focusedThread, intent: ++this.intents });
+      const resumedIn = this.focusedThread;
+      const { answerSdp } = await rpc.call("session.resume", { sessionId, sdp: leg.offer, threadId: resumedIn, intent: ++this.intents });
       made = true;
       if (!current()) return drop();
       await leg.accept(answerSdp);
       await leg.connected();
+      if (!current()) return;
+      await this.confirmFocus(rpc, sessionId, resumedIn);
       if (!current()) return;
       this.set({ phase: "live", pausedBy: null });
       this.startBeat();
@@ -786,9 +803,20 @@ export class VoiceController {
       audio,
       onSpeaking: (speaking) => this.set({ speaking: { ...this.state.speaking, ...speaking } }),
       onFailed: () => {
-        if (this.state.phase === "live") void this.end("the audio connection dropped");
+        if (this.state.phase !== "live") return;
+        // A phone call can mute the microphone and fail the peer together (bb shell's contract): within the mute's
+        // wait that once ended the session, with nothing left to pick up (astra review 2, pass 3, finding 32). It is
+        // an interruption, and picks up as one.
+        if (this.micInterrupted()) this.pause("a call or another app took the microphone", true, "interruption");
+        else void this.end("the audio connection dropped");
       },
     });
+  }
+
+  /** Whether the system holds the microphone now (muted by it, not by the user, or ended): an interruption. */
+  private micInterrupted(): boolean {
+    if (this.state.muted && this.micMuteTimer === null) return false;
+    return this.micMuteTimer !== null || (this.stream?.getAudioTracks().some((track) => track.muted === true || track.readyState === "ended") ?? false);
   }
 
   private startBeat(): void {
