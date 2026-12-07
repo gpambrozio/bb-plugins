@@ -358,6 +358,30 @@ describe("the hooks in a voice session", () => {
     await sessions.dispose();
   });
 
+  it("close the old call's talking and speaking pairs when a renewal switches calls during playback (astra review 2, pass 1, finding 8)", async () => {
+    const host = fakeHost();
+    const { realtime, clock, sessions } = voiceSessions(host);
+    const { sessionId } = await sessions.start("v=0 offer", STUDIO);
+    const first = realtime.last;
+    first.open();
+    await settle();
+    first.emit({ type: "response.created", response: { id: "resp_1" } });
+    first.emit({ type: "response.output_item.added", item: { type: "message" } });
+    first.emit({ type: "output_audio_buffer.started", response_id: "resp_1" });
+    first.emit({ type: "response.done", response: { id: "resp_1", status: "completed" } });
+    first.emit({ type: "input_audio_buffer.speech_started" });
+    await settle();
+    await sessions.renew(sessionId, "v=0 renewal");
+    realtime.last.open();
+    await settle();
+    // The stop comes on the call being retired, whose events no longer count.
+    first.emit({ type: "output_audio_buffer.stopped", response_id: "resp_1" });
+    await sessions.renewed(sessionId);
+    await clock.advance(8_000);
+    expect(host.runs.map((run) => run.event)).toEqual(["listening-started", "speaking-started", "talking-started", "talking-stopped", "speaking-stopped"]);
+    await sessions.dispose();
+  });
+
   it("run the old session's closing hooks before a new session's first, when a Talk takes over on the same machine", async () => {
     const host = fakeHost({ manual: true });
     const { realtime, sessions } = voiceSessions(host);

@@ -621,6 +621,8 @@ export class VoiceSession {
     this.cutUnheard(calls);
     this.call = null;
     this.retiring = null;
+    // A call left without a pause: its pairs close, as on a switch.
+    if (calls.length > 0) this.hooks?.reconnected();
     await Promise.all([...calls.map((call) => this.hangup(call)), this.hangUpCued()]);
     this.debug.add("session", `The app is back${away === null ? "" : ` after ${Math.round(away / 1000)} s`}: a new call picks the session up, with the talk so far`);
     const answer = await this.openCall(sdp, "resume", generation);
@@ -681,7 +683,12 @@ export class VoiceSession {
       throw new Error("A newer call for this voice session was asked for while this one was being made.");
     }
     const call = new Call(callId, this);
+    const switched = this.call !== null;
     this.call = call;
+    // The old call's events count no more from here (`onEvent`), so the ones that would close its talking and
+    // speaking pairs never come: they close now, as after a lost connection. A renewal during playback once left a
+    // ducking hook at "speaking-started" (astra review 2, pass 1, finding 8).
+    if (switched) this.hooks?.reconnected();
     this.deps.log.info(`Voice session ${this.id}: call ${callId} made (${why})${over}, model ${this.config.model}, reasoning ${this.config.effort}.`);
     this.openSideband(call, why);
     if (this.renewTimer !== null) this.clock.clearTimeout(this.renewTimer);
