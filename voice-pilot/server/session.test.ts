@@ -1824,6 +1824,56 @@ describe("the conversation, across a pause or a renewal", () => {
       expect(turns(next)).toHaveLength(1);
     });
 
+    // Astra review 2, pass 6, finding 36: words committed on the call just before the renewal began, their transcript
+    // still on its way, were neither waited for nor asked for again.
+    it("committed just before the renewal began are waited for, and asked again when they never come", async () => {
+      const harness = await started();
+      await respond(harness.sideband);
+      const { sessions, sessionId, sideband, clock, realtime } = harness;
+      await clock.advance(1_000);
+      sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_before" });
+      await sessions.renew(sessionId, "v=0 renewal");
+      const next = realtime.last;
+      next.open();
+      await settle();
+      const switched = sessions.renewed(sessionId);
+      await settle();
+      expect(realtime.hungUp).toEqual([]);
+      sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u_before", transcript: "Which thread failed?" });
+      await switched;
+      expect(next.messages().some((message) => message.text === "Which thread failed?")).toBe(true);
+      expect(turns(next)).toHaveLength(1);
+
+      // Its transcript never comes: the new call asks for the words again.
+      const other = await started();
+      await respond(other.sideband);
+      await other.clock.advance(1_000);
+      other.sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_before" });
+      await other.sessions.renew(other.sessionId, "v=0 renewal");
+      const fresh = other.realtime.last;
+      fresh.open();
+      await settle();
+      const done = other.sessions.renewed(other.sessionId);
+      await other.clock.advance(TRANSCRIPT_WAIT_MS);
+      await done;
+      expect(fresh.items().some((item) => item.includes("could not be made out"))).toBe(true);
+      expect(turns(fresh)).toHaveLength(1);
+
+      // One whose transcription failed before the renewal began was answered on the old call: the switch waits for nothing.
+      const failed = await started();
+      await respond(failed.sideband);
+      await failed.clock.advance(1_000);
+      failed.sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_failed" });
+      failed.sideband.emit({ type: "conversation.item.input_audio_transcription.failed", item_id: "u_failed" });
+      await settle();
+      await failed.sessions.renew(failed.sessionId, "v=0 renewal");
+      failed.realtime.last.open();
+      await settle();
+      void failed.sessions.renewed(failed.sessionId);
+      await settle();
+      expect(failed.realtime.hungUp).toEqual(["rtc_1"]);
+    });
+
     it("still being transcribed at the switch are waited for, and asked again when they never come", async () => {
       const { sessions, sessionId, sideband, next, clock } = await renewing();
       next.open();
