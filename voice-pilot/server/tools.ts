@@ -844,6 +844,9 @@ export class VoiceTools {
     // On the user's own words since it was read, asking to deny it: never on the model's say-so.
     const words = await this.deps.words(Math.max(wordsFrom, this.consumedTo), askedAt);
     if (!askedToDeny(words)) {
+      // Words that were no plain denial are spent, so the answer to asking again starts after them (astra review 2,
+      // pass 2, finding 19): "maybe deny it" kept refusing a clear "deny it" after it.
+      if (words !== null) this.read.set(`${pending.threadId}/${pending.interactionId}`, { ...found.entry, wordsFrom: askedAt });
       return fail(
         words === null
           ? "The user has not asked to deny it since it was read. Deny it only when they ask; approving it is done in bb."

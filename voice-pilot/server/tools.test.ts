@@ -641,6 +641,19 @@ describe("approvals", () => {
     }
   });
 
+  // Astra review 2, pass 2, finding 19: after "maybe deny it" the voice asks again, and the plain "deny it" that
+  // answers is taken on its own, not with the words that were no denial.
+  it("are denied on a plain answer after asking again", async () => {
+    const { run, bb, say } = withApproval();
+    await run("read_question", { thread_id: "thr_a" });
+    await say("Maybe deny it.");
+    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them whether to deny it") });
+    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("has not asked to deny it") });
+    await say("Deny it.");
+    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: true, sent: "deny it" });
+    expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "deny" }]);
+  });
+
   it("need a read first, and a deny bb offers", async () => {
     const { run, bb, say } = withApproval(commandApproval("thr_a", "int_a1", ["allow_once"]));
     await say("Deny it.");

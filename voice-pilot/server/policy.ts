@@ -177,13 +177,16 @@ const DENY_LEAD = new Set("ok okay yeah yes sure um uh hmm so well just right al
 const DENY_TAIL = new Set("please thanks thank you then now right now".split(" "));
 /** Sentences that are only filler, around a denial: "Hmm. Okay. Deny it." */
 const DENY_FILLER = new Set(["", ...DENY_LEAD, ...DENY_TAIL]);
+/** Filler that says no: before a denial it changes nothing ("No. Deny it."), after one it takes it back. */
+const DENY_RETRACT = new Set(["no", "nope"]);
 
 /**
  * Whether `words` are a complete, affirmative instruction to deny what was read, and nothing else: every sentence
  * is a plain denial ("deny it", "reject that one", "okay, decline it, please") or filler, at least one is a denial,
  * and none is a question. "Don't deny it", "I haven't decided whether to reject it", "I don't want you to deny it",
  * "reject it if it touches main" and "what happens if I deny it?" are not (astra review 2, pass 1, finding 3): the
- * voice asks again. On your transcript only.
+ * voice asks again. A no after a denial takes it back: "Reject it. No. No." is not one (pass 2, finding 3). On your
+ * transcript only.
  */
 export function askedToDeny(words: string | null): boolean {
   if (words === null) return false;
@@ -202,6 +205,7 @@ export function askedToDeny(words: string | null): boolean {
     const core = tokens.slice(from, to).join(" ");
     if (DENY_UTTERANCES.has(core)) denied = true;
     else if (!DENY_FILLER.has(core)) return false;
+    else if (denied && tokens.some((word) => DENY_RETRACT.has(word))) return false;
   }
   return denied;
 }

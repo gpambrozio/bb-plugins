@@ -57,6 +57,10 @@ describe("askedToDeny", () => {
     "No need to deny it.",
     "What happens if I deny it?",
     "Deny it. Actually, wait.",
+    // A no after a denial takes it back (pass 2, finding 3); "No. Deny it." above stays a denial.
+    "Reject it. No. No.",
+    "Deny it. Nope.",
+    "Deny it. Okay, no.",
     "Okay.",
     "",
     null,
