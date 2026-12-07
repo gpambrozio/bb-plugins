@@ -29,6 +29,9 @@ export interface Leg {
  */
 export type LegPlayback = { played: boolean | null; refused: string | null };
 
+/** How long a leg may take to connect before it counts as failed. */
+export const CONNECT_TIMEOUT_MS = 20_000;
+
 /** A server event from the data channel. */
 export type RealtimeEvent = { type: string; [key: string]: unknown };
 
@@ -76,23 +79,48 @@ export async function openLeg(options: {
   };
   let failed = false;
   const waiters: { resolve(): void; reject(error: Error): void }[] = [];
+  const failure = () => new Error("The audio connection to OpenAI failed.");
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "connected") for (const waiter of waiters.splice(0)) waiter.resolve();
     if ((pc.connectionState === "failed" || pc.connectionState === "closed") && !failed) {
       failed = true;
-      for (const waiter of waiters.splice(0)) waiter.reject(new Error("The audio connection to OpenAI failed."));
+      for (const waiter of waiters.splice(0)) waiter.reject(failure());
       options.onFailed();
     }
+  };
+  /**
+   * Settles once the peer connects or fails, and within `CONNECT_TIMEOUT_MS`. A peer that failed before anyone
+   * waited had drained an empty list, and the wait never settled: a resume stayed on "Coming back…" (astra review 2,
+   * pass 2, finding 28).
+   */
+  const connected = (): Promise<void> => {
+    if (pc.connectionState === "connected") return Promise.resolve();
+    if (failed || pc.connectionState === "failed" || pc.connectionState === "closed") return Promise.reject(failure());
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        resolve: () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        reject: (error: Error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      };
+      const timer = setTimeout(() => {
+        const at = waiters.indexOf(waiter);
+        if (at >= 0) waiters.splice(at, 1);
+        reject(new Error(`The audio connection to OpenAI did not connect within ${CONNECT_TIMEOUT_MS / 1000} s.`));
+      }, CONNECT_TIMEOUT_MS);
+      waiters.push(waiter);
+    });
   };
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
   return {
     offer: offer.sdp ?? "",
     accept: (answerSdp) => pc.setRemoteDescription({ type: "answer", sdp: answerSdp }),
-    connected: () =>
-      pc.connectionState === "connected"
-        ? Promise.resolve()
-        : new Promise((resolve, reject) => waiters.push({ resolve, reject })),
+    connected,
     send: (event) => {
       if (channel.readyState !== "open") return false;
       try {
@@ -110,6 +138,7 @@ export async function openLeg(options: {
     playback: () => ({ ...playback }),
     close: () => {
       failed = true;
+      for (const waiter of waiters.splice(0)) waiter.reject(new Error("The audio connection was closed."));
       listeners.clear();
       pc.onconnectionstatechange = null;
       channel.close();
