@@ -33,6 +33,7 @@ FirstMate now needs bb 0.51 or newer. On bb 0.47 to 0.50 it stays at 0.12.
 
 - **A deleted worker leaves the board at once**, instead of at the next refresh.
 
+## 0.12.0
 
 ### Added
 
