@@ -128,8 +128,8 @@ describe("read_reply", () => {
         "- Row 2: PR: [link 2]; What: Rate limits per key; Next: The reviewer",
       ].join("\n"),
       links: [
-        { link: 1, url: "https://github.com/acme/web/pull/20" },
-        { link: 2, url: "https://github.com/acme/api/pull/7" },
+        { link: 1, to: "github.com/acme/web/pull/20" },
+        { link: 2, to: "github.com/acme/api/pull/7" },
       ],
       note: expect.stringMatching(/never read URLs/u),
     });
@@ -146,6 +146,20 @@ describe("read_reply", () => {
     expect(second.reply).not.toContain("Line 1 ");
     expect(second.links.length).toBeGreaterThan(0);
     expect(second.links.every((link) => second.reply.includes(`[link ${link.link}]`))).toBe(true);
+  });
+
+  // Astra review 2, pass 3, finding 35: four short labels with 1,300-character download addresses made one result of
+  // 5,731 characters, which the realtime layer cut, with no next part for the voice to ask for.
+  it("keeps every part within a tool result however long its links' addresses, and opens them by number", async () => {
+    const { run, bb, links } = setup();
+    const url = (n: number) => `https://downloads.example.com/artifacts/build-${n}.zip?token=${"x".repeat(1_300)}`;
+    bb.replies.set("thr_a", [1, 2, 3, 4].map((n) => `- [Build ${n}](${url(n)})`).join("\n"));
+    const first = (await run("read_reply", { thread_id: "thr_a" })) as { links: { link: number; to: string }[] };
+    expect(JSON.stringify(first).length).toBeLessThan(4_000);
+    expect(first.links[0]).toEqual({ link: 1, to: "downloads.example.com/artifacts/build-1.zip" });
+    expect(JSON.stringify(first)).not.toContain("token=");
+    await run("open_link", { link: 4 });
+    expect(links.at(-1)?.url).toBe(url(4));
   });
 
   it("says when there is no reply, and refuses a thread that is not there", async () => {
@@ -261,7 +275,7 @@ describe("open_link", () => {
   it("shows a thread link in bb, in the window holding the call", async () => {
     const { run, bb, opened, links } = setup();
     bb.replies.set("thr_a", "See [the worker's report](@thread:thr_a#msg=4).");
-    expect(await run("read_reply", { thread_id: "thr_a" })).toMatchObject({ reply: "See the worker's report [link 1].", links: [{ link: 1, url: "bb:thread/thr_a#msg=4" }] });
+    expect(await run("read_reply", { thread_id: "thr_a" })).toMatchObject({ reply: "See the worker's report [link 1].", links: [{ link: 1, to: "a bb thread" }] });
     expect(await run("open_link", { link: 1 })).toEqual({ ok: true, opened: "the thread Fix the login test" });
     expect(opened).toEqual(["thr_a"]);
     expect(links).toEqual([]);

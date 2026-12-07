@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { DEBUG_MAX_SESSION_CHARS, DEBUG_MAX_TEXT, DebugLog, type DebugEntry } from "./debug-log";
 import { DEBUG_KEEP_SESSIONS, DEBUG_MIGRATIONS, DebugStore } from "./debug-store";
 import { VoiceSessions } from "./session";
-import { FakeBb, FakeClock, FakeRealtime, quietLog, settle } from "./testing/fakes";
+import { FakeBb, FakeClock, FakeRealtime, quietLog, settle, thread } from "./testing/fakes";
 
 function store(bb: BbPluginApi, warnings: string[] = []): DebugStore {
   const db = bb.storage.database();
@@ -167,11 +167,12 @@ describe("the kept debug logs", () => {
   // Astra review pass 3, finding 10: an answer past the tool output cap was logged as a cut of its own JSON text,
   // where the escaped quotes hid a quoted password; and `password: value` passed as it was.
   /** A session that reads `reply` with read_reply, and every row it stored. */
-  async function readReplyRows(reply: string) {
+  async function readReplyRows(reply: string, title?: string) {
     const clock = new FakeClock();
     const host = createFakePluginHost({ pluginId: "voice-pilot" });
     const fakeBb = new FakeBb();
     fakeBb.replies.set("thr_a", reply);
+    if (title !== undefined) fakeBb.threads.set("thr_a", thread("thr_a", { title }));
     const { sessions, realtime } = voiceSessions(host.bb, clock, new FakeRealtime(), fakeBb);
     const { sessionId } = await sessions.start("v=0 offer", null, "thr_a", false, null);
     const sideband = realtime.last;
@@ -185,14 +186,14 @@ describe("the kept debug logs", () => {
     const rows = host.bb.storage.database().prepare("SELECT * FROM debug_entries WHERE session_id = ?").all(sessionId) as Array<{ kind: string }>;
     return { sent, rows };
   }
-  const artifact = (n: number) => `[artifact ${n}](https://example.com/artifacts/${"a".repeat(1_500)}${n})`;
 
   // Astra review pass 3, finding 10: an answer past the tool output cap was logged as a cut of its own JSON text,
   // where the escaped quotes hid a quoted password. Two guards close it, each alone: the log takes the answer
   // itself, scrubbed value by value before any cut, and the scrub reads escaped quotes.
   it("store no quoted secret from a tool answer past the output cap, in any row of the session", async () => {
     const marker = "marker-4b2e81";
-    const { sent, rows } = await readReplyRows([`Deployed with PASSWORD="${marker}".`, artifact(1), artifact(2), artifact(3), "Done."].join("\n"));
+    // A reply's parts fit a tool answer, links and all; a thread title as long as this one does not.
+    const { sent, rows } = await readReplyRows([`Deployed with PASSWORD="${marker}".`, "Done."].join("\n"), `The release ${"a".repeat(4_000)}`);
     // The answer was over the cap, so the model got a cut copy.
     expect(sent.some((event) => event.includes("cut short"))).toBe(true);
     expect(rows.map((row) => row.kind)).toContain("tool-result");

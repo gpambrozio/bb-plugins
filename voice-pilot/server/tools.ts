@@ -31,7 +31,7 @@ import type { DebugLog } from "./debug-log";
 import { RateLimit, SendGate, askedToDeny, saidYes } from "./policy";
 import type { StageRequest, StageResult } from "./prompt-edits";
 import { errorText, type Clock } from "./ports";
-import { LinkList, linksIn, parts, readableReply } from "./rich";
+import { LinkList, linkBrief, linksIn, parts, readableReply } from "./rich";
 import { spokenForm } from "./spoken-form";
 import { buildAnswers, findQuestion, nextQuestion, notASkip, parsePending, questionAloud, readAloud, spoken, type Answers, type Pending, type Pick } from "./questions";
 
@@ -294,6 +294,8 @@ export const CONFIRM_WINDOW_MS = 2 * 60_000;
 export const REPLY_PART_CHARS = 2_400;
 /** The most one part and its links may take, as JSON, leaving room for the rest of the result. */
 const REPLY_PART_MAX = 3_400;
+/** The smallest part: a line of links, each a few words with its number. */
+const REPLY_PART_MIN = 200;
 
 const THREAD = /^thr_[A-Za-z0-9_-]{1,80}$/u;
 const PROJECT = /^proj_[A-Za-z0-9_-]{1,80}$/u;
@@ -502,13 +504,16 @@ export class VoiceTools {
     };
   }
 
-  /** A reply's text in parts small enough that each, with its links, fits a tool result. */
-  private replyParts(text: string): { text: string; links: { link: number; url: string }[] }[] {
+  /**
+   * A reply's text in parts small enough that each, encoded with its links, fits a tool result. A link is its number
+   * and where it goes in brief (`linkBrief`), never its whole address, so a part's size is bounded by its text.
+   */
+  private replyParts(text: string): { text: string; links: { link: number; to: string }[] }[] {
     let size = REPLY_PART_CHARS;
     for (;;) {
-      const cut = parts(text, size).map((part) => ({ text: part, links: linksIn(part, this.links).map((link) => ({ link: link.n, url: link.url })) }));
-      if (size <= 400 || cut.every((part) => JSON.stringify(part).length <= REPLY_PART_MAX)) return cut;
-      size = Math.floor(size * 0.75);
+      const cut = parts(text, size).map((part) => ({ text: part, links: linksIn(part, this.links).map((link) => ({ link: link.n, to: linkBrief(link.url) })) }));
+      if (size <= REPLY_PART_MIN || cut.every((part) => JSON.stringify(part).length <= REPLY_PART_MAX)) return cut;
+      size = Math.max(REPLY_PART_MIN, Math.floor(size * 0.75));
     }
   }
 

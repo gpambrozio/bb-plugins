@@ -255,6 +255,26 @@ export function threadLink(threadId: string, message?: string): string {
   return `bb:thread/${threadId}${message === undefined ? "" : `#msg=${message}`}`;
 }
 
+/** The most a link's `linkBrief` takes. */
+export const LINK_BRIEF_MAX = 80;
+
+/**
+ * Where a link goes, in brief, for the voice to name it by ("the login pull request"): its site and path, never the
+ * whole address, which stays in the session's `LinkList` for `open_link` to open by number. Four links with long
+ * download addresses once made one tool result too large to page (astra review 2, pass 3, finding 35).
+ */
+export function linkBrief(url: string): string {
+  if (url.startsWith("bb:thread/")) return "a bb thread";
+  let where = url;
+  try {
+    const parsed = new URL(url);
+    if (parsed.host !== "") where = `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`;
+  } catch {
+    // Named as it is written, cut short.
+  }
+  return where.length > LINK_BRIEF_MAX ? `${where.slice(0, LINK_BRIEF_MAX - 1)}…` : where;
+}
+
 /** Plain text with its URLs and thread mentions replaced by numbered links. */
 function linked(text: string, links: LinkList): string {
   return text
