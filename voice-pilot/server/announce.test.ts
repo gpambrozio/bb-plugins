@@ -57,6 +57,16 @@ describe("a scripted announcement's words", () => {
     const failed = { title: "Fix the login test", project: "web", news: "failed" as const };
     expect(tellsNews("Fix the login test is waiting on you.", failed)).toBe(false);
     expect(tellsNews("Fix the login test in web failed.", failed)).toBe(true);
+    // Astra review 2, pass 6, finding 43: the title's own words say nothing of what happened to it.
+    const approval = { title: "Fix approval dialog", project: "web", news: "waiting" as const };
+    expect(tellsNews("I sent your message to Fix approval dialog.", approval)).toBe(false);
+    expect(tellsNews("Fix approval dialog in web is waiting on you.", approval)).toBe(true);
+    const crash = { title: "Investigate crash on startup", project: "web", news: "failed" as const };
+    expect(tellsNews("I sent your note to Investigate crash on startup.", crash)).toBe(false);
+    expect(tellsNews("Investigate crash on startup in web failed.", crash)).toBe(true);
+    const retry = { title: "Retry failed jobs", project: "web", news: "failed" as const };
+    expect(tellsNews("I sent your note to Retry failed jobs.", retry)).toBe(false);
+    expect(tellsNews("Retry failed jobs in web failed.", retry)).toBe(true);
     // A finished turn is told in the model's words: its name is enough.
     expect(tellsNews("Fix the login test: the agent pushed the fix.", { title: "Fix the login test", project: "web", news: "finished", replied: true })).toBe(true);
   });

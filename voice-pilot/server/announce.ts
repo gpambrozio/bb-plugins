@@ -111,10 +111,27 @@ const NEWS_WORDS: Partial<Record<ThreadNews, RegExp>> = {
   failed: /\b(?:fail\w*|error\w*|crash\w*|broke\w*|stopped)\b/iu,
 };
 
-/** Whether `said` tells subject's news: names its thread and, for a scripted one, says what happened to it. */
+/**
+ * Whether `said` tells subject's news: names its thread and, for a scripted one, says what happened to it in words of
+ * its own, not the thread's: "I sent your message to Fix approval dialog" once passed for that thread's waiting, its
+ * title saying "approval" (astra review 2, pass 6, finding 43).
+ */
 export function tellsNews(said: string, subject: Subject): boolean {
   const news = NEWS_WORDS[subject.news];
-  return namesThread(said, subject.title) && (news === undefined || news.test(said));
+  if (!namesThread(said, subject.title)) return false;
+  if (news === undefined) return true;
+  // Each of the thread's words is taken out once: a thread titled "Retry failed jobs" still fails in so many words.
+  const rest = words(said);
+  for (const word of words(`${subject.title} ${subject.project ?? ""}`)) {
+    const at = rest.indexOf(word);
+    if (at !== -1) rest.splice(at, 1);
+  }
+  return news.test(rest.join(" "));
+}
+
+/** Every word of `text`, in lower case, punctuation aside. */
+function words(text: string): string[] {
+  return text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
 /** Whether `said` names the thread titled `title`: at least half of the title's words are in it. */
