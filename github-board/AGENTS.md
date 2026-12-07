@@ -278,6 +278,10 @@ Add to chat writes no metadata, so only threads the board started have a card.
   `>=0.51`, which has it, but it is experimental, so a bb that drops it loses only the context item
   rather than the whole app. The other slots, and `navPanel.experimental_usePageTitle` (the template
   page names itself), are older than 0.51 and registered directly.
+- **Shots:** `shots/shots.mjs` (`npm run shots -- github-board` in `tools/shots`) draws a thread started
+  through the plugin's own `send` RPC on the scripted agent, with a made-up card; it needs no `gh`. The
+  card shows only beside a transcript wide enough for both, so the desktop stills are 1680 px wide.
+  `board.png` and `send-to-chat.png` predate it: the dev bb has no `gh`, so it cannot draw a board.
 - The cards' parse (`cardFromMetadata`) reads only the four fields it draws, so a card written by
   another version of the board, whose other fields differ, still shows.
 

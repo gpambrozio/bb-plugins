@@ -40,6 +40,12 @@ _The board: issues, draft pull requests and open pull requests across the reposi
 
 _**Send to chat** starts a thread from a card with its column's prompt template._
 
+![A thread started from a card, with the card as a row of the thread context card at the upper right](docs/screenshots/thread-context-card-light.png)
+
+_The thread then shows its card in the thread context card, or above the composer on a phone or a narrow pane._
+
+![The card's row in the thread context card moving above the composer as the window narrows](docs/screenshots/thread-context.gif)
+
 ## What you need
 
 - bb 0.51 or later. On bb 0.47 to 0.50, install with `@^0.6.0` instead of `@>=0.6.0`; on bb 0.46, with
