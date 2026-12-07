@@ -19,8 +19,11 @@
  * Run as `node .github/scripts/check-changelog-bump.mjs <base-commit>` from the repository root,
  * with `<base-commit>` and the release tags present in the local clone. The comparison is two-dot,
  * base against the working tree's `HEAD`, which on a pull request is the merge GitHub built — so
- * it sees what the pull request would change in the base, and nothing the base changed since. An
- * empty `<base-commit>` (a run that is not for a pull request) has nothing to compare and passes.
+ * it sees what the pull request would change in the base. The base must be that merge's own base
+ * side, `HEAD^1`, which is what `checks.yml` passes. The event's `pull_request.base.sha` can name
+ * an older main, and then every release merged to main since reads as a bump made in the pull
+ * request (#154). An empty `<base-commit>` (a run that is not for a pull request) has nothing to
+ * compare and passes.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
