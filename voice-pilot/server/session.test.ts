@@ -782,6 +782,32 @@ describe("announcements", () => {
     expect(await hearAll(third)).toEqual([expect.stringContaining('"Docs in web failed."')]);
   });
 
+  // Astra review 2, pass 6, on finding 45: a resume's check that finished after the user paused again, while the call
+  // stayed up for "Pausing", must leave that pause alone.
+  it("leave a newer pause alone when a resume's check finishes on a call kept up for its \"Pausing\"", async () => {
+    const { sessions, realtime, sessionId, bb } = await quiet({ phone: true });
+    await sessions.pause(sessionId, "bb left the screen");
+    let release = () => undefined as void;
+    const interactions = bb.interactions.bind(bb);
+    bb.interactions = async (threadId: string) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return interactions(threadId);
+    };
+    bb.pending.set("thr_a", [providerQuestion("thr_a", "int_1")]);
+    sessions.news("waiting", "thr_a", "int_1");
+    await settle();
+    await sessions.resume(sessionId, "v=0 back");
+    const resumed = realtime.last;
+    resumed.open();
+    await settle();
+    expect(await sessions.pause(sessionId, "paused by you", "pause_2", "user", true)).toBe(true);
+    release();
+    await settle();
+    expect(sessions.current()?.isPaused).toBe(true);
+    expect(resumed.ofType("response.create").filter((event) => event.event_id === "vp_resume")).toHaveLength(0);
+    expect(resumed.messages().some((message) => message.text.startsWith("[voice-pilot-resumed]"))).toBe(false);
+  });
+
   it("keep the news that came while a resume's check was under way", async () => {
     const { sessions, realtime, sessionId, bb } = await quiet({ phone: true });
     await sessions.pause(sessionId, "bb left the screen");
