@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { DebugLog } from "./debug-log";
-import { TRANSCRIPT_WAIT_MS, UtteranceLog } from "./policy";
+import { TRANSCRIPT_WAIT_MS, UTTERANCE_MAX_AGE_MS, UtteranceLog } from "./policy";
 import { PromptEdits } from "./prompt-edits";
 import { TOOLS, VoiceTools, roughly, type ToolDeps } from "./tools";
 import { FakeBb, FakeClock, commandApproval, fileChangeApproval, providerQuestion, thread } from "./testing/fakes";
@@ -424,6 +424,25 @@ describe("bb's questions", () => {
     expect(bb.pending.get("thr_a")).toHaveLength(1);
     await say("The second one.");
     expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: true, answered: "SQLite" });
+  });
+
+  // Astra review 2, pass 5, finding 46: "Keep the production database unchanged" and, just over three minutes later,
+  // "Use the copy from Tuesday" sent the second sentence alone, as the whole answer.
+  it("stay open when the start of the answer is no longer kept, and take the whole of it again", async () => {
+    const { run, bb, say, clock } = withQuestion();
+    await run("read_question", { thread_id: "thr_a" });
+    await say("Keep the production database unchanged.");
+    await clock.advance(UTTERANCE_MAX_AGE_MS);
+    await say("Use the copy from Tuesday.");
+    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ use_spoken_words: true }] })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Ask them for their whole answer again, in one go"),
+    });
+    expect(bb.answers).toEqual([]);
+    expect(bb.pending.get("thr_a")).toHaveLength(1);
+    await say("Keep the production database unchanged, and use the copy from Tuesday.");
+    await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ use_spoken_words: true }] });
+    expect(bb.answers[0]?.answers).toEqual({ q0: { selected: [], freeText: "Keep the production database unchanged, and use the copy from Tuesday." } });
   });
 
   it("are answered with the user's choice, and the result says what was sent", async () => {

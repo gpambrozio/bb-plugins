@@ -34,14 +34,19 @@ const KEPT = 40;
 /** The most of your words one read returns; the oldest segments go first. */
 export const MAX_WORDS_CHARS = 4_000;
 
-/** What the user said in a span, and whether all of it was transcribed (`UtteranceLog.answer`). */
+/**
+ * What the user said in a span (`UtteranceLog.answer`): `complete` when every word of it is in `words`. `lost` when
+ * some were said but are no longer kept: older than `UTTERANCE_MAX_AGE_MS`, pushed out of the last `KEPT`
+ * utterances, or past `MAX_WORDS_CHARS`. Such an answer is not complete either.
+ */
 export interface Answer {
   words: string | null;
   complete: boolean;
+  lost: boolean;
 }
 
 /** Transcripts joined in order, kept to `MAX_WORDS_CHARS` (the oldest dropped first); null for nothing. */
-function joined(texts: readonly string[]): string | null {
+function joined(texts: readonly string[]): { text: string | null; cut: boolean } {
   const said = texts.filter((text) => text !== "");
   const kept: string[] = [];
   let length = -1;
@@ -50,19 +55,27 @@ function joined(texts: readonly string[]): string | null {
     kept.unshift(text);
     length += 1 + text.length;
   }
-  return kept.length === 0 ? null : kept.join(" ");
+  return { text: kept.length === 0 ? null : kept.join(" "), cut: kept.length < said.length };
+}
+
+/** Whether an utterance may hold words: one with a transcript of silence holds none. */
+function spoke(item: Utterance): boolean {
+  return item.text !== "" || item.failed === true;
 }
 
 export class UtteranceLog {
   private readonly items: Utterance[] = [];
   private waiters: (() => void)[] = [];
+  /** When the newest utterance that may have held words and was pushed out of the `KEPT` was committed. */
+  private droppedAt = Number.NEGATIVE_INFINITY;
 
   constructor(private readonly clock: Clock) {}
 
   committed(itemId: string): void {
     if (this.items.some((item) => item.itemId === itemId)) return;
     this.items.push({ itemId, committedAt: this.clock.now(), text: null });
-    if (this.items.length > KEPT) this.items.shift();
+    const dropped = this.items.length > KEPT ? this.items.shift() : undefined;
+    if (dropped !== undefined && spoke(dropped)) this.droppedAt = Math.max(this.droppedAt, dropped.committedAt);
   }
 
   transcribed(itemId: string, text: string): void {
@@ -86,11 +99,17 @@ export class UtteranceLog {
    * read-back, a question's answer) acts only on a complete one: "Deny it" and then an utterance whose transcript
    * failed ("No, wait", for all anyone knows) once denied (astra review 2, pass 3, finding 31), and words and
    * completeness read in two waits once let a late "No, wait" complete the earlier words (pass 4, finding 31).
+   * Words no longer kept (`lost`) make it incomplete too: "Keep the production database unchanged" and, over three
+   * minutes later, "Use the copy from Tuesday" once answered a question with the second alone (pass 5, finding 46).
    */
   async answer(from: number, to: number): Promise<Answer> {
     await this.until(() => this.within(from, to).every((item) => item.text !== null), TRANSCRIPT_WAIT_MS);
-    const items = this.within(from, to);
-    return { words: joined(items.map((item) => item.text ?? "")), complete: items.every((item) => item.text !== null && item.failed !== true) };
+    const now = this.clock.now();
+    const spanned = this.items.filter((item) => item.committedAt > from && item.committedAt <= to);
+    const items = spanned.filter((item) => now - item.committedAt <= UTTERANCE_MAX_AGE_MS);
+    const { text, cut } = joined(items.map((item) => item.text ?? ""));
+    const lost = cut || spanned.some((item) => !items.includes(item) && spoke(item)) || (this.droppedAt > from && this.droppedAt <= to);
+    return { words: text, complete: !lost && items.every((item) => item.text !== null && item.failed !== true), lost };
   }
 
   private within(from: number, to: number): Utterance[] {

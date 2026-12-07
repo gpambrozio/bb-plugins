@@ -342,6 +342,13 @@ interface ReadEntry {
 
 /** What a decision on words that are not all there answers: they are spent, and a fresh answer is asked for. */
 const INCOMPLETE = "Part of what the user said since could not be transcribed, so their answer may be missing words (a \"no, wait\"). Nothing was done. Ask them again, and wait for a fresh answer.";
+/** An answer whose opening is no longer kept: too old, or too long. */
+const LOST = "The start of what the user said since is no longer kept (it was said too long ago, or the whole of it is too long), so their answer may be missing words. Nothing was done. Ask them for their whole answer again, in one go, and wait for it.";
+
+/** What to tell the voice of an answer that is not complete. */
+function incomplete(answer: Answer): string {
+  return answer.lost ? LOST : INCOMPLETE;
+}
 
 /** One session's tools: what was read, a link that waits for a yes, and the limits on sends. */
 export class VoiceTools {
@@ -620,8 +627,9 @@ export class VoiceTools {
     // (another question it asked after takes the words said after it), and in words no other answer used.
     const to = Math.min(askedAt, heard.until ?? askedAt);
     const from = Math.max(heard.heardAt, this.consumedTo);
-    const { words, complete } = await this.deps.answer(from, to);
-    if (!complete) return { expired: INCOMPLETE };
+    const answer = await this.deps.answer(from, to);
+    const { words, complete } = answer;
+    if (!complete) return { expired: incomplete(answer) };
     return { yes: saidYes(words), words };
   }
 
@@ -801,13 +809,14 @@ export class VoiceTools {
     if (picks.length === 0) return fail("Give the user's answer to each question.");
     // Every answer, an option as much as free text, is in words the user said for it: since it was read, and
     // since the last answer to any question (review pass 3).
-    const { words, complete } = await this.deps.answer(Math.max(wordsFrom, this.consumedTo), askedAt);
+    const answer = await this.deps.answer(Math.max(wordsFrom, this.consumedTo), askedAt);
+    const { words, complete } = answer;
     // Part of the answer could not be transcribed: nothing is kept or sent, the question stays open, and those words
     // are spent, so the answer to asking again is taken on its own. "The first one" and then a failed transcript once
     // sent the first option (astra review 2, pass 4, finding 37).
     if (!complete) {
       this.read.set(key, { ...found.entry, wordsFrom: askedAt });
-      return fail(INCOMPLETE);
+      return fail(incomplete(answer));
     }
     if (words === null) return fail("The user has not answered since it was read. Ask them, and wait for their answer.");
     // A form of several questions takes one answer at a time, to the question asked: the next one in order. One
@@ -887,10 +896,11 @@ export class VoiceTools {
     if (!pending.canDeny) return fail("bb does not offer to deny it. It is decided in bb.");
     // On the user's own words since it was read, asking to deny it: never on the model's say-so.
     const from = Math.max(wordsFrom, this.consumedTo);
-    const { words, complete } = await this.deps.answer(from, askedAt);
+    const answer = await this.deps.answer(from, askedAt);
+    const { words, complete } = answer;
     if (!complete) {
       this.read.set(`${pending.threadId}/${pending.interactionId}`, { ...found.entry, wordsFrom: askedAt });
-      return fail(INCOMPLETE);
+      return fail(incomplete(answer));
     }
     if (!askedToDeny(words)) {
       // Words that were no plain denial are spent, so the answer to asking again starts after them (astra review 2,

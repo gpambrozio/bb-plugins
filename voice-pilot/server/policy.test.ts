@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_WORDS_CHARS, askedToDeny, isNoise, RateLimit, SendGate, TRANSCRIPT_WAIT_MS, UtteranceLog, saidYes } from "./policy";
+import { MAX_WORDS_CHARS, askedToDeny, isNoise, RateLimit, SendGate, TRANSCRIPT_WAIT_MS, UTTERANCE_MAX_AGE_MS, UtteranceLog, saidYes } from "./policy";
 import { FakeClock, settle } from "./testing/fakes";
 
 describe("saidYes", () => {
@@ -77,17 +77,17 @@ describe("UtteranceLog", () => {
     const start = clock.now() - 1;
     log.committed("a");
     log.transcribed("a", "Deny it.");
-    expect(await log.answer(start, clock.now())).toEqual({ words: "Deny it.", complete: true });
+    expect(await log.answer(start, clock.now())).toEqual({ words: "Deny it.", complete: true, lost: false });
     await clock.advance(1);
     log.committed("b");
     log.failed("b");
-    expect(await log.answer(start, clock.now())).toEqual({ words: "Deny it.", complete: false });
+    expect(await log.answer(start, clock.now())).toEqual({ words: "Deny it.", complete: false, lost: false });
     await clock.advance(1);
     const later = clock.now() - 1;
     log.committed("c");
     const waiting = log.answer(later, clock.now());
     await clock.advance(TRANSCRIPT_WAIT_MS);
-    expect(await waiting).toEqual({ words: null, complete: false });
+    expect(await waiting).toEqual({ words: null, complete: false, lost: false });
   });
 
   // Astra review 2, pass 4, finding 31: words and completeness read in two waits let a transcript that came after the
@@ -103,7 +103,70 @@ describe("UtteranceLog", () => {
     const reading = log.answer(start, clock.now());
     await clock.advance(TRANSCRIPT_WAIT_MS);
     log.transcribed("b", "No, wait.");
-    expect(await reading).toEqual({ words: "Deny it.", complete: false });
+    expect(await reading).toEqual({ words: "Deny it.", complete: false, lost: false });
+  });
+
+  // Astra review 2, pass 5, finding 46: words no longer kept made a shorter answer look like the whole of it.
+  describe("says an answer lost words that are no longer kept", () => {
+    it("too old", async () => {
+      const clock = new FakeClock();
+      const log = new UtteranceLog(clock);
+      const start = clock.now() - 1;
+      log.committed("a");
+      log.transcribed("a", "Keep the production database unchanged.");
+      await clock.advance(UTTERANCE_MAX_AGE_MS + 1);
+      log.committed("b");
+      log.transcribed("b", "Use the copy from Tuesday.");
+      expect(await log.answer(start, clock.now())).toEqual({ words: "Use the copy from Tuesday.", complete: false, lost: true });
+      // Silence that aged out took no words with it.
+      const quiet = clock.now();
+      await clock.advance(1);
+      log.committed("c");
+      log.transcribed("c", "");
+      await clock.advance(UTTERANCE_MAX_AGE_MS + 1);
+      log.committed("d");
+      log.transcribed("d", "Yes.");
+      expect(await log.answer(quiet, clock.now())).toEqual({ words: "Yes.", complete: true, lost: false });
+    });
+
+    it("pushed out by the newer ones", async () => {
+      const clock = new FakeClock();
+      const log = new UtteranceLog(clock);
+      const start = clock.now() - 1;
+      for (let at = 0; at < 41; at += 1) {
+        await clock.advance(1);
+        log.committed(`u${at}`);
+        log.transcribed(`u${at}`, `Part ${at}.`);
+      }
+      const answer = await log.answer(start, clock.now());
+      expect(answer).toMatchObject({ complete: false, lost: true });
+      expect(answer.words).not.toContain("Part 0.");
+      // A span after the one pushed out lost nothing.
+      expect(await log.answer(clock.now() - 2, clock.now())).toEqual({ words: "Part 39. Part 40.", complete: true, lost: false });
+      // Nor did one whose pushed-out utterance was silence.
+      const silent = new UtteranceLog(clock);
+      const from = clock.now() - 1;
+      silent.committed("quiet");
+      silent.transcribed("quiet", "");
+      for (let at = 0; at < 40; at += 1) {
+        await clock.advance(1);
+        silent.committed(`v${at}`);
+        silent.transcribed(`v${at}`, "Go on.");
+      }
+      expect(await silent.answer(from, clock.now())).toMatchObject({ complete: true, lost: false });
+    });
+
+    it("past the most one read gives", async () => {
+      const clock = new FakeClock();
+      const log = new UtteranceLog(clock);
+      const start = clock.now() - 1;
+      log.committed("a");
+      log.transcribed("a", "Keep the production database unchanged.");
+      await clock.advance(1);
+      log.committed("b");
+      log.transcribed("b", "x".repeat(MAX_WORDS_CHARS));
+      expect(await log.answer(start, clock.now())).toEqual({ words: "x".repeat(MAX_WORDS_CHARS), complete: false, lost: true });
+    });
   });
 
   it("gives what was said between two moments, word for word and in order", async () => {
