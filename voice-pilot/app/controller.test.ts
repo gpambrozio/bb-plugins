@@ -288,7 +288,7 @@ describe("the voice controller", () => {
 
   it("opens what the voice asks for, from this window, and keeps what it opened for the session card", async () => {
     const asks = pendingMicrophone();
-    const { rpc } = fakeRpc();
+    const { rpc, calls } = fakeRpc();
     const voice = new VoiceController();
     const threads: string[] = [];
     const urls: string[] = [];
@@ -296,16 +296,21 @@ describe("the voice controller", () => {
     voice.talk();
     asks[0]?.resolve(fakeStream().stream);
     await flush();
-    voice.onSignal({ sessionId: "vp_1", type: "open-link", url: "https://github.com/acme/web/pull/20", label: "github.com/acme/web/pull/20" });
+    voice.onSignal({ sessionId: "vp_1", type: "open-link", url: "https://github.com/acme/web/pull/20", label: "github.com/acme/web/pull/20", openId: "open_1" });
     expect(urls).toEqual(["https://github.com/acme/web/pull/20"]);
     expect(voice.snapshot.opened).toEqual({ label: "github.com/acme/web/pull/20", ok: true });
-    voice.onSignal({ sessionId: "vp_1", type: "open-link", url: "https://example.com/blocked", label: "example.com/blocked" });
+    voice.onSignal({ sessionId: "vp_1", type: "open-link", url: "https://example.com/blocked", label: "example.com/blocked", openId: "open_2" });
     expect(voice.snapshot.opened).toEqual({ label: "example.com/blocked", ok: false });
+    // The server hears how each went, and the voice says it opened only then (astra review 2, pass 2, finding 27).
+    expect(calls.filter((call) => call.method === "session.opened").map((call) => call.input)).toEqual([
+      { sessionId: "vp_1", openId: "open_1", ok: true },
+      { sessionId: "vp_1", openId: "open_2", ok: false },
+    ]);
     voice.onSignal({ sessionId: "vp_1", type: "open", threadId: "thr_a", label: "Fix the login test" });
     expect(threads).toEqual(["thr_a"]);
     expect(voice.snapshot.opened).toEqual({ label: "Fix the login test", ok: true });
     // Another session's signal opens nothing here.
-    voice.onSignal({ sessionId: "vp_other", type: "open-link", url: "https://example.com/x", label: "example.com/x" });
+    voice.onSignal({ sessionId: "vp_other", type: "open-link", url: "https://example.com/x", label: "example.com/x", openId: "open_3" });
     expect(urls).toHaveLength(2);
     await voice.end("ended by you");
     expect(voice.snapshot.opened).toBeNull();

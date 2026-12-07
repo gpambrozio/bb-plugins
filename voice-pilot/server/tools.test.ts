@@ -23,7 +23,10 @@ function setup(extra: Partial<ToolDeps> = {}) {
     debug,
     words: (from, to) => utterances.between(from, to),
     open: (id) => opened.push(id),
-    openLink: (url, label) => links.push({ url, label }),
+    openLink: async (url, label) => {
+      links.push({ url, label });
+      return true;
+    },
     focused: () => focused,
     end: () => (ended += 1),
     mute: async () => {
@@ -154,6 +157,19 @@ describe("open_link", () => {
       { url: "https://github.com/acme/api/pull/7", label: "github.com/acme/api/pull/7" },
       { url: "https://github.com/acme/web/pull/20", label: "github.com/acme/web/pull/20" },
     ]);
+  });
+
+  // Astra review 2, pass 2, finding 27: the voice said a link opened while the window could refuse it or miss it.
+  it("says a link opened only when the window holding the call says so", async () => {
+    for (const [answer, expected] of [
+      [false, { ok: false, error: expect.stringContaining("could not open it") }],
+      [null, { ok: true, unconfirmed: true, note: expect.stringContaining("may not have opened") }],
+    ] as const) {
+      const { run, bb } = setup({ openLink: async () => answer });
+      bb.replies.set("thr_a", REPLY);
+      await run("read_reply", { thread_id: "thr_a" });
+      expect(await run("open_link", { link: 2 }), String(answer)).toMatchObject(expected);
+    }
   });
 
   it("opens a URL the model wrote only after the user says yes to its read-back", async () => {

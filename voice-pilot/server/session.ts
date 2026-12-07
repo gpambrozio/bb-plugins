@@ -63,6 +63,8 @@ export const IDLE_CHECK_MS = 15_000;
 export const ALIVE_TIMEOUT_MS = 50_000;
 /** How long the voice's mute waits for the window to say its microphone is off. */
 export const MUTE_ACK_MS = 5_000;
+/** How long the window holding the call has to say whether it opened a link. */
+export const OPEN_ACK_MS = 5_000;
 /** After end_session, long enough for the goodbye to be heard. */
 export const GOODBYE_MS = 2_500;
 const SIDEBAND_RETRIES = 2;
@@ -128,7 +130,8 @@ export type SessionSignal =
   | { sessionId: string; type: "state"; state: "live" | "paused" | "ended"; reason?: string; pauseId?: string }
   | { sessionId: string; type: "renew" }
   | { sessionId: string; type: "open"; threadId: string; label?: string }
-  | { sessionId: string; type: "open-link"; url: string; label: string }
+  /** `openId`: what the window's answer (`session.opened`) names. */
+  | { sessionId: string; type: "open-link"; url: string; label: string; openId: string }
   | { sessionId: string; type: "mute" };
 
 export interface SessionDeps {
@@ -356,6 +359,9 @@ export class VoiceSession {
   private missed: ((call: Call) => void)[] = [];
   /** The voice's mute, waiting for the window to say its microphone is off. */
   private muting: { done(ok: boolean): void } | null = null;
+  /** Links asked to open, waiting for the window to say whether they did, by `openId`. */
+  private readonly opening = new Map<string, (ok: boolean | null) => void>();
+  private openCounter = 0;
 
   constructor(
     readonly id: string,
@@ -385,7 +391,7 @@ export class VoiceSession {
         this.debug.add("session", `Showing a thread in the window holding the call: ${threadId}`);
         this.deps.publish({ sessionId: this.id, type: "open", threadId, ...(label === undefined ? {} : { label }) });
       },
-      openLink: (url, label) => this.deps.publish({ sessionId: this.id, type: "open-link", url, label }),
+      openLink: (url, label) => this.openLink(url, label),
       mute: () => this.mute(),
       ...(deps.stageInstructions === undefined ? {} : { stageInstructions: deps.stageInstructions }),
       links: this.links,
@@ -501,6 +507,27 @@ export class VoiceSession {
   /** The window said whether its microphone is off. */
   muted(value: boolean | undefined): void {
     if (value === true) this.muting?.done(true);
+  }
+
+  /** Asks the window holding the call to open `url`; answers whether it said it did, or null after `OPEN_ACK_MS`. */
+  private openLink(url: string, label: string): Promise<boolean | null> {
+    this.openCounter += 1;
+    const openId = `open_${this.openCounter}`;
+    return new Promise((resolve) => {
+      const done = (ok: boolean | null) => {
+        if (!this.opening.delete(openId)) return;
+        this.clock.clearTimeout(timer);
+        resolve(ok);
+      };
+      const timer = this.clock.setTimeout(() => done(null), OPEN_ACK_MS);
+      this.opening.set(openId, done);
+      this.deps.publish({ sessionId: this.id, type: "open-link", url, label, openId });
+    });
+  }
+
+  /** The window said whether it opened the link `openId` names. */
+  opened(openId: string, ok: boolean): void {
+    this.opening.get(openId)?.(ok);
   }
 
   /** The thread on the screen of the window holding the call changed. */
@@ -676,6 +703,7 @@ export class VoiceSession {
     this.ended = true;
     this.tools.close();
     this.muting?.done(false);
+    for (const done of [...this.opening.values()]) done(null);
     // Not awaited: a hook never holds the call up. `VoiceSessions.dispose` waits for it, briefly.
     void this.hooks?.end(reason);
     for (const timer of this.timers) this.clock.clearTimeout(timer);
@@ -1428,6 +1456,11 @@ export class VoiceSessions {
   /** The window answered the voice's mute. */
   muted(sessionId: string, muted: boolean): void {
     if (this.live?.id === sessionId) this.live.muted(muted);
+  }
+
+  /** The window said whether it opened a link the voice asked for. */
+  opened(sessionId: string, openId: string, ok: boolean): void {
+    if (this.live?.id === sessionId) this.live.opened(openId, ok);
   }
 
   focus(sessionId: string, threadId: string | null): void {

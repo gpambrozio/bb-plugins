@@ -149,11 +149,18 @@ describe("tools on the sideband", () => {
   });
 
   it("open a link read in the session from the window holding the call", async () => {
-    const { sideband, signals, sessionId, bb } = await started();
+    const { sideband, signals, sessionId, bb, sessions } = await started();
     bb.replies.set("thr_a", "Opened [the PR](https://github.com/acme/web/pull/20).");
     await respond(sideband, { tool: { name: "read_reply", args: { thread_id: "thr_a" } } });
     await respond(sideband, { tool: { name: "open_link", args: { link: 1 } } });
-    expect(signals).toContainEqual({ sessionId, type: "open-link", url: "https://github.com/acme/web/pull/20", label: "github.com/acme/web/pull/20" });
+    expect(signals).toContainEqual({ sessionId, type: "open-link", url: "https://github.com/acme/web/pull/20", label: "github.com/acme/web/pull/20", openId: "open_1" });
+    // The tool answers once the window says how it went.
+    const before = sideband.outputs().length;
+    await settle();
+    expect(sideband.outputs()).toHaveLength(before);
+    sessions.opened(sessionId, "open_1", false);
+    await settle();
+    expect(toolAnswer(sideband)).toMatchObject({ ok: false, error: expect.stringContaining("could not open it") });
   });
 
   it("mute the microphone of the window holding the call, and keep the session up", async () => {
@@ -458,7 +465,7 @@ describe("a request's words across a renewal", () => {
 });
 
 describe("announcements", () => {
-  async function quiet(options: Parameters<typeof setup>[0] = {}) {
+  async function quiet(options: Parameters<typeof started>[0] = {}) {
     const harness = await started(options);
     // The greeting's response runs to its end.
     await respond(harness.sideband);
@@ -529,7 +536,7 @@ describe("announcements", () => {
   });
 
   it("tell a finished turn from its reply: the reply in full goes in first, tables included", async () => {
-    const { sessions, sideband, bb } = await quiet({ announce: "all" });
+    const { sessions, sideband, bb, sessionId } = await quiet({ announce: "all" });
     const reply = 'Merged nothing; one PR is ready.\n\n```ui\nTable(["PR", "Next"], [["https://github.com/acme/web/pull/20", "You: merge"]])\n```';
     sessions.news("finished", "thr_a", undefined, reply);
     await settle();
@@ -545,6 +552,8 @@ describe("announcements", () => {
 
     // Its links can be opened by number afterwards.
     await respond(sideband, { tool: { name: "open_link", args: { link: 1 } } });
+    sessions.opened(sessionId, "open_1", true);
+    await settle();
     expect(sideband.outputs().at(-1)).toMatchObject({ ok: true, opened: "github.com/acme/web/pull/20" });
     expect(bb.sends).toHaveLength(0);
   });
@@ -986,6 +995,8 @@ describe("on the phone, a session leaving the screen", () => {
     await respond(next);
     expect(next.ofType("response.create")).toHaveLength(2);
     await respond(next, { tool: { name: "open_link", args: { link: 1 } } });
+    sessions.opened(sessionId, "open_1", true);
+    await settle();
     expect(next.outputs().at(-1)).toMatchObject({ ok: true, opened: "github.com/acme/web/pull/20" });
   });
 

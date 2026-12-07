@@ -836,6 +836,8 @@ export class VoiceController {
         ok = false;
       }
       this.set({ opened: { label: signal.label, ok } });
+      // The voice says it opened only once this window says so (astra review 2, pass 2, finding 27).
+      void this.rpc?.call("session.opened", { sessionId: signal.sessionId, openId: signal.openId, ok }).catch(() => null);
     } else if (signal.type === "mute") {
       // The voice was asked to mute: the same mute as the Mute button, and never an unmute. The server waits to
       // hear the microphone is off before the voice says so.

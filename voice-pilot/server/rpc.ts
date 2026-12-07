@@ -74,7 +74,7 @@ const REPORT_TITLES = {
 } as const;
 
 export function sessionHandlers(
-  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "report" | "alive" | "paused" | "muted" | "focus" | "current" | "debugPage" | "debugSessions">,
+  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "report" | "alive" | "paused" | "muted" | "opened" | "focus" | "current" | "debugPage" | "debugSessions">,
   hooks: HooksRpcPort,
 ): Omit<ExperimentalPluginRpcHandlersWithContext<typeof rpcContract>, PromptMethods> {
   return {
@@ -122,6 +122,11 @@ export function sessionHandlers(
     "session.muted": async ({ sessionId, muted }, ctx) => {
       requireApp(ctx?.experimental_caller);
       sessions.muted(sessionId, muted);
+      return null;
+    },
+    "session.opened": async ({ sessionId, openId, ok }, ctx) => {
+      requireApp(ctx?.experimental_caller);
+      sessions.opened(sessionId, openId, ok);
       return null;
     },
     "session.focus": async ({ sessionId, threadId }, ctx) => {

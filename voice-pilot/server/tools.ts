@@ -224,8 +224,11 @@ export interface ToolDeps {
   words(from: number, to: number): Promise<string | null>;
   /** Shows a thread in the window holding the call; `label` is what its session card says was opened. */
   open(threadId: string, label?: string): void;
-  /** Opens a web page from the window holding the call: a new tab, or bb's own navigation for a bb address. */
-  openLink?(url: string, label: string): void;
+  /**
+   * Opens a web page from the window holding the call: a new tab, or bb's own navigation for a bb address. Answers
+   * whether that window said it opened (false: it could not), or null when it said nothing in time.
+   */
+  openLink?(url: string, label: string): Promise<boolean | null>;
   /** The session's numbered links, shared with the announcements of finished turns. */
   links?: LinkList;
   /** The thread on that window's screen, if any. */
@@ -544,7 +547,17 @@ export class VoiceTools {
       return { ok: true, opened: `the thread ${thread.title}` };
     }
     if (this.deps.openLink === undefined) return fail("Links cannot be opened here.");
-    this.deps.openLink(target.url, target.label);
+    // Said as opened only once the window holding the call says it opened: it can refuse, or miss the request while
+    // bb's link is down (astra review 2, pass 2, finding 27).
+    const opened = await this.deps.openLink(target.url, target.label);
+    if (opened === false) {
+      this.deps.debug.add("error", `The window holding the call could not open ${target.label}`, target.url);
+      return fail("The window holding the call could not open it. Tell the user, in a few words, that it did not open; they can open it from the thread in bb.");
+    }
+    if (opened === null) {
+      this.deps.debug.add("error", `The window holding the call did not say whether it opened ${target.label}`, target.url);
+      return { ok: true, opened: linkLabel(target.url), unconfirmed: true, note: "The window holding the call did not confirm it opened, so it may not have. Say in a few words that you asked for it to open, by what it is, and that it may not have opened." };
+    }
     this.deps.debug.add("link", `Opened ${target.label}${known === undefined ? " (a link the voice wrote, on the user's yes)" : ""}`, target.url);
     return { ok: true, opened: linkLabel(target.url), note: "Say in a few words what was opened, by what it is, not its address." };
   }

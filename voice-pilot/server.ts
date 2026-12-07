@@ -69,6 +69,8 @@ export const rpcContract = defineRpcContract({
   },
   /** The window answered the voice's mute: whether its microphone track is now disabled. */
   "session.muted": { input: z.object({ sessionId: z.string(), muted: z.boolean() }), output: z.null() },
+  /** The window answered the voice's open_link: whether the link opened. */
+  "session.opened": { input: z.object({ sessionId: z.string(), openId: z.string().max(100), ok: z.boolean() }), output: z.null() },
   /** The thread on the screen of the window holding the call changed. */
   "session.focus": { input: z.object({ sessionId: z.string(), threadId: ThreadId }), output: z.null() },
   "session.current": { input: z.object({}), output: z.object({ sessionId: z.string().nullable() }) },
