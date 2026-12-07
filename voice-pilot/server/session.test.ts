@@ -654,6 +654,59 @@ describe("announcements", () => {
     expect(announcements(next)).toHaveLength(1);
   });
 
+  // Astra review 2, pass 5, finding 44: the user spoke on the resumed call while bb was slow; the recap was asked for
+  // during the user's reply, refused for it, and never asked again.
+  describe("the recap of a resume, while the user's reply is under way", () => {
+    async function resumedWhileSlow() {
+      const world = await quiet({ phone: true });
+      const { sessions, realtime, sessionId, bb } = world;
+      await sessions.pause(sessionId, "bb left the screen");
+      let release = () => undefined as void;
+      const interactions = bb.interactions.bind(bb);
+      bb.interactions = async (threadId: string) => {
+        await new Promise<void>((resolve) => (release = resolve));
+        return interactions(threadId);
+      };
+      bb.pending.set("thr_a", [providerQuestion("thr_a", "int_1")]);
+      sessions.news("waiting", "thr_a", "int_1");
+      await settle();
+      await sessions.resume(sessionId, "v=0 back");
+      const next = realtime.last;
+      next.open();
+      await settle();
+      return { ...world, next, release: () => release() };
+    }
+    const recaps = (sideband: FakeSideband) => sideband.ofType("response.create").filter((event) => event.event_id === "vp_resume");
+
+    it("waits for the reply to finish", async () => {
+      const { next, release } = await resumedWhileSlow();
+      next.emit({ type: "response.created", response: { id: "resp_user", metadata: null } });
+      release();
+      await settle();
+      expect(recaps(next)).toHaveLength(0);
+      next.emit({ type: "response.done", response: { id: "resp_user", status: "completed", metadata: null } });
+      await settle();
+      expect(recaps(next)).toHaveLength(1);
+    });
+
+    it("is asked again when OpenAI refused it for a reply it had not reported yet", async () => {
+      const { next, release } = await resumedWhileSlow();
+      release();
+      await settle();
+      expect(recaps(next)).toHaveLength(1);
+      next.emit({ type: "response.created", response: { id: "resp_user", metadata: null } });
+      next.emit({ type: "error", event_id: "vp_resume", error: { code: "conversation_already_has_active_response", message: "active", event_id: "vp_resume" } });
+      await settle();
+      next.emit({ type: "response.done", response: { id: "resp_user", status: "completed", metadata: null } });
+      await settle();
+      expect(recaps(next)).toHaveLength(2);
+      await respond(next, { metadata: { vp_auto: "resume" } });
+      next.emit({ type: "response.done", response: { id: "resp_later", status: "completed", metadata: null } });
+      await settle();
+      expect(recaps(next)).toHaveLength(2);
+    });
+  });
+
   // Astra review 2, pass 3, finding 34: a question answered in bb while the session was paused was announced on the
   // way back as waiting on the user.
   it("leave out a waiting question answered in bb before the call that was to say it", async () => {

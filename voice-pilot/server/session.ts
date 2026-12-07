@@ -266,6 +266,12 @@ class Call {
   activeResponses = 0;
   /** A tool's output is in; the response that reads it waits for the one under way to finish. */
   pendingCreate = false;
+  /**
+   * The "I'm back" response of a resume: held while a response is under way, sent when it ends, and held again when
+   * OpenAI refused it for one. Asked for while the user's reply was under way, it was refused and never asked again (astra
+   * review 2, pass 5, finding 44).
+   */
+  recap: { event: Record<string, unknown>; held: boolean } | null = null;
   /** When this side last asked for a response that has not started yet; null when none is outstanding. */
   askedAt: number | null = null;
   /** The user is talking, by the server's speech detection. */
@@ -1056,7 +1062,9 @@ export class VoiceSession {
     call.announcer.ready();
     const missed = this.missed.splice(0);
     for (const item of missed) item.run(call);
-    call.send({ type: "response.create", event_id: "vp_resume", response: { instructions: `${this.standing}\n\nNow: ${resumeNow(this.pausedFor)}`, metadata: { vp_auto: "resume" }, ...SPEAK_ONLY } });
+    const recap = { type: "response.create", event_id: "vp_resume", response: { instructions: `${this.standing}\n\nNow: ${resumeNow(this.pausedFor)}`, metadata: { vp_auto: "resume" }, ...SPEAK_ONLY } };
+    call.recap = { event: recap, held: call.activeResponses > 0 };
+    if (!call.recap.held) call.send(recap);
     this.pausedFor = "away";
   }
 
@@ -1152,6 +1160,10 @@ export class VoiceSession {
           call.pendingCreate = false;
           call.announcer.responseDone(status, announcement, true);
           call.send({ type: "response.create", event_id: `vp_tool_${++call.counter}` });
+        } else if (call.recap?.held === true && call.activeResponses === 0) {
+          call.recap.held = false;
+          call.announcer.responseDone(status, announcement, true);
+          call.send(call.recap.event);
         } else {
           call.announcer.responseDone(status, announcement, call.activeResponses > 0);
         }
@@ -1180,6 +1192,7 @@ export class VoiceSession {
           call.askedAt = null;
           // A tool's response waits for the one under way; anything else of ours did not start after all.
           if (error?.code === "conversation_already_has_active_response" && (eventId.startsWith("vp_tool_") || eventId.startsWith("vp_turn_"))) call.pendingCreate = true;
+          else if (error?.code === "conversation_already_has_active_response" && eventId === "vp_resume" && call.recap !== null) call.recap.held = true;
           else call.announcer.refused();
         }
         break;
