@@ -8,7 +8,8 @@
 - Ask what's going on, what a thread said, or what waits on you. It reads bb's questions aloud with their
   options and answers them with the choice you say, then tells you what it sent.
 - Approvals (a command, a file change, a plan, a permission) are read out, and you can deny one by voice.
-  Approving is done in bb's own approval screen, never by voice.
+  Approving is done in bb's own approval screen, never by voice. The voice denies only on a plain "deny it";
+  anything less clear, or a "no" after it, and it asks you again.
 - With several questions in one, the voice asks them one at a time and sends all the answers together, so
   each answer in your own words goes to its own question.
 - Send a message to a thread, start a thread in a project, stop a thread or show one on screen, by voice.
@@ -17,7 +18,8 @@
   try again.
 - Reads everything in a thread's reply, tables, cards and lists included, and opens a link you ask for (a
   web page in a new tab, a thread in bb); the session's card says what it opened. A web address that was not
-  in anything it read is read back to you first.
+  in anything it read is read back to you first. The voice says a link opened only once the window says it
+  did.
 - Hears about threads that start waiting on you, fail, or finish after you messaged them by voice. A finished
   turn is told from the agent's reply: what it did, any pull request, anything it waits on you for.
 - Background noise, a cough or an "um" no longer gets an answer: the voice answers only once it has heard
@@ -57,7 +59,8 @@
 - Voice hooks: a script on each machine, run as listening starts and stops, as the voice speaks and as you
   talk. Name it `hook`, or `hook.sh`, `hook.py` and the like. The settings list which machines have one, and
   Open the script edits it in place on its machine, keeping it executable, with a warning when it changed on
-  disk since you opened it.
+  disk since you opened it. It won't save over a script that has other hard links or an access control list,
+  and says why.
 - The Voice page shows the session's state and its log: what you said, what the voice said, what it did.
   The log's Settings button opens Voice Pilot's settings.
 - The log keeps your last five voice sessions, even after bb restarts or the plugin updates. Pick one from

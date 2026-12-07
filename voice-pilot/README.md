@@ -253,7 +253,8 @@ Delete the file, or make it not executable, and no hook runs there. There is non
   that machine and saves it back there, keeping its permissions: an executable hook stays executable. It
   saves only when the file has not changed on disk since it was loaded; otherwise it says so, and you
   **Reload** (losing your edits) or **Save anyway**. A machine that is offline, or a save that fails there,
-  says so and keeps your edit. bb's own File Editor is not used: in bb 0.50 it cannot load a file on a
+  says so and keeps your edit. A hook with other hard links (one kept in a dotfiles folder, say) or an access
+  control list is not saved, since saving here would cut those; edit it where it is kept. bb's own File Editor is not used: in bb 0.50 it cannot load a file on a
   machine from a plugin's page. The editor reads and writes only the hook files above, by name; bb's own
   command line (`bb file write --host`) can already write any file on your machines, so it gives an agent
   with access to `bb` nothing it did not have.
