@@ -537,6 +537,20 @@ describe("announcements", () => {
   const announcements = (sideband: FakeSideband) =>
     sideband.ofType("response.create").filter((event) => (event.response as { metadata?: { vp_announcement?: unknown } } | undefined)?.metadata?.vp_announcement !== undefined);
 
+  /** Plays out every announcement the call asks for, one after another, and gives their instructions. */
+  async function hearAll(sideband: FakeSideband): Promise<string[]> {
+    const heard: string[] = [];
+    for (let next = announcements(sideband)[heard.length]; next !== undefined; next = announcements(sideband)[heard.length]) {
+      const response = next.response as { instructions: string; metadata: { vp_announcement: string } };
+      heard.push(response.instructions);
+      const id = await respond(sideband, { metadata: { vp_announcement: response.metadata.vp_announcement } });
+      sideband.emit({ type: "output_audio_buffer.started", response_id: id });
+      sideband.emit({ type: "output_audio_buffer.stopped", response_id: id });
+      await settle();
+    }
+    return heard;
+  }
+
   it("say a thread now waiting on the user at the next gap, once per question", async () => {
     const { sessions, sideband } = await quiet();
     sideband.emit({ type: "input_audio_buffer.speech_started" });
@@ -705,6 +719,75 @@ describe("announcements", () => {
       await settle();
       expect(recaps(next)).toHaveLength(2);
     });
+  });
+
+  // Astra review 2, pass 5, finding 45: a resume's check of the news against bb, slow enough to finish after another
+  // pause and resume, emptied the queue those had: a thread that failed during the second pause was never told.
+  it("keep the news that came after a resume's check began, when that check finishes late", async () => {
+    const { sessions, realtime, sessionId, bb } = await quiet({ phone: true });
+    await sessions.pause(sessionId, "bb left the screen");
+    // Only the first resume's check is slow.
+    let release = () => undefined as void;
+    const interactions = bb.interactions.bind(bb);
+    let checks = 0;
+    bb.interactions = async (threadId: string) => {
+      checks += 1;
+      if (checks === 1) await new Promise<void>((resolve) => (release = resolve));
+      return interactions(threadId);
+    };
+    bb.pending.set("thr_a", [providerQuestion("thr_a", "int_1")]);
+    sessions.news("waiting", "thr_a", "int_1");
+    await settle();
+    await sessions.resume(sessionId, "v=0 back");
+    realtime.last.open();
+    await settle();
+    expect(checks).toBe(1);
+    // Away and back again: this resume's check is quick, and the question is told on its call.
+    await sessions.pause(sessionId, "bb left the screen again");
+    await sessions.resume(sessionId, "v=0 back again");
+    const second = realtime.last;
+    second.open();
+    await settle();
+    await respond(second, { metadata: { vp_auto: "resume" } });
+    expect(await hearAll(second)).toEqual([expect.stringContaining("Fix the login test in web is waiting on you.")]);
+    // Away a third time; a thread fails meanwhile, and only then does the first check finish.
+    await sessions.pause(sessionId, "bb left the screen a third time");
+    bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
+    sessions.news("failed", "thr_b");
+    await settle();
+    release();
+    await settle();
+    await sessions.resume(sessionId, "v=0 back a third time");
+    const third = realtime.last;
+    third.open();
+    await settle();
+    await respond(third, { metadata: { vp_auto: "resume" } });
+    expect(await hearAll(third)).toEqual([expect.stringContaining('"Docs in web failed."')]);
+  });
+
+  it("keep the news that came while a resume's check was under way", async () => {
+    const { sessions, realtime, sessionId, bb } = await quiet({ phone: true });
+    await sessions.pause(sessionId, "bb left the screen");
+    let release = () => undefined as void;
+    const interactions = bb.interactions.bind(bb);
+    bb.interactions = async (threadId: string) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return interactions(threadId);
+    };
+    bb.pending.set("thr_a", [providerQuestion("thr_a", "int_1")]);
+    sessions.news("waiting", "thr_a", "int_1");
+    await settle();
+    await sessions.resume(sessionId, "v=0 back");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
+    sessions.news("failed", "thr_b");
+    await settle();
+    release();
+    await settle();
+    await respond(next, { metadata: { vp_auto: "resume" } });
+    expect(await hearAll(next)).toEqual([expect.stringContaining("Fix the login test in web is waiting on you."), expect.stringContaining('"Docs in web failed."')]);
   });
 
   // Astra review 2, pass 3, finding 34: a question answered in bb while the session was paused was announced on the

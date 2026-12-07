@@ -1044,10 +1044,14 @@ export class VoiceSession {
     const resuming = call.resuming;
     if (resuming === null || resuming.busy) return;
     resuming.busy = true;
-    const due = await this.stillDue(this.missed);
-    this.missed = this.missed.filter((item) => due.includes(item));
+    // Only what this check looked at is left out, and only by the resume still under way: news that came meanwhile
+    // stays. A check overtaken by another pause and resume once emptied the queue those had (astra review 2, pass 5,
+    // finding 45).
+    const checked = [...this.missed];
+    const due = await this.stillDue(checked);
     resuming.busy = false;
     if (this.ended || this.call !== call || call.resuming !== resuming) return;
+    this.missed = this.missed.filter((item) => due.includes(item) || !checked.includes(item));
     if (!call.open) {
       this.debug.add("session", "The connection to OpenAI dropped while the news was checked: the rest waits for it to come back");
       return;
