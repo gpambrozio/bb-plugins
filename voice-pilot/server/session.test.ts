@@ -397,6 +397,36 @@ describe("the note beside a message", () => {
   });
 });
 
+describe("a request's words across a renewal", () => {
+  // Astra review 2, pass 1, finding 2: counted on the new call's responses alone, the request reached back past
+  // the renewal, and an unrelated talk went to the thread with it.
+  it("go to the thread without the talk from before the renewal", async () => {
+    const { sideband, bb, clock, sessions, sessionId, realtime } = await started();
+    const say = async (on: FakeSideband, id: string, text: string) => {
+      await clock.advance(1_000);
+      on.emit({ type: "input_audio_buffer.committed", item_id: id });
+      on.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: id, transcript: text });
+      await clock.advance(1_000);
+    };
+    await respond(sideband); // the greeting
+    await say(sideband, "u1", "My sister's birthday dinner is at the Italian place on Friday.");
+    await respond(sideband);
+    await say(sideband, "u2", "Remind me to buy flowers.");
+    await respond(sideband);
+    await sessions.renew(sessionId, "v=0 renewal");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    await sessions.renewed(sessionId);
+    await say(next, "u3", "Tell the login thread to rerun the tests.");
+    await respond(next, { tool: { name: "send_message", args: { thread_id: "thr_a", message: "Rerun the tests." } } });
+    const note = bb.sends[0]?.note ?? "";
+    expect(note).toContain('"Tell the login thread to rerun the tests."');
+    expect(note).not.toContain("birthday");
+    expect(note).not.toContain("flowers");
+  });
+});
+
 describe("announcements", () => {
   async function quiet(options: Parameters<typeof setup>[0] = {}) {
     const harness = await started(options);

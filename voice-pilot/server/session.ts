@@ -152,6 +152,8 @@ export const HOOKS_DISPOSE_WAIT_MS = 3_000;
  * for something must not turn into a send nobody asked for (review pass 3).
  */
 const SPEAK_ONLY = { tool_choice: "none" } as const;
+/** How many response starts the session keeps to find where a request's words begin. */
+const RESPONSE_STARTS_MAX = 200;
 
 /** A response of the call, in the order they started: a read-back counts as heard only once its audio ended. */
 interface Spoken {
@@ -309,6 +311,8 @@ export class VoiceSession {
   private readonly tools: VoiceTools;
   private call: Call | null = null;
   private retiring: Call | null = null;
+  /** When each response of the session started, across its calls, newest last (the last `RESPONSE_STARTS_MAX`). */
+  private readonly responseStarts: number[] = [];
   private ended = false;
   /**
    * Which call attempt is current: a pause, a resume and a renewal each start a new one, and a call made for an
@@ -389,7 +393,10 @@ export class VoiceSession {
   private requestStart(askedAt: number): number {
     const spoke = this.utterances.lastCommitBefore(askedAt);
     if (spoke === null) return askedAt;
-    const starts = [...(this.call?.responses.values() ?? [])].filter((start) => start < spoke);
+    // Every call's responses, not only this call's: the transcript spans calls, and a renewal says nothing, so
+    // counted on the new call alone a request reached back to before the renewal and sent an unrelated talk
+    // along with it (astra review 2, pass 1, finding 2).
+    const starts = this.responseStarts.filter((start) => start < spoke);
     return starts.length === 0 ? Number.NEGATIVE_INFINITY : Math.max(...starts);
   }
 
@@ -872,6 +879,8 @@ export class VoiceSession {
         const response = event.response as { id?: unknown; metadata?: { vp_announcement?: unknown; vp_auto?: unknown } | null } | undefined;
         if (typeof response?.id === "string") {
           call.responses.set(response.id, this.clock.now());
+          this.responseStarts.push(this.clock.now());
+          if (this.responseStarts.length > RESPONSE_STARTS_MAX) this.responseStarts.shift();
           call.lastResponseId = response.id;
           if (typeof response.metadata?.vp_announcement === "string") call.announcements.set(response.id, response.metadata.vp_announcement);
           const auto = typeof response.metadata?.vp_announcement === "string" || typeof response.metadata?.vp_auto === "string";
