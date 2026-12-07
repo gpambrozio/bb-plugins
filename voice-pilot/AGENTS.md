@@ -79,10 +79,15 @@ the voice.
   only when bb offers a deny, and only on the user's words since it was read asking to deny it (`askedToDeny`: every
   sentence a plain denial or filler, no question, and no "no" after the denial, which takes it back: astra review 2,
   passes 1 and 2, finding 3). Words that are no plain denial are spent, so the "deny it" that answers asking again is
-  taken on its own (pass 2, finding 19). **A denial and a link's yes act only on words that were all transcribed**
-  (`UtteranceLog.complete`): an utterance whose transcription failed, or is still missing at `TRANSCRIPT_WAIT_MS`,
-  may have been "No, wait", so the answer is unknown, not silence, the words are spent, and the voice asks for a
-  fresh answer (`INCOMPLETE`); "Deny it" followed by a failed transcript once denied (pass 3, finding 31). Six review passes tried to make a yes by voice approve exactly what was
+  taken on its own (pass 2, finding 19). **A denial, a link's yes and a question's answer act only on words that
+  were all transcribed**, one rule for all three: `UtteranceLog.answer` reads the words and whether every utterance
+  in the span has its transcript together, after one wait of at most `TRANSCRIPT_WAIT_MS`. An utterance whose
+  transcription failed, or is still missing then, may have been "No, wait", so the answer is unknown, not silence:
+  nothing is sent or kept (a question stays open, no draft is saved), the words are spent, and the voice asks for a
+  fresh answer (`INCOMPLETE`). "Deny it" followed by a failed transcript once denied (pass 3, finding 31); words and
+  completeness read in two waits let a late "No, wait" complete the earlier "Deny it" (pass 4, finding 31); and "The
+  first one" followed by a failed transcript answered a question (pass 4, finding 37). `words` alone is for context
+  (a send's note), never for a decision. Six review passes tried to make a yes by voice approve exactly what was
   heard, and each found a request a listener could not tell apart by ear: `cp .env backup` read as `cp env backup`
   (astra pass 5, finding 2), `git add src/ *.ts` as `git add src/*.ts` (pass 6, finding 2), a plan's `git add .`
   heard without its dot (pass 7, finding 2), a shell command sent as a generic tool (pass 7, finding 33), and a
@@ -245,15 +250,24 @@ the voice.
   (`pickUpIfBack`): an absence pause on a visible window is picked up at once, a user's or an interruption's is kept
   (finding 22). **Talk goes live only once the server has the thread on screen** (`confirmFocus`, after the leg
   connects, until the thread sent is the one showing): a focus update that failed once let "stop this thread" act
-  on the thread of before (finding 20); a start that cannot tell bb ends, for the user to try again. A system mute
+  on the thread of before (finding 20); a start that cannot tell bb ends, for the user to try again. Until then the
+  new call's microphone is switched off (`holdForFocus`, at Talk and at Resume, whatever Mute says meanwhile): the
+  leg carries audio as soon as it connects, and a command said while the card still said "connecting" once reached
+  the old thread (pass 4, finding 20). A system mute
   during the start counts once live only while the track is still muted; an ended track always does (finding 21).
   **A peer that fails while the system holds the microphone** (muted not by the user, or ended) pauses as an
   interruption instead of ending: a phone call can do both at once (finding 32). Announcements not yet heard when a
   pause, a resume or a renewal takes the call go to the next call (`takeUnheard`, findings 24 and 33), and one of a
   thread waiting on the user is said only while bb still has that interaction pending (`stillDue`, finding 34).
-  **During a renewal the old call still counts how its speech ends** (`onRetiringEvent`: what it said, heard or cut;
-  its tools and the user's words do not), and its announcer starts nothing new (`Announcer.retire`); what it was
-  cut off saying is told to the new call at the switch (finding 9). The overlay tells the controller when it mounts; once no overlay holds it (the plugin
+  **During a renewal the old call still counts how its speech ends** (`onRetiringEvent`: what it said, heard or cut),
+  and its announcer starts nothing new (`Announcer.retire`); what it was cut off saying is told to the new call at the
+  switch (finding 9). The user still talks into the old leg until the device switches: those words count, go to the
+  new call (`mirror`), and are answered there at the switch unless the old call answered them, heard to the end,
+  with no tool it asked for left unrun (`handover`; pass 4, finding 36). Its tools are never run. **A call's announcer
+  starts nothing until the call has its conversation** (`Announcer.ready`, at priming): an announcement carried to
+  a renewal whose socket was not yet open was sent on it, lost, and held every later one (pass 4, finding 33). **A
+  resumed call gets the conversation as its socket opens**, and only then is the news kept meanwhile checked against
+  bb (`finishResume`): checked first, a slow bb left the new call answering with no talk at all (pass 4, finding 38). The overlay tells the controller when it mounts; once no overlay holds it (the plugin
   turned off, removed or reloaded), it lets its call, microphone, heartbeat and headphone handlers go and says End
   where the server can still hear (finding 29). The
   desktop app and a browser tab are unchanged: a hidden window keeps talking, and a lost call or heartbeat

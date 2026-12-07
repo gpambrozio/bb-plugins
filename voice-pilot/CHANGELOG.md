@@ -11,7 +11,8 @@
   Approving is done in bb's own approval screen, never by voice. The voice denies only on a plain "deny it";
   anything less clear, a "no" after it, or words it could not make out, and it asks you again.
 - With several questions in one, the voice asks them one at a time and sends all the answers together, so
-  each answer in your own words goes to its own question.
+  each answer in your own words goes to its own question. If part of your answer could not be made out, nothing
+  is sent and the voice asks again.
 - Send a message to a thread, start a thread in a project, stop a thread or show one on screen, by voice.
   Nothing is merged, archived, deleted or published by voice. Changes go one at a time: one asked for right
   after another goes a moment later, and past a dozen in five minutes the voice says it's too soon and when to
@@ -37,7 +38,7 @@
   the voice keeps following your threads and, once you are back, says so and tells you what happened.
 - After a pause, and at the hourly renewal, the voice remembers the whole conversation, not only the last few
   lines: what you said, what it said, and what it read and looked up for you. A very long session loses its
-  oldest part.
+  oldest part. Something you say just as the hourly renewal happens is still heard and answered.
 - In bb shell, which keeps audio going in the background, switching apps or locking the phone no longer
   pauses the session, and the end of a phone call picks it up by itself. The lock screen and headphones show
   Voice Pilot and the thread on screen: pause mutes, play unmutes or picks a paused session up, and hanging

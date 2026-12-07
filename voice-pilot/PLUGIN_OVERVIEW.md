@@ -22,8 +22,10 @@ Its instructions change only through an edit you apply.
 
 A Voice page in the sidebar with Talk, Mute and End, the session's state and its log; Talk in every thread's
 header; palette commands; a card in bb's notifications while you talk. It works on the desktop and on a
-phone; switch away from bb on the phone and the session pauses, then picks up when you come back. A phone
-call pauses it the same way. Say "mute" to mute your microphone without ending the session.
+phone. In bb's mobile app, switching away from bb pauses the session, and it picks up when you come back. In
+bb shell, which keeps audio going in the background, switching apps or locking the phone does not pause it:
+the microphone stays on and the voice keeps listening. A phone call pauses it either way. Say "mute" to mute
+your microphone without ending the session.
 
 ## Voice hooks
 

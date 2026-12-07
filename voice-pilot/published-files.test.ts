@@ -43,3 +43,13 @@ describe("the files the release publishes", () => {
     expect(found).toEqual([]);
   });
 });
+
+describe("the marketplace listing", () => {
+  // Astra review 2, pass 4, finding 39: the listing said switching away on a phone pauses the session, but in bb shell
+  // with its background audio the microphone and the call keep going. It says both, as the README does.
+  it("says leaving bb pauses only in bb's mobile app, and that bb shell keeps listening in the background", () => {
+    const overview = readFileSync(join(ROOT, "PLUGIN_OVERVIEW.md"), "utf8").replace(/\s+/gu, " ");
+    expect(overview).toContain("In bb's mobile app, switching away from bb pauses the session");
+    expect(overview).toMatch(/In bb shell, [^.]*switching apps or locking the phone does not pause it: the microphone stays on/u);
+  });
+});
