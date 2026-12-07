@@ -125,8 +125,8 @@ export class VoiceController {
   private media: { title: string | null } | null = null;
   /** The owner's setting: a headphone mute press pauses the session instead of muting it. */
   private pressPauses = false;
-  /** The microphone lost while this attempt's call was being made: the start pauses once it is live. */
-  private lostWhileConnecting: { attempt: number; reason: string } | null = null;
+  /** The microphone lost while this attempt's call was being made (`ended`: its track ended): the start pauses once live. */
+  private lostWhileConnecting: { attempt: number; reason: string; ended: boolean } | null = null;
   /** The voice's "Pausing" under way on the paused session's last leg; `finish` lets that leg go. */
   private cue: { finish(how: string): void } | null = null;
   /**
@@ -223,7 +223,7 @@ export class VoiceController {
     // Paused or picking up too: the next call's tools act on the thread on screen from its first turn (astra
     // review 2, pass 1, finding 1).
     const { phase } = this.state;
-    if (sessionId !== null && (phase === "live" || phase === "paused" || phase === "resuming")) void this.rpc?.call("session.focus", { sessionId, threadId }).catch(() => null);
+    if (sessionId !== null && (phase === "connecting" || phase === "live" || phase === "paused" || phase === "resuming")) void this.rpc?.call("session.focus", { sessionId, threadId }).catch(() => null);
   }
 
   /** The title of a thread the overlay read: shown on the lock screen and told to the shell while it is on screen. */
@@ -405,10 +405,17 @@ export class VoiceController {
       // (astra review pass 2, finding 18).
       const hostId = await machine;
       if (!current()) return void (await abandon("ended while connecting"));
-      const started = await rpc.call("session.start", { sdp: leg.offer, hostId, client, threadId: this.focusedThread });
+      const startedIn = this.focusedThread;
+      const started = await rpc.call("session.start", { sdp: leg.offer, hostId, client, threadId: startedIn });
       made = started.sessionId;
       if (!current()) return void (await abandon("ended while connecting"));
       this.sessionId = started.sessionId;
+      // Another thread came on screen while the start was out: the server hears of it before any tool can act on the
+      // thread of before (astra review 2, pass 2, finding 20). From here `focus` tells it as it changes.
+      if (this.focusedThread !== startedIn) {
+        await rpc.call("session.focus", { sessionId: started.sessionId, threadId: this.focusedThread }).catch(() => null);
+        if (!current()) return void (await abandon("ended while connecting"));
+      }
       await leg.accept(started.answerSdp);
       await leg.connected();
       if (!current()) return void (await abandon("ended while connecting"));
@@ -470,10 +477,10 @@ export class VoiceController {
    * finding 22). An interruption and the user's Pause pause a session in any client; leaving the screen, only the
    * phone's.
    */
-  private tellPaused(sessionId: string, reason: string, kind: PauseKind, cue = false): void {
+  private tellPaused(sessionId: string, reason: string, kind: PauseKind, cue = false, callRef?: string): void {
     const pauseId = `pause_${++this.pauses}`;
     this.ownPauses.add(pauseId);
-    void this.rpc?.call("session.pause", { sessionId, reason, pauseId, kind, ...(cue ? { cue: true } : {}) }).catch(() => null);
+    void this.rpc?.call("session.pause", { sessionId, reason, pauseId, kind, ...(cue ? { cue: true } : {}), ...(callRef === undefined ? {} : { callRef }) }).catch(() => null);
   }
 
   /**
@@ -551,7 +558,7 @@ export class VoiceController {
   private watchMic(stream: MediaStream, attempt: number): void {
     for (const track of stream.getAudioTracks()) {
       if (typeof track.addEventListener !== "function") continue;
-      const ended = () => this.micLost(attempt, "the microphone stopped");
+      const ended = () => this.micLost(attempt, "the microphone stopped", true);
       const muted = () => {
         this.clearMicMute();
         // The user's own mute, which bb shell holds as the capture's mute (a stem press, or the Mute button), is no
@@ -590,18 +597,24 @@ export class VoiceController {
    * The microphone was taken from this attempt: paused as an interruption, if it is still the current one. While
    * the call is still being made there is nothing to pause yet: it is kept, and the start pauses once live.
    */
-  private micLost(attempt: number, reason: string): void {
+  private micLost(attempt: number, reason: string, ended = false): void {
     this.clearMicMute();
     if (attempt !== this.attempt) return;
-    if (this.state.phase === "connecting") this.lostWhileConnecting = { attempt, reason };
+    if (this.state.phase === "connecting") this.lostWhileConnecting = { attempt, reason, ended };
     else this.pause(reason, true, "interruption");
   }
 
-  /** Why this attempt's microphone is gone, now that its call is up; null while it still captures. */
+  /**
+   * Why this attempt's microphone is gone, now that its call is up; null while it still captures. A track that
+   * ended stays lost; one the system muted counts only while it still is: released before the call was up, its
+   * interruption-ended had come and gone, and the pause left a working microphone behind Resume (astra review 2,
+   * pass 2, finding 21).
+   */
   private micLostSince(attempt: number, stream: MediaStream): string | null {
     const kept = this.lostWhileConnecting;
     this.lostWhileConnecting = null;
-    if (kept !== null && kept.attempt === attempt) return kept.reason;
+    const stillMuted = stream.getAudioTracks().some((track) => track.muted === true);
+    if (kept !== null && kept.attempt === attempt && (kept.ended || stillMuted)) return kept.reason;
     if (stream.getAudioTracks().some((track) => track.readyState === "ended")) return "the microphone stopped";
     return null;
   }
@@ -624,8 +637,8 @@ export class VoiceController {
     this.stopBeat();
     this.set({ phase: "resuming", note: null });
     const current = () => attempt === this.attempt && this.sessionId === sessionId && this.state.phase === "resuming";
-    /** The server made the new call: a failure after this puts the session back to paused there too. */
-    let made = false;
+    /** The server's new call, once made: a failure after it puts the session back to paused there, for that call only. */
+    let made: string | null = null;
     let stream: MediaStream | null = null;
     let leg: Leg | null = null;
     const drop = () => {
@@ -641,8 +654,8 @@ export class VoiceController {
       leg = await this.newLeg(stream, audio);
       if (!current()) return drop();
       this.leg = leg;
-      const { answerSdp } = await rpc.call("session.resume", { sessionId, sdp: leg.offer, threadId: this.focusedThread });
-      made = true;
+      const { answerSdp, callRef } = await rpc.call("session.resume", { sessionId, sdp: leg.offer, threadId: this.focusedThread });
+      made = callRef;
       if (!current()) return drop();
       await leg.accept(answerSdp);
       await leg.connected();
@@ -658,8 +671,9 @@ export class VoiceController {
       drop();
       // The server made the new call and took the session for live, but this device could not connect to it: the
       // session is paused there again, as it was, so the card's Resume is a real one and a desktop's session is not
-      // ended at the heartbeat's end (astra review 2, pass 1, finding 5).
-      if (made) this.tellPaused(sessionId, "the device could not connect to the new call", pausedBy);
+      // ended at the heartbeat's end (astra review 2, pass 1, finding 5). It names that call: arriving after a later
+      // Resume made one that connected, it once hung that one up (pass 2, finding 5).
+      if (made !== null) this.tellPaused(sessionId, "the device could not connect to the new call", pausedBy, false, made);
       const { live } = await rpc.call("session.alive", { sessionId, threadId: this.focusedThread }).catch(() => ({ live: true }));
       if (!current()) return;
       if (!live) this.teardown("Voice ended while bb was away.");
@@ -791,13 +805,22 @@ export class VoiceController {
     const sessionId = this.sessionId;
     if (sessionId === null || this.rpc === null) return;
     const phase = this.state.phase;
+    const attempt = this.attempt;
     try {
-      const { live, paused } = await this.rpc.call("session.alive", { sessionId, threadId: this.focusedThread, muted: this.state.muted });
-      // Only on the state the question was asked in: a pause or a resume since has its own answer coming.
-      if (this.sessionId !== sessionId || this.state.phase !== phase) return;
+      const { live, paused, pausedFor } = await this.rpc.call("session.alive", { sessionId, threadId: this.focusedThread, muted: this.state.muted });
+      // Only on the state the question was asked in, and with no pause or resume since: the phase alone came back the
+      // same after a pause and a resume, and a "paused" from before them closed the resume's new call (astra review 2,
+      // pass 2, finding 6).
+      if (this.sessionId !== sessionId || this.state.phase !== phase || this.attempt !== attempt) return;
       if (!live) this.teardown("The voice session ended.");
-      else if (paused === true && phase === "live") this.pause("paused while this window was out of touch", false);
-      else if (paused === false && phase === "paused" && this.cue === null) this.tellPaused(sessionId, "paused here while bb's link was down", this.state.pausedBy ?? "interruption");
+      else if (paused === true && phase === "live") {
+        // Paused as the server paused it: an absence pause (a phone suspended before it could say it left) is picked
+        // up on this same return to the screen, whose visibility event has already run; a pause of the user's waits
+        // for their Resume (finding 22).
+        const kind = pausedFor ?? "away";
+        this.pause("paused while this window was out of touch", false, kind);
+        if (kind === "away" && !isHidden()) void this.resume();
+      } else if (paused === false && phase === "paused" && this.cue === null) this.tellPaused(sessionId, "paused here while bb's link was down", this.state.pausedBy ?? "interruption");
     } catch {
       // A missed beat is not an end; the server ends a session it stops hearing from.
     }

@@ -76,8 +76,10 @@ the voice.
   (`approvalWhat`: what it asks, its detail, where a command runs, its reason; a detail over `DETAIL_VOICE_MAX`
   is cut and says so) and ends with "Approving it is done in bb's own approval screen, not by voice"
   (`APPROVE_IN_BB`). There is no tool that approves: `deny_request` denies one item read in this session (`fresh`),
-  only when bb offers a deny, and only on the user's words since it was read asking to deny it (`askedToDeny`: a
-  deny word, not negated, no question). Six review passes tried to make a yes by voice approve exactly what was
+  only when bb offers a deny, and only on the user's words since it was read asking to deny it (`askedToDeny`: every
+  sentence a plain denial or filler, no question, and no "no" after the denial, which takes it back: astra review 2,
+  passes 1 and 2, finding 3). Words that are no plain denial are spent, so the "deny it" that answers asking again is
+  taken on its own (pass 2, finding 19). Six review passes tried to make a yes by voice approve exactly what was
   heard, and each found a request a listener could not tell apart by ear: `cp .env backup` read as `cp env backup`
   (astra pass 5, finding 2), `git add src/ *.ts` as `git add src/*.ts` (pass 6, finding 2), a plan's `git add .`
   heard without its dot (pass 7, finding 2), a shell command sent as a generic tool (pass 7, finding 33), and a
@@ -112,7 +114,11 @@ the voice.
   it was loaded with, else `conflict` (null when it is gone; nothing is created). It writes the new text to a file
   of its own beside the real file (a link's target, so a link stays a link) with the old mode, so an executable hook
   stays executable, reads it back, and renames it over only once every byte landed: truncating in place first left
-  an empty or partial hook on a full disk, reported as saved (astra review 2, pass 1, finding 15). Saves to one file run one at a
+  an empty or partial hook on a full disk, reported as saved (astra review 2, pass 1, finding 15). Right before the
+  rename it reads the file's bytes, size and times again: an editor saving in place keeps the same file, and its
+  edit was once renamed away (pass 2, finding 25). A rename makes a new file, so a hook with other hard links (a
+  dotfiles checkout) or an access control list (`ls -lde` on macOS, the `+` of `ls -ld` on Linux) is `failed`, with
+  why, instead of cut loose (finding 26). Saves to one file run one at a
   time, each reading, comparing and writing through one descriptor of the existing file: two windows saving the
   same loaded text once both passed the check (review pass 3). Text over `HOOK_EDIT_MAX` in UTF-8 bytes (the
   limit the editor loads by) is `failed` before anything is touched: counted in characters, two-byte text once
@@ -165,6 +171,9 @@ the voice.
   session. Open https colon slash slash github dot com …?") and opens only on the user's yes to it. Only http(s)
   without a user name or password, and `@thread:` mentions, which open as threads. The window opens it
   (`useBbNavigate().openUrl`, or `toThread` for a link to its own bb's thread) and the card says what it opened.
+  The voice says it opened only once that window answers `session.opened` (an `openId` per request): it can refuse,
+  or miss the signal while bb's link is down, and the voice once said "opened" either way (astra review 2, pass 2,
+  finding 27). No answer within `OPEN_ACK_MS` is reported as unconfirmed.
   What that yes takes, each part paid for when it served approvals too:
   - **The address is said in its spoken form** (`server/spoken-form.ts`): every character that matters as a word
     ("dot", "slash", "dash") and letter case as "capital" or "all caps", from the whole address, never the card's
@@ -212,7 +221,19 @@ the voice.
   whose pause the server missed tells it again. A resume the server made a call for but the device could not
   connect to is paused on the server again (`tellPaused`). A microphone lost while a Talk connects is kept
   (`lostWhileConnecting`) and pauses the session once it is live; an interruption's end off the screen picks a
-  session up only where the shell keeps audio going. The
+  session up only where the shell keeps audio going. Late answers from an earlier transition are told apart by
+  attempt (pass 2, findings 5, 6 and 22): `session.resume` answers its call's `callRef`, and the rollback of a
+  resume the device could not connect names it, so the server leaves a newer call alone; a heartbeat's answer counts
+  only when the controller's `attempt` has not moved since it was sent (the phase alone came back the same after a
+  pause and a resume); and `session.alive` says why the server paused (`pausedFor`), so a window that missed it
+  pauses with that kind and picks an absence pause up on the same return. A thread opened while the start is out
+  goes to the server once it answers, before the call is live (finding 20). A system mute during the start counts
+  once live only while the track is still muted; an ended track always does (finding 21). Announcements not yet
+  heard when a pause or a resume takes the call go to the next call (`takeUnheard`, finding 24). At a renewal the
+  new call was given the talk before the device switched legs, so what the old call was cut off saying is told to it
+  at the switch (finding 9). The overlay tells the controller when it mounts; once no overlay holds it (the plugin
+  turned off, removed or reloaded), it lets its call, microphone, heartbeat and headphone handlers go and says End
+  where the server can still hear (finding 29). The
   desktop app and a browser tab are unchanged: a hidden window keeps talking, and a lost call or heartbeat
   ends the session. Pause runs no hooks: the mobile app has none. A pause, a resume and a renewal each start a new
   call attempt (`generation`), and a call that lands for an older attempt is hung up instead of installed: two
@@ -333,7 +354,8 @@ the voice.
   `CHECK_IN_WAIT_MS` (25 s, fixed: not a setting) of the question's audio ending end it with the old reason,
   "quiet for ten minutes", which owners' hooks may match. A check-in still unasked after `CHECK_IN_STUCK_MS`
   ends the session too, a pause drops it (the minutes start over on resume), and a renewal re-asks on the new
-  call. The minutes start over on the user's transcribed words and on the voice's responses, never on a speech
+  call at once: asking it was activity, so waiting for ten more quiet minutes once left an unanswered session up
+  (astra review 2, pass 2, finding 23). The minutes start over on the user's transcribed words and on the voice's responses, never on a speech
   start: a cough or room noise starts speech too, and repeated noise once kept a session open for good (astra
   review, finding 14).
 - **The window holding the call is the one the voice drives.** `open_thread` publishes an `open` signal with

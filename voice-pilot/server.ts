@@ -46,7 +46,7 @@ export const rpcContract = defineRpcContract({
   "session.renewed": { input: z.object({ sessionId: z.string() }), output: z.null() },
   "session.end": { input: z.object({ sessionId: z.string(), reason: z.string().max(80) }), output: z.null() },
   /** bb left the phone's screen: the session is paused, not ended (`paused` false when it is not live or not a phone's). */
-  "session.pause": { input: z.object({ sessionId: z.string(), reason: z.string().max(80), pauseId: z.string().max(64).optional(), kind: z.enum(["away", "interruption", "user"]).optional(), interruption: z.boolean().optional(), cue: z.boolean().optional() }), output: z.object({ paused: z.boolean() }) },
+  "session.pause": { input: z.object({ sessionId: z.string(), reason: z.string().max(80), pauseId: z.string().max(64).optional(), kind: z.enum(["away", "interruption", "user"]).optional(), interruption: z.boolean().optional(), cue: z.boolean().optional(), callRef: z.string().max(40).optional() }), output: z.object({ paused: z.boolean() }) },
   "session.report": {
     input: z.object({
       sessionId: z.string(),
@@ -57,7 +57,8 @@ export const rpcContract = defineRpcContract({
   },
   /** The phone is back: a new offer for the paused session's next call. */
   /** The app is back with a new offer, and the thread on its screen now, which its tools use from the start. */
-  "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp, threadId: ThreadId.optional() }), output: z.object({ answerSdp: z.string() }) },
+  /** Answers `callRef`, the new call's attempt: a window that cannot connect to it rolls the resume back by it. */
+  "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp, threadId: ThreadId.optional() }), output: z.object({ answerSdp: z.string(), callRef: z.string() }) },
   /**
    * The app still holds the session: the thread on its screen, and whether its microphone is muted. The answer
    * says whether the session goes on, and whether it is paused here, so a window that missed a pause or an end
@@ -65,7 +66,7 @@ export const rpcContract = defineRpcContract({
    */
   "session.alive": {
     input: z.object({ sessionId: z.string(), threadId: ThreadId.optional(), muted: z.boolean().optional() }),
-    output: z.object({ live: z.boolean(), paused: z.boolean().optional() }),
+    output: z.object({ live: z.boolean(), paused: z.boolean().optional(), pausedFor: z.enum(["away", "interruption", "user"]).optional() }),
   },
   /** The window answered the voice's mute: whether its microphone track is now disabled. */
   "session.muted": { input: z.object({ sessionId: z.string(), muted: z.boolean() }), output: z.null() },

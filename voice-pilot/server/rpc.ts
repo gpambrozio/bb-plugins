@@ -74,7 +74,7 @@ const REPORT_TITLES = {
 } as const;
 
 export function sessionHandlers(
-  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "report" | "alive" | "paused" | "muted" | "opened" | "focus" | "current" | "debugPage" | "debugSessions">,
+  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "report" | "alive" | "paused" | "pausedFor" | "muted" | "opened" | "focus" | "current" | "debugPage" | "debugSessions">,
   hooks: HooksRpcPort,
 ): Omit<ExperimentalPluginRpcHandlersWithContext<typeof rpcContract>, PromptMethods> {
   return {
@@ -100,10 +100,10 @@ export function sessionHandlers(
       await sessions.end(sessionId, reason);
       return null;
     },
-    "session.pause": async ({ sessionId, reason, pauseId, kind, interruption, cue }, ctx) => {
+    "session.pause": async ({ sessionId, reason, pauseId, kind, interruption, cue, callRef }, ctx) => {
       requireApp(ctx?.experimental_caller);
       // `interruption` is the app's older word for an interruption's pause, from before `kind`.
-      return { paused: await sessions.pause(sessionId, reason, pauseId, kind ?? (interruption === true ? "interruption" : "away"), cue === true) };
+      return { paused: await sessions.pause(sessionId, reason, pauseId, kind ?? (interruption === true ? "interruption" : "away"), cue === true, callRef) };
     },
     "session.report": async ({ sessionId, what, facts }, ctx) => {
       requireApp(ctx?.experimental_caller);
@@ -117,7 +117,9 @@ export function sessionHandlers(
     "session.alive": async ({ sessionId, threadId, muted }, ctx) => {
       requireApp(ctx?.experimental_caller);
       const live = sessions.alive(sessionId, threadId, muted);
-      return live ? { live, paused: sessions.paused(sessionId) } : { live };
+      if (!live) return { live };
+      const pausedFor = sessions.pausedFor(sessionId);
+      return { live, paused: sessions.paused(sessionId), ...(pausedFor === null ? {} : { pausedFor }) };
     },
     "session.muted": async ({ sessionId, muted }, ctx) => {
       requireApp(ctx?.experimental_caller);

@@ -432,6 +432,43 @@ describe("whether a session is paused, for a window that may have missed it (ast
     await settle();
     expect(sessions.paused(sessionId)).toBe(false);
   });
+
+  // Astra review 2, pass 2, finding 22: the window learns why, so a pause for its absence is picked up on return.
+  it("says why it is paused, and nothing once it is not", async () => {
+    const { sessions, sessionId, realtime } = await started({ phone: true });
+    expect(sessions.pausedFor(sessionId)).toBeNull();
+    await sessions.pause(sessionId, "the app stopped answering");
+    expect(sessions.pausedFor(sessionId)).toBe("away");
+    expect(sessions.pausedFor("vp_other")).toBeNull();
+    await sessions.resume(sessionId, "v=0 back");
+    realtime.last.open();
+    await settle();
+    expect(sessions.pausedFor(sessionId)).toBeNull();
+    await sessions.pause(sessionId, "paused by you", "p2", "user");
+    expect(sessions.pausedFor(sessionId)).toBe("user");
+  });
+});
+
+describe("a window's rollback of a resume it could not connect (astra review 2, pass 2, finding 5)", () => {
+  it("pauses the call it names, and leaves a newer call alone", async () => {
+    const { sessions, sessionId, realtime } = await started({ phone: true });
+    await sessions.pause(sessionId, "bb left the screen");
+    const failed = await sessions.resume(sessionId, "v=0 back");
+    realtime.last.open();
+    await settle();
+    // The device could not connect to that call, and Resume was tapped again before its rollback landed.
+    const retry = await sessions.resume(sessionId, "v=0 again");
+    const kept = realtime.last;
+    kept.open();
+    await settle();
+    expect(retry.callRef).not.toBe(failed.callRef);
+    expect(await sessions.pause(sessionId, "the device could not connect to the new call", "p_late", "away", false, failed.callRef)).toBe(false);
+    expect(realtime.hungUp).not.toContain(kept.callId);
+    expect(sessions.pausedFor(sessionId)).toBeNull();
+    // The rollback of the call that is current still pauses.
+    expect(await sessions.pause(sessionId, "the device could not connect to the new call", "p_now", "away", false, retry.callRef)).toBe(true);
+    expect(realtime.hungUp).toContain(kept.callId);
+  });
 });
 
 describe("a request's words across a renewal", () => {
@@ -956,7 +993,7 @@ describe("on the phone, a session leaving the screen", () => {
     expect(sessions.alive(sessionId)).toBe(true);
     await expect(sessions.renew(sessionId, "v=0 renewal")).rejects.toThrow("paused");
 
-    expect(await sessions.resume(sessionId, "v=0 back")).toEqual({ answerSdp: "answer for rtc_2" });
+    expect(await sessions.resume(sessionId, "v=0 back")).toEqual({ answerSdp: "answer for rtc_2", callRef: "call_2" });
     const next = realtime.last;
     next.open();
     await settle();

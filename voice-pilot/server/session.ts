@@ -600,8 +600,14 @@ export class VoiceSession {
    * the session is paused; one that is not `pausable` pauses only for an interruption or the user's Pause, which any
    * client can have.
    */
-  async pause(reason: string, pauseId?: string, kind: PauseKind = "away", cue = false): Promise<boolean> {
+  async pause(reason: string, pauseId?: string, kind: PauseKind = "away", cue = false, callRef?: string): Promise<boolean> {
     if (this.ended || (!this.pausable && kind === "away")) return false;
+    // A window's rollback of a resume it could not connect names that resume's call: once a newer one was asked for,
+    // it is late, and pausing would hang up the call that did connect (astra review 2, pass 2, finding 5).
+    if (callRef !== undefined && callRef !== this.callRef) {
+      this.debug.add("session", `A pause for an older call (${callRef}) came after a newer one was asked for: the session goes on`);
+      return false;
+    }
     // The first reason wins: a pause noticed again another way is still the same pause.
     if (this.pausedAt === null) this.pausedFor = kind;
     // A resume whose call is still being made: that call is hung up as it lands.
@@ -652,7 +658,7 @@ export class VoiceSession {
    * away, which says it is back. An app that went away without the pause reaching the server resumes the
    * same way: the call it left is hung up first.
    */
-  async resume(sdp: string, threadId?: string | null): Promise<string> {
+  async resume(sdp: string, threadId?: string | null): Promise<{ answerSdp: string; callRef: string }> {
     if (this.ended) throw new Error("This voice session has ended.");
     // The thread on the window's screen now: it changed while paused, where the window tells nobody, so a tool
     // the new call runs first ("stop this thread") once acted on the thread of before the pause (astra review 2,
@@ -675,7 +681,17 @@ export class VoiceSession {
     const answer = await this.openCall(sdp, "resume", generation);
     this.lastAlive = this.clock.now();
     this.deps.publish({ sessionId: this.id, type: "state", state: "live" });
-    return answer;
+    return { answerSdp: answer, callRef: `call_${generation}` };
+  }
+
+  /** The call attempt that is current, as a window names it to roll a resume back (`pause`'s `callRef`). */
+  private get callRef(): string {
+    return `call_${this.generation}`;
+  }
+
+  /** Why the session is paused, while it is; null while it is not. */
+  get pauseKind(): PauseKind | null {
+    return this.pausedAt === null ? null : this.pausedFor;
   }
 
   /**
@@ -1400,9 +1416,9 @@ export class VoiceSessions {
    * bb left the screen of the phone holding the call, an interruption took its microphone, or the user tapped Pause
    * (`kind`; the last two in any client): answers whether the session is paused (false when it is not live).
    */
-  async pause(sessionId: string, reason: string, pauseId?: string, kind: PauseKind = "away", cue = false): Promise<boolean> {
+  async pause(sessionId: string, reason: string, pauseId?: string, kind: PauseKind = "away", cue = false, callRef?: string): Promise<boolean> {
     if (this.live?.id !== sessionId) return false;
-    return this.live.pause(reason, pauseId, kind, cue);
+    return this.live.pause(reason, pauseId, kind, cue, callRef);
   }
 
   /** What the window holding the call noticed, for the session's debug log. */
@@ -1411,13 +1427,18 @@ export class VoiceSessions {
   }
 
   /** The phone is back: a new call for the same session. */
-  async resume(sessionId: string, sdp: string, threadId?: string | null): Promise<{ answerSdp: string }> {
-    return { answerSdp: await this.find(sessionId).resume(sdp, threadId) };
+  async resume(sessionId: string, sdp: string, threadId?: string | null): Promise<{ answerSdp: string; callRef: string }> {
+    return this.find(sessionId).resume(sdp, threadId);
   }
 
   /** Whether `sessionId`, the live session, is paused here with no call: a window still live has missed it. */
   paused(sessionId: string): boolean {
     return this.live?.id === sessionId && this.live.hasNoCall;
+  }
+
+  /** Why `sessionId`, the live session, is paused; null while it is not (or is not the live one). */
+  pausedFor(sessionId: string): PauseKind | null {
+    return this.live?.id === sessionId ? this.live.pauseKind : null;
   }
 
   /** Thread news for the live session, if any. */

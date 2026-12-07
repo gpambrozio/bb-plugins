@@ -104,7 +104,8 @@ function fakeRpc() {
   const calls: { method: string; input: Record<string, unknown> }[] = [];
   let sessions = 0;
   const renewFails = { value: false };
-  const resume: { fail: Error | null; live: boolean; paused?: boolean } = { fail: null, live: true };
+  const resume: { fail: Error | null; live: boolean; paused?: boolean; pausedFor?: "away" | "interruption" | "user" } = { fail: null, live: true };
+  let resumes = 0;
   const rpc = {
     call: async (method: string, input: Record<string, unknown>) => {
       calls.push({ method, input });
@@ -115,9 +116,12 @@ function fakeRpc() {
       if (method === "session.renew") return { answerSdp: "renewal answer" };
       if (method === "session.resume") {
         if (resume.fail !== null) throw resume.fail;
-        return { answerSdp: "resume answer" };
+        resumes += 1;
+        return { answerSdp: "resume answer", callRef: `call_${resumes}` };
       }
-      if (method === "session.alive") return { live: resume.live, ...(resume.paused === undefined ? {} : { paused: resume.paused }) };
+      if (method === "session.alive") {
+        return { live: resume.live, ...(resume.paused === undefined ? {} : { paused: resume.paused }), ...(resume.pausedFor === undefined ? {} : { pausedFor: resume.pausedFor }) };
+      }
       return null;
     },
   };
@@ -1680,11 +1684,14 @@ describe("astra review 2, pass 1", () => {
   it("pauses a live window the server paused while the signal was lost", async () => {
     const { voice, calls, resume } = await liveIn("mobile");
     resume.paused = true;
+    resume.pausedFor = "user";
     vi.advanceTimersByTime(ALIVE_EVERY_MS);
     await flush();
     expect(voice.snapshot.phase).toBe("paused");
+    expect(voice.snapshot.pausedBy).toBe("user");
     expect(calls.some((call) => call.method === "session.pause")).toBe(false);
     resume.paused = undefined;
+    resume.pausedFor = undefined;
     await voice.end("ended by you");
   });
 
@@ -1772,5 +1779,165 @@ describe("astra review 2, pass 1", () => {
     await flush();
     expect(reports()[1]).toMatchObject({ why: "renew", trackPlayed: true, trackPlayRefused: null });
     await voice.end("ended by you");
+  });
+});
+
+describe("astra review 2, pass 2", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    nextLeg.fail = null;
+  });
+
+  /** A live session whose RPCs `held` wait for the test to answer them. */
+  async function liveHeld(client: "mobile" | "desktop", held: string[]) {
+    const harness = await liveIn(client);
+    const waiting = new Map<string, () => void>();
+    const base = harness.rpc as unknown as { call(method: string, input: Record<string, unknown>): Promise<unknown> };
+    const call = base.call;
+    base.call = async (method, input) => {
+      if (held.includes(method)) await new Promise<void>((resolve) => waiting.set(method, resolve));
+      return call(method, input);
+    };
+    return { ...harness, answer: async (method: string) => (waiting.get(method)?.(), await flush()) };
+  }
+
+  // Finding 5: the rollback of a failed resume named the session only, and once it landed after a later Resume that
+  // connected, the server hung that call up.
+  it("names the failed resume's call in its rollback", async () => {
+    const { voice, calls } = await liveIn("desktop");
+    voice.pauseByUser();
+    nextLeg.fail = new Error("ICE failed");
+    await voice.resume();
+    await flush();
+    const rollback = calls.filter((call) => call.method === "session.pause").at(-1)?.input;
+    expect(rollback).toMatchObject({ reason: "the device could not connect to the new call", callRef: "call_1" });
+    nextLeg.fail = null;
+    await voice.resume();
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    // The pause the user asked for named no call.
+    expect(calls.find((call) => call.method === "session.pause")?.input).not.toHaveProperty("callRef");
+    await voice.end("ended by you");
+  });
+
+  // Finding 6: a heartbeat sent live, answered "paused" after a pause and a resume had brought the window back to
+  // live, closed the resume's new leg.
+  it("ignores a heartbeat's answer from before a pause and a resume", async () => {
+    const { voice, calls, resume, answer } = await liveHeld("mobile", ["session.alive"]);
+    // A heartbeat goes out live, and its answer is slow.
+    vi.advanceTimersByTime(ALIVE_EVERY_MS);
+    await flush();
+    // Meanwhile a pause and a resume: the window is live again, on a new leg.
+    voice.pauseByUser();
+    await voice.resume();
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    calls.splice(0);
+    // The old answer comes: the server had the session paused when it read it.
+    resume.paused = true;
+    resume.pausedFor = "user";
+    await answer("session.alive");
+    expect(voice.snapshot.phase).toBe("live");
+    expect(legs.at(-1)?.closed).toBe(false);
+    expect(calls.filter((call) => call.method === "session.pause")).toEqual([]);
+    resume.paused = undefined;
+    resume.pausedFor = undefined;
+    await voice.end("ended by you");
+  });
+
+  // Finding 20: a thread opened while the start was on its way reached the server only at the next heartbeat.
+  it("tells the server the thread on screen once the start answers, before the call is live", async () => {
+    platform.value = "desktop";
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => fakeStream().stream } });
+    const { rpc: base, calls } = fakeRpc();
+    let release = () => undefined as void;
+    let liveAtFocus: string | null = null;
+    const voice = new VoiceController();
+    const rpc = {
+      call: async (method: string, input: Record<string, unknown>) => {
+        if (method === "session.start") await new Promise<void>((resolve) => (release = resolve));
+        if (method === "session.focus") liveAtFocus = voice.snapshot.phase;
+        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
+      },
+    };
+    voice.attach(rpc as never);
+    voice.focus("thr_a");
+    voice.talk();
+    await flush();
+    voice.focus("thr_b");
+    expect(calls.filter((call) => call.method === "session.focus")).toEqual([]);
+    release();
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    expect(calls.find((call) => call.method === "session.start")?.input).toMatchObject({ threadId: "thr_a" });
+    expect(calls.filter((call) => call.method === "session.focus").map((call) => call.input)).toEqual([{ sessionId: "vp_1", threadId: "thr_b" }]);
+    expect(liveAtFocus).toBe("connecting");
+    await voice.end("ended by you");
+  });
+
+  // Finding 21: a microphone another app muted for three seconds during a slow start, and released before it ended,
+  // still paused the session once live.
+  it("stays live when the microphone the system muted during the start is back before the call is up", async () => {
+    platform.value = "desktop";
+    const tracks: FakeTrack[] = [];
+    vi.stubGlobal("navigator", {
+      mediaDevices: {
+        getUserMedia: async () => {
+          const { track, stream } = fakeStream();
+          tracks.push(track);
+          return stream;
+        },
+      },
+    });
+    const { rpc: base, calls } = fakeRpc();
+    let release = () => undefined as void;
+    const rpc = {
+      call: async (method: string, input: Record<string, unknown>) => {
+        if (method === "session.start") await new Promise<void>((resolve) => (release = resolve));
+        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
+      },
+    };
+    const voice = new VoiceController();
+    voice.attach(rpc as never);
+    voice.talk();
+    await flush();
+    tracks[0]?.fire("mute");
+    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS);
+    tracks[0]?.fire("unmute");
+    release();
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    expect(calls.filter((call) => call.method === "session.pause")).toEqual([]);
+    await voice.end("ended by you");
+  });
+
+  // Finding 22: back on the screen, the window learned the server had paused it for its absence and stopped there:
+  // the visibility event that would have picked it up had already run.
+  it("picks a session the server paused for its absence up on the same return, and leaves the user's own pause", async () => {
+    const away = await liveIn("mobile");
+    away.resume.paused = true;
+    away.resume.pausedFor = "away";
+    page.show("visible");
+    await flush();
+    expect(away.voice.snapshot.phase).toBe("live");
+    expect(away.calls.filter((call) => call.method === "session.resume")).toHaveLength(1);
+    expect(away.calls.filter((call) => call.method === "session.pause")).toEqual([]);
+    away.resume.paused = undefined;
+    away.resume.pausedFor = undefined;
+    await away.voice.end("ended by you");
+
+    const own = await liveIn("mobile");
+    own.resume.paused = true;
+    own.resume.pausedFor = "user";
+    page.show("visible");
+    await flush();
+    expect(own.voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user" });
+    expect(own.calls.filter((call) => call.method === "session.resume")).toEqual([]);
+    own.resume.paused = undefined;
+    own.resume.pausedFor = undefined;
+    await own.voice.end("ended by you");
   });
 });
