@@ -94,12 +94,20 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
-      # The base is empty on `workflow_dispatch`, which the script treats as nothing to compare —
-      # skipping the job instead would fail `Checks passed`.
+      # On a pull request `HEAD` is the test merge GitHub built, and its first parent is the main
+      # it merged into. `github.event.pull_request.base.sha` is not: it is main when the event was
+      # sent, and a release merged since then is in the test merge but not in that sha, so it read as
+      # a bump made here (#154). A re-run checks out the same merge, so it compares the same pair. The base is empty on `workflow_dispatch`, which the script treats
+      # as nothing to compare — skipping the job instead would fail `Checks passed`.
       - name: Check every changed changelog comes with a new version
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node .github/scripts/check-changelog-bump.mjs "$BASE_SHA"
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        run: |
+          if [ -n "$BASE" ] && ! git rev-parse --quiet --verify HEAD^2 > /dev/null; then
+            echo "::error::HEAD is not a merge commit, so HEAD^1 is not the pull request's base."
+            exit 1
+          fi
+          node .github/scripts/check-changelog-bump.mjs "$BASE"
 
   plugin:
     name: ${{ matrix.plugin }}
