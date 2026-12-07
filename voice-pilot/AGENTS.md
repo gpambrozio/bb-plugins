@@ -79,7 +79,10 @@ the voice.
   only when bb offers a deny, and only on the user's words since it was read asking to deny it (`askedToDeny`: every
   sentence a plain denial or filler, no question, and no "no" after the denial, which takes it back: astra review 2,
   passes 1 and 2, finding 3). Words that are no plain denial are spent, so the "deny it" that answers asking again is
-  taken on its own (pass 2, finding 19). Six review passes tried to make a yes by voice approve exactly what was
+  taken on its own (pass 2, finding 19). **A denial and a link's yes act only on words that were all transcribed**
+  (`UtteranceLog.complete`): an utterance whose transcription failed, or is still missing at `TRANSCRIPT_WAIT_MS`,
+  may have been "No, wait", so the answer is unknown, not silence, the words are spent, and the voice asks for a
+  fresh answer (`INCOMPLETE`); "Deny it" followed by a failed transcript once denied (pass 3, finding 31). Six review passes tried to make a yes by voice approve exactly what was
   heard, and each found a request a listener could not tell apart by ear: `cp .env backup` read as `cp env backup`
   (astra pass 5, finding 2), `git add src/ *.ts` as `git add src/*.ts` (pass 6, finding 2), a plan's `git add .`
   heard without its dot (pass 7, finding 2), a shell command sent as a generic tool (pass 7, finding 33), and a
@@ -173,7 +176,11 @@ the voice.
   (`useBbNavigate().openUrl`, or `toThread` for a link to its own bb's thread) and the card says what it opened.
   The voice says it opened only once that window answers `session.opened` (an `openId` per request): it can refuse,
   or miss the signal while bb's link is down, and the voice once said "opened" either way (astra review 2, pass 2,
-  finding 27). No answer within `OPEN_ACK_MS` is reported as unconfirmed.
+  finding 27). No answer within `OPEN_ACK_MS` is reported as unconfirmed. A thread is shown the same way, by
+  `open_thread` or a bb thread link (`inWindow`, `answerOpened`; pass 3, finding 27). A read reply's links carry
+  their number and where they go in brief (`linkBrief`: site and path, no query), never the whole address, which
+  stays in the `LinkList`: four links with long download addresses once made one result too large to page (pass 3,
+  finding 35).
   What that yes takes, each part paid for when it served approvals too:
   - **The address is said in its spoken form** (`server/spoken-form.ts`): every character that matters as a word
     ("dot", "slash", "dash") and letter case as "capital" or "all caps", from the whole address, never the card's
@@ -222,16 +229,24 @@ the voice.
   connect to is paused on the server again (`tellPaused`). A microphone lost while a Talk connects is kept
   (`lostWhileConnecting`) and pauses the session once it is live; an interruption's end off the screen picks a
   session up only where the shell keeps audio going. Late answers from an earlier transition are told apart by
-  attempt (pass 2, findings 5, 6 and 22): `session.resume` answers its call's `callRef`, and the rollback of a
-  resume the device could not connect names it, so the server leaves a newer call alone; a heartbeat's answer counts
-  only when the controller's `attempt` has not moved since it was sent (the phase alone came back the same after a
-  pause and a resume); and `session.alive` says why the server paused (`pausedFor`), so a window that missed it
-  pauses with that kind and picks an absence pause up on the same return. A thread opened while the start is out
-  goes to the server once it answers, before the call is live (finding 20). A system mute during the start counts
-  once live only while the track is still muted; an ended track always does (finding 21). Announcements not yet
-  heard when a pause or a resume takes the call go to the next call (`takeUnheard`, finding 24). At a renewal the
-  new call was given the talk before the device switched legs, so what the old call was cut off saying is told to it
-  at the switch (finding 9). The overlay tells the controller when it mounts; once no overlay holds it (the plugin
+  attempt. **Every pause and resume the window sends is numbered** (`intent`, counted from Talk, retries and
+  rollbacks included), and the server takes one only when it is newer than every one before it (`inOrder`): a pause
+  asked before a Resume that reached the server after the Resume's call connected once hung that call up (passes 2
+  and 3, findings 5 and 30). A pause the server makes itself has no number and always counts. A heartbeat's answer
+  counts only when the controller's `attempt` has not moved since it was sent. **Why the server paused travels with
+  the pause**, in the `state` signal (`kind`) and in `session.alive` (`pausedFor`), and both go through one rule
+  (`pickUpIfBack`): an absence pause on a visible window is picked up at once, a user's or an interruption's is kept
+  (finding 22). **Talk goes live only once the server has the thread on screen** (`confirmFocus`, after the leg
+  connects, until the thread sent is the one showing): a focus update that failed once let "stop this thread" act
+  on the thread of before (finding 20); a start that cannot tell bb ends, for the user to try again. A system mute
+  during the start counts once live only while the track is still muted; an ended track always does (finding 21).
+  **A peer that fails while the system holds the microphone** (muted not by the user, or ended) pauses as an
+  interruption instead of ending: a phone call can do both at once (finding 32). Announcements not yet heard when a
+  pause, a resume or a renewal takes the call go to the next call (`takeUnheard`, findings 24 and 33), and one of a
+  thread waiting on the user is said only while bb still has that interaction pending (`stillDue`, finding 34).
+  **During a renewal the old call still counts how its speech ends** (`onRetiringEvent`: what it said, heard or cut;
+  its tools and the user's words do not), and its announcer starts nothing new (`Announcer.retire`); what it was
+  cut off saying is told to the new call at the switch (finding 9). The overlay tells the controller when it mounts; once no overlay holds it (the plugin
   turned off, removed or reloaded), it lets its call, microphone, heartbeat and headphone handlers go and says End
   where the server can still hear (finding 29). The
   desktop app and a browser tab are unchanged: a hidden window keeps talking, and a lost call or heartbeat

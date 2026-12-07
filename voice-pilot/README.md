@@ -28,7 +28,8 @@ subscription.
   answer, and answers in bb once all are answered.
 - **Approvals happen in bb; the voice can deny them.** A command, a file change, a plan, a tool request or a
   permission is read out with what it asks (and the folder a command runs in), and the voice says that
-  approving it is done in bb's own approval screen. Say "deny it" and it denies it in bb. Nothing is
+  approving it is done in bb's own approval screen. Say "deny it" and it denies it in bb; if any of what you
+  said after it could not be made out, it asks again instead. Nothing is
   approved by voice: by ear, `git add src/*.ts` and `git add src/ *.ts` sound the same.
 - **Does what you ask in bb:** sends a message to a thread's agent (queued behind its running turn, never
   cutting in), starts a thread in a project with that project's defaults, stops a thread, shows a thread on

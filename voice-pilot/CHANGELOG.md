@@ -9,7 +9,7 @@
   options and answers them with the choice you say, then tells you what it sent.
 - Approvals (a command, a file change, a plan, a permission) are read out, and you can deny one by voice.
   Approving is done in bb's own approval screen, never by voice. The voice denies only on a plain "deny it";
-  anything less clear, or a "no" after it, and it asks you again.
+  anything less clear, a "no" after it, or words it could not make out, and it asks you again.
 - With several questions in one, the voice asks them one at a time and sends all the answers together, so
   each answer in your own words goes to its own question.
 - Send a message to a thread, start a thread in a project, stop a thread or show one on screen, by voice.
@@ -18,10 +18,12 @@
   try again.
 - Reads everything in a thread's reply, tables, cards and lists included, and opens a link you ask for (a
   web page in a new tab, a thread in bb); the session's card says what it opened. A web address that was not
-  in anything it read is read back to you first. The voice says a link opened only once the window says it
-  did.
+  in anything it read is read back to you first. The voice says a link or a thread opened only once the
+  window says it did.
 - Hears about threads that start waiting on you, fail, or finish after you messaged them by voice. A finished
-  turn is told from the agent's reply: what it did, any pull request, anything it waits on you for.
+  turn is told from the agent's reply: what it did, any pull request, anything it waits on you for. News that
+  had not been told yet when the session paused or renewed is told after, and a question you answered in bb
+  meanwhile is not announced.
 - Background noise, a cough or an "um" no longer gets an answer: the voice answers only once it has heard
   real words.
 - On a phone, switching away from bb pauses the session instead of ending it. Come back to bb and the voice
