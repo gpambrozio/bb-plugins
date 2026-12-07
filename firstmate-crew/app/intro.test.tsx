@@ -88,12 +88,16 @@ describe("the board opener", () => {
     const elsewhere = renderSlot(
       { component: BoardOpener },
       {},
-      { composer: { scope: { kind: "thread", threadId: "thr_other" } }, experimental_panel: { openTab } },
+      { composer: { scope: { kind: "thread", threadId: "thr_other", projectId: "proj_1", environmentId: null } }, experimental_panel: { openTab } },
     );
     expect(openTab).not.toHaveBeenCalled();
     elsewhere.lifecycle.unmount();
 
-    renderSlot({ component: BoardOpener }, {}, { composer: { scope: { kind: "thread", threadId: "thr_mate" } }, experimental_panel: { openTab } });
+    renderSlot(
+      { component: BoardOpener },
+      {},
+      { composer: { scope: { kind: "thread", threadId: "thr_mate", projectId: "proj_home", environmentId: "env_home" } }, experimental_panel: { openTab } },
+    );
     await waitFor(() =>
       expect(openTab).toHaveBeenCalledWith({ tab: { id: "firstmate", context: { kind: "thread" }, availability: "action" } }),
     );

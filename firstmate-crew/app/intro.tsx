@@ -9,6 +9,7 @@
  */
 import {
   experimental_ProviderModelPicker as ProviderModelPicker,
+  experimental_useAppPanel,
   experimental_useRpcQuery,
   useBbNavigate,
   useComposer,
@@ -25,7 +26,6 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "../components/ui/input";
 import type { rpcContract as RpcContract } from "../server";
 import { rpcContract } from "../shared/contract";
-import { useAppPanel } from "./app-panel";
 import { PANEL_ACTION_ID } from "./commands";
 import { FolderBrowser } from "./folder-browser";
 import { introStore } from "./intro-store";
@@ -386,29 +386,25 @@ export function IntroDialog({
 
 /**
  * Opens the FirstMate tab in the first mate's thread once its composer is on screen, the guide having
- * just opened the thread (`showFirstMate`). A composer contribution that draws nothing, because only a
- * component inside the thread's view gets that view's panel controller: an app overlay's opens no pane's.
+ * just opened the thread (`showFirstMate`), or a crewmate's Board button (`showBoard` in
+ * `crew-header.tsx`). A composer contribution that draws nothing, because only a component inside the
+ * thread's view gets that view's panel controller: an app overlay's opens no pane's.
  * bb mounts the pane a moment after the guide asks for it, so it tries again briefly.
  */
 export function BoardOpener() {
   const { boardFor } = useIntroWindow();
   const { scope } = useComposer();
-  const panel = useAppPanel();
+  const panel = experimental_useAppPanel();
   const panelRef = useRef(panel);
   panelRef.current = panel;
   const threadId = scope?.kind === "thread" ? scope.threadId : null;
 
   useEffect(() => {
     if (boardFor === null || threadId !== boardFor) return;
-    // bb 0.47 has no panel controller: the thread is open, and the captain opens the tab from its panel.
-    if (panelRef.current === null) {
-      introStore.showBoardFor(null);
-      return;
-    }
     const deadline = Date.now() + BOARD_OPEN_WINDOW_MS;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const attempt = () => {
-      const opened = panelRef.current?.openTab({ tab: { id: PANEL_ACTION_ID, context: { kind: "thread" }, availability: "action" } });
+      const opened = panelRef.current.openTab({ tab: { id: PANEL_ACTION_ID, context: { kind: "thread" }, availability: "action" } });
       if (opened === true || Date.now() > deadline) {
         introStore.showBoardFor(null);
         return;

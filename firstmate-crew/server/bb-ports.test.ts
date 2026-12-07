@@ -240,6 +240,29 @@ describe("bbThreads.children", () => {
   });
 });
 
+describe("bbThreads.children, past a page", () => {
+  // bb 0.51 lists at most `limit` rows; a crew past one page must still all reach the board.
+  it("asks for page after page until one comes back short", async () => {
+    const crew = Array.from({ length: 450 }, (_, index) => makeThreadResponse({ id: `thr_${index}`, parentThreadId: "thr_mate" }));
+    const { sdk, harness } = createFakeSdk({
+      pluginId: "firstmate-crew",
+      overrides: {
+        threads: {
+          list: ({ limit, offset }) => crew.slice(offset ?? 0, (offset ?? 0) + limit),
+        },
+      },
+    });
+    const children = await bbThreads(sdk).children("thr_mate");
+    expect(children.map((child) => child.id)).toEqual(crew.map((thread) => thread.id));
+    const calls = harness.callsTo("threads.list") as Array<[{ limit: number; offset?: number }]>;
+    expect(calls.map(([{ limit, offset }]) => [limit, offset])).toEqual([
+      [200, 0],
+      [200, 200],
+      [200, 400],
+    ]);
+  });
+});
+
 describe("bbThreads.metadataOf", () => {
   function sdkWithMetadata(metadata: Record<string, Record<string, string>>) {
     return createFakeSdk({
@@ -284,7 +307,7 @@ describe("bbThreads, autocompact's reads", () => {
         id: "thr_1",
         status: "idle",
         parentThreadId: "thr_mate",
-        runtime: { displayStatus: "waiting-for-host" },
+        runtime: { displayStatus: "waiting-for-host", failure: null },
         queuedMessageCount: 2,
         activeBackgroundAgentCount: 1,
       }),

@@ -15,13 +15,15 @@ against bb 0.46.1's server and the same SDK; the board's live reads, the `experi
 sends and the host toolchain (0.7.0) against SDK 0.6.94, built with bb 0.47.1 (which it needs since 0.7.0)
 and 0.48.0; the Notify parent guard (0.8.0) against bb 0.48.1, with the same SDK; quiet shipshape (0.9.0)
 against bb 0.48.1's bundled push-notifications plugin, read from its build (not staged live); a card's
-Files (0.12.0) against bb 0.50.1, shot live in the screenshot harness's dev bb.
+Files (0.12.0) against bb 0.50.1, shot live in the screenshot harness's dev bb; the crew header row, the
+settled event and the palette's callback context (0.13.0) against bb 0.51.0 and SDK 0.6.216, which it
+needs since 0.13.0 (unit-tested and built, not staged live).
 
 ## Orientation
 
 | File | What it owns |
 | --- | --- |
-| `server.ts` | Wiring only: settings, the RPCs, `bb firstmate-crew`, the watch and autocompact services, the thread events that invalidate the `fleet` tag (created, active, idle, failed, archived, a pending interaction, and a thread moving to or from the first mate), and the `fleet.load` producer that invalidates it every `refreshSeconds` while a board watches. Every decision lives in `server/`. |
+| `server.ts` | Wiring only: settings, the RPCs, `bb firstmate-crew`, the watch and autocompact services, the thread events that invalidate the `fleet` tag (created, active, idle, a pending interaction, a thread moving to or from the first mate, and `experimental_thread.settled`'s failed, archived and deleted), and the producer that invalidates it every `refreshSeconds` while a board or a crew header row watches. Every decision lives in `server/`. |
 | `shared/contract.ts`, `shared/types.ts` | The RPC contract (zod), the card and fleet shapes, the crew metadata keys, `STATE_DIR`. The app imports the contract as a value (`experimental_useRpcQuery` takes it), so it imports nothing from the SDK at run time. |
 | `server/mate.ts` | Launch, adopt, release, restart, compact, `askMate`; the `mate` lock; the stored id. |
 | `server/crew.ts` | Steer, interrupt, end, relaunch, board note. |
@@ -46,7 +48,7 @@ Files (0.12.0) against bb 0.50.1, shot live in the screenshot harness's dev bb.
 | `skills/fm/` | The `/fm` skill bb puts in every thread: it pipes the user's request, base64, into `tell --message-base64-stdin`. Its test is `server/fm-skill.test.ts`, because bb copies the skill's folder into threads whole. |
 | `templates/` | **Everything the plugin writes into the home**, laid out as it lands there, plus `messages/` (what the plugin says to the first mate) and `parts/` (pieces inside other files). The first mate's behaviour is `templates/data/charter.md`. |
 | `app/card-files.tsx` | A card's Files button and its list (a popover, a sheet on a phone), opening a file in bb's preview. |
-| `app.tsx`, `app/` | The "FirstMate" action tab (`experimental_tab`; `panel.tsx` branches on the thread), the board and cards, the settings section, the command palette entries, and the overlay that expands watch notes in chat. `use-fleet.ts` is the board's one read. |
+| `app.tsx`, `app/` | The "FirstMate" action tab (`experimental_tab`; `panel.tsx` branches on the thread), the board and cards, the settings section, the command palette entries (`commands.tsx`), the row under a crewmate's thread header (`crew-header.tsx`), and the overlay that expands watch notes in chat. `use-fleet.ts` is the board's one read. |
 | `app/intro.tsx`, `app/intro-store.ts`, `app/local-host.ts`, `app/folder-browser.tsx` | The first-run guide: the offer's toast and the setup dialog (an app overlay), the window's own state (open, "Later", which thread gets the board), the composer contribution that opens the FirstMate tab in the new first mate's pane, the desktop app's machine lookup for Browse, and the in-dialog folder browser. |
 | `components/ui/`, `lib/`, `hooks/` | Vendored shadcn components and helpers. |
 | `scripts/gen-templates.mjs` | Writes `server/templates.generated.ts` from `templates/`. |
@@ -319,17 +321,33 @@ Do not break these; each was paid for.
   the home.
 - **The board reads through bb's live queries.** `fleet.load` carries the `fleet` tag; the server
   invalidates it on every event that changes the board and, through `experimental_whileWatched`, every
-  `refreshSeconds` while any board watches it, so one wait serves every window and stops when the last
-  board goes. bb owns retries and the re-read after a reconnect. The tab passes
-  `experimental_useTabVisible()` (bb 0.48) as the read's `enabled`, because bb keeps a closed panel's tab
-  mounted; the settings section is not a tab and is always enabled. bb builds the app against its own
-  list of `@get-bb/plugin-sdk/app` exports: bb 0.47 refuses a named import of one it lacks and resolves a
-  namespace read of one to nothing. A git install keeps the bundle its bb built after bb is upgraded, so
-  `app/tab-visible.ts` reads the hook at run time from `globalThis.__bbPluginRuntime.pluginSdkApp`, the
-  object every bundle's shim reads the SDK's members from. `app/built-bundle.test.tsx` loads the
-  `dist/app.js` bb built (CI builds it before the tests) on a runtime that has the hook. The palette command opens the tab through
-  `ctx.experimental_panel` (bb 0.48) and falls back to bb 0.47's `openPanel`; bb 0.48's build warns about
-  that fallback, which is expected.
+  `refreshSeconds` while any board or crew header row watches it (`server/shared-loop.ts`: both reads
+  hold one loop), so one wait serves every window and stops when the last of them goes. bb owns retries and the re-read after a reconnect. The tab passes
+  `experimental_useTabVisible()` as the read's `enabled`, because bb keeps a closed panel's tab mounted;
+  the settings section is not a tab and is always enabled. `app/built-bundle.test.tsx` loads the
+  `dist/app.js` bb built (CI builds it before the tests) and checks a hidden board reads nothing. Up to
+  0.12 the hooks of bb 0.48 were looked up at run time for bundles bb 0.47 built; `engines.bb >=0.51`
+  (0.13.0) made that moot, so they are plain named imports.
+- **The palette commands use bb 0.51's callback context, with no app overlay.** `run` gets `sdk`,
+  `navigate` and `panel`; `ctx.panel.openTab` opens the tab, and `ctx.sdk.plugins.callRpc` reaches the
+  plugin's own RPCs (`callRpc` in `app/commands.tsx`, with the contract's output schema and the plugin id
+  `firstmate-crew` written out, since a command has no hook for it). Up to 0.12 a `command-bridge` overlay
+  handed the commands `useRpc` and `useBbNavigate`, and the tab opened through `experimental_panel` or bb
+  0.47's `openPanel`.
+- **The crew header row reads one crewmate, not the board.** `experimental_threadHeaderRow` mounts on
+  every thread pane, so `crew.header` answers null after one kv read and one thread read for anything not
+  a live child of the stored first mate, and for a crewmate reads the backlog, its metadata and its status
+  line (`loadCrewHeader` in `server/fleet.ts`), never the crew or any card's files. It carries the `fleet`
+  tag, so every event that refreshes the board refreshes it, and it holds the board's periodic refresh
+  while watched, so a backlog edit or an answered plugin form, which no event reports, reaches it within
+  `refreshSeconds` with no board open. The slot is experimental and
+  registered only when `app.slots` has it. **Board** goes to the first mate's thread and opens the tab
+  through the guide's `BoardOpener` (`introStore.showBoardFor`), for the reason given below.
+- **A crewmate that fails, is archived or is deleted is published once, through
+  `experimental_thread.settled`** (bb 0.51), whose `completed` outcome is ignored because `thread.idle`
+  does that work. The event is experimental: if `bb.events.on` refuses it, the server listens to
+  `thread.failed`, `thread.archived` and `thread.deleted` instead. Never listen to both, or the board
+  reads twice.
 - **Watches run through `@get-bb/plugin-sdk/process`.** `experimental_spawnHostProcess` gives a script the
   PATH bb gives its own tools. It is a server subpath bundled from the plugin's own install, so the SDK is
   a `dependency`, not a devDependency. It still runs each script in its own process group. The toolchain
