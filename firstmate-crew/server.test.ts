@@ -26,11 +26,20 @@ async function tempDir(): Promise<string> {
   return dir;
 }
 
-async function load(options: { mateId?: string } = {}) {
+/** `refuse` makes `bb.events.on` throw for those events, as a bb without them might. */
+async function load(options: { mateId?: string; refuse?: (event: string) => boolean } = {}) {
   const home = await tempDir();
   const host = createFakePluginHost({ pluginId: "firstmate-crew", settings: { homeDirectory: home } });
   hosts.push(host);
   if (options.mateId !== undefined) await host.bb.storage.kv.set("mateThreadId", options.mateId);
+  const refuse = options.refuse;
+  if (refuse !== undefined) {
+    const on = host.bb.events.on.bind(host.bb.events);
+    host.bb.events.on = ((event: string, handler: never) => {
+      if (refuse(event)) throw new Error(`Unknown plugin event: ${event}`);
+      return on(event as never, handler);
+    }) as typeof host.bb.events.on;
+  }
   await plugin(host.bb);
   return { home, ...host };
 }
@@ -120,7 +129,7 @@ describe("server wiring", () => {
   it("registers every method of the contract, the CLI, the watch service and autocompact", async () => {
     const { harness } = await load();
     expect([...harness.registrations.rpcMethods].sort()).toEqual(Object.keys(rpcContract).sort());
-    expect(harness.registrations.rpcMethods).toHaveLength(23);
+    expect(harness.registrations.rpcMethods).toHaveLength(24);
     expect(harness.registrations.cli?.name).toBe("firstmate-crew");
     expect(harness.registrations.services.map((service) => service.name)).toEqual(["watches", "autocompact"]);
   });
@@ -163,6 +172,32 @@ describe("server wiring", () => {
     const archived = await harness.emitThreadEvent("thread.archived", { thread: child });
     expect([...pending.errors, ...archived.errors]).toEqual([]);
     expect(fleetSignals(harness)).toBe(2);
+  });
+
+  it("publishes the fleet once when a crewmate is deleted, and never for a completed turn's settled outcome", async () => {
+    const { harness } = await load({ mateId: "thr_mate" });
+    const other = makeThreadResponse({ id: "thr_other", parentThreadId: "thr_else" });
+    await harness.emitThreadEvent("thread.deleted", { thread: other });
+    expect(fleetSignals(harness)).toBe(0);
+
+    const child = makeThreadResponse({ id: "thr_child", parentThreadId: "thr_mate" });
+    const deleted = await harness.emitThreadEvent("thread.deleted", { thread: child });
+    expect(deleted.errors).toEqual([]);
+    expect(fleetSignals(harness)).toBe(1);
+
+    // `thread.idle` publishes; the `completed` outcome bb sends beside it must not publish again.
+    await harness.emitThreadEvent("experimental_thread.settled", { outcome: "completed", thread: child, lastAssistantText: null });
+    expect(fleetSignals(harness)).toBe(1);
+  });
+
+  it("falls back to the thread events when bb refuses experimental_thread.settled", async () => {
+    const { harness } = await load({
+      mateId: "thr_mate",
+      refuse: (name) => name === "experimental_thread.settled",
+    });
+    const child = makeThreadResponse({ id: "thr_child", parentThreadId: "thr_mate" });
+    await harness.emitThreadEvent("thread.deleted", { thread: child });
+    expect(fleetSignals(harness)).toBe(1);
   });
 
   it("publishes the fleet when a thread moves under the first mate or off it", async () => {

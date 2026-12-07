@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CREW_METADATA, NO_FILES, type BacklogItem, type CrewReport, type CrewSummary, type ThreadStatus, type WatchSummary } from "../shared/types";
 import { parseBacklog } from "./backlog";
-import { ReportCache, backlogColumn, buildCards, crewColumn, loadFleet, type FleetDeps } from "./fleet";
+import { ReportCache, backlogColumn, buildCards, crewColumn, loadCrewHeader, loadFleet, type FleetDeps } from "./fleet";
 import { defaultSettings, type FirstmateSettings } from "./settings";
 import { fakeLog, fakeProjects, fakeThreads, memoryStore } from "./testing/fakes";
 
@@ -320,6 +320,38 @@ describe("loadFleet", () => {
     });
     expect(byKey.get("crew:thr_b")).toMatchObject({ column: "blocked", taskId: null, crew: { task: null, pendingInteractions: 1 } });
     expect(fleet.cards.find((card) => card.taskId === "next")).toMatchObject({ column: "queued", crew: null });
+  });
+
+  describe("loadCrewHeader", () => {
+    it("gives a crewmate's row its card's task, title, column and status line, and the first mate's id", async () => {
+      const { deps, store, threads } = await setup({ "data/backlog.md": "## In flight\n- [ ] fix-login - Fix the login (project: web)\n" });
+      const mate = threads.add({ id: "thr_mate" });
+      await store.setMateThreadId(mate.id);
+      threads.add({ id: "thr_a", title: "Login", parentThreadId: mate.id, status: "idle" });
+      threads.setMetadata("thr_a", { [CREW_METADATA.task]: "fix-login" });
+      threads.setText("thr_a", "Waiting on a key.\nblocked: need a deploy key");
+
+      expect(await loadCrewHeader(deps, "thr_a")).toEqual({
+        mateThreadId: "thr_mate",
+        taskId: "fix-login",
+        title: "Fix the login",
+        column: "blocked",
+        report: { state: "blocked", text: "need a deploy key" },
+      });
+      // One crewmate's row reads that crewmate, never the whole crew.
+      expect(threads.callsTo("children")).toEqual([]);
+    });
+
+    it("is null for the first mate, another thread, or any thread with no first mate aboard", async () => {
+      const { deps, store, threads } = await setup();
+      threads.add({ id: "thr_mate" });
+      threads.add({ id: "thr_stray", parentThreadId: "thr_other" });
+      expect(await loadCrewHeader(deps, "thr_stray")).toBeNull();
+      await store.setMateThreadId("thr_mate");
+      expect(await loadCrewHeader(deps, "thr_mate")).toBeNull();
+      expect(await loadCrewHeader(deps, "thr_stray")).toBeNull();
+      expect(await loadCrewHeader(deps, "thr_unknown")).toBeNull();
+    });
   });
 
   it("carries each crewmate's Notify parent setting onto its card", async () => {

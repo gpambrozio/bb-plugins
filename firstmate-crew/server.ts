@@ -17,7 +17,7 @@ import { listCardFiles } from "./server/card-files";
 import { acknowledgeCharter, NEW_CHARTER_FILE, writeNewCharter } from "./server/charter-file";
 import { firstmateCli } from "./server/cli";
 import { endCrew, interruptCrew, noteCrew, relaunchCrew, steerCrew } from "./server/crew";
-import { loadFleet, ReportCache } from "./server/fleet";
+import { loadCrewHeader, loadFleet, ReportCache } from "./server/fleet";
 import { dismissSuggestion, isHomeReady, prepareHome, removeSuggestion } from "./server/home";
 import { considerIntro, dismissIntro, finishIntro, introStatus, startIntro, type IntroDeps } from "./server/intro";
 import {
@@ -305,8 +305,24 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.events.on("thread.created", ({ thread }) => publishOnFleetThread("thread.created", thread));
   bb.events.on("thread.active", ({ thread }) => publishOnFleetThread("thread.active", thread));
-  bb.events.on("thread.failed", ({ thread }) => publishOnFleetThread("thread.failed", thread));
-  bb.events.on("thread.archived", ({ thread }) => publishOnFleetThread("thread.archived", thread));
+  /**
+   * A crewmate failed, archived or deleted leaves its column or the board now. bb 0.51 announces each as one
+   * `experimental_thread.settled` outcome; `completed` is `thread.idle`'s (below), which has more to do, and
+   * `cancelled` (a queued message removed) changes nothing the board shows. The event is experimental: a bb
+   * that refuses it gets the three thread events it stands for, so each still publishes once.
+   */
+  try {
+    bb.events.on("experimental_thread.settled", (settled) => {
+      if (settled.outcome === "failed" || settled.outcome === "archived" || settled.outcome === "deleted") {
+        return publishOnFleetThread(`experimental_thread.settled (${settled.outcome})`, settled.thread);
+      }
+    });
+  } catch (error) {
+    bb.log.warn(`bb refused experimental_thread.settled; listening to thread.failed, thread.archived and thread.deleted: ${reason(error)}`);
+    bb.events.on("thread.failed", ({ thread }) => publishOnFleetThread("thread.failed", thread));
+    bb.events.on("thread.archived", ({ thread }) => publishOnFleetThread("thread.archived", thread));
+    bb.events.on("thread.deleted", ({ thread }) => publishOnFleetThread("thread.deleted", thread));
+  }
   // A crewmate waiting on a permission or a question moves to Blocked now, not at the next poll.
   bb.events.on("interaction.pending", ({ thread }) => publishOnFleetThread("interaction.pending", thread));
   // A thread moved under the first mate, or off it, joins or leaves the board now (bb 0.46.1).
@@ -346,6 +362,7 @@ export default async function plugin(bb: BbPluginApi) {
         watches: () => (runner === null ? Promise.resolve([]) : runner.summaries()),
         log: bb.log,
       }),
+    "crew.header": ({ threadId }) => loadCrewHeader({ ...deps, reports: reportCache(), log: bb.log }, threadId),
     "intro.status": () => introStatus(introDeps),
     "intro.dismiss": async () => {
       await dismissIntro(deps);

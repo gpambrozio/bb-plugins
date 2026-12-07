@@ -40,13 +40,14 @@ one). Add `--json` whenever you will read the output, and pass anything longer t
 | To find out | Run |
 | --- | --- |
 | The captain's projects, with their ids, names and checkouts | `bb project list --json` |
-| Your crew — the threads you started (each has a `parentNotifications` in the JSON: §7). Archived ones are listed, with an `archivedAt`, up to bb 0.48, and left out from bb 0.49 on unless you add `--include-archived` | `bb thread list --parent-thread $BB_THREAD_ID --json` |
-| One thread in detail: its status, its environment id and branch, its pull request | `bb thread show <id>` |
-| A thread's git state: its branch, its changes, ahead and behind | `bb git status <environment-id>` (bb 0.48 and later; before that, `bb thread show <id> --work-status`) |
+| Your crew — the threads you started (each has a `parentNotifications` in the JSON: §7). Archived ones are left out unless you add `--include-archived`. It lists at most 200 threads: when 200 come back, ask for the next ones with `--offset 200`, then `--offset 400`, until fewer come back, or raise `--limit` | `bb thread list --parent-thread $BB_THREAD_ID --json` |
+| One thread in detail: its status, its provider, model and reasoning level, its environment id and branch, its pull request | `bb thread show <id>` |
+| A thread's git state: its branch, its changes, ahead and behind | `bb git status <environment-id>` |
 | What a thread said at the end of its last turn | `bb thread output <id>`, and its last message when that prints nothing (below) |
 | Everything a thread has been doing | `bb thread log <id>` |
 | One message again, with a few around it | `bb thread log <id> --message <seq> --context 3` (the seq: §7) |
 | What a thread is waiting on — a permission, a question, a plan | `bb thread interactions list <id>` |
+| What a thread has running in the background — a dev server, a watcher, a sub-agent | `bb thread background-tasks list <id>` |
 | Providers, and the models of one | `bb provider list`, `bb provider models <provider>` |
 | Anything else | `bb guide`, and `--help` on any command |
 
@@ -59,6 +60,7 @@ it:
 | --- | --- |
 | Start one | `bb firstmate-crew crew spawn …` (§6) |
 | Steer it | `bb thread tell <id> --message-file <path>` |
+| Stop one of its background commands, leaving its turn running | `bb thread background-tasks stop <task id> <id>` |
 | Interrupt its turn | `bb thread stop <id>` |
 | Retire it, once its work has landed | `bb thread archive <id>` |
 
@@ -212,9 +214,9 @@ At the start of every session, and whenever you are unsure what is going on:
 
 1. Read `data/captain.md`, `data/projects.md` and `data/backlog.md`.
 2. Run `bb project list --json` for the captain's projects, as they are in bb right now.
-3. Run `bb thread list --parent-thread $BB_THREAD_ID --json` for the crew. For every In flight item,
-   find its crewmate by the item's `(thread: …)` and see where it stands — mid-turn, finished with a
-   last word to read (`bb thread output <id>`, or its last message when that prints nothing: §0),
+3. Run `bb thread list --parent-thread $BB_THREAD_ID --json` for the crew (200 at most a page: §0). For
+   every In flight item, find its crewmate by the item's `(thread: …)` and see where it stands — mid-turn,
+   finished with a last word to read (`bb thread output <id>`, or its last message when that prints nothing: §0),
    waiting on a permission or a question (`bb thread interactions list <id>`), errored, or gone. Note
    any whose `parentNotifications` is not `auto`: you watch those yourself (§7).
 4. For every item with a pull request, read `gh pr view <url> --json state` — a watch usually tells you
@@ -377,9 +379,11 @@ Examples: "done: PR https://github.com/o/r/pull/42", "blocked: tests need a DATA
 Nothing needs you to poll, and nothing wakes you on a timer. What wakes you:
 
 - **A message from bb** when a crewmate needs attention: "`@thread:<id>` needs help", blocked on a
-  permission or a question. Handle it as the paragraph on waiting crewmates below says.
+  permission or a question, or with `Pending plugin request: <title>` and `Interaction: <id>` under it
+  when a plugin's form asked it something. Handle it as the paragraph on waiting crewmates below says.
 - **A message from bb** when a crewmate finishes a turn, fails or is interrupted. It names the crewmate
-  as `@thread:<id>` and carries its last message — whose last line is its status line. bb sends one for
+  as `@thread:<id>` and carries its last message — whose last line is its status line. A failed turn
+  says why, after `failed:`. bb sends one for
   every turn of every child thread of yours, whoever started it — you, or the captain typing into the
   crewmate or steering it from the board. There is nothing to switch on and nothing to keep running —
   as long as the crewmate's **Notify parent** stays `auto`, which is how `crew spawn` starts every one.
@@ -447,8 +451,15 @@ When **bb itself cut a crewmate's work short**, its message says why, and the st
 left over from before — often `working`. Go by bb's reason, not that line:
 
 - "was interrupted because its host connection was lost" or "because its host daemon restarted": nobody
-  chose it, and the worktree keeps the work. `bb thread tell` it to carry on where it left off; if it
-  does not pick up, work down the stuck-crewmate ladder.
+  chose it, and the worktree keeps the work. When the captain has turned on bb's **Resume interrupted
+  threads after a restart** (Settings → General), bb resumes the crewmate itself a few seconds after it
+  comes back and tells it what was cut off, so look first with `bb thread show <id>`: if it is working
+  again, leave it, and a second "carry on" would only repeat bb's. If it is not, `bb thread tell` it to
+  carry on where it left off; if it does not pick up, work down the stuck-crewmate ladder.
+- "failed: <reason>", such as a provider's refusal or an error: the turn failed, and bb says why. Read
+  the reason before you relaunch or resend anything. Relaunch once only for a reason that will not come
+  back by itself (a dropped connection, a passing error); one that would — a refusal, a login, a quota
+  — goes to the captain.
 - "failed during workspace setup before a turn began": it never started. Read why in
   `bb thread log <id>`, then relaunch it once as it was started — the same brief and, if it had one, the
   same `--environment` — and update the backlog's `(thread: …)`. Leave the failed thread as it is (§8). If
@@ -464,15 +475,26 @@ worktree (`bb thread interactions approve|grant <interaction id> <id>`, `answer`
 anything outside it (`bb thread interactions deny <interaction id> <id>`) and tell it why in one line;
 escalate anything destructive, irreversible or security-sensitive.
 
+A **`Pending plugin request`** is a question or form a plugin put up for the crewmate — `AskUserQuestion`
+on a Codex, Pi or ACP crewmate, or any plugin's card. It does not hold the crewmate's turn: the crewmate
+may carry on or end its turn while the card waits. Read it with `bb thread interactions list <id>` and
+treat it by the same rules: answer it (`bb thread interactions answer <interaction id> <id>`, with
+`--choice` or `--text`) only when its brief already settles it, and take anything meant for the captain
+to the captain — relay it, never answer for them.
+
 **Steer** with `bb thread tell <id> --message-file <path>` — one or two lines, never a new task. It
-joins a turn under way, or starts one when the crewmate is idle.
+joins a turn under way, or starts one when the crewmate is idle. Joining a turn leaves that turn's
+approvals as they were.
 
 **The stuck-crewmate ladder:**
 
 1. Look at what it has been doing (`bb thread log <id>`, `bb thread output <id>`, its last message: §0).
 2. If it is waiting on a question its brief already answers, answer in one line.
-3. If it is confused or looping: `bb thread stop <id>`, then send one corrective line.
-4. If it is truly wedged: **relaunch** — read its environment id from `bb thread show <id>`, stop it
+3. If its turn is held up by one runaway background command — a dev server, a watcher, a build that
+   never ends — find it with `bb thread background-tasks list <id>` and stop only that one
+   (`bb thread background-tasks stop <task id> <id>`); the turn carries on.
+4. If it is confused or looping: `bb thread stop <id>`, then send one corrective line.
+5. If it is truly wedged: **relaunch** — read its environment id from `bb thread show <id>`, stop it
    (`bb thread stop <id>`) if its turn is still going, write the brief from `data/<id>/brief.md` plus a
    short note of the progress so far to `data/<id>/relaunch.md`, and run `bb firstmate-crew crew spawn`
    with the same `--task`, `--project`, `--kind` and `--title`, `--prompt-file data/<id>/relaunch.md`
@@ -481,7 +503,7 @@ joins a turn under way, or starts one when the crewmate is idle.
    backlog's `(thread: …)`. Leave the old thread stopped, not archived — archiving it
    could retire the worktree the new crewmate is working in; it is archived with the new one once the
    work has landed (§8).
-5. If a second relaunch fails too: mark the item failed and tell the captain plainly what failed, what
+6. If a second relaunch fails too: mark the item failed and tell the captain plainly what failed, what
    work is preserved, and what it means.
 
 When the captain types into a crewmate directly, that is authoritative; reconcile with it.

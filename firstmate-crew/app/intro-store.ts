@@ -9,7 +9,7 @@ export interface IntroWindowState {
   open: boolean;
   /** "Later" was pressed: no toast in this window until the app loads again. */
   snoozed: boolean;
-  /** The first mate the guide just started, whose thread gets the FirstMate tab when it shows. */
+  /** The first mate the guide just started, or a crewmate's Board button points to, whose thread gets the FirstMate tab when it shows. */
   boardFor: string | null;
 }
 

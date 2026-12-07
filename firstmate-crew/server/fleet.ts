@@ -13,6 +13,7 @@ import {
   type CharterState,
   type ColumnId,
   type CrewReport,
+  type CrewHeader,
   type CrewSummary,
   type Fleet,
   type FleetCard,
@@ -259,6 +260,32 @@ export type FleetDeps = MateDeps & {
   /** Where the reads the board does without are logged: bb's plugin log. */
   log: Log;
 };
+
+/**
+ * One crewmate's card, for the row under its thread's header: what `loadFleet` would put on the board for
+ * it, from the backlog and this one thread, without the rest of the crew or any card's files. Null for a
+ * thread that is not a live child of the stored first mate, which is every other thread bb shows, so that
+ * answer costs one kv read and one thread read.
+ */
+export async function loadCrewHeader(deps: Pick<FleetDeps, "threads" | "projects" | "store" | "settings" | "reports" | "log">, threadId: string): Promise<CrewHeader | null> {
+  const mateId = await deps.store.mateThreadId();
+  if (mateId === null || threadId === mateId) return null;
+  const thread = await deps.threads.get(threadId);
+  if (thread === null || thread.parentThreadId !== mateId) return null;
+  const home = await activeHome(deps);
+  const [backlog, metadata] = await Promise.all([
+    orFallback(deps.log, "the backlog", [], () => readBacklog(home), home),
+    orFallback(deps.log, `the metadata of ${threadId}`, {}, () => deps.threads.metadata(threadId)),
+  ]);
+  const summary = await summarizeCrew(deps.threads, thread, metadata, deps.log);
+  const report = await deps.reports.report(summary).catch((error: unknown) => {
+    deps.log.error(`Could not read the status line of ${threadId}: ${errorText(error)}`);
+    return null;
+  });
+  const card = buildCards(backlog, [{ summary, report }]).find((each) => each.crew?.threadId === threadId);
+  if (card === undefined) return null;
+  return { mateThreadId: mateId, taskId: card.taskId, title: card.title, column: card.column, report: card.report };
+}
 
 /**
  * The whole board. A first mate that is gone leaves the backlog on the board with no crew joined to it.

@@ -1,6 +1,7 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 
-import { CommandBridge, PANEL_ACTION_ID, askFirstMate, getStarted, openFirstMate } from "./app/commands";
+import { PANEL_ACTION_ID, askFirstMate, getStarted, openFirstMate } from "./app/commands";
+import { CrewHeaderRow } from "./app/crew-header";
 import { SHIP_ICON } from "./app/icons";
 import { BoardOpener, IntroOverlay } from "./app/intro";
 import { Panel } from "./app/panel";
@@ -18,11 +19,14 @@ export default definePluginApp((app) => {
     component: Panel,
   });
   app.slots.settingsSection({ id: "firstmate", component: SettingsSection });
-  app.slots.experimental_appOverlay({ id: "command-bridge", component: CommandBridge });
   app.slots.experimental_appOverlay({ id: "watch-notes", component: WatchNoteExpander });
   app.slots.experimental_appOverlay({ id: "intro", component: IntroOverlay });
+  // Experimental: a bb without the slot gets no row, and the board and tab are unchanged.
+  if (typeof app.slots.experimental_threadHeaderRow === "function") {
+    app.slots.experimental_threadHeaderRow({ id: "crew", component: CrewHeaderRow });
+  }
   app.composer.customize({ id: "intro-board", scopes: ["thread"], actions: [{ id: "intro-board", component: BoardOpener }] });
   app.commands.register({ id: "open", title: "FirstMate: open", run: openFirstMate });
   app.commands.register({ id: "get-started", title: "FirstMate: get started", run: getStarted });
-  app.commands.register({ id: "bearings", title: "FirstMate: bearings", run: () => askFirstMate("bearings") });
+  app.commands.register({ id: "bearings", title: "FirstMate: bearings", run: (context) => askFirstMate(context, "bearings") });
 });

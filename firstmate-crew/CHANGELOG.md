@@ -5,7 +5,34 @@ Notable changes to `firstmate`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 0.12.0
+## 0.13.0
+
+FirstMate now needs bb 0.51 or newer. On bb 0.47 to 0.50 it stays at 0.12.
+
+### Added
+
+- **The task on every worker's thread.** A line under a worker's thread header shows its task, its title
+  and column on the board, and its last word on what it is doing. **Board** takes you to the first mate's
+  thread with the board open.
+- **The first mate hears about more.** It now knows the notice bb sends when a plugin's question card
+  (such as a question from a Codex worker) waits on a worker, and passes questions meant for you on to you
+  instead of answering them. When a worker's turn fails, it reads bb's reason before trying again, and
+  brings you the ones that would only fail again, such as a provider refusing the request.
+- **Two settings worth knowing.** The README, and the first mate in your first session, suggest bb's
+  *Resume interrupted threads after a restart* and *Warm worktrees*. FirstMate changes neither.
+
+### Changed
+
+- **Gentler handling of stuck workers.** Before stopping a worker whose turn is held up by one command
+  that never ends, such as a dev server, the first mate stops just that command and lets the worker go on.
+- **No double "carry on" after a restart.** With bb's *Resume interrupted threads after a restart* on, bb
+  picks the interrupted workers up itself; the first mate now checks first and leaves a worker that is
+  already working again alone.
+
+### Fixed
+
+- **A deleted worker leaves the board at once**, instead of at the next refresh.
+
 
 ### Added
 

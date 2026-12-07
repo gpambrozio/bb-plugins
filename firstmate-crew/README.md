@@ -60,7 +60,8 @@ its board beside it and the first mate shows you around._
 
 ## What you need
 
-- bb 0.47 or newer. On bb 0.46, install with `@^0.6.0` instead of `@>=0.7.0`; on bb 0.45, with `@^0.4.0`.
+- bb 0.51 or newer. On bb 0.47 to 0.50, FirstMate stays at 0.12, the last release for them; on bb 0.46,
+  install with `@^0.6.0` instead of `@>=0.7.0`; on bb 0.45, with `@^0.4.0`.
 - A capable model for the first mate. It spends its day reading records and deciding who does what, and a
   small model gets the commands wrong. Claude Sonnet or better, or a comparable Codex model, works.
 - `git` for the projects it works on, and, for the pull request watch, the `gh` command, logged in.
@@ -118,6 +119,16 @@ there, and `bb plugin dev` to rebuild on save. See [`AGENTS.md`](AGENTS.md).
    > PR ready for review, captain: https://github.com/you/web/pull/42 (fix the flaky login test - risk: low - CI green)
 
 4. "Merge it." The first mate never merges without your word, unless you have told it a project may.
+
+Two bb settings are worth a look once you are under way. FirstMate changes neither; they are yours to set:
+
+- **Resume interrupted threads after a restart** (Settings → General, off by default, or
+  `bb settings general resumeThreadsAfterRestart true`). With it on, bb picks up the workers a restart of
+  bb or of a machine cut off, and tells each what was interrupted, instead of leaving them for the first
+  mate to nudge. The first mate checks whether bb already did before it steers one.
+- **Warm worktrees** (Settings → Warm worktrees, or `bb worktree pool set <project-id> <1-4>`). For a
+  project the first mate sends a lot of work to, bb keeps a few worktrees set up in advance, so each new
+  worker starts in seconds rather than waiting for a fetch, a checkout and the setup script.
 
 ## Talking to the first mate
 
@@ -189,6 +200,10 @@ card but not sent yet. On a worker's own thread the
 FirstMate tab shows just its card, with a note box that tells the first mate something about that worker
 without touching the worker; on any other thread it offers to adopt it (when it works in the home), or a
 way to the first mate.
+
+A worker's own thread also gets a line under its header: its task, its title and column on the board,
+and its last word on what it is doing, with a **Board** button that goes to the first mate's thread with
+the board open.
 
 Above the sections, the board shows a notice when FirstMate's own charter has moved on since you edited
 yours, and below them the watches.
