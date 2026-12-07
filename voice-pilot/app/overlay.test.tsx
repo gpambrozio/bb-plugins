@@ -13,6 +13,7 @@ import { toast, type ExternalToast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { rpcContract } from "../server";
+import { HEADPHONE_MUTE_PAUSES } from "../shared/channel";
 import type { VoiceState } from "./controller";
 
 /**
@@ -47,6 +48,7 @@ const fake = vi.hoisted(() => {
     talk: vi.fn(),
     toggleMute: vi.fn(),
     pauseByUser: vi.fn(),
+    setPressPauses: vi.fn(),
     end: vi.fn(async () => undefined),
     dismiss: vi.fn(),
   };
@@ -106,6 +108,16 @@ afterEach(() => {
   vi.clearAllMocks();
   cards.clear();
   debugOpen.done();
+});
+
+describe("the headphone mute setting", () => {
+  it("is handed to the controller: off until the setting says on", async () => {
+    renderSlot({ component: VoicePill }, {}, { rpc: stubs() });
+    await waitFor(() => expect(fake.voice.setPressPauses).toHaveBeenLastCalledWith(false));
+    cleanup();
+    renderSlot({ component: VoicePill }, {}, { rpc: stubs(), settings: { [HEADPHONE_MUTE_PAUSES]: true } });
+    await waitFor(() => expect(fake.voice.setPressPauses).toHaveBeenLastCalledWith(true));
+  });
 });
 
 describe("the voice toast", () => {

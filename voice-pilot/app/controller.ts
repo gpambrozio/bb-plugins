@@ -18,7 +18,8 @@
  * it up. In bb shell (`app/platform.ts`), which keeps audio going off the screen, leaving the screen pauses
  * nothing; the shell is told the session's state, and the end of an interruption picks the session up while still
  * away, or else coming back does. Where the page has a Media Session, the lock screen and headphones show the
- * session and play, pause and hang up control it.
+ * session and play, pause and hang up control it. Its `togglemicrophone` mutes; with the setting "Headphone mute
+ * pauses the session" it pauses instead, holding the microphone so that the next press can pick the session up.
  */
 import type { PluginRpcClient } from "@get-bb/plugin-sdk/app";
 
@@ -111,6 +112,8 @@ export class VoiceController {
   private toldShell: string | null = null;
   /** Whether this session's Media Session handlers are set, and the thread its metadata names. */
   private media: { title: string | null } | null = null;
+  /** The owner's setting: a headphone mute press pauses the session instead of muting it. */
+  private pressPauses = false;
   /**
    * bb's mobile app leaving the screen pauses a live session, unless bb shell keeps audio going, and coming back
    * picks up a paused one (a pause for an interruption too, in any client). A pause the user asked for waits for
@@ -144,6 +147,11 @@ export class VoiceController {
     if (machine !== undefined) this.machine = machine;
     if (navigate !== undefined) this.navigate = navigate;
     if (openLink !== undefined) this.openLink = openLink;
+  }
+
+  /** The setting "Headphone mute pauses the session", as the overlay last read it. */
+  setPressPauses(on: boolean): void {
+    this.pressPauses = on;
   }
 
   /** The thread on this window's screen changed: the live session hears of it. */
@@ -186,10 +194,12 @@ export class VoiceController {
 
   /** bb shell hears the session's state, mute and title whenever one changes; nothing where there is no shell. */
   private tellShellState(): void {
-    const { phase, muted } = this.state;
+    const { phase } = this.state;
     const state: ShellAudioState["state"] | null =
       phase === "live" ? "live" : phase === "paused" || phase === "resuming" ? "paused" : phase === "connecting" ? null : "ended";
     if (state === null || (state === "ended" && this.toldShell === null)) return;
+    // A press pause holds the microphone muted: the shell keeps the capture's mute, so the next press unmutes it.
+    const muted = this.state.muted || this.holdsMic();
     const message: ShellAudioState = { id: "voice-pilot", state, muted, title: this.focusedTitle ?? "Voice Pilot" };
     const key = JSON.stringify(message);
     if (key === this.toldShell) return;
@@ -243,12 +253,24 @@ export class VoiceController {
    * calls this at all. The same mute as the Mute button, and never an interruption: the track's `mute` that comes
    * with it does not pause the session. A state the session is already in changes nothing; with no `isActivating`
    * it toggles.
+   *
+   * With "Headphone mute pauses the session" on, a mute of an unmuted session pauses it instead, as the Pause button
+   * does, but holding the microphone (`pause`'s `hold`): WebKit calls this only while the page captures, so a
+   * stopped microphone would never hear the next press, which unmutes and so picks the session up. An already
+   * muted session (the Mute button, whose mute the shell echoes here) stays merely muted.
    */
   private mediaToggleMicrophone(details: MediaSessionActionDetails | undefined): void {
+    const raw = (details as { isActivating?: unknown } | undefined)?.isActivating;
+    const activating = typeof raw === "boolean" ? raw : null;
+    if (this.state.phase === "paused") {
+      if (this.holdsMic() && activating !== false) void this.resume();
+      return;
+    }
     if (this.state.phase !== "live") return;
-    const activating = (details as { isActivating?: unknown } | undefined)?.isActivating;
     // A call with no state is a toggle.
-    this.setMuted(typeof activating === "boolean" ? !activating : !this.state.muted);
+    const muted = activating === null ? !this.state.muted : !activating;
+    if (muted && !this.state.muted && this.pressPauses) this.pause("paused from your headphones", true, "user", true);
+    else this.setMuted(muted);
   }
 
   /** Pause: mutes, as the Mute button does. */
@@ -338,13 +360,14 @@ export class VoiceController {
   /**
    * Lets the microphone and the call go and keeps the session: the server is told (`tell`), unless it is
    * the one that paused it. A phone suspended before the word got out is paused there all the same, when its
-   * heartbeat stops.
+   * heartbeat stops. `hold` keeps the microphone captured but switched off (a headphone press's pause, so the next
+   * press reaches the page): nothing leaves the device, and there is no call.
    */
-  pause(reason: string, tell = true, kind: PauseKind = "away"): void {
+  pause(reason: string, tell = true, kind: PauseKind = "away", hold = false): void {
     const sessionId = this.sessionId;
     if (sessionId === null || (this.state.phase !== "live" && this.state.phase !== "resuming")) return;
     this.attempt += 1;
-    this.release();
+    this.release(hold);
     this.set({ phase: "paused", pausedBy: kind, speaking: { user: false, voice: false }, note: null });
     if (!tell) return;
     // The server's "paused" for this pause can come after bb is back and a resume has begun: tagged, it is
@@ -418,6 +441,8 @@ export class VoiceController {
     const sessionId = this.sessionId;
     const audio = this.audio;
     if (rpc === null || sessionId === null || audio === null || this.state.phase !== "paused") return;
+    // A press pause's microphone, still captured: the new leg takes it, with no second ask.
+    const held = this.holdsMic() ? this.stream : null;
     this.attempt += 1;
     const attempt = this.attempt;
     void audio.play().catch(() => undefined);
@@ -430,7 +455,7 @@ export class VoiceController {
       for (const track of stream?.getTracks() ?? []) track.stop();
     };
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      stream = held ?? (await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }));
       for (const track of stream.getAudioTracks()) track.enabled = !this.state.muted;
       if (!current()) return drop();
       this.stream = stream;
@@ -458,20 +483,57 @@ export class VoiceController {
     }
   }
 
-  /** The call's side of this window: the heartbeat, the leg, the microphone, the audio and the wake lock. */
-  private release(): void {
+  /**
+   * The call's side of this window: the heartbeat, the leg, the microphone, the audio and the wake lock. With
+   * `holdMic`, the microphone stays captured, switched off (`holdMic`).
+   */
+  private release(holdMic = false): void {
     if (this.heartbeat !== null) clearInterval(this.heartbeat);
     this.heartbeat = null;
-    for (const unwatch of this.micWatch.splice(0)) unwatch();
-    this.micRearm.splice(0);
-    this.clearMicMute();
+    this.unwatchMic();
     this.leg?.close();
     this.leg = null;
-    for (const track of this.stream?.getTracks() ?? []) track.stop();
-    this.stream = null;
+    if (holdMic && this.stream !== null) this.holdMic(this.stream);
+    else this.stopMic();
     if (this.audio !== null) this.audio.srcObject = null;
     void this.wakeLock?.release().catch(() => undefined);
     this.wakeLock = null;
+  }
+
+  private unwatchMic(): void {
+    for (const unwatch of this.micWatch.splice(0)) unwatch();
+    this.micRearm.splice(0);
+    this.clearMicMute();
+  }
+
+  private stopMic(): void {
+    for (const track of this.stream?.getTracks() ?? []) track.stop();
+    this.stream = null;
+  }
+
+  /**
+   * Keeps a press pause's microphone captured and switched off, so WebKit still hands the page the next press: its
+   * tracks are disabled (nothing is sent, and there is no leg to send on) and their `mute`, the capture's mute the
+   * shell holds, is no interruption. A track that ends lets the hold go: the session stays paused for Resume.
+   */
+  private holdMic(stream: MediaStream): void {
+    for (const track of stream.getAudioTracks()) {
+      track.enabled = false;
+      if (typeof track.addEventListener !== "function") continue;
+      const ended = () => {
+        if (this.stream !== stream || !this.holdsMic()) return;
+        this.unwatchMic();
+        this.stopMic();
+        this.outside();
+      };
+      track.addEventListener("ended", ended);
+      this.micWatch.push(() => track.removeEventListener("ended", ended));
+    }
+  }
+
+  /** Paused with the microphone held (a headphone press's pause): the next press picks the session up. */
+  private holdsMic(): boolean {
+    return this.state.phase === "paused" && this.stream !== null;
   }
 
   private newLeg(stream: MediaStream, audio: HTMLAudioElement): Promise<Leg> {

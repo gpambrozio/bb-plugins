@@ -263,6 +263,19 @@ the voice.
   after the unmute, and the track's own `unmute` cancels it. The shell's `bbshell:audio-interruption`
   `ended: false` also pauses a live session. Without the shell,
   a browser's own mute controls mean the same thing where it calls the handler at all.
+- **"Headphone mute pauses the session" (off by default) pauses on the press and holds the microphone.** On, a
+  `togglemicrophone` that would mute an unmuted live session pauses it instead, as the card's Pause does
+  (`kind: "user"`, so only a resume picks it up), and the next one that does not mute (`isActivating` true, or no
+  state) resumes it through `resume()`, with the same replay and recap. WebKit calls `togglemicrophone` only while
+  the page captures (bb shell's page contract, Background audio → Mute) and the shell lets its mute go when the
+  capture stops unless the sessions report `muted`, so stopping the microphone would leave the resume press
+  nowhere to go: the pause keeps the stream (`pause`'s `hold`, `holdMic`), its tracks disabled and only `ended`
+  watched, with no leg and no heartbeat, and the shell hears `state: "paused", muted: true` (`holdsMic()`), so it
+  keeps the capture muted and the next press is an unmute. `resume()` puts the held stream on the new leg with no
+  second `getUserMedia`. A held track that ends lets the hold go (Resume then asks for a new microphone); End and the
+  server's end stop it. The Mute button's mute, which the shell echoes as `isActivating: false`, stays a mute: a
+  session already muted is never paused by a press. The overlay hands the setting over (`useSettings`,
+  `setPressPauses`). Not checked on a phone: that iOS keeps delivering the press to a disabled, muted capture.
 - **The sideband primes once, on the first opening that takes** (`Call.primed`, not the retry count: a dropped
   first handshake once left a call with no tools and no greeting). A later reopening takes what was under way
   as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3). The

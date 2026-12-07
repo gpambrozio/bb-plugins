@@ -126,7 +126,13 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin voice-
   Pilot* and the thread on screen. Pause mutes, play unmutes (or picks a paused session up), and hanging up
   (where the device has that button) ends the session. In bb shell, pressing an AirPods stem mutes the
   microphone, the same mute as the **Mute** button, and the next press unmutes it; muting never pauses the
-  session. bb's own app and browsers don't pass that press to the page.
+  session. bb's own app and browsers don't pass that press to the page. To have the press pause instead, turn
+  on **Headphone mute pauses the session** in the settings: a press then pauses the session as **Pause** does
+  (it keeps following your threads), and the next press picks it up, the voice remembering the conversation and
+  telling you what happened meanwhile. While paused this way the microphone stays open but switched off, so
+  that the next press can reach Voice Pilot: nothing you say is sent, though the phone still shows the
+  microphone in use. **Resume** and **End** on the card work as usual, and a session you muted with the
+  **Mute** button stays muted, not paused, until a press unmutes it.
 - **Background noise is not answered.** The voice answers once what you said has been written down and holds
   real words; a turn that was only noise, a cough or an "um" is dropped, and the log marks it *Ignored*. That
   check makes an answer start about a third of a second later than it otherwise would.
@@ -173,6 +179,9 @@ Things to say:
   Background noise loud enough to sound like speech still stops the voice mid-sentence (so that you can
   talk over it), but it is never answered.
 - **Announce:** what it tells you while you talk (above).
+- **Headphone mute pauses the session:** off by default, so an AirPods stem press (or another headphone or
+  lock-screen microphone mute) only mutes. On, the press pauses the session and the next press picks it up
+  (above).
 - **Instructions:** how the voice behaves, its greeting included. Change the greeting here: what it says,
   how many threads it names, whether it asks you something. Clear the field to go back to the default. Rules
   about questions, approvals and what is never done by voice are added after your text and cannot be

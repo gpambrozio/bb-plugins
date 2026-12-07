@@ -8,11 +8,11 @@
  */
 import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { toast } from "sonner";
-import { useBbContext, useBbNavigate, useRealtime, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
+import { useBbContext, useBbNavigate, useRealtime, useRpc, useSdk, useSettings } from "@get-bb/plugin-sdk/app";
 
 import type { rpcContract } from "../server";
 import type { SessionSignal } from "../server/session";
-import { SESSION_CHANNEL } from "../shared/channel";
+import { HEADPHONE_MUTE_PAUSES, SESSION_CHANNEL } from "../shared/channel";
 import { Button } from "@/components/ui/button";
 import { voice, type VoiceState } from "./controller";
 import { bbThreadLink } from "./links";
@@ -241,6 +241,7 @@ export function VoicePill() {
   const navigate = useBbNavigate();
   const { threadId } = useBbContext();
   const state = useVoiceState();
+  const pressPauses = useSettings().values?.[HEADPHONE_MUTE_PAUSES] === true;
   const machine = useMemo(() => createLocalHostLookup(async () => (await sdk.system.config()).localHelperPorts ?? []), [sdk]);
 
   useEffect(
@@ -259,6 +260,7 @@ export function VoicePill() {
       ),
     [rpc, machine, navigate],
   );
+  useEffect(() => voice.setPressPauses(pressPauses), [pressPauses]);
   useEffect(() => {
     voice.focus(threadId ?? null);
     if (threadId === undefined || threadId === null) return;

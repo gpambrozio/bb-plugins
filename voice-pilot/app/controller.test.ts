@@ -1060,6 +1060,180 @@ describe("the microphone mute from headphones (togglemicrophone)", () => {
   });
 });
 
+describe("the setting: a headphone mute press pauses the session", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const WEBKIT = ["play", "pause", "hangup", "togglemicrophone"];
+  const press = (media: ReturnType<typeof fakeMediaSession>, isActivating: unknown) => media.handlers.get("togglemicrophone")?.({ action: "togglemicrophone", isActivating });
+  const asks = (calls: { method: string }[], method: string) => calls.filter((call) => call.method === method).length;
+
+  it("off (the default), a press only mutes, and the next unmutes", async () => {
+    bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls } = await liveIn("mobile", media);
+    voice.setPressPauses(true);
+    voice.setPressPauses(false);
+    press(media, false);
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: true });
+    expect(asks(calls, "session.pause")).toBe(0);
+    press(media, true);
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: false });
+    await voice.end("ended by you");
+  });
+
+  // WebKit calls togglemicrophone only while the page captures: the pause keeps the microphone, switched off, so the
+  // next press still reaches the page and picks the session up.
+  it("on, a press pauses as the Pause button does, holding the microphone switched off, and the next press resumes", async () => {
+    const { told } = bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls, tracks } = await liveIn("mobile", media);
+    voice.setPressPauses(true);
+    press(media, false);
+    tracks[0]?.fire("mute");
+    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user", muted: false });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused from your headphones", pauseId: "pause_1", kind: "user" });
+    expect(legs[0]?.closed).toBe(true);
+    expect(tracks[0]).toMatchObject({ stopped: false, enabled: false });
+    // The shell keeps the capture's mute, so the next press is an unmute.
+    expect(told.at(-1)).toMatchObject({ state: "paused", muted: true });
+    // The held track's mute is no interruption, and bb coming back does not pick a pause of the user's up.
+    vi.advanceTimersByTime(10 * MIC_MUTED_PAUSE_MS);
+    page.show("hidden");
+    page.show("visible");
+    await flush();
+    expect(voice.snapshot.phase).toBe("paused");
+    expect(asks(calls, "session.pause")).toBe(1);
+    expect(asks(calls, "session.resume")).toBe(0);
+    // A repeated mute report changes nothing.
+    press(media, false);
+    expect(voice.snapshot.phase).toBe("paused");
+
+    press(media, true);
+    tracks[0]?.fire("unmute");
+    await flush();
+    expect(voice.snapshot).toMatchObject({ phase: "live", pausedBy: null, muted: false });
+    expect(asks(calls, "session.resume")).toBe(1);
+    // The same microphone, on again, on a new leg: no second ask.
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]).toMatchObject({ stopped: false, enabled: true });
+    expect(legs).toHaveLength(2);
+    expect(told.at(-1)).toMatchObject({ state: "live", muted: false });
+    vi.advanceTimersByTime(10 * MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot.phase).toBe("live");
+
+    // The held microphone is watched again once live: a call that takes it still pauses.
+    tracks[0]?.fire("mute");
+    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS);
+    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "interruption" });
+    await voice.end("ended by you");
+  });
+
+  it("on, a press with no state toggles: it pauses, and the next resumes", async () => {
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls } = await liveIn("browser", media);
+    voice.setPressPauses(true);
+    press(media, undefined);
+    expect(voice.snapshot.phase).toBe("paused");
+    press(media, undefined);
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    expect(asks(calls, "session.resume")).toBe(1);
+    await voice.end("ended by you");
+  });
+
+  it("on, the Mute button's mute, which the shell echoes as a press, stays a mute, and a press unmutes it", async () => {
+    const { told } = bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls } = await liveIn("mobile", media);
+    voice.setPressPauses(true);
+    voice.toggleMute();
+    press(media, false);
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: true });
+    expect(asks(calls, "session.pause")).toBe(0);
+    expect(told.at(-1)).toMatchObject({ state: "live", muted: true });
+    press(media, true);
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: false });
+    await voice.end("ended by you");
+  });
+
+  it("on, Resume on the card picks a press pause up on the held microphone, and the shell's unmute echo changes nothing", async () => {
+    const { told } = bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls, tracks } = await liveIn("mobile", media);
+    voice.setPressPauses(true);
+    press(media, false);
+    const resuming = voice.resume();
+    expect(told.at(-1)).toMatchObject({ state: "paused", muted: false });
+    press(media, true);
+    await resuming;
+    await flush();
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: false });
+    expect(asks(calls, "session.resume")).toBe(1);
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]?.enabled).toBe(true);
+    await voice.end("ended by you");
+    expect(tracks[0]?.stopped).toBe(true);
+  });
+
+  it("on, the card's Pause still lets the microphone go, and a press does not pick it up", async () => {
+    const { told } = bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls, tracks } = await liveIn("mobile", media);
+    voice.setPressPauses(true);
+    voice.pauseByUser();
+    expect(tracks[0]?.stopped).toBe(true);
+    expect(told.at(-1)).toMatchObject({ state: "paused", muted: false });
+    press(media, true);
+    await flush();
+    expect(voice.snapshot.phase).toBe("paused");
+    expect(asks(calls, "session.resume")).toBe(0);
+    await voice.end("ended by you");
+  });
+
+  it("lets the held microphone go when its track ends, and stays paused for Resume, which asks for a new one", async () => {
+    const { told } = bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls, tracks } = await liveIn("mobile", media);
+    voice.setPressPauses(true);
+    press(media, false);
+    tracks[0]?.fire("ended");
+    expect(tracks[0]?.stopped).toBe(true);
+    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user" });
+    expect(told.at(-1)).toMatchObject({ state: "paused", muted: false });
+    press(media, true);
+    await flush();
+    expect(asks(calls, "session.resume")).toBe(0);
+    await voice.resume();
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    expect(tracks).toHaveLength(2);
+    await voice.end("ended by you");
+  });
+
+  it("stops the held microphone at End, and when the server ends the session", async () => {
+    const media = fakeMediaSession(WEBKIT);
+    const first = await liveIn("mobile", media);
+    first.voice.setPressPauses(true);
+    press(media, false);
+    await first.voice.end("ended by you");
+    expect(first.tracks[0]?.stopped).toBe(true);
+    expect(first.voice.snapshot.phase).toBe("idle");
+
+    const second = await liveIn("mobile", fakeMediaSession(WEBKIT));
+    second.voice.setPressPauses(true);
+    const media2 = (globalThis.navigator as unknown as { mediaSession: ReturnType<typeof fakeMediaSession> }).mediaSession;
+    press(media2, false);
+    second.voice.onSignal({ type: "state", sessionId: "vp_1", state: "ended", reason: "paused too long" });
+    expect(second.tracks[0]?.stopped).toBe(true);
+    expect(second.voice.snapshot.phase).toBe("idle");
+  });
+});
+
 describe("the Media Session", () => {
   it("shows the session on the lock screen, and play, pause and hang up control it", async () => {
     const media = fakeMediaSession();

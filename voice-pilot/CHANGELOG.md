@@ -38,6 +38,9 @@
   Voice Pilot and the thread on screen: pause mutes, play unmutes or picks a paused session up, and hanging
   up ends it. Pressing an AirPods stem mutes and unmutes the microphone, as the Mute button does, without
   pausing the session.
+- A new setting, Headphone mute pauses the session, makes that press (or another headphone or lock-screen
+  microphone mute) pause the session instead, as the Pause button does; the next press picks it up, remembering
+  the conversation. It is off by default.
 - Ask the voice to change how it behaves from now on ("call me Sam") and it proposes an edit of its own
   instructions instead of changing them: the Voice page shows what would change, and you apply it, tweak it
   first, or reject it. A pencil on the Voice entry in the sidebar says one is waiting. One waits at a time; a

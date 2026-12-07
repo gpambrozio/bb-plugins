@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { SETTINGS, rpcContract } from "../server";
+import { HEADPHONE_MUTE_PAUSES } from "../shared/channel";
 import { hostContract } from "../shared/host-contract";
 import { sessionHandlers } from "./rpc";
 
@@ -184,5 +185,9 @@ describe("the settings", () => {
     expect(SETTINGS.model.default).toBe("gpt-realtime-2.1");
     expect(SETTINGS.instructions).toMatchObject({ type: "string", experimental_multiline: true });
     expect(SETTINGS.instructions.default).toContain("Greeting:");
+  });
+
+  it("leave a headphone mute press a mute unless the owner turns the pause on", () => {
+    expect(SETTINGS[HEADPHONE_MUTE_PAUSES]).toMatchObject({ type: "boolean", default: false });
   });
 });

@@ -19,7 +19,7 @@ import { PromptEdits } from "./server/prompt-edits";
 import { promptHandlers, sessionHandlers } from "./server/rpc";
 import { systemClock } from "./server/ports";
 import { VoiceSessions, type AnnounceLevel, type Eagerness, type SessionSignal } from "./server/session";
-import { SESSION_CHANNEL } from "./shared/channel";
+import { HEADPHONE_MUTE_PAUSES, SESSION_CHANNEL } from "./shared/channel";
 import { HookFileReadSchema, HookFileStatusSchema, HookWriteResultSchema, HookWriteSchema, type HookEvent, type HookWrite } from "./shared/hooks";
 import { hostContract } from "./shared/host-contract";
 import { PROMPT_EDIT_TAG, promptContract } from "./shared/prompt-edit";
@@ -135,6 +135,13 @@ export const SETTINGS = {
       off: "Nothing",
     },
     default: "talked-to",
+  },
+  [HEADPHONE_MUTE_PAUSES]: {
+    type: "boolean",
+    label: "Headphone mute pauses the session",
+    description:
+      "Off: an AirPods stem press (or another headphone or lock-screen microphone mute) only mutes, as the Mute button does. On: it pauses the session, as the Pause button does, and the next press picks it up. While paused this way the microphone stays open but switched off, so the press can reach Voice Pilot; nothing you say is sent.",
+    default: false,
   },
   instructions: {
     type: "string",
