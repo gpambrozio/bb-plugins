@@ -967,6 +967,11 @@ export class VoiceSession {
     if (call.pendingCreate) {
       call.pendingCreate = false;
       call.respondToTool();
+    } else if (call.recap?.held === true) {
+      // The response the recap waited for is taken as over: its end, lost with the socket, once left the recap
+      // waiting for good (astra review 2, pass 6, finding 44).
+      call.recap.held = false;
+      call.send(call.recap.event);
     }
     // A resume whose socket dropped before the note and the news went out: they go now.
     if (call.resuming !== null) void this.finishResume(call);

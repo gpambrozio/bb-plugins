@@ -703,6 +703,23 @@ describe("announcements", () => {
       expect(recaps(next)).toHaveLength(1);
     });
 
+    // Astra review 2, pass 6, finding 44: the socket dropped before the reply's end came; the reopened one took the
+    // reply as over, but the recap still waited for its end.
+    it("goes out when the socket drops and reopens before the reply's end comes", async () => {
+      const { next, release, realtime, clock } = await resumedWhileSlow();
+      next.emit({ type: "response.created", response: { id: "resp_user", metadata: null } });
+      release();
+      await settle();
+      expect(recaps(next)).toHaveLength(0);
+      next.drop();
+      await clock.advance(1_000);
+      const again = realtime.last;
+      expect(again).not.toBe(next);
+      again.open();
+      await settle();
+      expect(recaps(again)).toHaveLength(1);
+    });
+
     it("is asked again when OpenAI refused it for a reply it had not reported yet", async () => {
       const { next, release } = await resumedWhileSlow();
       release();
