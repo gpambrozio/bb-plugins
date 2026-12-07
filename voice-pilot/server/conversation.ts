@@ -58,7 +58,7 @@ function cutMiddle(text: string, max: number): string {
   return `${text.slice(0, head)}${marker}${text.slice(text.length - (max - marker.length - head))}`;
 }
 
-function message(role: HistoryItem["role"], text: string): HistoryItem {
+export function message(role: HistoryItem["role"], text: string): HistoryItem {
   return { type: "message", role, content: [{ type: role === "assistant" ? "output_text" : "input_text", text }] };
 }
 

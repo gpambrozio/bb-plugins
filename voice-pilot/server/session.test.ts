@@ -1520,6 +1520,50 @@ describe("the conversation, across a pause or a renewal", () => {
     expect(messages[at + 1]?.text).toMatch(/^\[voice-pilot-cut\]/u);
   });
 
+  // Astra review 2, pass 4, finding 36: words said into the old leg before the device switched were dropped: no answer,
+  // and the new call never had them.
+  it("keeps words said into the old leg during a renewal, and has the new call answer them unless the old one did", async () => {
+    const { sessions, sessionId, sideband, realtime, bb, clock } = await started();
+    await respond(sideband);
+    await sessions.renew(sessionId, "v=0 renewal");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    await clock.advance(1_000);
+    sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_old" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u_old", transcript: "Tell the login thread to rerun the tests." });
+    // The old call asks for a tool, which is not run there.
+    sideband.emit({ type: "response.created", response: { id: "resp_old", metadata: null } });
+    sideband.emit({ type: "response.function_call_arguments.done", response_id: "resp_old", call_id: "call_old", name: "send_message", arguments: "{}" });
+    sideband.emit({ type: "response.done", response: { id: "resp_old", status: "completed", metadata: null } });
+    await settle();
+    expect(next.messages().some((message) => message.text === "Tell the login thread to rerun the tests.")).toBe(true);
+    await clock.advance(1_000);
+    await sessions.renewed(sessionId);
+    expect(next.ofType("response.create").some((event) => String(event.event_id).startsWith("vp_turn_"))).toBe(true);
+    await respond(next, { tool: { name: "send_message", args: { thread_id: "thr_a", message: "Rerun the tests." } } });
+    expect(bb.sends[0]?.note).toContain('"Tell the login thread to rerun the tests."');
+
+    // Answered on the old leg and heard to its end: the new call does not answer again.
+    const other = await started();
+    await respond(other.sideband);
+    await other.sessions.renew(other.sessionId, "v=0 renewal");
+    const fresh = other.realtime.last;
+    fresh.open();
+    await settle();
+    other.sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_old" });
+    other.sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u_old", transcript: "What time is it?" });
+    other.sideband.emit({ type: "response.created", response: { id: "resp_old", metadata: null } });
+    other.sideband.emit({ type: "response.output_audio_transcript.done", response_id: "resp_old", transcript: "It is noon." });
+    other.sideband.emit({ type: "response.done", response: { id: "resp_old", status: "completed", metadata: null } });
+    other.sideband.emit({ type: "output_audio_buffer.started", response_id: "resp_old" });
+    other.sideband.emit({ type: "output_audio_buffer.stopped", response_id: "resp_old" });
+    await settle();
+    expect(fresh.messages().map((message) => message.text)).toEqual(expect.arrayContaining(["What time is it?", "It is noon."]));
+    await other.sessions.renewed(other.sessionId);
+    expect(fresh.ofType("response.create").some((event) => String(event.event_id).startsWith("vp_turn_"))).toBe(false);
+  });
+
   // Astra review 2, pass 3, finding 9: the old call's events were ignored once the new call existed, so a reply that
   // played to its end on the old leg during the handover was told to the new call as cut off.
   it("tells a renewed call nothing was cut when the old leg's reply played to its end during the handover", async () => {
