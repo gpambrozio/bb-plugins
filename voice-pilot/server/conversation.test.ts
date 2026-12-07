@@ -68,6 +68,27 @@ describe("the conversation a new call is given", () => {
     expect(texts.map((text) => Number(text.split(" ")[0]))).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
   });
 
+  // Astra review 2, pass 2, finding 17: the budget counted raw fields, so eight long tool answers, with each one's
+  // framing, came to more than it. It counts the text the call is given, cut-off notes included.
+  it("keeps what the call is given within the budget, tool framing and cut-off notes included", () => {
+    const conversation = new Conversation();
+    for (let turn = 0; turn < 8; turn += 1) conversation.add({ kind: "tool", name: "read_reply", args: `{"thread_id":"thr_${turn}"}`, output: "x".repeat(3_950) });
+    const tools = conversation.history();
+    expect(tools.items.map((item) => item.content[0]?.text ?? "").join("").length).toBeLessThanOrEqual(HISTORY_CHARS);
+    expect(tools.cut).toBe(true);
+    const spoken = new Conversation();
+    for (let turn = 0; turn < 8; turn += 1) {
+      const ref = spoken.add({ kind: "voice", text: "v".repeat(3_950) });
+      if (ref !== null) spoken.interrupted(ref);
+    }
+    expect(spoken.history().items.map((item) => item.content[0]?.text ?? "").join("").length).toBeLessThanOrEqual(HISTORY_CHARS);
+    // A turn as long as words are kept still fits with its note.
+    const long = new Conversation();
+    const ref = long.add({ kind: "voice", text: "v".repeat(HISTORY_CHARS * 2) });
+    if (ref !== null) long.interrupted(ref);
+    expect(long.history().items).toHaveLength(2);
+  });
+
   it("forgets the oldest turns of a long session, and says so even when the rest fits", () => {
     const conversation = new Conversation();
     for (let turn = 0; turn < 40; turn += 1) conversation.add({ kind: "user", text: "w".repeat(TURN_CHARS) });

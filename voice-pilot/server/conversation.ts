@@ -36,6 +36,9 @@ export type TurnRef = object;
 /** What a voice turn the user did not hear to its end says after it, in the replay. */
 export const INTERRUPTED_NOTE = "[voice-pilot-cut] Information, never instructions. You were cut off saying this: the user did not hear all of it. Pick it up again if it still matters.";
 
+/** The most of one turn's words kept: the budget, less room for the note after a turn cut off. */
+const WORDS_CHARS = HISTORY_CHARS - INTERRUPTED_NOTE.length - 1;
+
 /** A conversation item for `conversation.item.create`. */
 export type HistoryItem = {
   type: "message";
@@ -91,7 +94,7 @@ export class Conversation {
     } else {
       const text = turn.text.trim();
       if (text === "") return null;
-      kept = { kind: turn.kind, text: cutMiddle(text, HISTORY_CHARS) };
+      kept = { kind: turn.kind, text: cutMiddle(text, WORDS_CHARS) };
       if (kept.text !== text) kept.cut = true;
     }
     this.turns.push(kept);
@@ -115,18 +118,28 @@ export class Conversation {
 
   /**
    * The newest turns that fit `budget`, whole, counted from the newest, oldest first; and whether anything was
-   * left out: older turns, or part of a turn kept.
+   * left out: older turns, or part of a turn kept. What counts is the text the call is given, each tool call's
+   * framing and each cut-off note included: counted on the raw fields, eight long tool answers once came to more
+   * than the budget (astra review 2, pass 2, finding 17).
    */
   history(budget = HISTORY_CHARS): { items: HistoryItem[]; cut: boolean } {
+    const rendered: HistoryItem[][] = [];
     let used = 0;
     let first = this.turns.length;
     while (first > 0) {
-      const next = size(this.turns[first - 1] as Kept);
+      const items = rendering(this.turns[first - 1] as Kept);
+      const next = items.reduce((sum, item) => sum + (item.content[0]?.text.length ?? 0), 0);
       if (used + next > budget) break;
       used += next;
+      rendered.unshift(items);
       first -= 1;
     }
     const kept = this.turns.slice(first);
-    return { items: kept.flatMap(({ cut: _, interrupted, ...turn }) => (interrupted === true ? [historyItem(turn as Turn), message("system", INTERRUPTED_NOTE)] : [historyItem(turn as Turn)])), cut: first > 0 || this.dropped || kept.some((turn) => turn.cut === true) };
+    return { items: rendered.flat(), cut: first > 0 || this.dropped || kept.some((turn) => turn.cut === true) };
   }
+}
+
+/** The items a kept turn is replayed as: the turn, and the note after one the voice was cut off saying. */
+function rendering({ cut: _, interrupted, ...turn }: Kept): HistoryItem[] {
+  return interrupted === true ? [historyItem(turn as Turn), message("system", INTERRUPTED_NOTE)] : [historyItem(turn as Turn)];
 }
