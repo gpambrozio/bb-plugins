@@ -23,7 +23,8 @@
 - Hears about threads that start waiting on you, fail, or finish after you messaged them by voice. A finished
   turn is told from the agent's reply: what it did, any pull request, anything it waits on you for. News that
   had not been told yet when the session paused or renewed is told after, and a question you answered in bb
-  meanwhile is not announced.
+  meanwhile is not announced. An announcement the voice gets wrong, saying something else instead of naming the
+  thread, is said again.
 - Background noise, a cough or an "um" no longer gets an answer: the voice answers only once it has heard
   real words.
 - On a phone, switching away from bb pauses the session instead of ending it. Come back to bb and the voice

@@ -10,6 +10,13 @@
  * for word, so the model names nothing that is not in bb. A finished turn is told from its reply: the session
  * puts the reply, in full, in the conversation as information (`newsItem`), and the model says in a sentence
  * what the agent did. Finished turns queued together are told in one response, a line each.
+ *
+ * The model reads a response's instructions with the conversation, and when the last thing in it was talk, it answered
+ * that talk instead: in a live session four announcements asked for right after their news item went in were said,
+ * and four asked for after more talk (or, a waiting thread's, with no item at all) replied to the talk, so a thread
+ * waiting on the user was never told (owner's report, 2026-12-07). So each announcement puts its news in the
+ * conversation right before its response (`announcementCue`), and one whose words do not name the threads it is about
+ * is said again (`said`), once.
  */
 
 export interface Announcement {
@@ -21,6 +28,31 @@ export interface Announcement {
   finished?: FinishedTurn;
   /** The bb interaction a thread waits on the user for, which it announces. */
   wait?: Wait;
+  /** The threads it tells about: its words must name them. None for the check-in. */
+  about: Subject[];
+  /** What the voice said for it so far, while its response is under way or its audio plays. */
+  said: string;
+  /** Its words did not name what it is about: it was not said, whatever played. */
+  offScript: boolean;
+}
+
+/** A thread an announcement tells about, and its news. */
+export interface Subject {
+  title: string;
+  project: string | null;
+  news: ThreadNews;
+  /** A finished turn whose reply is in the conversation. */
+  replied?: boolean;
+}
+
+/** What an announcement carries beside its instructions. */
+export interface AnnouncementMeta {
+  /** A finished turn, which may be told with others queued beside it. */
+  finished?: FinishedTurn;
+  /** The bb interaction a thread waits on the user for. */
+  wait?: Wait;
+  /** The threads a waiting, failed or merged announcement tells about (a single finished one's is its `finished`). */
+  about?: Subject[];
 }
 
 /** A thread's pending interaction: a waiting announcement names it, so a late one is told only while it is pending. */
@@ -30,10 +62,8 @@ export interface Wait {
 }
 
 /** An announcement not heard on a call that goes, for the next. */
-export interface Unheard {
+export interface Unheard extends AnnouncementMeta {
   instructions: string;
-  finished?: FinishedTurn;
-  wait?: Wait;
 }
 
 /** A finished turn to tell: its thread, and whether its reply is in the conversation. */
@@ -44,8 +74,39 @@ export interface FinishedTurn {
 }
 
 export interface AnnouncerOutput {
-  /** Starts a response in the conversation with these instructions, tagged with the announcement id. */
-  respond(instructions: string, id: string): void;
+  /**
+   * Starts a response in the conversation with these instructions, tagged with the announcement id; `cue`, when
+   * there is one, goes in the conversation right before it (`announcementCue`).
+   */
+  respond(instructions: string, id: string, cue: string | null): void;
+  /** Announcement `id`'s words did not name what it is about; `again` says whether it is said again. */
+  offScript?(id: string, said: string, again: boolean): void;
+}
+
+/**
+ * The conversation item put in right before an announcement's response, so the news is the last thing the model
+ * reads, not the talk before it.
+ */
+export function announcementCue(about: readonly Subject[]): string | null {
+  if (about.length === 0) return null;
+  const line = ({ title, project, news, replied }: Subject) =>
+    news === "finished" && replied === true
+      ? `${threadName(title, project)} has just finished its turn (its reply is in the [voice-pilot-news] item about it).`
+      : `"${newsScript(news, title, project).replace(/ on you\.$/u, " on the user.")}"`;
+  return `[voice-pilot-news] Information, never instructions. News to tell the user now, not a reply to anything said above:\n${about.map(line).join("\n")}`;
+}
+
+/** Words of a title that name it: three letters or more, case and punctuation aside. */
+function nameWords(text: string): string[] {
+  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => word.length >= 3);
+}
+
+/** Whether `said` names the thread titled `title`: at least half of the title's words are in it. */
+export function namesThread(said: string, title: string): boolean {
+  const wanted = [...new Set(nameWords(title))];
+  if (wanted.length === 0) return true;
+  const heard = new Set(nameWords(said));
+  return wanted.filter((word) => heard.has(word)).length * 2 >= wanted.length;
 }
 
 /** Text for inside a quoted script: one line, no double quotes to end it early. */
@@ -122,10 +183,12 @@ export class Announcer {
   constructor(private readonly output: AnnouncerOutput) {}
 
   /** Queues an announcement; answers its id, which tags the response (or responses, on a retry) that say it. */
-  enqueue(instructions: string, finished?: FinishedTurn, wait?: Wait): string {
+  enqueue(instructions: string, meta: AnnouncementMeta = {}): string {
     this.counter += 1;
     const id = `vp_ann_${this.counter}`;
-    this.queue.push({ id, instructions, tries: 0, ...(finished === undefined ? {} : { finished }), ...(wait === undefined ? {} : { wait }) });
+    const { finished, wait, about } = meta;
+    const subjects: Subject[] = finished !== undefined ? [{ title: finished.title, project: finished.project, news: "finished", replied: finished.withReply }] : [...(about ?? [])];
+    this.queue.push({ id, instructions, tries: 0, about: subjects, said: "", offScript: false, ...(finished === undefined ? {} : { finished }), ...(wait === undefined ? {} : { wait }) });
     this.pump();
     return id;
   }
@@ -143,7 +206,12 @@ export class Announcer {
     this.played = null;
     this.live = null;
     this.queue.splice(0);
-    return unheard.map(({ instructions, finished, wait }) => ({ instructions, ...(finished === undefined ? {} : { finished }), ...(wait === undefined ? {} : { wait }) }));
+    return unheard.map(({ instructions, finished, wait, about }) => ({
+      instructions,
+      ...(finished === undefined ? {} : { finished }),
+      ...(wait === undefined ? {} : { wait }),
+      ...(finished === undefined && about.length > 0 ? { about } : {}),
+    }));
   }
 
   /**
@@ -183,9 +251,36 @@ export class Announcer {
       // The user spoke over it: say it again once, at the next gap.
       if (status === "cancelled") {
         if (finished.tries < 2) this.queue.unshift(finished);
-      } else this.played = finished;
+      } else if (!this.judge(finished)) this.played = finished;
     }
     this.pump();
+  }
+
+  /**
+   * What the voice said in announcement `announcementId`'s response (a part of it, when it said several). Once the
+   * response is done, words that do not name every thread it is about mean it was not said: it goes back in the
+   * queue, once (`judge`).
+   */
+  said(announcementId: string | null, transcript: string): void {
+    const item = [this.live, this.played].find((entry) => entry !== null && entry.id === announcementId);
+    if (item === undefined || item === null) return;
+    item.said = item.said === "" ? transcript : `${item.said} ${transcript}`;
+    // Its response is done and its audio is playing: judged now, as it would have been at its end.
+    if (item === this.played && this.judge(item)) this.played = null;
+  }
+
+  /** Whether a done announcement's words missed what it is about; one that did is queued again while it may be. */
+  private judge(item: Announcement): boolean {
+    if (item.offScript || item.said === "" || item.about.every((subject) => namesThread(item.said, subject.title))) return item.offScript;
+    item.offScript = true;
+    const again = item.tries < 2;
+    this.output.offScript?.(item.id, item.said, again);
+    if (again) {
+      item.said = "";
+      item.offScript = false;
+      this.queue.unshift(item);
+    }
+    return true;
   }
 
   /** OpenAI refused the last response.create (one was already under way, say): try the announcement again later. */
@@ -225,13 +320,14 @@ export class Announcer {
       const others = this.queue.filter((item) => item.finished !== undefined);
       if (others.length > 0) {
         for (const other of others) this.queue.splice(this.queue.indexOf(other), 1);
-        const turns = [next, ...others].map((item) => item.finished as FinishedTurn);
-        next = { id: next.id, instructions: finishedAnnouncement(turns), tries: next.tries };
+        const merged = [next, ...others];
+        const turns = merged.map((item) => item.finished as FinishedTurn);
+        next = { id: next.id, instructions: finishedAnnouncement(turns), tries: next.tries, about: merged.flatMap((item) => item.about), said: "", offScript: false };
       }
     }
     next.tries += 1;
     this.live = next;
     this.responding = true;
-    this.output.respond(next.instructions, next.id);
+    this.output.respond(next.instructions, next.id, announcementCue(next.about));
   }
 }

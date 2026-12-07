@@ -204,7 +204,14 @@ the voice.
 - **A finished turn is told from its reply.** The reply (the idle event's `lastAssistantText`, else bb's
   latest reply) goes in the conversation in full, flattened, as a `[voice-pilot-news]` item marked as
   information, then the model says in a sentence what the agent did. Finished turns queued together are
-  merged into one response, a line each (`Announcer.pump`). Waiting and failed threads are still scripts
+  merged into one response, a line each (`Announcer.pump`). **Every announcement puts its news in the conversation
+  right before its response** (`announcementCue`, a `[voice-pilot-news]` item, not kept for replays), and **one whose
+  words do not name every thread it is about is said again**, once (`namesThread`: half of the title's words;
+  `Announcer.said`, judged when the response is done or as its words come after). The model reads a response's
+  instructions with the conversation and answered the talk before it when that was last: in the owner's session of
+  2026-12-07 the four announcements asked for right after their news item were told, and the four asked for after
+  more talk, or with no item at all (a thread waiting on the user), answered the talk instead, so a waiting question
+  went unannounced. Waiting and failed threads are still scripts
   said word for word.
 - **Only words are answered.** The call's turn detection (semantic VAD, far-field noise reduction) has
   `create_response: false`: the server answers no turn by itself. `VoiceSession.heard` creates the response

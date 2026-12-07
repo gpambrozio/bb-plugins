@@ -259,12 +259,17 @@ class Call {
     readonly session: VoiceSession,
   ) {
     this.announcer = new Announcer({
-      respond: (instructions, id) =>
+      respond: (instructions, id, cue) => {
+        // The news goes in last, right before its response: the model otherwise answered the talk before it.
+        if (cue !== null) this.addItem(cue, false);
         this.send({
           type: "response.create",
           event_id: `${id}_rc`,
           response: { instructions: `${session.standing}\n\nNow: ${instructions}`, metadata: { vp_announcement: id }, ...SPEAK_ONLY },
-        }),
+        });
+      },
+      offScript: (id, said, again) =>
+        session.debug.add("announce", `Announcement ${id} did not name what it is about${again ? ": it is said again" : ", again: left there"}`, said),
     });
   }
 
@@ -488,7 +493,7 @@ export class VoiceSession {
     const unheard = retiring.announcer.takeUnheard(this.checkIn?.id ?? null);
     this.debug.add("session", "The renewal's leg connected on the device; the old call is hung up");
     await this.hangup(retiring);
-    for (const item of await this.stillDue(unheard)) this.onCall((next) => void next.announcer.enqueue(item.instructions, item.finished, item.wait), item.wait);
+    for (const item of await this.stillDue(unheard)) this.onCall((next) => void next.announcer.enqueue(item.instructions, item), item.wait);
   }
 
   /** The app still holds the call; `threadId` is the thread on its screen now, if any, and `muted` its microphone. */
@@ -581,7 +586,7 @@ export class VoiceSession {
     if (news === "finished") return this.finished(thread, reply);
     const wait = news === "waiting" && interactionId !== undefined ? { threadId, interactionId } : undefined;
     this.onCall((call) => {
-      const id = call.announcer.enqueue(newsAnnouncement(news, thread.title, thread.project), undefined, wait);
+      const id = call.announcer.enqueue(newsAnnouncement(news, thread.title, thread.project), { about: [{ title: thread.title, project: thread.project, news }], ...(wait === undefined ? {} : { wait }) });
       this.debug.add("announce", `Queued announcement ${id}: "${thread.title}" ${news}`);
     }, wait);
   }
@@ -611,7 +616,7 @@ export class VoiceSession {
         call.addItem(newsItem(thread.title, thread.project, head, rest.length > 0));
       }
       const turn = { title: thread.title, project: thread.project, withReply };
-      const id = call.announcer.enqueue(finishedAnnouncement([turn]), turn);
+      const id = call.announcer.enqueue(finishedAnnouncement([turn]), { finished: turn });
       this.debug.add("announce", `Queued announcement ${id}: "${thread.title}" finished${withReply ? ", with its reply" : ", no reply to tell"}`);
     });
   }
@@ -733,7 +738,7 @@ export class VoiceSession {
     const unheard = calls.flatMap((call) => call.announcer.takeUnheard(this.checkIn?.id ?? null));
     if (unheard.length === 0) return;
     this.debug.add("announce", `${unheard.length} announcement${unheard.length === 1 ? "" : "s"} not yet heard kept for the next call`);
-    this.missed.unshift(...unheard.map(({ instructions, finished, wait }) => ({ run: (call: Call) => void call.announcer.enqueue(instructions, finished, wait), ...(wait === undefined ? {} : { wait }) })));
+    this.missed.unshift(...unheard.map((item) => ({ run: (call: Call) => void call.announcer.enqueue(item.instructions, item), ...(item.wait === undefined ? {} : { wait: item.wait }) })));
   }
 
   /**
@@ -1109,6 +1114,9 @@ export class VoiceSession {
   /** What the voice said in a response, kept in the conversation and with the response's speech. */
   private voiceSaid(call: Call, event: RealtimeEvent): void {
     if (typeof event.transcript !== "string") return;
+    const responseId = typeof event.response_id === "string" ? event.response_id : null;
+    // An announcement's words are checked against what it is about (`Announcer.said`).
+    if (responseId !== null) call.announcer.said(call.announcements.get(responseId) ?? null, event.transcript);
     const turn = this.remember("voice", event.transcript);
     // What a read-back's reply said, checked before a yes to it counts (astra review pass 4, finding 2).
     const transcript = event.transcript;
