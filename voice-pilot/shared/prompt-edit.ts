@@ -16,6 +16,13 @@ export const PROMPT_EDIT_TAG = "prompt-edit";
 /** The longest instructions an edit may make. */
 export const PROMPT_MAX = 20_000;
 export const SUMMARY_MAX = 300;
+/**
+ * The longest instructions an edit may be staged against. The setting itself has no limit, so the base of an edit
+ * is held to a larger one than `PROMPT_MAX`, one the stored edit still fits plugin storage with: held to
+ * `PROMPT_MAX`, a shortening of a longer setting was staged and then dropped as unreadable (astra review 2, pass 1,
+ * finding 14).
+ */
+export const BASE_MAX = 60_000;
 
 /** One change: `find` must occur exactly once in the instructions; an empty `find` appends `replace` at the end. */
 export const PromptChangeSchema = z.object({ find: z.string().max(PROMPT_MAX), replace: z.string().max(PROMPT_MAX) });
@@ -26,7 +33,7 @@ export const StagedEditSchema = z.object({
   /** The instructions as the edit would make them. */
   proposed: z.string().max(PROMPT_MAX),
   /** The instructions the edit was made against. */
-  base: z.string().max(PROMPT_MAX),
+  base: z.string().max(BASE_MAX),
   /** The voice's one-line reason, in the owner's words where it can. */
   summary: z.string().max(SUMMARY_MAX),
   stagedAt: z.number(),

@@ -180,10 +180,19 @@ export interface ReplyLink {
   text?: string;
 }
 
-/** A URL as compared with another: no trailing slash, the scheme and host in lower case. */
+/**
+ * A URL as compared with another, parsed: the scheme and host in lower case and an empty path as "/", and the
+ * path, query and fragment exactly as written. Lower-casing up to the first slash once took a root URL's query
+ * with it, and trimming every trailing slash merged distinct routes, so two different links became one number
+ * (astra review 2, pass 1, finding 10).
+ */
 function comparable(url: string): string {
-  const trimmed = url.trim().replace(/\/+$/u, "");
-  return trimmed.replace(/^[a-z]+:\/\/[^/]+/iu, (head) => head.toLowerCase());
+  const trimmed = url.trim();
+  try {
+    return new URL(trimmed).href;
+  } catch {
+    return trimmed;
+  }
 }
 
 /** Numbers each distinct link once, for a whole session: "[link N]" in the text. */

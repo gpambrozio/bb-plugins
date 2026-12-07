@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { promptHandlers } from "./rpc";
+import { BASE_MAX } from "../shared/prompt-edit";
 import { APPLY_CLAIM_MS, PromptEdits, STAGED_KEY } from "./prompt-edits";
 
 const NOW = "You are Voice Pilot.\n\nStyle: speak briefly.";
@@ -64,6 +65,24 @@ describe("staging an edit of the voice's instructions", () => {
     await expect(edits.stage({ summary: "Empty", text: "  " })).rejects.toThrow(/cannot be empty/u);
     await expect(edits.stage({ summary: "Missing", changes: [{ find: "not there", replace: "x" }] })).rejects.toThrow(/not in the instructions/u);
     expect(rows.size).toBe(0);
+  });
+
+  it("stages a shortening of instructions longer than an edit may make, and keeps it readable (astra review 2, pass 1, finding 14)", async () => {
+    const long = `${NOW}\n\n${"x".repeat(20_001)}`;
+    const { edits, rows, setting } = setUp(long);
+    const { staged } = await edits.stage({ summary: "Shorter", text: NOW });
+    expect(staged.base).toBe(long);
+    expect((await edits.read()).staged?.id).toBe(staged.id);
+    expect(rows.has(STAGED_KEY)).toBe(true);
+    await edits.apply(staged.id, long);
+    expect(setting.value).toBe(NOW);
+  });
+
+  it("refuses, before saying it is staged, an edit against instructions too long to store", async () => {
+    const { edits, rows, changed } = setUp("y".repeat(BASE_MAX + 1));
+    await expect(edits.stage({ summary: "Shorter", text: NOW })).rejects.toThrow(/longer than/u);
+    expect(rows.has(STAGED_KEY)).toBe(false);
+    expect(changed).not.toHaveBeenCalled();
   });
 
   it("drops a stored edit it cannot read", async () => {

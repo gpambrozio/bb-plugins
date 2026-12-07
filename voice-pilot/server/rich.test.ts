@@ -147,15 +147,25 @@ describe("readableReply", () => {
   it("keeps a link's number across reads, and names only the links each text has", () => {
     const links = new LinkList();
     readableReply("First https://example.com/a and https://example.com/b", links);
-    expect(readableReply("Again https://example.com/b/ and https://example.com/c", links)).toEqual({
+    expect(readableReply("Again https://example.com/b and https://example.com/c", links)).toEqual({
       text: "Again [link 2] and [link 3]",
       links: [
         { n: 2, url: "https://example.com/b" },
         { n: 3, url: "https://example.com/c" },
       ],
     });
-    expect(links.byUrl("HTTPS://EXAMPLE.COM/a/")?.n).toBe(1);
+    expect(links.byUrl("HTTPS://EXAMPLE.COM/a")?.n).toBe(1);
+    expect(links.byUrl("https://example.com")?.n).toBe(links.byUrl("https://example.com/")?.n);
     expect(links.byNumber(3)?.url).toBe("https://example.com/c");
+  });
+
+  it("numbers links apart when only their path's slash or their query's case differs (astra review 2, pass 1, finding 10)", () => {
+    const links = new LinkList();
+    expect(readableReply("https://example.com?token=AbC and https://example.com?token=abc", links).text).toBe("[link 1] and [link 2]");
+    expect(readableReply("https://example.com/docs and https://example.com/docs/", links).text).toBe("[link 3] and [link 4]");
+    expect(readableReply("https://example.com/Path and https://example.com/path#Top", links).text).toBe("[link 5] and [link 6]");
+    expect(links.byUrl("https://example.com?token=abc")?.n).toBe(2);
+    expect(links.byUrl("HTTPS://Example.COM?token=AbC")?.n).toBe(1);
   });
 
   it("keeps an unclosed ui block's content", () => {

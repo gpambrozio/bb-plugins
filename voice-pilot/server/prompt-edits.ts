@@ -22,7 +22,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { PROMPT_MAX, StagedEditSchema, applyChanges, type PromptChange, type StagedEdit } from "../shared/prompt-edit";
+import { BASE_MAX, PROMPT_MAX, StagedEditSchema, applyChanges, type PromptChange, type StagedEdit } from "../shared/prompt-edit";
 import type { Clock, Log } from "./ports";
 
 export const STAGED_KEY = "staged-instructions-edit";
@@ -99,13 +99,15 @@ export class PromptEdits {
     const summary = request.summary.trim();
     if (summary === "") throw new Error("Say in a few words what the edit changes, as the summary.");
     const base = await this.deps.instructions.get();
+    if (base.length > BASE_MAX) throw new Error(`The instructions are longer than ${BASE_MAX} characters, too long to stage an edit against. The owner edits them in bb's settings.`);
     const proposed = request.text !== undefined ? request.text : applyChanges(base, request.changes);
     if (proposed.trim() === "") throw new Error("The instructions cannot be empty.");
     if (proposed.length > PROMPT_MAX) throw new Error(`The instructions would be longer than ${PROMPT_MAX} characters.`);
     if (proposed === base) throw new Error("That edit changes nothing in the instructions.");
     const previous = await this.staged();
     const replaced = previous === null ? null : { summary: previous.summary, stagedAt: previous.stagedAt };
-    const staged: StagedEdit = { id: this.newId(), proposed, base, summary: summary.slice(0, 300), stagedAt: this.deps.clock.now(), replaced };
+    // Checked as it will be read back, so an edit is never reported staged and then dropped as unreadable.
+    const staged: StagedEdit = StagedEditSchema.parse({ id: this.newId(), proposed, base, summary: summary.slice(0, 300), stagedAt: this.deps.clock.now(), replaced });
     await this.deps.kv.set(STAGED_KEY, staged);
     this.deps.log.info(replaced === null ? "Staged an instructions edit for review." : "Staged an instructions edit for review, replacing the one waiting.");
     this.deps.changed();
