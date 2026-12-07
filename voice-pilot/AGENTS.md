@@ -218,7 +218,9 @@ the voice.
   words do not tell its news is said again**, once (`tellsNews`: half of the title's words, and for a waiting or a
   failed thread a word that says so, `NEWS_WORDS`; `Announcer.said`, judged when the response is done or as its words
   come after). "I sent your message to Fix the login test" once passed for that thread's waiting announcement (astra
-  review 2, pass 5, finding 43). The model reads a response's
+  review 2, pass 5, finding 43). The news word must be the speaker's own: the thread's title and project words are
+  taken out first, once each, so "I sent your message to Fix approval dialog" does not pass on its title's
+  "approval", and "Retry failed jobs in web failed." still does (pass 6, finding 43). The model reads a response's
   instructions with the conversation and answered the talk before it when that was last: in the owner's session of
   2026-12-07 the four announcements asked for right after their news item were told, and the four asked for after
   more talk, or with no item at all (a thread waiting on the user), answered the talk instead, so a waiting question
@@ -264,8 +266,15 @@ the voice.
   the resume), the microphone goes off at the move and comes back when the server confirms that number
   (`focusAcked`), and the server keeps the newest number it got, so an older report (a heartbeat sent before the
   move, answered after) cannot undo a newer one. A move while live whose report failed once left "stop this thread"
-  on the thread just left (pass 5, finding 40). A Resume overtaken by a newer one changes neither the newer one's
-  microphone hold nor its stream (pass 5, finding 41). A system mute
+  on the thread just left (pass 5, finding 40). **"This thread" is the one on screen as the user said it**: the
+  server keeps when the screen changed and when speech started, and `current_thread` gives every thread on screen
+  from the start of the words its response answers until now (`onScreenSince`); when that is more than one, it names
+  them and the voice asks which one the user means before acting. "Stop this thread", said in A, once stopped B, moved
+  to before the voice asked (pass 6, finding 40). `confirmFocus` asks only while its start or resume is current: one
+  ended meanwhile once asked for ever, bb answering for a session it no longer had (pass 6, finding 47); and a
+  failure ends it only when its report is still the newest, so an older one failing after a newer one was taken
+  does not end a Talk on the right thread (finding 48). A Resume overtaken by a newer one changes neither the newer
+  one's microphone hold nor its stream (pass 5, finding 41). A system mute
   during the start counts once live only while the track is still muted; an ended track always does (finding 21).
   **A peer that fails while the system holds the microphone** (muted not by the user, or ended) pauses as an
   interruption instead of ending: a phone call can do both at once (finding 32). Announcements not yet heard when a
@@ -278,8 +287,12 @@ the voice.
   with no tool it asked for left unrun (`handover`; pass 4, finding 36). Its tools are never run. **One leg has the
   microphone at a time**: the new leg connects without it (`openLeg`'s `microphone: false`) and takes it only at the
   switch (`Leg.useMicrophone`), so one sentence never reaches both calls and is answered twice (pass 5, finding 42).
+  The switch (`renewed`) answers without waiting for bb to recheck the news the old call carried (`carryUnheard`): the
+  window gives the new leg the microphone only once it answers, and a slow bb once left neither call listening (pass
+  6, finding 49).
   The old leg's words are matched to the response made for them, not to whatever response ends next; transcripts
-  still on their way are waited for (`TRANSCRIPT_WAIT_MS`) before its call is hung up; the answer waits until the new
+  still on their way are waited for (`TRANSCRIPT_WAIT_MS`) before its call is hung up, those committed on the call
+  before the renewal began included (`Call.transcribing`, pass 6, finding 36); the answer waits until the new
   call has the talk (`answerOnPrime`); and words that could not be made out are asked again (`HANDOVER_LOST`) (pass
   5, finding 36). **A call's announcer
   starts nothing until the call has its conversation** (`Announcer.ready`, at priming): an announcement carried to
@@ -289,7 +302,8 @@ the voice.
   That check leaves out only the news it looked at, and only while its resume is still the call's: one overtaken by
   another pause and resume once emptied the queue those had (pass 5, finding 45). **The "I'm back" recap waits for a
   response under way** (`Call.recap`), and is asked again when OpenAI refused it for one: asked for during the
-  user's reply, it was refused and never asked again (pass 5, finding 44). The overlay tells the controller when it mounts; once no overlay holds it (the plugin
+  user's reply, it was refused and never asked again (pass 5, finding 44); a socket that drops and reopens takes that
+  response as over, so the recap goes then (pass 6, finding 44). The overlay tells the controller when it mounts; once no overlay holds it (the plugin
   turned off, removed or reloaded), it lets its call, microphone, heartbeat and headphone handlers go and says End
   where the server can still hear (finding 29). The
   desktop app and a browser tab are unchanged: a hidden window keeps talking, and a lost call or heartbeat
