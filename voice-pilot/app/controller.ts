@@ -119,6 +119,8 @@ export class VoiceController {
    * rollbacks too, and the server leaves one alone that comes after a newer one (`VoiceSession.inOrder`).
    */
   private intents = 0;
+  /** The attempt whose microphone is held off until the server has the thread on screen (`holdForFocus`). */
+  private micHeldFor: number | null = null;
   /** Takes the listeners off the current microphone track. */
   private readonly micWatch: (() => void)[] = [];
   private micMuteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -403,6 +405,7 @@ export class VoiceController {
       // The controller holds the microphone and the leg from the moment they exist, so an End while the
       // server is still making the call lets them go at once (review pass 3).
       this.stream = stream;
+      this.holdForFocus(stream, attempt);
       this.watchMic(stream, attempt);
       leg = await this.newLeg(stream, audio);
       if (!current()) return void (await abandon("ended while connecting"));
@@ -421,6 +424,7 @@ export class VoiceController {
       if (!current()) return void (await abandon("ended while connecting"));
       await this.confirmFocus(rpc, started.sessionId, startedIn);
       if (!current()) return void (await abandon("ended while connecting"));
+      this.releaseForFocus(stream, attempt);
       this.set({ phase: "live" });
       this.startBeat();
       // The microphone was lost while the call was being made (its track ended, or the system kept it muted):
@@ -628,6 +632,23 @@ export class VoiceController {
    * thread" could stop the one of before (astra review 2, passes 2 and 3, finding 20). Throws when the server cannot
    * be told: the start ends, offering Talk again, and a resume goes back to paused.
    */
+  /**
+   * The new call's microphone stays switched off until the server has the thread on screen (`confirmFocus`): the leg
+   * carries audio as soon as it connects, and "stop this thread", said while a Talk connected after a move to another
+   * thread, once stopped the thread of before (astra review 2, pass 4, finding 20). For attempt `attempt` only.
+   */
+  private holdForFocus(stream: MediaStream, attempt: number): void {
+    this.micHeldFor = attempt;
+    for (const track of stream.getAudioTracks()) track.enabled = false;
+  }
+
+  /** The server has the thread on screen: the microphone is on, unless the user muted it meanwhile. */
+  private releaseForFocus(stream: MediaStream, attempt: number): void {
+    if (this.micHeldFor !== attempt) return;
+    this.micHeldFor = null;
+    for (const track of stream.getAudioTracks()) track.enabled = !this.state.muted;
+  }
+
   private async confirmFocus(rpc: Rpc, sessionId: string, told: string | null): Promise<void> {
     while (this.focusedThread !== told) {
       told = this.focusedThread;
@@ -667,7 +688,7 @@ export class VoiceController {
     };
     try {
       stream = held ?? (await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }));
-      for (const track of stream.getAudioTracks()) track.enabled = !this.state.muted;
+      this.holdForFocus(stream, attempt);
       if (!current()) return drop();
       this.stream = stream;
       this.watchMic(stream, attempt);
@@ -683,6 +704,7 @@ export class VoiceController {
       if (!current()) return;
       await this.confirmFocus(rpc, sessionId, resumedIn);
       if (!current()) return;
+      this.releaseForFocus(stream, attempt);
       this.set({ phase: "live", pausedBy: null });
       this.startBeat();
       this.reportCallAudio(leg, stream, audio, attempt, sessionId, "resume", played, held !== null);
@@ -892,7 +914,9 @@ export class VoiceController {
    */
   private setMuted(muted: boolean): void {
     if (muted === this.state.muted) return;
-    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !muted;
+    // While a new call waits for the thread on screen, its microphone stays off whatever the button says.
+    const held = this.micHeldFor === this.attempt;
+    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !muted && !held;
     this.set({ muted });
     if (!muted) for (const rearm of this.micRearm) rearm();
   }

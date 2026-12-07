@@ -2025,3 +2025,72 @@ describe("astra review 2, pass 3", () => {
     expect(plain.calls.find((call) => call.method === "session.end")?.input).toMatchObject({ reason: "the audio connection dropped" });
   });
 });
+
+describe("astra review 2, pass 4", () => {
+  // Finding 20: the card waited for the server to have the thread on screen, but the microphone was on as soon as the
+  // leg connected, so "stop this thread", said while a Talk connected after a move to another thread, stopped the
+  // thread of before. The same on Resume.
+  it("keeps the microphone off until the server has the thread on screen, at Talk and at Resume", async () => {
+    platform.value = "desktop";
+    const tracks: FakeTrack[] = [];
+    vi.stubGlobal("navigator", {
+      mediaDevices: {
+        getUserMedia: async () => {
+          const { track, stream } = fakeStream();
+          tracks.push(track);
+          return stream;
+        },
+      },
+    });
+    const { rpc: base } = fakeRpc();
+    let startGate: (() => void) | null = null;
+    let focusGate: (() => void) | null = null;
+    const resumeGate: { hold: boolean; release?: () => void } = { hold: false };
+    const rpc = {
+      call: async (method: string, input: Record<string, unknown>) => {
+        if (method === "session.start") await new Promise<void>((resolve) => (startGate = resolve));
+        if (method === "session.focus") await new Promise<void>((resolve) => (focusGate = resolve));
+        if (method === "session.resume" && resumeGate.hold) await new Promise<void>((resolve) => (resumeGate.release = resolve));
+        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
+      },
+    };
+    const voice = new VoiceController();
+    voice.attach(rpc as never);
+    voice.focus("thr_a");
+    voice.talk();
+    await flush();
+    voice.focus("thr_b");
+    (startGate as (() => void) | null)?.();
+    await flush();
+    // Connected, the server not yet told about B: nothing the user says reaches the call.
+    expect(voice.snapshot.phase).toBe("connecting");
+    expect(focusGate).not.toBeNull();
+    expect(tracks[0]?.enabled).toBe(false);
+    // Unmuting meanwhile does not switch it on early.
+    voice.toggleMute();
+    voice.toggleMute();
+    expect(tracks[0]?.enabled).toBe(false);
+    (focusGate as (() => void) | null)?.();
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    expect(tracks[0]?.enabled).toBe(true);
+
+    voice.pauseByUser();
+    focusGate = null;
+    resumeGate.hold = true;
+    const resuming = voice.resume();
+    await flush();
+    voice.focus("thr_c");
+    resumeGate.release?.();
+    await flush();
+    expect(voice.snapshot.phase).toBe("resuming");
+    expect(tracks).toHaveLength(2);
+    expect(tracks[1]?.enabled).toBe(false);
+    (focusGate as (() => void) | null)?.();
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    expect(tracks[1]?.enabled).toBe(true);
+    await resuming;
+    await voice.end("ended by you");
+  });
+});
