@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { RULES, ownInstructions } from "./instructions";
 import { PromptEdits } from "./prompt-edits";
+import { TRANSCRIPT_WAIT_MS } from "./policy";
 import { HISTORY_CHARS } from "./conversation";
 import { ALIVE_TIMEOUT_MS, CHECK_IN_WAIT_MS, GOODBYE_MS, MUTE_ACK_MS, IDLE_CHECK_MS, IDLE_END_MS, PAUSE_CUE_MS, PAUSE_END_MS, VoiceSessions, WORDS_WAIT_MS, type AnnounceLevel, type SessionSignal } from "./session";
 import { FakeBb, FakeClock, FakeRealtime, fileChangeApproval, providerQuestion, quietLog, settle, thread, type FakeSideband } from "./testing/fakes";
@@ -1576,6 +1577,70 @@ describe("the conversation, across a pause or a renewal", () => {
     expect(fresh.messages().map((message) => message.text)).toEqual(expect.arrayContaining(["What time is it?", "It is noon."]));
     await other.sessions.renewed(other.sessionId);
     expect(fresh.ofType("response.create").some((event) => String(event.event_id).startsWith("vp_turn_"))).toBe(false);
+  });
+
+  // Astra review 2, pass 5, finding 36: three more orders of the same handover lost the answer: the switch before the
+  // new call's socket opened, an earlier reply ending after the words, and words still being transcribed at the switch.
+  describe("words said into the old leg at a renewal, in any order", () => {
+    async function renewing() {
+      const harness = await started();
+      await respond(harness.sideband);
+      await harness.sessions.renew(harness.sessionId, "v=0 renewal");
+      await harness.clock.advance(1_000);
+      return { ...harness, next: harness.realtime.last };
+    }
+    const turns = (sideband: FakeSideband) => sideband.ofType("response.create").filter((event) => String(event.event_id).startsWith("vp_turn_"));
+
+    it("are answered once the new call opens, when the switch came first", async () => {
+      const { sessions, sessionId, sideband, next } = await renewing();
+      sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_old" });
+      sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u_old", transcript: "Which thread failed?" });
+      await sessions.renewed(sessionId);
+      expect(next.ofType("response.create")).toHaveLength(0);
+      next.open();
+      await settle();
+      expect(next.messages().some((message) => message.text === "Which thread failed?")).toBe(true);
+      expect(turns(next)).toHaveLength(1);
+    });
+
+    it("are not taken as answered by an earlier reply that ends after them", async () => {
+      const { sessions, sessionId, sideband, next } = await renewing();
+      next.open();
+      await settle();
+      sideband.emit({ type: "response.created", response: { id: "resp_early", metadata: null } });
+      sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_old" });
+      sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u_old", transcript: "Which thread failed?" });
+      sideband.emit({ type: "response.done", response: { id: "resp_early", status: "completed", metadata: null } });
+      sideband.emit({ type: "output_audio_buffer.stopped", response_id: "resp_early" });
+      await settle();
+      await sessions.renewed(sessionId);
+      expect(turns(next)).toHaveLength(1);
+    });
+
+    it("still being transcribed at the switch are waited for, and asked again when they never come", async () => {
+      const { sessions, sessionId, sideband, next, clock } = await renewing();
+      next.open();
+      await settle();
+      sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_old" });
+      const switched = sessions.renewed(sessionId);
+      await settle();
+      sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u_old", transcript: "Which thread failed?" });
+      await switched;
+      expect(next.messages().some((message) => message.text === "Which thread failed?")).toBe(true);
+      expect(turns(next)).toHaveLength(1);
+
+      const other = await renewing();
+      other.next.open();
+      await settle();
+      other.sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_old" });
+      const later = other.sessions.renewed(other.sessionId);
+      await settle();
+      await other.clock.advance(TRANSCRIPT_WAIT_MS);
+      await later;
+      expect(other.next.items().some((item) => item.includes("could not be made out"))).toBe(true);
+      expect(turns(other.next)).toHaveLength(1);
+      void clock;
+    });
   });
 
   // Astra review 2, pass 3, finding 9: the old call's events were ignored once the new call existed, so a reply that

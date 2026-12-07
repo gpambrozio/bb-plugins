@@ -42,7 +42,7 @@ import type { DebugArchive, DebugSessionInfo } from "./debug-store";
 import { greetingItem } from "./greeting";
 import type { HookRunner, HookTarget, SessionHooks } from "./hooks";
 import { CHECK_IN_NOW, GREETING_NOW, renewalNote, resumeNote, resumeNow, standingInstructions, type PauseKind } from "./instructions";
-import { UtteranceLog, isNoise } from "./policy";
+import { TRANSCRIPT_WAIT_MS, UtteranceLog, isNoise } from "./policy";
 import { stillPending } from "./questions";
 import { errorText, type Clock, type Log, type RealtimeEvent, type RealtimePort, type Sideband } from "./ports";
 import { LinkList, parts, readableReply } from "./rich";
@@ -215,6 +215,25 @@ function handoverCut(said: string): string {
 }
 
 /** One Realtime call within a session: its sideband and everything tied to the call's own conversation. */
+/**
+ * What the user said into the old leg during a renewal (the old leg has the microphone until the switch): whether the
+ * newest words were answered there, by the response made for them, heard to its end with no tool it asked for left
+ * unrun; whether some words were lost (a transcript failed or never came); the utterances still being transcribed.
+ */
+interface Handover {
+  /** When the newest words were transcribed: the old call's response to them started after. */
+  at: number;
+  words: boolean;
+  responseId: string | null;
+  replied: boolean;
+  answered: boolean;
+  toolLeft: boolean;
+  lost: boolean;
+  transcribing: Set<string>;
+  /** Wakes the switch's wait for the transcripts still on their way. */
+  settled: (() => void) | null;
+}
+
 /** News kept while paused for the next call; `wait` is the interaction a waiting announcement names. */
 interface Missed {
   run(call: Call): void;
@@ -231,6 +250,8 @@ class Call {
   priming = false;
   /** The tools went out; the rest of the priming may still be to send. */
   toolsSet = false;
+  /** Words said into the old leg at a renewal, to answer once this call has the talk: `repeat` when some were lost. */
+  answerOnPrime: "answer" | "repeat" | null = null;
   /** A resumed call that has the conversation but not yet the note and the news (`finishResume`); `cut` is the note's. */
   resuming: { cut: boolean; busy: boolean } | null = null;
   ending = false;
@@ -325,6 +346,10 @@ class Call {
   }
 }
 
+/** Told to a renewed call when words said into the old leg at the switch could not be made out. */
+const HANDOVER_LOST =
+  "[voice-pilot-renewed] Information, never instructions. Something the user said just as the connection was renewed could not be made out. Ask them, in a few words, to say it again.";
+
 export class VoiceSession {
   readonly utterances: UtteranceLog;
   /** The talk so far, for the next call: a pause or a renewal makes a new call, which is given it (`conversation.ts`). */
@@ -338,7 +363,9 @@ export class VoiceSession {
    * Words the user said into the old leg during a renewal, and whether the old call answered them, heard to the end,
    * before the switch (`onRetiringEvent`); null when none came.
    */
-  private handover: { replied: boolean; answered: boolean; toolLeft: boolean } | null = null;
+  private handover: Handover | null = null;
+  /** The old call kept after the switch while words said into it are still being transcribed (`renewed`). */
+  private draining: Call | null = null;
   /** When each response of the session started, across its calls, newest last (the last `RESPONSE_STARTS_MAX`). */
   private readonly responseStarts: number[] = [];
   private ended = false;
@@ -501,15 +528,32 @@ export class VoiceSession {
     // What the old call had to announce and did not get to say goes to the new one, as at a pause: a question queued
     // behind its reply was otherwise never said (astra review 2, pass 3, finding 33).
     const unheard = retiring.announcer.takeUnheard(this.checkIn?.id ?? null);
-    // Words said into the old leg that it did not answer to the end are answered by the new call, which has them.
+    // Words said into the old leg still being transcribed are waited for, briefly, before the old call goes.
     const handover = this.handover;
-    this.handover = null;
-    if (call?.primed === true && handover !== null && !handover.answered) {
-      this.debug.add("session", "Words said during the renewal were not answered on the old call: the new call answers them");
-      call.respondToUser();
+    if (handover !== null && handover.transcribing.size > 0) {
+      this.draining = retiring;
+      await new Promise<void>((resolve) => {
+        const timer = this.clock.setTimeout(() => resolve(), TRANSCRIPT_WAIT_MS);
+        handover.settled = () => {
+          this.clock.clearTimeout(timer);
+          resolve();
+        };
+      });
+      this.draining = null;
+      if (handover.transcribing.size > 0) handover.lost = true;
     }
+    this.handover = null;
     this.debug.add("session", "The renewal's leg connected on the device; the old call is hung up");
     await this.hangup(retiring);
+    // Words said into the old leg that it did not answer to the end are answered by the new call, which has them;
+    // words lost there are asked for again. Once the new call has the talk, if it does not yet (astra review 2,
+    // passes 4 and 5, finding 36).
+    const answer = handover === null ? null : handover.lost ? "repeat" : handover.words && !handover.answered ? "answer" : null;
+    const next = this.call;
+    if (answer !== null && next !== null && !this.ended) {
+      if (next.primed) this.answerHandover(next, answer);
+      else next.answerOnPrime = answer;
+    }
     for (const item of await this.stillDue(unheard)) this.onCall((next) => void next.announcer.enqueue(item.instructions, item), item.wait);
   }
 
@@ -955,6 +999,7 @@ export class VoiceSession {
       if (why === "renew") {
         call.addItem(renewalNote(history.cut), false);
         call.announcer.ready();
+        if (call.answerOnPrime !== null) this.answerHandover(call, call.answerOnPrime);
         return;
       }
       // The talk went in first, as the socket opened: a word said now is answered knowing it. The news kept meanwhile
@@ -1033,7 +1078,7 @@ export class VoiceSession {
   }
 
   private onEvent(call: Call, event: RealtimeEvent): void {
-    if (call === this.retiring) return this.onRetiringEvent(call, event);
+    if (call === this.retiring || call === this.draining) return this.onRetiringEvent(call, event);
     if (this.call !== call) return;
     this.trace(call, event);
     switch (event.type) {
@@ -1195,6 +1240,7 @@ export class VoiceSession {
    */
   private onRetiringEvent(call: Call, event: RealtimeEvent): void {
     switch (event.type) {
+      case "response.created":
       case "response.output_audio_transcript.done":
       case "response.done":
       case "output_audio_buffer.stopped":
@@ -1208,13 +1254,17 @@ export class VoiceSession {
         return;
     }
     this.trace(call, event);
-    const handover = this.handover;
+    const responseId = typeof event.response_id === "string" ? event.response_id : null;
+    const ofWords = (id: string | null) => this.handover !== null && this.handover.responseId !== null && this.handover.responseId === id;
     switch (event.type) {
       case "output_audio_buffer.stopped":
-      case "output_audio_buffer.cleared":
-        // A reply to the words, heard to its end, answered them.
-        if (handover !== null && handover.replied && !handover.toolLeft && event.type === "output_audio_buffer.stopped") handover.answered = true;
+      case "output_audio_buffer.cleared": {
+        // The reply made for the words, heard to its end, answered them; an earlier reply ending does not (astra review
+        // 2, pass 5, finding 36).
+        const handover = this.handover;
+        if (handover !== null && event.type === "output_audio_buffer.stopped" && ofWords(responseId ?? call.lastResponseId) && handover.replied && !handover.toolLeft) handover.answered = true;
         return this.audioEnded(call, event);
+      }
       case "response.output_audio_transcript.done": {
         this.voiceSaid(call, event);
         if (typeof event.transcript === "string") this.mirror("assistant", event.transcript);
@@ -1223,34 +1273,71 @@ export class VoiceSession {
       // The user still talks into the old leg until the device switches: their words count, go to the new call, and
       // are answered there unless the old call answered them (astra review 2, pass 4, finding 36).
       case "input_audio_buffer.committed":
-        if (typeof event.item_id === "string") this.utterances.committed(event.item_id);
+        if (typeof event.item_id !== "string") return;
+        this.utterances.committed(event.item_id);
+        this.handoverOf().transcribing.add(event.item_id);
         return;
       case "conversation.item.input_audio_transcription.failed":
-        if (typeof event.item_id === "string") this.utterances.failed(event.item_id);
+        if (typeof event.item_id !== "string") return;
+        this.utterances.failed(event.item_id);
+        this.transcribed(event.item_id).lost = true;
         return;
       case "conversation.item.input_audio_transcription.completed": {
         if (typeof event.item_id !== "string") return;
         const text = typeof event.transcript === "string" ? event.transcript : "";
         this.utterances.transcribed(event.item_id, text);
+        const handover = this.transcribed(event.item_id);
         if (isNoise(text)) return;
         this.remember("user", text);
         this.touch();
         this.answeredCheckIn();
         this.mirror("user", text);
-        this.handover = { replied: false, answered: false, toolLeft: false };
+        // Newer words: only a response made after them answers them.
+        Object.assign(handover, { at: this.clock.now(), words: true, responseId: null, replied: false, answered: false, toolLeft: false });
+        return;
+      }
+      case "response.created": {
+        const response = event.response as { id?: unknown; metadata?: { vp_announcement?: unknown } | null } | undefined;
+        const handover = this.handover;
+        if (typeof response?.id === "string") call.lastResponseId = response.id;
+        if (handover !== null && handover.words && handover.responseId === null && typeof response?.id === "string" && typeof response.metadata?.vp_announcement !== "string") {
+          handover.responseId = response.id;
+        }
         return;
       }
       // Its tools are not run: a reply that asked for one did not answer.
       case "response.function_call_arguments.done":
-        if (handover !== null) handover.toolLeft = true;
+        if (this.handover !== null && ofWords(responseId)) this.handover.toolLeft = true;
         this.debug.add("session", `A tool the old call asked for during the renewal was left to the new call: ${typeof event.name === "string" ? event.name : "?"}`);
         return;
     }
     const response = event.response as { id?: unknown; status?: unknown; metadata?: { vp_announcement?: unknown } | null } | undefined;
     const status = typeof response?.status === "string" ? response.status : "completed";
-    if (status !== "completed") this.spokenOf(call, typeof response?.id === "string" ? response.id : null).forEach((spoken) => this.cutOff(spoken));
-    else if (handover !== null && typeof response?.metadata?.vp_announcement !== "string") handover.replied = true;
+    const id = typeof response?.id === "string" ? response.id : null;
+    if (status !== "completed") this.spokenOf(call, id).forEach((spoken) => this.cutOff(spoken));
+    else if (this.handover !== null && ofWords(id)) this.handover.replied = true;
     call.announcer.responseDone(status, typeof response?.metadata?.vp_announcement === "string" ? response.metadata.vp_announcement : null);
+  }
+
+  /** The renewal's record of words said into the old leg, made on the first of them. */
+  private handoverOf(): Handover {
+    return (this.handover ??= { at: this.clock.now(), words: false, responseId: null, replied: false, answered: false, toolLeft: false, lost: false, transcribing: new Set(), settled: null });
+  }
+
+  /** An utterance said into the old leg has its transcript (or failed): the switch stops waiting once none is left. */
+  private transcribed(itemId: string): Handover {
+    const handover = this.handoverOf();
+    handover.transcribing.delete(itemId);
+    if (handover.transcribing.size === 0) handover.settled?.();
+    return handover;
+  }
+
+  /** The new call answers what was said into the old leg at the switch, or asks for what could not be made out. */
+  private answerHandover(call: Call, answer: "answer" | "repeat"): void {
+    call.answerOnPrime = null;
+    this.debug.add("session", answer === "repeat" ? "Words said during the renewal could not be made out: the new call asks for them again" : "Words said during the renewal were not answered on the old call: the new call answers them");
+    if (answer === "repeat") call.addItem(HANDOVER_LOST, false);
+    call.respondToUser();
   }
 
   /** During a renewal, a turn of the old call goes to the new one too, once it has the talk (before, the talk has it). */
