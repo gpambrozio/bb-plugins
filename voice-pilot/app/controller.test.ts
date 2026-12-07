@@ -2204,3 +2204,73 @@ describe("astra review 2, pass 4", () => {
     await voice.end("ended by you");
   });
 });
+
+describe("astra review 2, pass 6", () => {
+  /** A controller whose rpc runs `hook` first, for each call. */
+  function withRpc(hook: (method: string, input: Record<string, unknown>) => Promise<void> | void) {
+    platform.value = "desktop";
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => fakeStream().stream } });
+    const { rpc: base, calls } = fakeRpc();
+    const rpc = {
+      call: async (method: string, input: Record<string, unknown>) => {
+        await hook(method, input);
+        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
+      },
+    };
+    const voice = new VoiceController();
+    voice.attach(rpc as never);
+    return { voice, calls };
+  }
+
+  // Finding 47: a Talk ended while it asked the server which thread is on screen kept asking for ever: bb answers for
+  // a session it no longer has, and the controller, no longer holding it, let each answer go.
+  it("stops asking which thread is on screen once the Talk that asked has ended", async () => {
+    let startGate = () => undefined as void;
+    const focusGates: (() => void)[] = [];
+    const { voice, calls } = withRpc(async (method) => {
+      if (method === "session.start") await new Promise<void>((resolve) => (startGate = resolve));
+      if (method === "session.focus") await new Promise<void>((resolve) => focusGates.push(resolve));
+    });
+    voice.focus("thr_a");
+    voice.talk();
+    await flush();
+    voice.focus("thr_b");
+    startGate();
+    await flush();
+    expect(focusGates).toHaveLength(1);
+    await voice.end("ended by you");
+    for (let answer = 0; answer < 3; answer += 1) {
+      focusGates.at(-1)?.();
+      await flush();
+    }
+    expect(calls.filter((call) => call.method === "session.focus")).toHaveLength(1);
+    expect(voice.snapshot.phase).toBe("idle");
+  });
+
+  // Finding 48: A, then B, then A again while Talk connected; the server had the newest, A, and the report of B failing
+  // late still ended the Talk.
+  it("goes live when an older report of the thread on screen fails after a newer one was taken", async () => {
+    let startGate = () => undefined as void;
+    let failB = () => undefined as void;
+    const { voice } = withRpc(async (method, input) => {
+      if (method === "session.start") await new Promise<void>((resolve) => (startGate = resolve));
+      if (method === "session.focus" && input.threadId === "thr_b") {
+        await new Promise<void>((resolve) => (failB = resolve));
+        throw new Error("bb is unreachable");
+      }
+    });
+    voice.focus("thr_a");
+    voice.talk();
+    await flush();
+    voice.focus("thr_b");
+    startGate();
+    await flush();
+    voice.focus("thr_a");
+    await flush();
+    failB();
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    expect(voice.snapshot.note ?? "").not.toContain("which thread is on screen");
+    await voice.end("ended by you");
+  });
+});

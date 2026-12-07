@@ -454,7 +454,7 @@ export class VoiceController {
       await leg.accept(started.answerSdp);
       await leg.connected();
       if (!current()) return void (await abandon("ended while connecting"));
-      await this.confirmFocus(rpc, started.sessionId);
+      await this.confirmFocus(rpc, started.sessionId, current);
       if (!current()) return void (await abandon("ended while connecting"));
       this.micHeldFor = null;
       this.set({ phase: "live" });
@@ -659,13 +659,6 @@ export class VoiceController {
   }
 
   /**
-   * Before a call goes live, the server has the thread on screen now: `told` is the one it was given with the start or
-   * the resume, and any other is told again and answered. A thread opened while a Talk connected once reached the
-   * server only at the next heartbeat, and when telling it failed the call went live all the same, so "stop this
-   * thread" could stop the one of before (astra review 2, passes 2 and 3, finding 20). Throws when the server cannot
-   * be told: the start ends, offering Talk again, and a resume goes back to paused.
-   */
-  /**
    * The new call's microphone stays switched off until the server has the thread on screen (`confirmFocus`): the leg
    * carries audio as soon as it connects, and "stop this thread", said while a Talk connected after a move to another
    * thread, once stopped the thread of before (astra review 2, pass 4, finding 20). For attempt `attempt` only.
@@ -675,12 +668,23 @@ export class VoiceController {
     for (const track of stream.getAudioTracks()) track.enabled = false;
   }
 
-  private async confirmFocus(rpc: Rpc, sessionId: string): Promise<void> {
-    while (this.focusAcked < this.focusSeq) {
+  /**
+   * Before a call goes live, the server has the newest thread on screen: a thread opened while a Talk connected once
+   * reached the server only at the next heartbeat, and when telling it failed the call went live all the same (astra
+   * review 2, passes 2 and 3, finding 20). Throws when the server cannot be told: the start ends, offering Talk again,
+   * and a resume goes back to paused.
+   * Asks until the server has the newest thread on screen, for as long as the start or the resume that asks is
+   * `current`: one ended meanwhile once kept asking for ever, as bb answers for a session it no longer has (astra
+   * review 2, pass 6, finding 47). A failure ends it only when its report is still the newest one unconfirmed: an
+   * older report failing after a newer one was confirmed once ended a Talk on the right thread (finding 48).
+   */
+  private async confirmFocus(rpc: Rpc, sessionId: string, current: () => boolean): Promise<void> {
+    while (current() && this.focusAcked < this.focusSeq) {
       const focusSeq = this.focusSeq;
       try {
         await rpc.call("session.focus", { sessionId, threadId: this.focusedThread, focusSeq });
       } catch (error) {
+        if (!current() || focusSeq < this.focusSeq) continue;
         throw new Error(`bb could not be told which thread is on screen (${error instanceof Error ? error.message : String(error)}).`);
       }
       this.focusAcknowledged(sessionId, focusSeq);
@@ -735,7 +739,7 @@ export class VoiceController {
       await leg.accept(answerSdp);
       await leg.connected();
       if (!current()) return;
-      await this.confirmFocus(rpc, sessionId);
+      await this.confirmFocus(rpc, sessionId, current);
       if (!current()) return;
       this.micHeldFor = null;
       this.set({ phase: "live", pausedBy: null });
