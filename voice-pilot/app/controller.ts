@@ -114,6 +114,11 @@ export class VoiceController {
   /** The pauses this window asked for whose "paused" has not come back yet, and how many it has asked for. */
   private readonly ownPauses = new Set<string>();
   private pauses = 0;
+  /**
+   * How many pauses and resumes this window has asked for in this session: each goes with its number, retries and
+   * rollbacks too, and the server leaves one alone that comes after a newer one (`VoiceSession.inOrder`).
+   */
+  private intents = 0;
   /** Takes the listeners off the current microphone track. */
   private readonly micWatch: (() => void)[] = [];
   private micMuteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -374,6 +379,7 @@ export class VoiceController {
     pageWindow()?.addEventListener?.(SHELL_INTERRUPTION_EVENT, this.onInterruption);
     pageWindow()?.addEventListener?.("pageshow", this.onPageShow);
     this.lostWhileConnecting = null;
+    this.intents = 0;
     void this.connect(rpc, audio, this.attempt, played);
   }
 
@@ -477,10 +483,10 @@ export class VoiceController {
    * finding 22). An interruption and the user's Pause pause a session in any client; leaving the screen, only the
    * phone's.
    */
-  private tellPaused(sessionId: string, reason: string, kind: PauseKind, cue = false, callRef?: string): void {
+  private tellPaused(sessionId: string, reason: string, kind: PauseKind, cue = false): void {
     const pauseId = `pause_${++this.pauses}`;
     this.ownPauses.add(pauseId);
-    void this.rpc?.call("session.pause", { sessionId, reason, pauseId, kind, ...(cue ? { cue: true } : {}), ...(callRef === undefined ? {} : { callRef }) }).catch(() => null);
+    void this.rpc?.call("session.pause", { sessionId, reason, pauseId, kind, intent: ++this.intents, ...(cue ? { cue: true } : {}) }).catch(() => null);
   }
 
   /**
@@ -637,8 +643,8 @@ export class VoiceController {
     this.stopBeat();
     this.set({ phase: "resuming", note: null });
     const current = () => attempt === this.attempt && this.sessionId === sessionId && this.state.phase === "resuming";
-    /** The server's new call, once made: a failure after it puts the session back to paused there, for that call only. */
-    let made: string | null = null;
+    /** The server made the new call: a failure after it puts the session back to paused there. */
+    let made = false;
     let stream: MediaStream | null = null;
     let leg: Leg | null = null;
     const drop = () => {
@@ -654,8 +660,8 @@ export class VoiceController {
       leg = await this.newLeg(stream, audio);
       if (!current()) return drop();
       this.leg = leg;
-      const { answerSdp, callRef } = await rpc.call("session.resume", { sessionId, sdp: leg.offer, threadId: this.focusedThread });
-      made = callRef;
+      const { answerSdp } = await rpc.call("session.resume", { sessionId, sdp: leg.offer, threadId: this.focusedThread, intent: ++this.intents });
+      made = true;
       if (!current()) return drop();
       await leg.accept(answerSdp);
       await leg.connected();
@@ -671,9 +677,9 @@ export class VoiceController {
       drop();
       // The server made the new call and took the session for live, but this device could not connect to it: the
       // session is paused there again, as it was, so the card's Resume is a real one and a desktop's session is not
-      // ended at the heartbeat's end (astra review 2, pass 1, finding 5). It names that call: arriving after a later
-      // Resume made one that connected, it once hung that one up (pass 2, finding 5).
-      if (made !== null) this.tellPaused(sessionId, "the device could not connect to the new call", pausedBy, false, made);
+      // ended at the heartbeat's end (astra review 2, pass 1, finding 5). Like every pause it is numbered, so arriving
+      // after a later Resume it leaves that Resume's call alone (passes 2 and 3, findings 5 and 30).
+      if (made) this.tellPaused(sessionId, "the device could not connect to the new call", pausedBy);
       const { live } = await rpc.call("session.alive", { sessionId, threadId: this.focusedThread }).catch(() => ({ live: true }));
       if (!current()) return;
       if (!live) this.teardown("Voice ended while bb was away.");
@@ -817,13 +823,21 @@ export class VoiceController {
         // Paused as the server paused it: an absence pause (a phone suspended before it could say it left) is picked
         // up on this same return to the screen, whose visibility event has already run; a pause of the user's waits
         // for their Resume (finding 22).
-        const kind = pausedFor ?? "away";
-        this.pause("paused while this window was out of touch", false, kind);
-        if (kind === "away" && !isHidden()) void this.resume();
+        this.pause("paused while this window was out of touch", false, pausedFor ?? "away");
+        this.pickUpIfBack();
       } else if (paused === false && phase === "paused" && this.cue === null) this.tellPaused(sessionId, "paused here while bb's link was down", this.state.pausedBy ?? "interruption");
     } catch {
       // A missed beat is not an end; the server ends a session it stops hearing from.
     }
+  }
+
+  /**
+   * A pause the server made for this window's absence (a phone suspended before it said it left), learned while the
+   * window is on its screen, by the heartbeat or by the server's signal: picked up now, as coming back would have.
+   * A pause of the user's waits for their Resume; one for an interruption, for the interruption's end.
+   */
+  private pickUpIfBack(): void {
+    if (this.state.phase === "paused" && this.state.pausedBy === "away" && !isHidden()) void this.resume();
   }
 
   /** The screen stays on while talking, where the device allows it; nothing breaks where it does not. */
@@ -899,7 +913,10 @@ export class VoiceController {
     } else if (signal.state === "paused") {
       // The answer to a pause this window made is not news; a pause of the server's own still pauses.
       if (signal.pauseId !== undefined && this.ownPauses.delete(signal.pauseId)) return;
-      this.pause(signal.reason ?? "paused", false);
+      // With the server's kind, and the same rule as the heartbeat's: this signal can come just as the window is back,
+      // after the visibility event that would have picked it up (astra review 2, pass 3, finding 22).
+      this.pause(signal.reason ?? "paused", false, signal.kind ?? "away");
+      this.pickUpIfBack();
     }
     else if (signal.state === "ended") this.teardown(signal.reason === undefined ? "The voice session ended." : `Voice ended: ${signal.reason}.`);
   }

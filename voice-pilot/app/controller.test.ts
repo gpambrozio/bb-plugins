@@ -539,7 +539,7 @@ describe("bb's mobile app leaving the screen", () => {
     asks[0]?.resolve(fakeStream().stream);
     await flush();
     expect(voice.snapshot.phase).toBe("paused");
-    expect(calls.filter((call) => call.method === "session.pause")).toEqual([{ method: "session.pause", input: { sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away" } }]);
+    expect(calls.filter((call) => call.method === "session.pause")).toEqual([{ method: "session.pause", input: { sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away", intent: 1 } }]);
   });
 
   // Astra review pass 3, finding 22: the server's answer to the app's own pause came after bb was back, and
@@ -555,7 +555,7 @@ describe("bb's mobile app leaving the screen", () => {
     await flush();
     expect(voice.snapshot.phase).toBe("live");
     // A pause the server made on its own still pauses.
-    voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "the connection to OpenAI was lost" });
+    voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "the user paused", kind: "user" });
     expect(voice.snapshot.phase).toBe("paused");
   });
 
@@ -568,13 +568,13 @@ describe("bb's mobile app leaving the screen", () => {
     expect(voice.active).toBe(true);
     expect(tracks[0]?.stopped).toBe(true);
     expect(legs[0]?.closed).toBe(true);
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away" });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away", intent: 1 });
     expect(calls.some((call) => call.method === "session.end")).toBe(false);
 
     page.show("visible");
     await flush();
     expect(voice.snapshot.phase).toBe("live");
-    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: null });
+    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: null, intent: 2 });
     // A new microphone stream, muted as it was.
     expect(tracks).toHaveLength(2);
     expect(tracks[1]?.enabled).toBe(false);
@@ -610,7 +610,7 @@ describe("bb's mobile app leaving the screen", () => {
 
   it("follows the server when it paused the session, and ends a paused one on End", async () => {
     const { voice, calls } = await live("mobile");
-    voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "the app stopped answering" });
+    voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "paused by you", kind: "user" });
     expect(voice.snapshot.phase).toBe("paused");
     expect(calls.some((call) => call.method === "session.pause")).toBe(false);
     voice.toggle();
@@ -747,11 +747,12 @@ describe("an interruption taking the microphone", () => {
       reason: "a call or another app took the microphone",
       pauseId: "pause_1",
       kind: "interruption",
+      intent: 1,
     });
     page.show("visible");
     await flush();
     expect(voice.snapshot.phase).toBe("live");
-    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: null });
+    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: null, intent: 2 });
     // The new microphone is watched in turn.
     expect(tracks[1]?.watched).toBe(3);
     await voice.end("ended by you");
@@ -861,7 +862,7 @@ describe("without bb shell: bb's own iOS app and browsers", () => {
     page.show("hidden");
     await flush();
     expect(voice.snapshot.phase).toBe("paused");
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away" });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away", intent: 1 });
     // An interruption's end picks up only a pause for an interruption.
     window.interruption(true);
     await flush();
@@ -923,7 +924,7 @@ describe("the Pause button", () => {
     voice.pauseByUser();
     expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user" });
     expect(tracks[0]?.stopped).toBe(true);
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused by you", pauseId: "pause_1", kind: "user" });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused by you", pauseId: "pause_1", kind: "user", intent: 1 });
     // Leaving the screen and coming back does not undo the user's own pause.
     page.show("hidden");
     page.show("visible");
@@ -1143,7 +1144,7 @@ describe("the setting: a headphone mute press pauses the session", () => {
     press(media, false);
     tracks[0]?.fire("mute");
     expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user", muted: false });
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused from your headphones", pauseId: "pause_1", kind: "user" });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused from your headphones", pauseId: "pause_1", kind: "user", intent: 1 });
     expect(legs[0]?.closed).toBe(true);
     expect(tracks[0]).toMatchObject({ stopped: false, enabled: false });
     // The shell keeps the capture's mute, so the next press is an unmute.
@@ -1385,7 +1386,7 @@ describe("the voice's \"Pausing\" as the user pauses", () => {
     ]);
     expect(PAUSE_CUE_INSTRUCTIONS).toContain('exactly one word, "Pausing"');
     // The server keeps the call up for it, and the session is paused there as here.
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused by you", pauseId: "pause_1", kind: "user", cue: true });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused by you", pauseId: "pause_1", kind: "user", intent: 1, cue: true });
     expect(leg.closed).toBe(false);
 
     // The end of what was cut is not the cue's.
@@ -1806,22 +1807,25 @@ describe("astra review 2, pass 2", () => {
     return { ...harness, answer: async (method: string) => (waiting.get(method)?.(), await flush()) };
   }
 
-  // Finding 5: the rollback of a failed resume named the session only, and once it landed after a later Resume that
-  // connected, the server hung that call up.
-  it("names the failed resume's call in its rollback", async () => {
+  // Findings 5 and 30 (pass 3): a pause that reached the server after a later Resume's call connected hung that call
+  // up. Every pause and resume goes with its number, in the order this window asked, rollbacks and retries included.
+  it("numbers every pause and resume it asks for, the rollback of a failed resume included", async () => {
     const { voice, calls } = await liveIn("desktop");
     voice.pauseByUser();
     nextLeg.fail = new Error("ICE failed");
     await voice.resume();
     await flush();
-    const rollback = calls.filter((call) => call.method === "session.pause").at(-1)?.input;
-    expect(rollback).toMatchObject({ reason: "the device could not connect to the new call", callRef: "call_1" });
     nextLeg.fail = null;
     await voice.resume();
     await flush();
     expect(voice.snapshot.phase).toBe("live");
-    // The pause the user asked for named no call.
-    expect(calls.find((call) => call.method === "session.pause")?.input).not.toHaveProperty("callRef");
+    const asked = calls.filter((call) => call.method === "session.pause" || call.method === "session.resume").map((call) => [call.method, call.input.intent, call.input.reason ?? null]);
+    expect(asked).toEqual([
+      ["session.pause", 1, "paused by you"],
+      ["session.resume", 2, null],
+      ["session.pause", 3, "the device could not connect to the new call"],
+      ["session.resume", 4, null],
+    ]);
     await voice.end("ended by you");
   });
 
@@ -1940,6 +1944,34 @@ describe("astra review 2, pass 2", () => {
     expect(own.calls.filter((call) => call.method === "session.resume")).toEqual([]);
     own.resume.paused = undefined;
     own.resume.pausedFor = undefined;
+    await own.voice.end("ended by you");
+  });
+});
+
+describe("astra review 2, pass 3", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    nextLeg.fail = null;
+  });
+
+  // Finding 22: the server's absence pause, broadcast as the phone came back, paused the window after its visibility
+  // event had run, and its heartbeat's answer was set aside; the phone stayed paused on screen.
+  it("picks up an absence pause the server broadcasts while the window is on screen, and leaves the user's own", async () => {
+    const away = await liveIn("mobile");
+    away.voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "the app stopped answering", kind: "away" });
+    await flush();
+    expect(away.voice.snapshot.phase).toBe("live");
+    expect(away.calls.filter((call) => call.method === "session.resume")).toHaveLength(1);
+    await away.voice.end("ended by you");
+
+    const own = await liveIn("mobile");
+    own.voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "paused by you", kind: "user" });
+    await flush();
+    expect(own.voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user" });
+    expect(own.calls.filter((call) => call.method === "session.resume")).toEqual([]);
     await own.voice.end("ended by you");
   });
 });

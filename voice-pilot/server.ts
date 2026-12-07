@@ -27,6 +27,8 @@ import { PROMPT_EDIT_TAG, promptContract } from "./shared/prompt-edit";
 const Sdp = z.string().min(10).max(20_000);
 const HostId = z.string().min(1).max(200);
 const ThreadId = z.string().min(1).max(200).nullable();
+/** Where a pause or a resume comes in the order the window asked for them (`VoiceSession.inOrder`). */
+const Intent = z.number().int().min(1).optional();
 
 export const rpcContract = defineRpcContract({
   /** The voice's staged edit of its own instructions: read, apply (as staged or tweaked), reject. App only. */
@@ -46,7 +48,7 @@ export const rpcContract = defineRpcContract({
   "session.renewed": { input: z.object({ sessionId: z.string() }), output: z.null() },
   "session.end": { input: z.object({ sessionId: z.string(), reason: z.string().max(80) }), output: z.null() },
   /** bb left the phone's screen: the session is paused, not ended (`paused` false when it is not live or not a phone's). */
-  "session.pause": { input: z.object({ sessionId: z.string(), reason: z.string().max(80), pauseId: z.string().max(64).optional(), kind: z.enum(["away", "interruption", "user"]).optional(), interruption: z.boolean().optional(), cue: z.boolean().optional(), callRef: z.string().max(40).optional() }), output: z.object({ paused: z.boolean() }) },
+  "session.pause": { input: z.object({ sessionId: z.string(), reason: z.string().max(80), pauseId: z.string().max(64).optional(), kind: z.enum(["away", "interruption", "user"]).optional(), interruption: z.boolean().optional(), cue: z.boolean().optional(), intent: Intent }), output: z.object({ paused: z.boolean() }) },
   "session.report": {
     input: z.object({
       sessionId: z.string(),
@@ -57,8 +59,7 @@ export const rpcContract = defineRpcContract({
   },
   /** The phone is back: a new offer for the paused session's next call. */
   /** The app is back with a new offer, and the thread on its screen now, which its tools use from the start. */
-  /** Answers `callRef`, the new call's attempt: a window that cannot connect to it rolls the resume back by it. */
-  "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp, threadId: ThreadId.optional() }), output: z.object({ answerSdp: z.string(), callRef: z.string() }) },
+  "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp, threadId: ThreadId.optional(), intent: Intent }), output: z.object({ answerSdp: z.string() }) },
   /**
    * The app still holds the session: the thread on its screen, and whether its microphone is muted. The answer
    * says whether the session goes on, and whether it is paused here, so a window that missed a pause or an end

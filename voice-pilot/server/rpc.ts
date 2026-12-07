@@ -100,19 +100,19 @@ export function sessionHandlers(
       await sessions.end(sessionId, reason);
       return null;
     },
-    "session.pause": async ({ sessionId, reason, pauseId, kind, interruption, cue, callRef }, ctx) => {
+    "session.pause": async ({ sessionId, reason, pauseId, kind, interruption, cue, intent }, ctx) => {
       requireApp(ctx?.experimental_caller);
       // `interruption` is the app's older word for an interruption's pause, from before `kind`.
-      return { paused: await sessions.pause(sessionId, reason, pauseId, kind ?? (interruption === true ? "interruption" : "away"), cue === true, callRef) };
+      return { paused: await sessions.pause(sessionId, reason, pauseId, kind ?? (interruption === true ? "interruption" : "away"), cue === true, intent) };
     },
     "session.report": async ({ sessionId, what, facts }, ctx) => {
       requireApp(ctx?.experimental_caller);
       sessions.report(sessionId, REPORT_TITLES[what], facts);
       return null;
     },
-    "session.resume": async ({ sessionId, sdp, threadId }, ctx) => {
+    "session.resume": async ({ sessionId, sdp, threadId, intent }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      return sessions.resume(sessionId, sdp, threadId);
+      return sessions.resume(sessionId, sdp, threadId, intent);
     },
     "session.alive": async ({ sessionId, threadId, muted }, ctx) => {
       requireApp(ctx?.experimental_caller);
