@@ -59,7 +59,7 @@ describe("PendingAddToChat", () => {
     const view = renderSlot(
       { component: () => <PendingAddToChat store={store} /> },
       {},
-      { composer: { text: "Draft so far", scope: { kind: "thread", threadId: "thr_b" } } },
+      { composer: { text: "Draft so far", scope: { kind: "thread", threadId: "thr_b", projectId: "proj_w", environmentId: null } } },
     );
 
     await waitFor(() => expect(view.inspection.composer.text).toBe(`Draft so far\n\n${card.prompt}`));
@@ -75,7 +75,7 @@ describe("PendingAddToChat", () => {
     const view = renderSlot(
       { component: () => <PendingAddToChat store={store} /> },
       {},
-      { composer: { text: "Draft so far", scope: { kind: "thread", threadId: "thr_b" } } },
+      { composer: { text: "Draft so far", scope: { kind: "thread", threadId: "thr_b", projectId: "proj_w", environmentId: null } } },
     );
 
     expect(store.current()).toBeNull();
@@ -92,7 +92,7 @@ describe("PendingAddToChat", () => {
     const view = renderSlot(
       { component: () => <PendingAddToChat store={store} /> },
       {},
-      { composer: { text: "Elsewhere", scope: { kind: "thread", threadId: "thr_a" } } },
+      { composer: { text: "Elsewhere", scope: { kind: "thread", threadId: "thr_a", projectId: "proj_w", environmentId: null } } },
     );
 
     await act(async () => {
@@ -117,7 +117,7 @@ describe("PendingAddToChat", () => {
     );
     expect(store.current()).not.toBeNull();
 
-    await view.behavior.setComposerScope({ kind: "thread", threadId: "thr_b" });
+    await view.behavior.setComposerScope({ kind: "thread", threadId: "thr_b", projectId: "proj_w", environmentId: null });
 
     await waitFor(() => expect(store.current()).toBeNull());
     expect(toastError).not.toHaveBeenCalled();
