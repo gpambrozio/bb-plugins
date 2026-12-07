@@ -75,6 +75,16 @@ describe("the debug log", () => {
   // Astra review pass 5, finding 26: a quoted Set-Cookie value ended the header's match at its first quote, and a
   // JSON "Cookie" field was no secret-named field. A credential header's value is taken whole, quoted or not, and
   // anything under a credential-named key goes, whatever it holds.
+  it("keeps no value under a secret-named key, whatever its JSON type (astra review 2, pass 1, finding 7)", () => {
+    const structured = scrubText(JSON.stringify({ user: "sam", password: 482915, db_password: 7731, api_key: 90210123, token: true, secret: null, card: { passwd: 4417 } }));
+    for (const value of ["482915", "7731", "90210123", "4417"]) expect(structured).not.toContain(value);
+    expect(JSON.parse(structured)).toMatchObject({ user: "sam", password: "[redacted]", token: "[redacted]", secret: null });
+    // Inside a reply's text, as a tool's answer carries it.
+    const embedded = scrubText(`Here is the config: {"password": 482915, "port": 8080}`);
+    expect(embedded).not.toContain("482915");
+    expect(embedded).toContain("8080");
+  });
+
   it("keeps no cookie, quoted or not, in text or under a key of structured data", () => {
     expect(scrub('Set-Cookie: "session=c00k1e-a; Path=/; HttpOnly"')).toBe("Set-Cookie: [redacted]");
     expect(scrub("set-cookie: 'sid=c00k1e-b'")).toBe("set-cookie: [redacted]");

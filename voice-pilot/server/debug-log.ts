@@ -243,9 +243,13 @@ function isSecretRecord(record: Record<string, unknown>): boolean {
 
 const CREDENTIAL_KEY = new RegExp(String.raw`^(?:${CREDENTIAL_HEADER_NAME})$`, "iu");
 
-/** Every string in `value` replaced: what a secret-named key holds, a list of cookies or a nested object alike. */
+/**
+ * Every value in `value` replaced, whatever its JSON type: what a secret-named key holds, a list of cookies or a
+ * nested object alike. A number goes too: a numeric `password` or PIN once came through verbatim (astra review 2,
+ * pass 1, finding 7). Only null, which holds nothing, stays.
+ */
 function redactAll(value: unknown): unknown {
-  if (typeof value === "string") return "[redacted]";
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return "[redacted]";
   if (Array.isArray(value)) return value.map(redactAll);
   if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), redactAll(item)]));
   return value;

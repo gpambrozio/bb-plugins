@@ -843,7 +843,13 @@ export class VoiceTools {
     if (!pending.canDeny) return fail("bb does not offer to deny it. It is decided in bb.");
     // On the user's own words since it was read, asking to deny it: never on the model's say-so.
     const words = await this.deps.words(Math.max(wordsFrom, this.consumedTo), askedAt);
-    if (!askedToDeny(words)) return fail("The user has not asked to deny it since it was read. Deny it only when they ask; approving it is done in bb.");
+    if (!askedToDeny(words)) {
+      return fail(
+        words === null
+          ? "The user has not asked to deny it since it was read. Deny it only when they ask; approving it is done in bb."
+          : "The user's words since it was read are not a plain request to deny it. Ask them whether to deny it, and deny it only when they say so plainly (\"deny it\"); approving it is done in bb.",
+      );
+    }
     return this.sending(async () => {
       await this.deps.bb.decide(pending.threadId, pending.interactionId, "deny");
       this.consumedTo = askedAt;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_WORDS_CHARS, isNoise, RateLimit, SendGate, TRANSCRIPT_WAIT_MS, UtteranceLog, saidYes } from "./policy";
+import { MAX_WORDS_CHARS, askedToDeny, isNoise, RateLimit, SendGate, TRANSCRIPT_WAIT_MS, UtteranceLog, saidYes } from "./policy";
 import { FakeClock, settle } from "./testing/fakes";
 
 describe("saidYes", () => {
@@ -32,6 +32,36 @@ describe("saidYes", () => {
 
   it("reads a curly apostrophe like a straight one", () => {
     expect(saidYes("Yes… actually, don’t")).toBe(false);
+  });
+});
+
+describe("askedToDeny", () => {
+  it.each(["Deny it.", "deny", "Reject that one.", "Okay, decline it, please.", "Hmm. Okay. Deny it.", "No. Deny it.", "Go ahead and reject it.", "Block the command, thanks."])(
+    "takes %j as a request to deny",
+    (words) => {
+      expect(askedToDeny(words)).toBe(true);
+    },
+  );
+
+  it.each([
+    // A negated or undecided denial is no denial (astra review 2, pass 1, finding 3).
+    "I don't want you to deny it",
+    "I haven't decided whether to reject it",
+    "I haven\u2019t decided whether to reject it.",
+    "Not sure if I should deny it.",
+    "Maybe deny it.",
+    "Deny it if it touches main.",
+    "Reject it, it looks wrong.",
+    "Don't deny it.",
+    "Never reject it.",
+    "No need to deny it.",
+    "What happens if I deny it?",
+    "Deny it. Actually, wait.",
+    "Okay.",
+    "",
+    null,
+  ])("does not take %j as a request to deny", (words) => {
+    expect(askedToDeny(words)).toBe(false);
   });
 });
 

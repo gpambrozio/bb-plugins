@@ -630,7 +630,7 @@ describe("approvals", () => {
   });
 
   it("are not denied without the user's words asking for it", async () => {
-    for (const words of [null, "What does it do?", "Don't deny it.", "Approve it.", "Yes.", "What happens if I deny it?"]) {
+    for (const words of [null, "What does it do?", "Don't deny it.", "Approve it.", "Yes.", "What happens if I deny it?", "I don't want you to deny it.", "I haven't decided whether to reject it."]) {
       const { run, bb, say } = withApproval();
       await run("read_question", { thread_id: "thr_a" });
       if (words !== null) await say(words);

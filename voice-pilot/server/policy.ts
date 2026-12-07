@@ -164,17 +164,46 @@ export function saidYes(words: string | null): boolean {
   return tokens.length <= YES_MAX_WORDS && tokens.every((word) => YES_ONLY.has(word));
 }
 
-const DENY = /\b(deny|denied|reject|refuse|decline|block)\b/iu;
-const NOT_DENY = /\b(don't|dont|do not|not|never|no need to|shouldn't|wouldn't)\s+(?:\w+\s+)?(deny|reject|refuse|decline|block)\b/iu;
+/** The verbs of a denial, and what each may name. */
+const DENY_VERBS = ["deny", "reject", "refuse", "decline", "block"];
+const DENY_OBJECTS = ["", "it", "that", "this", "that one", "this one", "them", "the request", "that request", "this request", "the approval", "that approval", "this approval", "the command", "that command", "this command", "the permission"];
+/** Whole sentences that ask to deny what was read, once filler is set aside ("Okay, deny it, please."). */
+const DENY_UTTERANCES = new Set(
+  DENY_VERBS.flatMap((verb) => DENY_OBJECTS.flatMap((object) => [verb, `please ${verb}`, `go ahead and ${verb}`, `you can ${verb}`].map((head) => `${head} ${object}`.trim()))),
+);
+/** Words that may come before a denial and change nothing. */
+const DENY_LEAD = new Set("ok okay yeah yes sure um uh hmm so well just right alright fine then no nope".split(" "));
+/** Words that may come after it and change nothing. */
+const DENY_TAIL = new Set("please thanks thank you then now right now".split(" "));
+/** Sentences that are only filler, around a denial: "Hmm. Okay. Deny it." */
+const DENY_FILLER = new Set(["", ...DENY_LEAD, ...DENY_TAIL]);
 
 /**
- * Whether `words` ask to deny what was read: a deny word ("deny it", "reject that"), not negated ("don't deny it"),
- * and no question ("what happens if I deny it?"). On your transcript only.
+ * Whether `words` are a complete, affirmative instruction to deny what was read, and nothing else: every sentence
+ * is a plain denial ("deny it", "reject that one", "okay, decline it, please") or filler, at least one is a denial,
+ * and none is a question. "Don't deny it", "I haven't decided whether to reject it", "I don't want you to deny it",
+ * "reject it if it touches main" and "what happens if I deny it?" are not (astra review 2, pass 1, finding 3): the
+ * voice asks again. On your transcript only.
  */
 export function askedToDeny(words: string | null): boolean {
   if (words === null) return false;
   const text = words.replace(/[’']/gu, "'").toLowerCase();
-  return !text.includes("?") && DENY.test(text) && !NOT_DENY.test(text);
+  if (text.includes("?")) return false;
+  let denied = false;
+  for (const sentence of text.split(/[.!;]+/u)) {
+    const tokens = sentence
+      .split(/[^\p{L}\p{N}']+/u)
+      .map((word) => word.replace(/^'+|'+$/gu, ""))
+      .filter((word) => word !== "");
+    let from = 0;
+    let to = tokens.length;
+    while (from < to && DENY_LEAD.has(tokens[from] ?? "")) from += 1;
+    while (to > from && DENY_TAIL.has(tokens[to - 1] ?? "")) to -= 1;
+    const core = tokens.slice(from, to).join(" ");
+    if (DENY_UTTERANCES.has(core)) denied = true;
+    else if (!DENY_FILLER.has(core)) return false;
+  }
+  return denied;
 }
 
 /** At most `limit` uses in any `windowMs`. */
