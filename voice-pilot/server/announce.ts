@@ -180,7 +180,21 @@ export class Announcer {
   /** The call is being replaced: what is under way plays out, nothing new starts. */
   private retired = false;
 
-  constructor(private readonly output: AnnouncerOutput) {}
+  /**
+   * `ready` false holds every announcement until `ready()`: a call's announcer says nothing before the call has its
+   * conversation, or one sent on a socket not yet open was lost and held every later one (astra review 2, pass 4,
+   * finding 33).
+   */
+  constructor(
+    private readonly output: AnnouncerOutput,
+    private isReady = true,
+  ) {}
+
+  /** The call has its conversation: announcements may start. */
+  ready(): void {
+    this.isReady = true;
+    this.pump();
+  }
 
   /** Queues an announcement; answers its id, which tags the response (or responses, on a retry) that say it. */
   enqueue(instructions: string, meta: AnnouncementMeta = {}): string {
@@ -312,7 +326,7 @@ export class Announcer {
 
   /** Sends the next announcement when there is a gap. */
   pump(): void {
-    if (this.retired || this.speaking || this.responding || this.playing || this.live !== null) return;
+    if (!this.isReady || this.retired || this.speaking || this.responding || this.playing || this.live !== null) return;
     let next = this.queue.shift();
     if (next === undefined) return;
     if (next.finished !== undefined) {

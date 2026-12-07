@@ -231,6 +231,8 @@ class Call {
   priming = false;
   /** The tools went out; the rest of the priming may still be to send. */
   toolsSet = false;
+  /** A resumed call that has the conversation but not yet the note and the news (`finishResume`); `cut` is the note's. */
+  resuming: { cut: boolean; busy: boolean } | null = null;
   ending = false;
   readonly announcer: Announcer;
   /** When each response started, by id: a tool counts only your words said before the response that called it. */
@@ -270,7 +272,7 @@ class Call {
       },
       offScript: (id, said, again) =>
         session.debug.add("announce", `Announcement ${id} did not name what it is about${again ? ": it is said again" : ", again: left there"}`, said),
-    });
+    }, false);
   }
 
   send(event: Record<string, unknown>): void {
@@ -891,6 +893,8 @@ export class VoiceSession {
       call.pendingCreate = false;
       call.respondToTool();
     }
+    // A resume whose socket dropped before the note and the news went out: they go now.
+    if (call.resuming !== null) void this.finishResume(call);
   }
 
   /**
@@ -915,16 +919,6 @@ export class VoiceSession {
       call.send({ type: "session.update", session: { type: "realtime", tools: realtimeTools(), tool_choice: "auto" } });
       call.toolsSet = true;
     }
-    if (why === "resume") {
-      // News kept for the way back that no longer holds (a question answered in bb meanwhile) is left out.
-      const due = await this.stillDue(this.missed);
-      this.missed = this.missed.filter((item) => due.includes(item));
-      if (this.ended || this.call !== call) return;
-      if (!call.open) {
-        this.debug.add("session", "The connection to OpenAI dropped while the news was checked: the resume waits for it to come back");
-        return;
-      }
-    }
     if (why !== "start") {
       // Sent all at once, with no wait between: the socket is open for all of it. The new call knows nothing of
       // the talk so far (a call cannot take a second leg), so it is given the conversation, then told why.
@@ -935,18 +929,14 @@ export class VoiceSession {
       // The old call stays up until the app says the new leg connected (`renewed`).
       if (why === "renew") {
         call.addItem(renewalNote(history.cut), false);
+        call.announcer.ready();
         return;
       }
-      // Back from a pause: the voice says so first, then the news that came meanwhile, at the next gap.
-      call.addItem(resumeNote(this.pausedFor, this.clock.now() - (this.pausedAt ?? this.clock.now()), this.missed.length, history.cut), false);
-      this.pausedAt = null;
-      this.lastActivity = this.clock.now();
-      this.lastAlive = this.clock.now();
-      call.announcer.responseStarted();
-      const missed = this.missed.splice(0);
-      for (const item of missed) item.run(call);
-      call.send({ type: "response.create", event_id: "vp_resume", response: { instructions: `${this.standing}\n\nNow: ${resumeNow(this.pausedFor)}`, metadata: { vp_auto: "resume" }, ...SPEAK_ONLY } });
-      this.pausedFor = "away";
+      // The talk went in first, as the socket opened: a word said now is answered knowing it. The news kept meanwhile
+      // is checked against bb only then: checked first, a slow bb once left the new call answering with no
+      // conversation at all (astra review 2, pass 4, finding 38).
+      call.resuming = { cut: history.cut, busy: false };
+      await this.finishResume(call);
       return;
     }
     let item: string;
@@ -965,7 +955,39 @@ export class VoiceSession {
     call.primed = true;
     call.addItem(item);
     call.announcer.responseStarted();
+    call.announcer.ready();
     call.send({ type: "response.create", event_id: "vp_greeting", response: { instructions: `${this.standing}\n\nNow: ${GREETING_NOW}`, metadata: { vp_auto: "greeting" }, ...SPEAK_ONLY } });
+  }
+
+  /**
+   * Back from a pause, once the new call has the conversation: the news kept meanwhile that no longer holds (a
+   * question answered in bb) is left out, then the note, the rest of the news and "I'm back". A socket that dropped
+   * meanwhile leaves it to its reopening (`reconnected`).
+   */
+  private async finishResume(call: Call): Promise<void> {
+    const resuming = call.resuming;
+    if (resuming === null || resuming.busy) return;
+    resuming.busy = true;
+    const due = await this.stillDue(this.missed);
+    this.missed = this.missed.filter((item) => due.includes(item));
+    resuming.busy = false;
+    if (this.ended || this.call !== call || call.resuming !== resuming) return;
+    if (!call.open) {
+      this.debug.add("session", "The connection to OpenAI dropped while the news was checked: the rest waits for it to come back");
+      return;
+    }
+    call.resuming = null;
+    // Back from a pause: the voice says so first, then the news that came meanwhile, at the next gap.
+    call.addItem(resumeNote(this.pausedFor, this.clock.now() - (this.pausedAt ?? this.clock.now()), this.missed.length, resuming.cut), false);
+    this.pausedAt = null;
+    this.lastActivity = this.clock.now();
+    this.lastAlive = this.clock.now();
+    call.announcer.responseStarted();
+    call.announcer.ready();
+    const missed = this.missed.splice(0);
+    for (const item of missed) item.run(call);
+    call.send({ type: "response.create", event_id: "vp_resume", response: { instructions: `${this.standing}\n\nNow: ${resumeNow(this.pausedFor)}`, metadata: { vp_auto: "resume" }, ...SPEAK_ONLY } });
+    this.pausedFor = "away";
   }
 
   private async hangup(call: Call): Promise<void> {

@@ -585,6 +585,60 @@ describe("announcements", () => {
     expect(said[0]).toContain('"Fix the login test in web is waiting on you."');
   });
 
+  // Astra review 2, pass 4, finding 33: the device confirmed the renewal before the new call's socket opened; the
+  // carried question was sent on the closed socket, lost, and every later announcement waited on it.
+  it("hold a carried announcement until the renewed call is open and has the talk", async () => {
+    const { sessions, sideband, realtime, sessionId, bb } = await quiet();
+    bb.pending.set("thr_a", [providerQuestion("thr_a", "int_1")]);
+    sideband.emit({ type: "output_audio_buffer.started", response_id: "resp_reply" });
+    sessions.news("waiting", "thr_a", "int_1");
+    await settle();
+    await sessions.renew(sessionId, "v=0 renewal");
+    const next = realtime.last;
+    await sessions.renewed(sessionId);
+    await settle();
+    expect(next.ofType("response.create")).toHaveLength(0);
+    next.open();
+    await settle();
+    const said = announcements(next).map((event) => (event.response as { instructions: string }).instructions);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain('"Fix the login test in web is waiting on you."');
+    // The talk went in before it.
+    const kinds = next.sent.map((event) => event.type);
+    expect(kinds.indexOf("conversation.item.create")).toBeLessThan(kinds.indexOf("response.create"));
+  });
+
+  // Astra review 2, pass 4, finding 38: the news was checked against bb before the resumed call had the conversation;
+  // a slow bb left the new call answering the user with no talk at all.
+  it("give a resumed call the talk as soon as it opens, before the news is checked against bb", async () => {
+    const { sessions, sideband, realtime, sessionId, bb } = await quiet({ phone: true });
+    sideband.emit({ type: "input_audio_buffer.committed", item_id: "u1" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u1", transcript: "We chose SQLite." });
+    await respond(sideband);
+    await sessions.pause(sessionId, "bb left the screen");
+    bb.pending.set("thr_a", [providerQuestion("thr_a", "int_1")]);
+    sessions.news("waiting", "thr_a", "int_1");
+    await settle();
+    let release = () => undefined as void;
+    const interactions = bb.interactions.bind(bb);
+    bb.interactions = async (threadId: string) => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return interactions(threadId);
+    };
+    await sessions.resume(sessionId, "v=0 back");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    expect(next.messages().some((message) => message.text === "We chose SQLite.")).toBe(true);
+    expect(next.ofType("response.create")).toHaveLength(0);
+    release();
+    await settle();
+    expect(next.messages().some((message) => message.text.startsWith("[voice-pilot-resumed]"))).toBe(true);
+    expect(next.ofType("response.create").map((event) => event.event_id)).toContain("vp_resume");
+    await respond(next, { metadata: { vp_auto: "resume" } });
+    expect(announcements(next)).toHaveLength(1);
+  });
+
   // Astra review 2, pass 3, finding 34: a question answered in bb while the session was paused was announced on the
   // way back as waiting on the user.
   it("leave out a waiting question answered in bb before the call that was to say it", async () => {
