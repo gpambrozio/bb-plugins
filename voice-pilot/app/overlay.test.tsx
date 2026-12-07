@@ -49,6 +49,8 @@ const fake = vi.hoisted(() => {
     toggleMute: vi.fn(),
     pauseByUser: vi.fn(),
     setPressPauses: vi.fn(),
+    unmounted: vi.fn(),
+    mounted: vi.fn((): (() => void) => fake.voice.unmounted),
     end: vi.fn(async () => undefined),
     dismiss: vi.fn(),
   };
@@ -117,6 +119,17 @@ describe("the headphone mute setting", () => {
     cleanup();
     renderSlot({ component: VoicePill }, {}, { rpc: stubs(), settings: { [HEADPHONE_MUTE_PAUSES]: true } });
     await waitFor(() => expect(fake.voice.setPressPauses).toHaveBeenLastCalledWith(true));
+  });
+});
+
+describe("the overlay's lifetime", () => {
+  // Astra review 2, pass 2, finding 29: removed for good, the overlay lets the controller go.
+  it("tells the controller when it mounts and when it is removed", async () => {
+    renderSlot({ component: VoicePill }, {}, { rpc: stubs() });
+    await waitFor(() => expect(fake.voice.mounted).toHaveBeenCalledTimes(1));
+    expect(fake.voice.unmounted).not.toHaveBeenCalled();
+    cleanup();
+    expect(fake.voice.unmounted).toHaveBeenCalledTimes(1);
   });
 });
 

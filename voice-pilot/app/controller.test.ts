@@ -1202,6 +1202,35 @@ describe("the setting: a headphone mute press pauses the session", () => {
     await voice.end("ended by you");
   });
 
+  // Astra review 2, pass 2, finding 29: a press pause holds the microphone; the plugin turned off while the server's
+  // End was missed left it held, with its heartbeat and handlers, until the page closed.
+  it("lets a held microphone, the heartbeat and the headphone handlers go once the overlay is removed for good", async () => {
+    bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls, tracks } = await liveIn("mobile", media);
+    const unmount = voice.mounted();
+    voice.setPressPauses(true);
+    press(media, false);
+    expect(tracks[0]).toMatchObject({ stopped: false, enabled: false });
+    // Unmounted and mounted again at once, as React checks effects: nothing goes.
+    unmount();
+    const again = voice.mounted();
+    vi.advanceTimersByTime(0);
+    expect(tracks[0]?.stopped).toBe(false);
+    expect(voice.snapshot.phase).toBe("paused");
+    again();
+    vi.advanceTimersByTime(0);
+    await flush();
+    expect(tracks[0]?.stopped).toBe(true);
+    expect(voice.snapshot.phase).toBe("idle");
+    expect(media.handlers.get("togglemicrophone") ?? null).toBeNull();
+    expect(calls.filter((call) => call.method === "session.end").map((call) => call.input)).toEqual([{ sessionId: "vp_1", reason: "Voice Pilot stopped in the window holding the call" }]);
+    const beats = asks(calls, "session.alive");
+    vi.advanceTimersByTime(10 * 60_000);
+    await flush();
+    expect(asks(calls, "session.alive")).toBe(beats);
+  });
+
   it("on, Resume on the card picks a press pause up on the held microphone, and the shell's unmute echo changes nothing", async () => {
     const { told } = bbShell();
     const media = fakeMediaSession(WEBKIT);

@@ -182,6 +182,32 @@ export class VoiceController {
     if (openLink !== undefined) this.openLink = openLink;
   }
 
+  /**
+   * The overlay holding this controller mounted; the function it answers is its unmount. Once no overlay holds it
+   * (the plugin turned off, removed or reloaded: a reload's new copy has a controller of its own), its call, its
+   * microphone, its heartbeat and its headphone handlers go, and the server is told the session ended where it can
+   * still hear. A headphone press's pause kept its microphone captured after a disable, with nothing left to let
+   * it go but closing the page (astra review 2, pass 2, finding 29). An unmount followed at once by a mount (React's
+   * own check) is no removal.
+   */
+  mounted(): () => void {
+    this.mounts += 1;
+    return () => {
+      this.mounts -= 1;
+      setTimeout(() => {
+        if (this.mounts === 0) this.dispose();
+      }, 0);
+    };
+  }
+
+  private mounts = 0;
+
+  private dispose(): void {
+    const sessionId = this.sessionId;
+    if (sessionId !== null) void this.rpc?.call("session.end", { sessionId, reason: "Voice Pilot stopped in the window holding the call" }).catch(() => null);
+    if (this.active || this.stream !== null || this.leg !== null) this.teardown("Voice Pilot stopped in this window.");
+  }
+
   /** The setting "Headphone mute pauses the session", as the overlay last read it. */
   setPressPauses(on: boolean): void {
     this.pressPauses = on;
