@@ -36,6 +36,7 @@ import {
 import type { ProjectsPort, ThreadsPort } from "./server/ports";
 import { quietShipshape } from "./server/quiet-shipshape";
 import { serialized } from "./server/serialize";
+import { sharedLoop } from "./server/shared-loop";
 import { autoCompactRules, DEFAULT_REFRESH_SECONDS, homeConfig, homePath, refreshMs, SETTINGS } from "./server/settings";
 import { createStore } from "./server/store";
 import { createDeliver } from "./server/watch-delivery";
@@ -454,23 +455,30 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   /**
-   * While any board is open, every `refreshSeconds` it reads the fleet again, for what no event reports (a
-   * backlog edit, a status line, a watch's last run). One wait on the server for every window, run by bb
-   * while the read is watched: it ends when the last board closes, or on bb 0.48 is hidden.
+   * While any board or crewmate header row is open, every `refreshSeconds` it reads the fleet again, for
+   * what no event reports (a backlog edit, a status line, a plugin form answered, a watch's last run). One
+   * wait on the server for every window and both reads, run by bb while either is watched: it ends when the
+   * last of them closes, or on bb 0.48 is hidden. Both reads carry the fleet tag, so one publish refreshes
+   * them all.
    */
-  bb.rpc.experimental_whileWatched("fleet.load", async (_read, signal) => {
-    while (!signal.aborted) {
-      let wait: number;
-      try {
-        wait = refreshMs(await settings.get());
-      } catch (error) {
-        bb.log.warn(`The board refresh setting could not be read: ${reason(error)}`);
-        wait = DEFAULT_REFRESH_SECONDS * 1000;
+  const holdRefresh = sharedLoop(
+    async (signal) => {
+      while (!signal.aborted) {
+        let wait: number;
+        try {
+          wait = refreshMs(await settings.get());
+        } catch (error) {
+          bb.log.warn(`The board refresh setting could not be read: ${reason(error)}`);
+          wait = DEFAULT_REFRESH_SECONDS * 1000;
+        }
+        await pause(wait, signal);
+        if (!signal.aborted) publishFleet();
       }
-      await pause(wait, signal);
-      if (!signal.aborted) publishFleet();
-    }
-  });
+    },
+    (error) => bb.log.warn(`The board refresh stopped: ${reason(error)}`),
+  );
+  bb.rpc.experimental_whileWatched("fleet.load", (_read, signal) => holdRefresh(signal));
+  bb.rpc.experimental_whileWatched("crew.header", (_read, signal) => holdRefresh(signal));
 
   bb.cli.register(firstmateCli(deps));
 

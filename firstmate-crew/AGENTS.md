@@ -23,7 +23,7 @@ needs since 0.13.0 (unit-tested and built, not staged live).
 
 | File | What it owns |
 | --- | --- |
-| `server.ts` | Wiring only: settings, the RPCs, `bb firstmate-crew`, the watch and autocompact services, the thread events that invalidate the `fleet` tag (created, active, idle, a pending interaction, a thread moving to or from the first mate, and `experimental_thread.settled`'s failed, archived and deleted), and the `fleet.load` producer that invalidates it every `refreshSeconds` while a board watches. Every decision lives in `server/`. |
+| `server.ts` | Wiring only: settings, the RPCs, `bb firstmate-crew`, the watch and autocompact services, the thread events that invalidate the `fleet` tag (created, active, idle, a pending interaction, a thread moving to or from the first mate, and `experimental_thread.settled`'s failed, archived and deleted), and the producer that invalidates it every `refreshSeconds` while a board or a crew header row watches. Every decision lives in `server/`. |
 | `shared/contract.ts`, `shared/types.ts` | The RPC contract (zod), the card and fleet shapes, the crew metadata keys, `STATE_DIR`. The app imports the contract as a value (`experimental_useRpcQuery` takes it), so it imports nothing from the SDK at run time. |
 | `server/mate.ts` | Launch, adopt, release, restart, compact, `askMate`; the `mate` lock; the stored id. |
 | `server/crew.ts` | Steer, interrupt, end, relaunch, board note. |
@@ -321,8 +321,8 @@ Do not break these; each was paid for.
   the home.
 - **The board reads through bb's live queries.** `fleet.load` carries the `fleet` tag; the server
   invalidates it on every event that changes the board and, through `experimental_whileWatched`, every
-  `refreshSeconds` while any board watches it, so one wait serves every window and stops when the last
-  board goes. bb owns retries and the re-read after a reconnect. The tab passes
+  `refreshSeconds` while any board or crew header row watches it (`server/shared-loop.ts`: both reads
+  hold one loop), so one wait serves every window and stops when the last of them goes. bb owns retries and the re-read after a reconnect. The tab passes
   `experimental_useTabVisible()` as the read's `enabled`, because bb keeps a closed panel's tab mounted;
   the settings section is not a tab and is always enabled. `app/built-bundle.test.tsx` loads the
   `dist/app.js` bb built (CI builds it before the tests) and checks a hidden board reads nothing. Up to
@@ -338,8 +338,9 @@ Do not break these; each was paid for.
   every thread pane, so `crew.header` answers null after one kv read and one thread read for anything not
   a live child of the stored first mate, and for a crewmate reads the backlog, its metadata and its status
   line (`loadCrewHeader` in `server/fleet.ts`), never the crew or any card's files. It carries the `fleet`
-  tag, so every event that refreshes the board refreshes it; it is not in `experimental_whileWatched`, so
-  a backlog edit between turns reaches it at the first mate's next turn end. The slot is experimental and
+  tag, so every event that refreshes the board refreshes it, and it holds the board's periodic refresh
+  while watched, so a backlog edit or an answered plugin form, which no event reports, reaches it within
+  `refreshSeconds` with no board open. The slot is experimental and
   registered only when `app.slots` has it. **Board** goes to the first mate's thread and opens the tab
   through the guide's `BoardOpener` (`introStore.showBoardFor`), for the reason given below.
 - **A crewmate that fails, is archived or is deleted is published once, through

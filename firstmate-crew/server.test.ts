@@ -242,6 +242,35 @@ describe("server wiring", () => {
     }
   });
 
+  it("refreshes a crewmate's header row while only it is watched, once a period beside a board", async () => {
+    vi.useFakeTimers();
+    try {
+      const { harness } = await load();
+      await harness.setSettings({ refreshSeconds: 5 });
+      const before = fleetSignals(harness);
+
+      const unwatchHeader = harness.experimental_watchRpc("crew.header", { input: { threadId: "thr_crew" } });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fleetSignals(harness)).toBe(before + 1);
+
+      const unwatchBoard = harness.experimental_watchRpc("fleet.load", { input: {} });
+      const otherHeader = harness.experimental_watchRpc("crew.header", { input: { threadId: "thr_other" } });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fleetSignals(harness)).toBe(before + 3);
+
+      unwatchHeader();
+      unwatchBoard();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fleetSignals(harness)).toBe(before + 4);
+
+      otherHeader();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(fleetSignals(harness)).toBe(before + 4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("publishes nothing while no first mate is stored", async () => {
     const { harness } = await load();
     await harness.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_any" }), lastAssistantText: "done: x" });
