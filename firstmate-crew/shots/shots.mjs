@@ -648,4 +648,46 @@ export async function shoot({ bb, seed, shots, VARIANTS }) {
     await shots.still(page, file);
     await shots.closePage(page);
   }
+
+  // A crewmate's own thread: the row under its header, with its task, column and last word.
+  const loginCrew = seed.rpc(PLUGIN, "fleet.load", {}).cards.find((card) => card.crew !== null && card.title === LOGIN_CARD)?.crew?.threadId;
+  if (!loginCrew) throw new Error(`no crewmate on "${LOGIN_CARD}"`);
+  const crewRow = async (page) => {
+    const row = page.getByLabel("FirstMate crewmate");
+    await row.waitFor({ timeout: 20_000 });
+    await row.getByText(/^Needs a decision: /).waitFor({ timeout: 20_000 });
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(800);
+    return row;
+  };
+  for (const [variant, file] of [
+    [wide(VARIANTS.desktopLight), "crew-header-light.png"],
+    [wide(VARIANTS.desktopDark), "crew-header-dark.png"],
+  ]) {
+    const page = await shots.page(variant, `/threads/${loginCrew}`);
+    const row = await crewRow(page);
+    await shots.still(page, file, { around: [row], pad: 56 });
+    await shots.closePage(page);
+  }
+
+  // The demo: from the crewmate's row, Board goes to the first mate with the board open beside it.
+  await shots.video(
+    "crew-header-demo",
+    { ...wide(VARIANTS.desktopLight), viewport: { width: 1440, height: 900 } },
+    async (page) => {
+      await page.evaluate(({ order, folds }) => {
+        localStorage.setItem("firstmate.order", JSON.stringify(order));
+        localStorage.setItem("firstmate.folds", JSON.stringify(folds));
+      }, LAYOUTS.calls);
+      await page.goto(new URL(`/threads/${loginCrew}`, page.url()).href, { waitUntil: "networkidle" });
+      const row = await crewRow(page);
+      await page.waitForTimeout(2500);
+      await row.getByRole("button", { name: "Board" }).click();
+      await boardShown(page);
+      await page.getByRole("button", { name: /^Merge: send/ }).waitFor({ timeout: 20_000 });
+      await page.mouse.move(2, 898);
+      await page.waitForTimeout(3500);
+    },
+    { formats: ["gif"], gifWidth: 800, fps: 10 },
+  );
 }

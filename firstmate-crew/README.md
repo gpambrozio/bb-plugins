@@ -47,6 +47,13 @@ _A card's Files: what the work on its task left in the first mate's home, newest
 it in bb, beside the board._
 
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/crew-header-dark.png">
+  <img alt="A worker's thread with a line under its header: the task login-redirect, the title Fix the login redirect, the Blocked column, its last words asking whether to merge, and a Board button" src="docs/screenshots/crew-header-light.png">
+</picture>
+
+_A worker's own thread: its task, column and last word under the header, and Board to go back._
+
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/board-phone-dark.png">
   <img width="240" alt="The FirstMate board on a phone-width screen, with suggestions and a blocked card's Merge and Hold buttons" src="docs/screenshots/board-phone-light.png">
 </picture>

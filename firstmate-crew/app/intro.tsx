@@ -386,9 +386,9 @@ export function IntroDialog({
 
 /**
  * Opens the FirstMate tab in the first mate's thread once its composer is on screen, the guide having
- * just opened the thread (`showFirstMate`), or a crewmate's Board button (`showBoard` in `crew-header.tsx`). A
- * composer contribution that draws nothing, because only a
- * component inside the thread's view gets that view's panel controller: an app overlay's opens no pane's.
+ * just opened the thread (`showFirstMate`), or a crewmate's Board button (`showBoard` in
+ * `crew-header.tsx`). A composer contribution that draws nothing, because only a component inside the
+ * thread's view gets that view's panel controller: an app overlay's opens no pane's.
  * bb mounts the pane a moment after the guide asks for it, so it tries again briefly.
  */
 export function BoardOpener() {
