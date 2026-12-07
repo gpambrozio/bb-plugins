@@ -365,6 +365,8 @@ export class VoiceSession {
   private cueTimer: unknown = null;
   /** The thread on the screen of the window holding the call, as the app last said. */
   private focusedThread: string | null = null;
+  /** The newest of the window's numbered reports of the thread on screen (`focus`). */
+  private focusSeq = -1;
   /** Threads this session sent to or started: their finished turns are announced. */
   private readonly touched = new Set<string>();
   /** Interactions already announced, so each is said once. */
@@ -512,9 +514,9 @@ export class VoiceSession {
   }
 
   /** The app still holds the call; `threadId` is the thread on its screen now, if any, and `muted` its microphone. */
-  alive(threadId?: string | null, muted?: boolean): void {
+  alive(threadId?: string | null, muted?: boolean, focusSeq?: number): void {
     this.lastAlive = this.clock.now();
-    if (threadId !== undefined) this.focusedThread = threadId;
+    if (threadId !== undefined) this.focus(threadId, focusSeq);
     // A mute the window missed (bb's link was down when it was said) is said again.
     if (muted === false && this.muting !== null) this.deps.publish({ sessionId: this.id, type: "mute" });
     this.muted(muted);
@@ -571,9 +573,19 @@ export class VoiceSession {
     this.opening.get(openId)?.(ok);
   }
 
-  /** The thread on the screen of the window holding the call changed. */
-  focus(threadId: string | null): void {
+  /**
+   * The thread on the screen of the window holding the call. `focusSeq` numbers the window's reports of it, in the
+   * order the screen changed; one older than a report already taken is left alone: a heartbeat sent before a move,
+   * arriving after the move's report, once put the thread of before back (astra review 2, pass 5, finding 40).
+   * Answers whether it was taken.
+   */
+  focus(threadId: string | null, focusSeq?: number): boolean {
+    if (focusSeq !== undefined) {
+      if (focusSeq < this.focusSeq) return false;
+      this.focusSeq = focusSeq;
+    }
     this.focusedThread = threadId;
+    return true;
   }
 
   /**
@@ -695,13 +707,13 @@ export class VoiceSession {
    * away, which says it is back. An app that went away without the pause reaching the server resumes the
    * same way: the call it left is hung up first.
    */
-  async resume(sdp: string, threadId?: string | null, intent?: number): Promise<string> {
+  async resume(sdp: string, threadId?: string | null, intent?: number, focusSeq?: number): Promise<string> {
     if (this.ended) throw new Error("This voice session has ended.");
     if (!this.inOrder(intent, "resume")) throw new Error("A newer pause or resume from this window came first.");
     // The thread on the window's screen now: it changed while paused, where the window tells nobody, so a tool
     // the new call runs first ("stop this thread") once acted on the thread of before the pause (astra review 2,
     // pass 1, finding 1).
-    if (threadId !== undefined) this.focusedThread = threadId;
+    if (threadId !== undefined) this.focus(threadId, focusSeq);
     const generation = ++this.generation;
     const away = this.pausedAt === null ? null : this.clock.now() - this.pausedAt;
     // Paused until the new call is primed: news that comes meanwhile waits for it.
@@ -1613,8 +1625,8 @@ export class VoiceSessions {
   }
 
   /** The phone is back: a new call for the same session. */
-  async resume(sessionId: string, sdp: string, threadId?: string | null, intent?: number): Promise<{ answerSdp: string }> {
-    return { answerSdp: await this.find(sessionId).resume(sdp, threadId, intent) };
+  async resume(sessionId: string, sdp: string, threadId?: string | null, intent?: number, focusSeq?: number): Promise<{ answerSdp: string }> {
+    return { answerSdp: await this.find(sessionId).resume(sdp, threadId, intent, focusSeq) };
   }
 
   /** Whether `sessionId`, the live session, is paused here with no call: a window still live has missed it. */
@@ -1654,9 +1666,9 @@ export class VoiceSessions {
   }
 
   /** The app's heartbeat, with the thread on its screen; answers whether its session is still the live one. */
-  alive(sessionId: string, threadId?: string | null, muted?: boolean): boolean {
+  alive(sessionId: string, threadId?: string | null, muted?: boolean, focusSeq?: number): boolean {
     if (this.live?.id !== sessionId) return false;
-    this.live.alive(threadId, muted);
+    this.live.alive(threadId, muted, focusSeq);
     return true;
   }
 
@@ -1670,8 +1682,8 @@ export class VoiceSessions {
     if (this.live?.id === sessionId) this.live.opened(openId, ok);
   }
 
-  focus(sessionId: string, threadId: string | null): void {
-    if (this.live?.id === sessionId) this.live.focus(threadId);
+  focus(sessionId: string, threadId: string | null, focusSeq?: number): void {
+    if (this.live?.id === sessionId) this.live.focus(threadId, focusSeq);
   }
 
   async dispose(): Promise<void> {

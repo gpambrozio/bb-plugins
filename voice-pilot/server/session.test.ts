@@ -205,6 +205,20 @@ describe("tools on the sideband", () => {
     expect(sideband.outputs().at(-1)).toMatchObject({ title: "Docs" });
   });
 
+  // Astra review 2, pass 5, finding 40: a heartbeat sent before a move, arriving after the move's report, put the
+  // thread of before back, and "stop this thread" acted on it.
+  it("keep the newest report of the thread on screen, whatever order they arrive in", async () => {
+    const { sideband, sessions, sessionId, bb } = await started();
+    bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
+    sessions.focus(sessionId, "thr_b", 2);
+    sessions.alive(sessionId, "thr_a", false, 1);
+    await respond(sideband, { tool: { name: "current_thread" } });
+    expect(sideband.outputs().at(-1)).toMatchObject({ title: "Docs" });
+    sessions.alive(sessionId, "thr_a", false, 3);
+    await respond(sideband, { tool: { name: "current_thread" } });
+    expect(sideband.outputs().at(-1)).toMatchObject({ title: "Fix the login test" });
+  });
+
   it("end the session after the goodbye is heard", async () => {
     const { sideband, signals, sessionId, clock } = await started();
     await respond(sideband, { tool: { name: "end_session" } });

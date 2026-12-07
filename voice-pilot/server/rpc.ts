@@ -110,13 +110,13 @@ export function sessionHandlers(
       sessions.report(sessionId, REPORT_TITLES[what], facts);
       return null;
     },
-    "session.resume": async ({ sessionId, sdp, threadId, intent }, ctx) => {
+    "session.resume": async ({ sessionId, sdp, threadId, intent, focusSeq }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      return sessions.resume(sessionId, sdp, threadId, intent);
+      return sessions.resume(sessionId, sdp, threadId, intent, focusSeq);
     },
-    "session.alive": async ({ sessionId, threadId, muted }, ctx) => {
+    "session.alive": async ({ sessionId, threadId, muted, focusSeq }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      const live = sessions.alive(sessionId, threadId, muted);
+      const live = sessions.alive(sessionId, threadId, muted, focusSeq);
       if (!live) return { live };
       const pausedFor = sessions.pausedFor(sessionId);
       return { live, paused: sessions.paused(sessionId), ...(pausedFor === null ? {} : { pausedFor }) };
@@ -131,9 +131,9 @@ export function sessionHandlers(
       sessions.opened(sessionId, openId, ok);
       return null;
     },
-    "session.focus": async ({ sessionId, threadId }, ctx) => {
+    "session.focus": async ({ sessionId, threadId, focusSeq }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      sessions.focus(sessionId, threadId);
+      sessions.focus(sessionId, threadId, focusSeq);
       return null;
     },
     "session.current": async (_input, ctx) => {

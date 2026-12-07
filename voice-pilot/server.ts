@@ -29,6 +29,8 @@ const HostId = z.string().min(1).max(200);
 const ThreadId = z.string().min(1).max(200).nullable();
 /** Where a pause or a resume comes in the order the window asked for them (`VoiceSession.inOrder`). */
 const Intent = z.number().int().min(1).optional();
+/** The window's number for a report of the thread on its screen, in the order the screen changed. */
+const FocusSeq = z.number().int().min(0).optional();
 
 export const rpcContract = defineRpcContract({
   /** The voice's staged edit of its own instructions: read, apply (as staged or tweaked), reject. App only. */
@@ -59,14 +61,14 @@ export const rpcContract = defineRpcContract({
   },
   /** The phone is back: a new offer for the paused session's next call. */
   /** The app is back with a new offer, and the thread on its screen now, which its tools use from the start. */
-  "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp, threadId: ThreadId.optional(), intent: Intent }), output: z.object({ answerSdp: z.string() }) },
+  "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp, threadId: ThreadId.optional(), intent: Intent, focusSeq: FocusSeq }), output: z.object({ answerSdp: z.string() }) },
   /**
    * The app still holds the session: the thread on its screen, and whether its microphone is muted. The answer
    * says whether the session goes on, and whether it is paused here, so a window that missed a pause or an end
    * (bb's link was down) catches up.
    */
   "session.alive": {
-    input: z.object({ sessionId: z.string(), threadId: ThreadId.optional(), muted: z.boolean().optional() }),
+    input: z.object({ sessionId: z.string(), threadId: ThreadId.optional(), muted: z.boolean().optional(), focusSeq: FocusSeq }),
     output: z.object({ live: z.boolean(), paused: z.boolean().optional(), pausedFor: z.enum(["away", "interruption", "user"]).optional() }),
   },
   /** The window answered the voice's mute: whether its microphone track is now disabled. */
@@ -74,7 +76,7 @@ export const rpcContract = defineRpcContract({
   /** The window answered the voice's open_link: whether the link opened. */
   "session.opened": { input: z.object({ sessionId: z.string(), openId: z.string().max(100), ok: z.boolean() }), output: z.null() },
   /** The thread on the screen of the window holding the call changed. */
-  "session.focus": { input: z.object({ sessionId: z.string(), threadId: ThreadId }), output: z.null() },
+  "session.focus": { input: z.object({ sessionId: z.string(), threadId: ThreadId, focusSeq: FocusSeq }), output: z.null() },
   "session.current": { input: z.object({}), output: z.object({ sessionId: z.string().nullable() }) },
   /**
    * The debug view: a session's log after `afterSeq`, of `sessionId` (one of the kept sessions) or of the

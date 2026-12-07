@@ -121,6 +121,10 @@ export class VoiceController {
   private intents = 0;
   /** The attempt whose microphone is held off until the server has the thread on screen (`holdForFocus`). */
   private micHeldFor: number | null = null;
+  /** Numbers the changes of the thread on screen, in order; each report of it to the server carries its number. */
+  private focusSeq = 0;
+  /** The newest of those the server has acknowledged: the microphone is on only while it is the newest of all. */
+  private focusAcked = 0;
   /** Takes the listeners off the current microphone track. */
   private readonly micWatch: (() => void)[] = [];
   private micMuteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -225,12 +229,38 @@ export class VoiceController {
     if (threadId === this.focusedThread) return;
     this.focusedThread = threadId;
     this.focusedTitle = null;
+    const focusSeq = ++this.focusSeq;
+    // Until the server has this thread, "this thread" there is the one of before: the microphone is off meanwhile, so
+    // nothing said now is taken as about it (astra review 2, pass 5, finding 40). The heartbeat tells it again.
+    this.applyMic();
     this.outside();
     const sessionId = this.sessionId;
     // Paused or picking up too: the next call's tools act on the thread on screen from its first turn (astra
     // review 2, pass 1, finding 1).
     const { phase } = this.state;
-    if (sessionId !== null && (phase === "connecting" || phase === "live" || phase === "paused" || phase === "resuming")) void this.rpc?.call("session.focus", { sessionId, threadId }).catch(() => null);
+    if (sessionId !== null && (phase === "connecting" || phase === "live" || phase === "paused" || phase === "resuming")) {
+      void this.rpc
+        ?.call("session.focus", { sessionId, threadId, focusSeq })
+        .then(() => this.focusAcknowledged(sessionId, focusSeq))
+        .catch(() => null);
+    }
+  }
+
+  /** The server took report `focusSeq` of the thread on screen for session `sessionId`. */
+  private focusAcknowledged(sessionId: string, focusSeq: number): void {
+    if (sessionId !== this.sessionId || focusSeq <= this.focusAcked) return;
+    this.focusAcked = focusSeq;
+    this.applyMic();
+  }
+
+  /**
+   * The microphone is on only while the session is live, not muted, its call's start is over (`holdForFocus`) and the
+   * server has the thread on screen now: "stop this thread" said after a move it had not heard of once stopped the
+   * thread of before (astra review 2, passes 4 and 5, findings 20 and 40).
+   */
+  private applyMic(): void {
+    const on = this.state.phase === "live" && !this.state.muted && this.micHeldFor !== this.attempt && this.focusAcked >= this.focusSeq;
+    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = on;
   }
 
   /** The title of a thread the overlay read: shown on the lock screen and told to the shell while it is on screen. */
@@ -415,17 +445,20 @@ export class VoiceController {
       const hostId = await machine;
       if (!current()) return void (await abandon("ended while connecting"));
       const startedIn = this.focusedThread;
+      const startedSeq = this.focusSeq;
       const started = await rpc.call("session.start", { sdp: leg.offer, hostId, client, threadId: startedIn });
       made = started.sessionId;
       if (!current()) return void (await abandon("ended while connecting"));
       this.sessionId = started.sessionId;
+      this.focusAcknowledged(started.sessionId, startedSeq);
       await leg.accept(started.answerSdp);
       await leg.connected();
       if (!current()) return void (await abandon("ended while connecting"));
-      await this.confirmFocus(rpc, started.sessionId, startedIn);
+      await this.confirmFocus(rpc, started.sessionId);
       if (!current()) return void (await abandon("ended while connecting"));
-      this.releaseForFocus(stream, attempt);
+      this.micHeldFor = null;
       this.set({ phase: "live" });
+      this.applyMic();
       this.startBeat();
       // The microphone was lost while the call was being made (its track ended, or the system kept it muted):
       // the watch's pause could not take hold then, and the session went live and deaf (astra review 2, pass 1,
@@ -642,21 +675,15 @@ export class VoiceController {
     for (const track of stream.getAudioTracks()) track.enabled = false;
   }
 
-  /** The server has the thread on screen: the microphone is on, unless the user muted it meanwhile. */
-  private releaseForFocus(stream: MediaStream, attempt: number): void {
-    if (this.micHeldFor !== attempt) return;
-    this.micHeldFor = null;
-    for (const track of stream.getAudioTracks()) track.enabled = !this.state.muted;
-  }
-
-  private async confirmFocus(rpc: Rpc, sessionId: string, told: string | null): Promise<void> {
-    while (this.focusedThread !== told) {
-      told = this.focusedThread;
+  private async confirmFocus(rpc: Rpc, sessionId: string): Promise<void> {
+    while (this.focusAcked < this.focusSeq) {
+      const focusSeq = this.focusSeq;
       try {
-        await rpc.call("session.focus", { sessionId, threadId: told });
+        await rpc.call("session.focus", { sessionId, threadId: this.focusedThread, focusSeq });
       } catch (error) {
         throw new Error(`bb could not be told which thread is on screen (${error instanceof Error ? error.message : String(error)}).`);
       }
+      this.focusAcknowledged(sessionId, focusSeq);
     }
   }
 
@@ -684,28 +711,35 @@ export class VoiceController {
     let leg: Leg | null = null;
     const drop = () => {
       leg?.close();
-      for (const track of stream?.getTracks() ?? []) track.stop();
+      // A held microphone a newer attempt took over is that attempt's now.
+      if (stream !== this.stream) for (const track of stream?.getTracks() ?? []) track.stop();
     };
     try {
       stream = held ?? (await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }));
-      this.holdForFocus(stream, attempt);
+      // An obsolete Resume (a newer one since) neither holds nor releases anything but its own stream: it once took
+      // the hold off the newer one, which went live with its microphone switched off (astra review 2, pass 5,
+      // finding 41).
       if (!current()) return drop();
+      this.holdForFocus(stream, attempt);
       this.stream = stream;
       this.watchMic(stream, attempt);
       leg = await this.newLeg(stream, audio);
       if (!current()) return drop();
       this.leg = leg;
       const resumedIn = this.focusedThread;
-      const { answerSdp } = await rpc.call("session.resume", { sessionId, sdp: leg.offer, threadId: resumedIn, intent: ++this.intents });
+      const resumedSeq = this.focusSeq;
+      const { answerSdp } = await rpc.call("session.resume", { sessionId, sdp: leg.offer, threadId: resumedIn, intent: ++this.intents, focusSeq: resumedSeq });
       made = true;
+      this.focusAcknowledged(sessionId, resumedSeq);
       if (!current()) return drop();
       await leg.accept(answerSdp);
       await leg.connected();
       if (!current()) return;
-      await this.confirmFocus(rpc, sessionId, resumedIn);
+      await this.confirmFocus(rpc, sessionId);
       if (!current()) return;
-      this.releaseForFocus(stream, attempt);
+      this.micHeldFor = null;
       this.set({ phase: "live", pausedBy: null });
+      this.applyMic();
       this.startBeat();
       this.reportCallAudio(leg, stream, audio, attempt, sessionId, "resume", played, held !== null);
       await this.keepAwake(attempt);
@@ -719,7 +753,7 @@ export class VoiceController {
       // ended at the heartbeat's end (astra review 2, pass 1, finding 5). Like every pause it is numbered, so arriving
       // after a later Resume it leaves that Resume's call alone (passes 2 and 3, findings 5 and 30).
       if (made) this.tellPaused(sessionId, "the device could not connect to the new call", pausedBy);
-      const { live } = await rpc.call("session.alive", { sessionId, threadId: this.focusedThread }).catch(() => ({ live: true }));
+      const { live } = await rpc.call("session.alive", { sessionId, threadId: this.focusedThread, focusSeq: this.focusSeq }).catch(() => ({ live: true }));
       if (!current()) return;
       if (!live) this.teardown("Voice ended while bb was away.");
       else {
@@ -863,7 +897,10 @@ export class VoiceController {
     const phase = this.state.phase;
     const attempt = this.attempt;
     try {
-      const { live, paused, pausedFor } = await this.rpc.call("session.alive", { sessionId, threadId: this.focusedThread, muted: this.state.muted });
+      const focusSeq = this.focusSeq;
+      const { live, paused, pausedFor } = await this.rpc.call("session.alive", { sessionId, threadId: this.focusedThread, muted: this.state.muted, focusSeq });
+      // The heartbeat carries the thread on screen too: taken, it is acknowledged like a focus report.
+      if (live) this.focusAcknowledged(sessionId, focusSeq);
       // Only on the state the question was asked in, and with no pause or resume since: the phase alone came back the
       // same after a pause and a resume, and a "paused" from before them closed the resume's new call (astra review 2,
       // pass 2, finding 6).
@@ -914,10 +951,9 @@ export class VoiceController {
    */
   private setMuted(muted: boolean): void {
     if (muted === this.state.muted) return;
-    // While a new call waits for the thread on screen, its microphone stays off whatever the button says.
-    const held = this.micHeldFor === this.attempt;
-    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !muted && !held;
     this.set({ muted });
+    // While the server does not have the thread on screen, the microphone stays off whatever the button says.
+    this.applyMic();
     if (!muted) for (const rearm of this.micRearm) rearm();
   }
 

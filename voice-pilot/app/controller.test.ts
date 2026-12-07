@@ -472,7 +472,7 @@ describe("the window's screen", () => {
     expect(calls.find((call) => call.method === "session.start")?.input).toMatchObject({ threadId: "thr_a" });
     voice.focus("thr_b");
     voice.focus("thr_b");
-    expect(calls.filter((call) => call.method === "session.focus").map((call) => call.input)).toEqual([{ sessionId: "vp_1", threadId: "thr_b" }]);
+    expect(calls.filter((call) => call.method === "session.focus").map((call) => call.input)).toEqual([{ sessionId: "vp_1", threadId: "thr_b", focusSeq: 2 }]);
     voice.onSignal({ sessionId: "vp_1", type: "open", threadId: "thr_c", openId: "open_1" });
     voice.onSignal({ sessionId: "vp_other", type: "open", threadId: "thr_d", openId: "open_2" });
     expect(shown).toEqual(["thr_c"]);
@@ -577,7 +577,7 @@ describe("bb's mobile app leaving the screen", () => {
     page.show("visible");
     await flush();
     expect(voice.snapshot.phase).toBe("live");
-    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: null, intent: 2 });
+    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: null, intent: 2, focusSeq: 0 });
     // A new microphone stream, muted as it was.
     expect(tracks).toHaveLength(2);
     expect(tracks[1]?.enabled).toBe(false);
@@ -755,7 +755,7 @@ describe("an interruption taking the microphone", () => {
     page.show("visible");
     await flush();
     expect(voice.snapshot.phase).toBe("live");
-    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: null, intent: 2 });
+    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: null, intent: 2, focusSeq: 0 });
     // The new microphone is watched in turn.
     expect(tracks[1]?.watched).toBe(3);
     await voice.end("ended by you");
@@ -1882,7 +1882,7 @@ describe("astra review 2, pass 2", () => {
     await flush();
     expect(voice.snapshot.phase).toBe("live");
     expect(calls.find((call) => call.method === "session.start")?.input).toMatchObject({ threadId: "thr_a" });
-    expect(calls.filter((call) => call.method === "session.focus").map((call) => call.input)).toEqual([{ sessionId: "vp_1", threadId: "thr_b" }]);
+    expect(calls.filter((call) => call.method === "session.focus").map((call) => call.input)).toEqual([{ sessionId: "vp_1", threadId: "thr_b", focusSeq: 2 }]);
     expect(liveAtFocus).toBe("connecting");
     await voice.end("ended by you");
   });
@@ -2091,6 +2091,82 @@ describe("astra review 2, pass 4", () => {
     expect(voice.snapshot.phase).toBe("live");
     expect(tracks[1]?.enabled).toBe(true);
     await resuming;
+    await voice.end("ended by you");
+  });
+
+  // Pass 5, finding 40: once live, a move to another thread whose report failed left the microphone on, and "stop this
+  // thread" stopped the thread of before. The microphone is off until the server has the new thread, by its report or
+  // the next heartbeat, and an older report does not undo that.
+  it("switches the microphone off on a move until the server has the new thread, then on again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      platform.value = "desktop";
+      const tracks: FakeTrack[] = [];
+      vi.stubGlobal("navigator", {
+        mediaDevices: {
+          getUserMedia: async () => {
+            const { track, stream } = fakeStream();
+            tracks.push(track);
+            return stream;
+          },
+        },
+      });
+      const { rpc: base, calls } = fakeRpc();
+      const failing = { focus: false };
+      const rpc = {
+        call: async (method: string, input: Record<string, unknown>) => {
+          if (method === "session.focus" && failing.focus) {
+            calls.push({ method, input });
+            throw new Error("bb is unreachable");
+          }
+          return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
+        },
+      };
+      const voice = new VoiceController();
+      voice.attach(rpc as never);
+      voice.focus("thr_a");
+      voice.talk();
+      await flush();
+      expect(voice.snapshot.phase).toBe("live");
+      expect(tracks[0]?.enabled).toBe(true);
+      failing.focus = true;
+      voice.focus("thr_b");
+      await flush();
+      expect(voice.snapshot.phase).toBe("live");
+      expect(tracks[0]?.enabled).toBe(false);
+      // The heartbeat carries the move, and its answer switches the microphone back on.
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS);
+      await flush();
+      expect(calls.filter((call) => call.method === "session.alive").at(-1)?.input).toMatchObject({ threadId: "thr_b", focusSeq: 2 });
+      expect(tracks[0]?.enabled).toBe(true);
+      await voice.end("ended by you");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Pass 5, finding 41: a Resume overtaken by a newer one took the newer one's hold off its microphone, and the newer
+  // one went live, unmuted, with its microphone switched off.
+  it("lets an overtaken Resume leave the newer one's microphone alone", async () => {
+    const { voice, calls } = await liveIn("mobile");
+    const asks = pendingMicrophone();
+    voice.pauseByUser();
+    const first = voice.resume();
+    await flush();
+    voice.pause("bb left the screen");
+    const second = voice.resume();
+    await flush();
+    // The older microphone comes just after the newer one, while the newer Resume is still connecting.
+    const newer = fakeStream();
+    const older = fakeStream();
+    asks[1]?.resolve(newer.stream);
+    asks[0]?.resolve(older.stream);
+    await Promise.all([first, second]);
+    await flush();
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: false });
+    expect(newer.track.enabled).toBe(true);
+    expect(older.track.stopped).toBe(true);
+    expect(calls.filter((call) => call.method === "session.resume")).toHaveLength(1);
     await voice.end("ended by you");
   });
 });
