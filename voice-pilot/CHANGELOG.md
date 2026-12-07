@@ -11,12 +11,13 @@
   Approving is done in bb's own approval screen, never by voice. The voice denies only on a plain "deny it";
   anything less clear, a "no" after it, or words it could not make out, and it asks you again.
 - With several questions in one, the voice asks them one at a time and sends all the answers together, so
-  each answer in your own words goes to its own question. If part of your answer could not be made out, nothing
-  is sent and the voice asks again.
+  each answer in your own words goes to its own question. If part of your answer could not be made out, or its
+  start was said too long ago to keep, nothing is sent and the voice asks for the whole answer again.
 - Send a message to a thread, start a thread in a project, stop a thread or show one on screen, by voice.
-  Nothing is merged, archived, deleted or published by voice. Changes go one at a time: one asked for right
-  after another goes a moment later, and past a dozen in five minutes the voice says it's too soon and when to
-  try again.
+  "This thread" is always the one on screen: right after you move to another thread, the microphone waits until
+  Voice Pilot has caught up. Nothing is merged, archived, deleted or published by voice. Changes go one at a
+  time: one asked for right after another goes a moment later, and past a dozen in five minutes the voice says
+  it's too soon and when to try again.
 - Reads everything in a thread's reply, tables, cards and lists included, and opens a link you ask for (a
   web page in a new tab, a thread in bb); the session's card says what it opened. A web address that was not
   in anything it read is read back to you first. The voice says a link or a thread opened only once the
@@ -24,8 +25,8 @@
 - Hears about threads that start waiting on you, fail, or finish after you messaged them by voice. A finished
   turn is told from the agent's reply: what it did, any pull request, anything it waits on you for. News that
   had not been told yet when the session paused or renewed is told after, and a question you answered in bb
-  meanwhile is not announced. An announcement the voice gets wrong, saying something else instead of naming the
-  thread, is said again.
+  meanwhile is not announced. An announcement the voice gets wrong, saying something else instead of which
+  thread it is and what happened to it, is said again.
 - Background noise, a cough or an "um" no longer gets an answer: the voice answers only once it has heard
   real words.
 - On a phone, switching away from bb pauses the session instead of ending it. Come back to bb and the voice
@@ -38,7 +39,8 @@
   the voice keeps following your threads and, once you are back, says so and tells you what happened.
 - After a pause, and at the hourly renewal, the voice remembers the whole conversation, not only the last few
   lines: what you said, what it said, and what it read and looked up for you. A very long session loses its
-  oldest part. Something you say just as the hourly renewal happens is still heard and answered.
+  oldest part. Something you say just as the hourly renewal happens is still heard and answered, once;
+  if the voice could not make it out, it asks you to say it again.
 - In bb shell, which keeps audio going in the background, switching apps or locking the phone no longer
   pauses the session, and the end of a phone call picks it up by itself. The lock screen and headphones show
   Voice Pilot and the thread on screen: pause mutes, play unmutes or picks a paused session up, and hanging

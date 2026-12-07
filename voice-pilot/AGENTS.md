@@ -86,7 +86,11 @@ the voice.
   nothing is sent or kept (a question stays open, no draft is saved), the words are spent, and the voice asks for a
   fresh answer (`INCOMPLETE`). "Deny it" followed by a failed transcript once denied (pass 3, finding 31); words and
   completeness read in two waits let a late "No, wait" complete the earlier "Deny it" (pass 4, finding 31); and "The
-  first one" followed by a failed transcript answered a question (pass 4, finding 37). `words` alone is for context
+  first one" followed by a failed transcript answered a question (pass 4, finding 37). Words said but no longer kept
+  count the same (`Answer.lost`): older than `UTTERANCE_MAX_AGE_MS`, pushed out of the last `KEPT` utterances, or past
+  `MAX_WORDS_CHARS`; the voice then asks for the whole answer again, in one go (`LOST`). "Keep the production database
+  unchanged" and, over three minutes later, "Use the copy from Tuesday" once answered a question with the second
+  alone (pass 5, finding 46). `words` alone is for context
   (a send's note), never for a decision. Six review passes tried to make a yes by voice approve exactly what was
   heard, and each found a request a listener could not tell apart by ear: `cp .env backup` read as `cp env backup`
   (astra pass 5, finding 2), `git add src/ *.ts` as `git add src/*.ts` (pass 6, finding 2), a plan's `git add .`
@@ -211,8 +215,10 @@ the voice.
   information, then the model says in a sentence what the agent did. Finished turns queued together are
   merged into one response, a line each (`Announcer.pump`). **Every announcement puts its news in the conversation
   right before its response** (`announcementCue`, a `[voice-pilot-news]` item, not kept for replays), and **one whose
-  words do not name every thread it is about is said again**, once (`namesThread`: half of the title's words;
-  `Announcer.said`, judged when the response is done or as its words come after). The model reads a response's
+  words do not tell its news is said again**, once (`tellsNews`: half of the title's words, and for a waiting or a
+  failed thread a word that says so, `NEWS_WORDS`; `Announcer.said`, judged when the response is done or as its words
+  come after). "I sent your message to Fix the login test" once passed for that thread's waiting announcement (astra
+  review 2, pass 5, finding 43). The model reads a response's
   instructions with the conversation and answered the talk before it when that was last: in the owner's session of
   2026-12-07 the four announcements asked for right after their news item were told, and the four asked for after
   more talk, or with no item at all (a thread waiting on the user), answered the talk instead, so a waiting question
@@ -253,7 +259,13 @@ the voice.
   on the thread of before (finding 20); a start that cannot tell bb ends, for the user to try again. Until then the
   new call's microphone is switched off (`holdForFocus`, at Talk and at Resume, whatever Mute says meanwhile): the
   leg carries audio as soon as it connects, and a command said while the card still said "connecting" once reached
-  the old thread (pass 4, finding 20). A system mute
+  the old thread (pass 4, finding 20). **The microphone is on only while the window's newest thread on screen is
+  the server's** (`applyMic`): every move numbers its report (`focusSeq`, sent by `session.focus`, the heartbeat and
+  the resume), the microphone goes off at the move and comes back when the server confirms that number
+  (`focusAcked`), and the server keeps the newest number it got, so an older report (a heartbeat sent before the
+  move, answered after) cannot undo a newer one. A move while live whose report failed once left "stop this thread"
+  on the thread just left (pass 5, finding 40). A Resume overtaken by a newer one changes neither the newer one's
+  microphone hold nor its stream (pass 5, finding 41). A system mute
   during the start counts once live only while the track is still muted; an ended track always does (finding 21).
   **A peer that fails while the system holds the microphone** (muted not by the user, or ended) pauses as an
   interruption instead of ending: a phone call can do both at once (finding 32). Announcements not yet heard when a
@@ -263,11 +275,21 @@ the voice.
   and its announcer starts nothing new (`Announcer.retire`); what it was cut off saying is told to the new call at the
   switch (finding 9). The user still talks into the old leg until the device switches: those words count, go to the
   new call (`mirror`), and are answered there at the switch unless the old call answered them, heard to the end,
-  with no tool it asked for left unrun (`handover`; pass 4, finding 36). Its tools are never run. **A call's announcer
+  with no tool it asked for left unrun (`handover`; pass 4, finding 36). Its tools are never run. **One leg has the
+  microphone at a time**: the new leg connects without it (`openLeg`'s `microphone: false`) and takes it only at the
+  switch (`Leg.useMicrophone`), so one sentence never reaches both calls and is answered twice (pass 5, finding 42).
+  The old leg's words are matched to the response made for them, not to whatever response ends next; transcripts
+  still on their way are waited for (`TRANSCRIPT_WAIT_MS`) before its call is hung up; the answer waits until the new
+  call has the talk (`answerOnPrime`); and words that could not be made out are asked again (`HANDOVER_LOST`) (pass
+  5, finding 36). **A call's announcer
   starts nothing until the call has its conversation** (`Announcer.ready`, at priming): an announcement carried to
   a renewal whose socket was not yet open was sent on it, lost, and held every later one (pass 4, finding 33). **A
   resumed call gets the conversation as its socket opens**, and only then is the news kept meanwhile checked against
-  bb (`finishResume`): checked first, a slow bb left the new call answering with no talk at all (pass 4, finding 38). The overlay tells the controller when it mounts; once no overlay holds it (the plugin
+  bb (`finishResume`): checked first, a slow bb left the new call answering with no talk at all (pass 4, finding 38).
+  That check leaves out only the news it looked at, and only while its resume is still the call's: one overtaken by
+  another pause and resume once emptied the queue those had (pass 5, finding 45). **The "I'm back" recap waits for a
+  response under way** (`Call.recap`), and is asked again when OpenAI refused it for one: asked for during the
+  user's reply, it was refused and never asked again (pass 5, finding 44). The overlay tells the controller when it mounts; once no overlay holds it (the plugin
   turned off, removed or reloaded), it lets its call, microphone, heartbeat and headphone handlers go and says End
   where the server can still hear (finding 29). The
   desktop app and a browser tab are unchanged: a hidden window keeps talking, and a lost call or heartbeat
