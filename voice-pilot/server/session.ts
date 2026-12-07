@@ -73,6 +73,11 @@ export const TOOL_OUTPUT_MAX = 4_000;
 export const FINISHED_REPLY_CHARS = 4_000;
 /** A paused session ends after this long away. */
 export const PAUSE_END_MS = 30 * 60_000;
+/**
+ * How long a call stays up after the user's pause, for the voice's "Pausing" (the app closes its leg once that has
+ * played, or after `PAUSE_CUE_MAX_MS`); then it is hung up.
+ */
+export const PAUSE_CUE_MS = 4_000;
 /** The most news kept for a paused session, to be told on its return. */
 const MISSED_MAX = 20;
 /** How long a turn's transcript is waited for before announcements stop waiting. */
@@ -319,6 +324,9 @@ export class VoiceSession {
   private lastAlive: number;
   private readonly timers = new Set<unknown>();
   private renewTimer: unknown = null;
+  /** Calls a pause of the user's left up for the voice's "Pausing", and when they are hung up. */
+  private readonly cueing: Call[] = [];
+  private cueTimer: unknown = null;
   /** The thread on the screen of the window holding the call, as the app last said. */
   private focusedThread: string | null = null;
   /** Threads this session sent to or started: their finished turns are announced. */
@@ -541,7 +549,7 @@ export class VoiceSession {
    * the session is paused; one that is not `pausable` pauses only for an interruption or the user's Pause, which any
    * client can have.
    */
-  async pause(reason: string, pauseId?: string, kind: PauseKind = "away"): Promise<boolean> {
+  async pause(reason: string, pauseId?: string, kind: PauseKind = "away", cue = false): Promise<boolean> {
     if (this.ended || (!this.pausable && kind === "away")) return false;
     // The first reason wins: a pause noticed again another way is still the same pause.
     if (this.pausedAt === null) this.pausedFor = kind;
@@ -556,13 +564,34 @@ export class VoiceSession {
     const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
     this.call = null;
     this.retiring = null;
-    this.debug.add("session", `Paused: ${reason}. It picks up when the app is back`);
+    this.debug.add("session", `Paused: ${reason}. It picks up when the app is back${cue && calls.length > 0 ? `; the voice says "Pausing" first, and the call is hung up within ${PAUSE_CUE_MS / 1000} s` : ""}`);
     this.deps.log.info(`Voice session ${this.id} paused: ${reason}.`);
     this.deps.publish({ sessionId: this.id, type: "state", state: "paused", reason, ...(pauseId === undefined ? {} : { pauseId }) });
     // A desktop paused by an interruption has hooks: the talking and speaking pairs close, as after a lost call.
     this.hooks?.reconnected();
+    // The user's own pause: the app has the voice say "Pausing" on this call, so it is hung up once that has had
+    // time to play. The call is no longer the session's, so nothing it says or does meanwhile counts.
+    if (cue && calls.length > 0) {
+      this.cueing.push(...calls);
+      if (this.cueTimer !== null) this.clock.clearTimeout(this.cueTimer);
+      this.cueTimer = this.clock.setTimeout(() => void this.hangUpCued(), PAUSE_CUE_MS);
+      return true;
+    }
     await Promise.all(calls.map((call) => this.hangup(call)));
     return true;
+  }
+
+  /** The calls kept for a pause's "Pausing", hung up: at the end of their wait, or now (a resume, the end). */
+  private async hangUpCued(): Promise<void> {
+    if (this.cueTimer !== null) this.clock.clearTimeout(this.cueTimer);
+    this.cueTimer = null;
+    await Promise.all(this.cueing.splice(0).map((call) => this.hangup(call)));
+  }
+
+  /** What the window holding the call noticed (how a pause's cue or a resume's audio went), for the debug log. */
+  report(title: string, facts: Record<string, string | number | boolean | null>): void {
+    if (this.ended) return;
+    this.debug.add("session", title, Object.entries(facts).map(([key, value]) => `${key}: ${String(value)}`).join("\n"));
   }
 
   /**
@@ -579,7 +608,7 @@ export class VoiceSession {
     const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
     this.call = null;
     this.retiring = null;
-    await Promise.all(calls.map((call) => this.hangup(call)));
+    await Promise.all([...calls.map((call) => this.hangup(call)), this.hangUpCued()]);
     this.debug.add("session", `The app is back${away === null ? "" : ` after ${Math.round(away / 1000)} s`}: a new call picks the session up, with the talk so far`);
     const answer = await this.openCall(sdp, "resume", generation);
     this.lastAlive = this.clock.now();
@@ -608,7 +637,7 @@ export class VoiceSession {
     const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
     this.call = null;
     this.retiring = null;
-    await Promise.all(calls.map((call) => this.hangup(call)));
+    await Promise.all([...calls.map((call) => this.hangup(call)), this.hangUpCued()]);
     this.debug.add("session", `The session ended: ${reason}`);
     this.debug.end();
     this.deps.log.info(`Voice session ${this.id} ended: ${reason}.`);
@@ -1261,9 +1290,14 @@ export class VoiceSessions {
    * bb left the screen of the phone holding the call, an interruption took its microphone, or the user tapped Pause
    * (`kind`; the last two in any client): answers whether the session is paused (false when it is not live).
    */
-  async pause(sessionId: string, reason: string, pauseId?: string, kind: PauseKind = "away"): Promise<boolean> {
+  async pause(sessionId: string, reason: string, pauseId?: string, kind: PauseKind = "away", cue = false): Promise<boolean> {
     if (this.live?.id !== sessionId) return false;
-    return this.live.pause(reason, pauseId, kind);
+    return this.live.pause(reason, pauseId, kind, cue);
+  }
+
+  /** What the window holding the call noticed, for the session's debug log. */
+  report(sessionId: string, title: string, facts: Record<string, string | number | boolean | null>): void {
+    if (this.live?.id === sessionId) this.live.report(title, facts);
   }
 
   /** The phone is back: a new call for the same session. */

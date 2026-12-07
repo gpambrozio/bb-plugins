@@ -20,6 +20,8 @@
  * away, or else coming back does. Where the page has a Media Session, the lock screen and headphones show the
  * session and play, pause and hang up control it. Its `togglemicrophone` mutes; with the setting "Headphone mute
  * pauses the session" it pauses instead, holding the microphone so that the next press can pick the session up.
+ * A pause the user asks for (that press, or the card's Pause) has the voice say "Pausing" on the call first
+ * (`sayPausing`), and every call reports its audio to the debug log a few seconds in (`reportCallAudio`).
  */
 import type { PluginRpcClient } from "@get-bb/plugin-sdk/app";
 
@@ -27,7 +29,7 @@ import type { rpcContract } from "../server";
 import type { SessionSignal } from "../server/session";
 import { ALIVE_EVERY_MS } from "../shared/channel";
 import { SHELL_INTERRUPTION_EVENT, shellKeepsAudio, tellShell, voicePlatform, type ShellAudioState } from "./platform";
-import { openLeg, type Leg, type SpeakingState } from "./webrtc";
+import { openLeg, type Leg, type RealtimeEvent, type SpeakingState } from "./webrtc";
 
 type Rpc = PluginRpcClient<typeof rpcContract>;
 
@@ -54,6 +56,15 @@ type WakeLock = { release(): Promise<void> };
 
 /** How long the microphone may stay muted by the system (a call, another app's audio) before the session pauses. */
 export const MIC_MUTED_PAUSE_MS = 3_000;
+
+/** The longest the voice's "Pausing" may keep a paused session's call: it is let go then, said or not. */
+export const PAUSE_CUE_MAX_MS = 2_500;
+/** Once OpenAI says the cue's audio is over, a moment for the device to play the last of it. */
+export const PAUSE_CUE_TAIL_MS = 250;
+/** What the voice is asked to say as the user pauses: with no conversation, nothing else to go on. */
+export const PAUSE_CUE_INSTRUCTIONS = 'Say exactly one word, "Pausing", calmly. Say nothing before or after it.';
+/** How long into a call the window reports its audio to the debug log. */
+export const CALL_AUDIO_REPORT_MS = 4_000;
 
 /**
  * Why a session is paused: its microphone was taken (a call, another app's audio, the microphone gone), the user
@@ -114,6 +125,8 @@ export class VoiceController {
   private media: { title: string | null } | null = null;
   /** The owner's setting: a headphone mute press pauses the session instead of muting it. */
   private pressPauses = false;
+  /** The voice's "Pausing" under way on the paused session's last leg; `finish` lets that leg go. */
+  private cue: { finish(how: string): void } | null = null;
   /**
    * bb's mobile app leaving the screen pauses a live session, unless bb shell keeps audio going, and coming back
    * picks up a paused one (a pause for an interruption too, in any client). A pause the user asked for waits for
@@ -269,7 +282,7 @@ export class VoiceController {
     if (this.state.phase !== "live") return;
     // A call with no state is a toggle.
     const muted = activating === null ? !this.state.muted : !activating;
-    if (muted && !this.state.muted && this.pressPauses) this.pause("paused from your headphones", true, "user", true);
+    if (muted && !this.state.muted && this.pressPauses) this.pause("paused from your headphones", true, "user", true, true);
     else this.setMuted(muted);
   }
 
@@ -300,17 +313,18 @@ export class VoiceController {
     }
     const audio = (this.audio ??= new Audio());
     audio.autoplay = true;
-    void audio.play().catch(() => undefined);
+    const played = { refused: null as string | null };
+    void audio.play().catch((error: unknown) => (played.refused = errorName(error)));
     this.set({ phase: "connecting", muted: false, note: null, opened: null, speaking: { user: false, voice: false } });
     this.attempt += 1;
     // From Talk on, not from live: bb's phone app leaving the screen while it connects ends the attempt, where a
     // listener added once live missed it and the session ran on until its heartbeat ran out (astra pass 2, 19).
     document.addEventListener("visibilitychange", this.onVisibility);
     pageWindow()?.addEventListener?.(SHELL_INTERRUPTION_EVENT, this.onInterruption);
-    void this.connect(rpc, audio, this.attempt);
+    void this.connect(rpc, audio, this.attempt, played);
   }
 
-  private async connect(rpc: Rpc, audio: HTMLAudioElement, attempt: number): Promise<void> {
+  private async connect(rpc: Rpc, audio: HTMLAudioElement, attempt: number, played: { refused: string | null }): Promise<void> {
     let stream: MediaStream | null = null;
     let leg: Leg | null = null;
     let made: string | null = null;
@@ -347,6 +361,7 @@ export class VoiceController {
       if (!current()) return void (await abandon("ended while connecting"));
       this.set({ phase: "live" });
       this.heartbeat = setInterval(() => void this.beat(), ALIVE_EVERY_MS);
+      this.reportCallAudio(leg, stream, audio, attempt, started.sessionId, "start", played, false);
       // Left the screen just as it connected: paused now, not at the heartbeat's end.
       if (voicePlatform() === "mobile" && !shellKeepsAudio() && document.visibilityState === "hidden") return this.pause("bb left the screen");
       await this.keepAwake(attempt);
@@ -362,20 +377,94 @@ export class VoiceController {
    * the one that paused it. A phone suspended before the word got out is paused there all the same, when its
    * heartbeat stops. `hold` keeps the microphone captured but switched off (a headphone press's pause, so the next
    * press reaches the page): nothing leaves the device, and there is no call.
+   *
+   * `cue` (a pause the user asked for) has the voice say "Pausing" first: the microphone is off at once, and the live
+   * call's leg is kept until that has played (`sayPausing`); the server, told so, hangs the call up after it.
    */
-  pause(reason: string, tell = true, kind: PauseKind = "away", hold = false): void {
+  pause(reason: string, tell = true, kind: PauseKind = "away", hold = false, cue = false): void {
     const sessionId = this.sessionId;
     if (sessionId === null || (this.state.phase !== "live" && this.state.phase !== "resuming")) return;
     this.attempt += 1;
-    this.release(hold);
+    const cueLeg = cue && this.state.phase === "live" ? this.leg : null;
+    // The cue's leg and (unless held) its microphone, switched off now and let go once it has played.
+    let cueStream: MediaStream | null = null;
+    if (cueLeg !== null) {
+      this.leg = null;
+      if (!hold) {
+        cueStream = this.stream;
+        this.stream = null;
+        for (const track of cueStream?.getAudioTracks() ?? []) track.enabled = false;
+      }
+    }
+    this.release(hold, cueLeg !== null);
     this.set({ phase: "paused", pausedBy: kind, speaking: { user: false, voice: false }, note: null });
+    const cueing = cueLeg !== null && this.sayPausing(cueLeg, cueStream, sessionId);
     if (!tell) return;
     // The server's "paused" for this pause can come after bb is back and a resume has begun: tagged, it is
     // known as this pause's answer and leaves that resume alone (astra review pass 3, finding 22).
     const pauseId = `pause_${++this.pauses}`;
     this.ownPauses.add(pauseId);
     // An interruption and the user's Pause pause a session in any client; leaving the screen, only the phone's.
-    void this.rpc?.call("session.pause", { sessionId, reason, pauseId, kind }).catch(() => null);
+    void this.rpc?.call("session.pause", { sessionId, reason, pauseId, kind, ...(cueing ? { cue: true } : {}) }).catch(() => null);
+  }
+
+  /**
+   * The voice says "Pausing" on the paused session's last leg, straight over its data channel (the quickest way to
+   * the call, and the audio comes on the path already playing): what was under way is cut, and an out-of-band
+   * response with no conversation (`input: []`) and no tools is asked for. The leg (and `stream`, a microphone not
+   * held) is let go when OpenAI says the cue's audio is over, after `PAUSE_CUE_TAIL_MS`, when it is refused or cut,
+   * or after `PAUSE_CUE_MAX_MS` at most, so the call cannot go on talking. Answers whether it was asked for.
+   */
+  private sayPausing(leg: Leg, stream: MediaStream | null, sessionId: string): boolean {
+    const asked = Date.now();
+    const times: { started: number | null; audio: number | null } = { started: null, audio: null };
+    let responseId: string | null = null;
+    let limit: ReturnType<typeof setTimeout> | null = null;
+    let tail: ReturnType<typeof setTimeout> | null = null;
+    let unwatch = () => undefined as unknown;
+    const cue = {
+      finish: (how: string) => {
+        if (this.cue !== cue) return;
+        this.cue = null;
+        if (limit !== null) clearTimeout(limit);
+        if (tail !== null) clearTimeout(tail);
+        unwatch();
+        leg.close();
+        for (const track of stream?.getTracks() ?? []) track.stop();
+        // Paused (or picking up, before the new leg plays): the audio element lets the closed leg go.
+        if (this.audio !== null) this.audio.srcObject = null;
+        const after = (at: number | null) => (at === null ? null : at - asked);
+        const facts = { how, startedMs: after(times.started), audioMs: after(times.audio), endedMs: Date.now() - asked, hidden: isHidden() };
+        void this.rpc?.call("session.report", { sessionId, what: "pause-cue", facts }).catch(() => null);
+      },
+    };
+    this.cue = cue;
+    unwatch = leg.watch((event) => {
+      const response = event.response as { id?: unknown; status?: unknown; metadata?: { vp_cue?: unknown } | null } | undefined;
+      const ours = responseId !== null && (event.response_id === responseId || event.response_id === undefined);
+      if (event.type === "response.created" && response?.metadata?.vp_cue === "pausing" && typeof response.id === "string") {
+        responseId = response.id;
+        times.started = Date.now();
+      } else if (event.type === "output_audio_buffer.started" && ours) times.audio ??= Date.now();
+      else if (event.type === "output_audio_buffer.stopped" && ours) tail ??= setTimeout(() => cue.finish("said"), PAUSE_CUE_TAIL_MS);
+      else if (event.type === "output_audio_buffer.cleared" && ours) cue.finish("cut off");
+      else if (event.type === "response.done" && responseId !== null && response?.id === responseId && response.status !== "completed") cue.finish(`not said (${String(response.status)})`);
+      else if (event.type === "error" && cueError(event)) cue.finish("refused");
+    });
+    // Whatever the voice was saying stops; a cancel with nothing under way is refused, harmlessly.
+    leg.send({ type: "response.cancel", event_id: "cue_cancel" });
+    leg.send({ type: "output_audio_buffer.clear", event_id: "cue_clear" });
+    const sent = leg.send({
+      type: "response.create",
+      event_id: "cue_say",
+      response: { conversation: "none", input: [], instructions: PAUSE_CUE_INSTRUCTIONS, tool_choice: "none", metadata: { vp_cue: "pausing" } },
+    });
+    if (!sent) {
+      cue.finish("not sent: the data channel was closed");
+      return false;
+    }
+    limit = setTimeout(() => cue.finish("let go at the limit"), PAUSE_CUE_MAX_MS);
+    return true;
   }
 
   /**
@@ -383,7 +472,7 @@ export class VoiceController {
    * still followed, half an hour paused ends it), and only Resume picks it up, not bb coming back on the screen.
    */
   pauseByUser(): void {
-    this.pause("paused by you", true, "user");
+    this.pause("paused by you", true, "user", false, true);
   }
 
   /**
@@ -443,9 +532,12 @@ export class VoiceController {
     if (rpc === null || sessionId === null || audio === null || this.state.phase !== "paused") return;
     // A press pause's microphone, still captured: the new leg takes it, with no second ask.
     const held = this.holdsMic() ? this.stream : null;
+    // A "Pausing" still playing is cut: its leg goes before the new one comes.
+    this.cue?.finish("picked up again");
     this.attempt += 1;
     const attempt = this.attempt;
-    void audio.play().catch(() => undefined);
+    const played = { refused: null as string | null };
+    void audio.play().catch((error: unknown) => (played.refused = errorName(error)));
     this.set({ phase: "resuming", note: null });
     const current = () => attempt === this.attempt && this.sessionId === sessionId && this.state.phase === "resuming";
     let stream: MediaStream | null = null;
@@ -470,6 +562,7 @@ export class VoiceController {
       if (!current()) return;
       this.set({ phase: "live", pausedBy: null });
       this.heartbeat = setInterval(() => void this.beat(), ALIVE_EVERY_MS);
+      this.reportCallAudio(leg, stream, audio, attempt, sessionId, "resume", played, held !== null);
       await this.keepAwake(attempt);
     } catch (error) {
       if (!current()) return drop();
@@ -485,9 +578,12 @@ export class VoiceController {
 
   /**
    * The call's side of this window: the heartbeat, the leg, the microphone, the audio and the wake lock. With
-   * `holdMic`, the microphone stays captured, switched off (`holdMic`).
+   * `holdMic`, the microphone stays captured, switched off (`holdMic`); with `keepAudio`, the audio element keeps
+   * playing the leg a pause's "Pausing" was handed (`sayPausing`).
    */
-  private release(holdMic = false): void {
+  private release(holdMic = false, keepAudio = false): void {
+    // A "Pausing" still playing when the session ends or a call is let go: cut.
+    this.cue?.finish("cut: the session went on without it");
     if (this.heartbeat !== null) clearInterval(this.heartbeat);
     this.heartbeat = null;
     this.unwatchMic();
@@ -495,7 +591,8 @@ export class VoiceController {
     this.leg = null;
     if (holdMic && this.stream !== null) this.holdMic(this.stream);
     else this.stopMic();
-    if (this.audio !== null) this.audio.srcObject = null;
+    // The cue's leg still plays into the audio element; it lets it go itself.
+    if (this.audio !== null && !keepAudio) this.audio.srcObject = null;
     void this.wakeLock?.release().catch(() => undefined);
     this.wakeLock = null;
   }
@@ -534,6 +631,37 @@ export class VoiceController {
   /** Paused with the microphone held (a headphone press's pause): the next press picks the session up. */
   private holdsMic(): boolean {
     return this.state.phase === "paused" && this.stream !== null;
+  }
+
+  /**
+   * A few seconds into a call (a start or a resume), what the device does with its audio, for the debug log: whether
+   * the page is hidden, whether the audio element plays, and the leg's packets and audio energy each way. A resume
+   * made while bb shell was in the background once connected, and OpenAI spoke into it, with nothing heard: this says
+   * which way the audio stopped next time.
+   */
+  private reportCallAudio(leg: Leg, stream: MediaStream, audio: HTMLAudioElement, attempt: number, sessionId: string, why: "start" | "resume", played: { refused: string | null }, heldMic: boolean): void {
+    const hiddenAtStart = isHidden();
+    setTimeout(() => {
+      if (attempt !== this.attempt || this.leg !== leg || this.state.phase !== "live") return;
+      void (async () => {
+        const track = stream.getAudioTracks()[0];
+        const facts: Record<string, string | number | boolean | null> = {
+          why,
+          heldMic,
+          hiddenAtStart,
+          hidden: isHidden(),
+          muted: this.state.muted,
+          playRefused: played.refused,
+          audioPaused: typeof audio.paused === "boolean" ? audio.paused : null,
+          audioReadyState: typeof audio.readyState === "number" ? audio.readyState : null,
+          micEnabled: track?.enabled ?? null,
+          micMuted: track?.muted ?? null,
+          micState: track?.readyState ?? null,
+        };
+        Object.assign(facts, legAudioStats(await leg.stats()));
+        void this.rpc?.call("session.report", { sessionId, what: "call-audio", facts }).catch(() => null);
+      })();
+    }, CALL_AUDIO_REPORT_MS);
   }
 
   private newLeg(stream: MediaStream, audio: HTMLAudioElement): Promise<Leg> {
@@ -694,6 +822,43 @@ function setMediaAction(session: MediaSession, action: (typeof MEDIA_ACTIONS)[nu
   } catch {
     // Not an action this browser knows.
   }
+}
+
+/** Whether the page is off the screen; false where there is no document. */
+function isHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+function errorName(error: unknown): string {
+  const name = (error as { name?: unknown } | null)?.name;
+  return typeof name === "string" ? name.slice(0, 60) : "Error";
+}
+
+/** An error OpenAI sent about the cue's own request. */
+function cueError(event: RealtimeEvent): boolean {
+  return (event.error as { event_id?: unknown } | undefined)?.event_id === "cue_say";
+}
+
+/** The leg's audio each way, from its statistics: packets, and the energy of what was played and captured. */
+export function legAudioStats(report: RTCStatsReport | null): Record<string, number | null> {
+  const facts: Record<string, number | null> = {};
+  const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? Math.round(value * 1000) / 1000 : null);
+  if (report === null) return { stats: null };
+  report.forEach((stat: { type?: unknown; kind?: unknown; [key: string]: unknown }) => {
+    if (stat.kind !== undefined && stat.kind !== "audio") return;
+    if (stat.type === "inbound-rtp") {
+      facts.inPackets = num(stat.packetsReceived);
+      facts.inSamples = num(stat.totalSamplesReceived);
+      facts.inEnergy = num(stat.totalAudioEnergy);
+      facts.inLevel = num(stat.audioLevel);
+    } else if (stat.type === "outbound-rtp") {
+      facts.outPackets = num(stat.packetsSent);
+    } else if (stat.type === "media-source") {
+      facts.micEnergy = num(stat.totalAudioEnergy);
+      facts.micLevel = num(stat.audioLevel);
+    }
+  });
+  return facts;
 }
 
 /** A sentence for the pill when Talk fails. */

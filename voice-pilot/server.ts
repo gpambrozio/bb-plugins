@@ -46,7 +46,15 @@ export const rpcContract = defineRpcContract({
   "session.renewed": { input: z.object({ sessionId: z.string() }), output: z.null() },
   "session.end": { input: z.object({ sessionId: z.string(), reason: z.string().max(80) }), output: z.null() },
   /** bb left the phone's screen: the session is paused, not ended (`paused` false when it is not live or not a phone's). */
-  "session.pause": { input: z.object({ sessionId: z.string(), reason: z.string().max(80), pauseId: z.string().max(64).optional(), kind: z.enum(["away", "interruption", "user"]).optional(), interruption: z.boolean().optional() }), output: z.object({ paused: z.boolean() }) },
+  "session.pause": { input: z.object({ sessionId: z.string(), reason: z.string().max(80), pauseId: z.string().max(64).optional(), kind: z.enum(["away", "interruption", "user"]).optional(), interruption: z.boolean().optional(), cue: z.boolean().optional() }), output: z.object({ paused: z.boolean() }) },
+  "session.report": {
+    input: z.object({
+      sessionId: z.string(),
+      what: z.enum(["pause-cue", "call-audio"]),
+      facts: z.record(z.string().max(40), z.union([z.string().max(120), z.number(), z.boolean(), z.null()])).refine((facts) => Object.keys(facts).length <= 32, "At most 32 facts."),
+    }),
+    output: z.null(),
+  },
   /** The phone is back: a new offer for the paused session's next call. */
   "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp }), output: z.object({ answerSdp: z.string() }) },
   /** The app still holds the call: the thread on its screen, and whether its microphone is muted. */

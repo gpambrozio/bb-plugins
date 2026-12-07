@@ -21,10 +21,11 @@ function setup() {
       return { answerSdp: "answer" };
     },
     end: async () => void calls.push("end"),
-    pause: async (_id: string, reason: string, _pauseId?: string, kind?: string) => {
-      calls.push(`pause ${reason}${kind === undefined || kind === "away" ? "" : ` (${kind})`}`);
+    pause: async (_id: string, reason: string, _pauseId?: string, kind?: string, cue?: boolean) => {
+      calls.push(`pause ${reason}${kind === undefined || kind === "away" ? "" : ` (${kind})`}${cue === true ? " with its cue" : ""}`);
       return true;
     },
+    report: (_id: string, title: string, facts: Record<string, unknown>) => void calls.push(`report ${title} ${JSON.stringify(facts)}`),
     resume: async (_id: string, sdp: string) => {
       calls.push(`resume ${sdp}`);
       return { answerSdp: "answer again" };
@@ -78,6 +79,7 @@ describe("the session RPCs", () => {
     await expect(handlers["session.focus"]({ sessionId: "vp_1", threadId: null }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["session.muted"]({ sessionId: "vp_1", muted: true }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["session.current"]({}, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(handlers["session.report"]({ sessionId: "vp_1", what: "pause-cue", facts: {} }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["debug.log"]({ afterSeq: 0 }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["debug.log"]({ afterSeq: 0, sessionId: "vp_0" }, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
     await expect(handlers["debug.sessions"]({}, PLUGIN)).rejects.toMatchObject({ code: "forbidden" });
@@ -142,6 +144,23 @@ describe("the session RPCs", () => {
     await handlers["session.pause"]({ sessionId: "vp_1", reason: "a call", kind: "interruption" }, APP);
     await handlers["session.pause"]({ sessionId: "vp_1", reason: "a call", interruption: true }, APP);
     expect(calls).toEqual(["pause paused by you (user)", "pause a call (interruption)", "pause a call (interruption)"]);
+  });
+
+  it("keep the call up for the voice's \"Pausing\" only when the app says it asked for it", async () => {
+    const { calls, handlers } = setup();
+    await handlers["session.pause"]({ sessionId: "vp_1", reason: "paused by you", kind: "user", cue: true }, APP);
+    await handlers["session.pause"]({ sessionId: "vp_1", reason: "paused by you", kind: "user" }, APP);
+    expect(calls).toEqual(["pause paused by you (user) with its cue", "pause paused by you (user)"]);
+  });
+
+  it("put what the window noticed in the debug log, as short facts only", async () => {
+    const { calls, handlers } = setup();
+    await handlers["session.report"]({ sessionId: "vp_1", what: "call-audio", facts: { hidden: true, packetsReceived: 12 } }, APP);
+    expect(calls).toEqual(['report The window\'s audio, a few seconds into a call {"hidden":true,"packetsReceived":12}']);
+    const input = rpcContract["session.report"].input;
+    expect(() => input.parse({ sessionId: "vp_1", what: "call-audio", facts: { note: "x".repeat(121) } })).toThrow();
+    expect(() => input.parse({ sessionId: "vp_1", what: "call-audio", facts: Object.fromEntries(Array.from({ length: 33 }, (_, at) => [`k${at}`, at])) })).toThrow();
+    expect(() => input.parse({ sessionId: "vp_1", what: "anything", facts: {} })).toThrow();
   });
 });
 

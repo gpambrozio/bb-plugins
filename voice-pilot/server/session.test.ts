@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { RULES, ownInstructions } from "./instructions";
 import { PromptEdits } from "./prompt-edits";
 import { HISTORY_CHARS } from "./conversation";
-import { ALIVE_TIMEOUT_MS, CHECK_IN_WAIT_MS, GOODBYE_MS, MUTE_ACK_MS, IDLE_CHECK_MS, IDLE_END_MS, PAUSE_END_MS, VoiceSessions, WORDS_WAIT_MS, type AnnounceLevel, type SessionSignal } from "./session";
+import { ALIVE_TIMEOUT_MS, CHECK_IN_WAIT_MS, GOODBYE_MS, MUTE_ACK_MS, IDLE_CHECK_MS, IDLE_END_MS, PAUSE_CUE_MS, PAUSE_END_MS, VoiceSessions, WORDS_WAIT_MS, type AnnounceLevel, type SessionSignal } from "./session";
 import { FakeBb, FakeClock, FakeRealtime, fileChangeApproval, quietLog, settle, thread, type FakeSideband } from "./testing/fakes";
 
 async function setup(options: { announce?: AnnounceLevel; instructions?: string } = {}) {
@@ -981,6 +981,52 @@ describe("on the phone, a session leaving the screen", () => {
     await sessions.pause(sessionId, "paused by you", "pause_2", "user");
     await clock.advance(PAUSE_END_MS + IDLE_CHECK_MS);
     expect(state(signals)).toEqual(["live", "paused", "live", "paused", "ended"]);
+  });
+
+  // The owner asked to hear "Pausing" when they pause: the app has the call say it, so the call stays up for it.
+  it("keeps the call up for the user's \"Pausing\", paused meanwhile, and hangs it up after its wait", async () => {
+    const { sessions, sessionId, sideband, clock, signals, realtime } = await started();
+    expect(await sessions.pause(sessionId, "paused by you", "pause_1", "user", true)).toBe(true);
+    expect(state(signals)).toEqual(["live", "paused"]);
+    expect(sessions.current()?.isPaused).toBe(true);
+    expect(realtime.hungUp).toEqual([]);
+    // The call is no longer the session's: what it says meanwhile is not the talk, and news waits for the resume.
+    sideband.emit({ type: "response.created", response: { id: "resp_cue", metadata: { vp_auto: "pause_cue" } } });
+    sideband.emit({ type: "response.output_audio_transcript.done", response_id: "resp_cue", transcript: "Pausing." });
+    sessions.news("waiting", "thr_a", "int_1");
+    await settle();
+    expect(sideband.ofType("response.create")).toHaveLength(1);
+    await clock.advance(PAUSE_CUE_MS - 1);
+    expect(realtime.hungUp).toEqual([]);
+    await clock.advance(1);
+    expect(realtime.hungUp).toEqual(["rtc_1"]);
+
+    await sessions.resume(sessionId, "v=0 back");
+    realtime.last.open();
+    await settle();
+    expect(realtime.last.messages().some((message) => message.text.includes("Pausing"))).toBe(false);
+  });
+
+  it("hangs a call kept for \"Pausing\" up at once when the session picks up or ends first", async () => {
+    const back = await started();
+    await back.sessions.pause(back.sessionId, "paused by you", "pause_1", "user", true);
+    await back.sessions.resume(back.sessionId, "v=0 back");
+    expect(back.realtime.hungUp).toEqual(["rtc_1"]);
+    await back.clock.advance(PAUSE_CUE_MS);
+    expect(back.realtime.hungUp).toEqual(["rtc_1"]);
+
+    const ended = await started();
+    await ended.sessions.pause(ended.sessionId, "paused by you", "pause_1", "user", true);
+    await ended.sessions.end(ended.sessionId, "ended by you");
+    expect(ended.realtime.hungUp).toEqual(["rtc_1"]);
+  });
+
+  it("puts what the window reports in the debug log", async () => {
+    const { sessions, sessionId } = await started();
+    sessions.report(sessionId, "The window's audio", { hidden: true, packetsReceived: 0 });
+    sessions.report("vp_other", "Not this session's", { hidden: false });
+    const entries = sessions.debugPage(0).entries.filter((entry) => entry.title.startsWith("The window") || entry.title.startsWith("Not"));
+    expect(entries.map((entry) => [entry.title, entry.text])).toEqual([["The window's audio", "hidden: true\npacketsReceived: 0"]]);
   });
 
   it("keeps an interruption's reason for its pause, and gives it to no later one, on the phone", async () => {

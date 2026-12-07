@@ -41,6 +41,8 @@
 - A new setting, Headphone mute pauses the session, makes that press (or another headphone or lock-screen
   microphone mute) pause the session instead, as the Pause button does; the next press picks it up, remembering
   the conversation. It is off by default.
+- Pausing, with the Pause button or a headphone press, now says "Pausing" in the voice's own voice as the
+  microphone goes off, so you know it heard you. Pauses Voice Pilot makes by itself stay silent.
 - Ask the voice to change how it behaves from now on ("call me Sam") and it proposes an edit of its own
   instructions instead of changing them: the Voice page shows what would change, and you apply it, tweak it
   first, or reject it. A pencil on the Voice entry in the sidebar says one is waiting. One waits at a time; a

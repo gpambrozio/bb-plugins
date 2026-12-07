@@ -275,7 +275,34 @@ the voice.
   second `getUserMedia`. A held track that ends lets the hold go (Resume then asks for a new microphone); End and the
   server's end stop it. The Mute button's mute, which the shell echoes as `isActivating: false`, stays a mute: a
   session already muted is never paused by a press. The overlay hands the setting over (`useSettings`,
-  `setPressPauses`). Not checked on a phone: that iOS keeps delivering the press to a disabled, muted capture.
+  `setPressPauses`). Checked on the owner's iPhone with bb shell build 29 (which holds play-and-record while the
+  mute is held): the press pauses, stays paused, and the next press resumes.
+- **A pause the user asks for says "Pausing"** (the card's Pause and the headphone press; `pause`'s `cue`). The
+  microphone goes off at once (disabled, or held), the live leg is detached from the session and kept, and the page
+  sends straight on its data channel `response.cancel`, `output_audio_buffer.clear` and an out-of-band
+  `response.create` (`conversation: "none"`, `input: []`, `tool_choice: "none"`, `PAUSE_CUE_INSTRUCTIONS`,
+  `metadata.vp_cue`), then `session.pause` with `cue: true`. The leg goes `PAUSE_CUE_TAIL_MS` after OpenAI's
+  `output_audio_buffer.stopped` for that response, at once on its refusal or cut, and after `PAUSE_CUE_MAX_MS`
+  (2.5 s) at most, so the call cannot say more; a resume, End or the server's end cuts it. The server takes the
+  session paused at once (the call is no longer `this.call`, so nothing it says is the talk and news waits) and
+  hangs that call up after `PAUSE_CUE_MS` (4 s), or at once on a resume or the end. Chosen over a local clip: a
+  clip cannot be the session's voice (the voice is a setting, and making clips would need the owner's key), and
+  playing anything new would start audio output, which a phone in the background may refuse (below); the cue
+  comes on the audio path already playing. The shell sees only the pause's own state (`paused`, muted when held);
+  nothing during or after the cue tells it to unmute. Pauses Voice Pilot makes itself (an interruption, leaving
+  the screen, the server's) say nothing. Measured before it existed, a speak-only response with the full context
+  took 0.6 to 1.0 s from `response.created` to its audio (the owner's session of 6 December 2026); the cue's own
+  timings go in the debug log (`session.report`, "pause-cue").
+- **The window reports its audio a few seconds into each call** (`reportCallAudio`, `CALL_AUDIO_REPORT_MS`, to the
+  debug log through `session.report` "call-audio"): hidden or not, whether the audio element plays, the microphone
+  track's state, and the leg's packets and audio energy each way (`legAudioStats`). It exists for a silent resume
+  on the owner's phone (bb shell build 29, 6 December 2026): two headphone resumes made while bb shell was in the
+  background connected (the shell heard `live`, set only after `leg.connected()`), and OpenAI spoke into each ("I'm
+  back and listening", `output_audio_buffer.started`/`stopped` in the debug log), but nothing was heard, there or
+  once bb shell was brought to the front; the owner's earlier press resumes had worked. Voice Pilot's page does the
+  same whether hidden or not, so the audio stopped on the device, where the shell changes the audio session as the
+  press comes while the new peer connection starts its audio in the background. The report says next time which way
+  the audio stopped.
 - **The sideband primes once, on the first opening that takes** (`Call.primed`, not the retry count: a dropped
   first handshake once left a call with no tools and no greeting). A later reopening takes what was under way
   as over (`reconnected`): the lost `response.done` once held every later reply back (review pass 3). The

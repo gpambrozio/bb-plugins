@@ -67,8 +67,14 @@ export function promptHandlers(prompts: Pick<PromptEdits, "read" | "apply" | "re
   };
 }
 
+/** The debug log's title for each thing the window reports. */
+const REPORT_TITLES = {
+  "pause-cue": "The window's \"Pausing\": how it went",
+  "call-audio": "The window's audio, a few seconds into a call",
+} as const;
+
 export function sessionHandlers(
-  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "alive" | "muted" | "focus" | "current" | "debugPage" | "debugSessions">,
+  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "report" | "alive" | "muted" | "focus" | "current" | "debugPage" | "debugSessions">,
   hooks: HooksRpcPort,
 ): Omit<ExperimentalPluginRpcHandlersWithContext<typeof rpcContract>, PromptMethods> {
   return {
@@ -94,10 +100,15 @@ export function sessionHandlers(
       await sessions.end(sessionId, reason);
       return null;
     },
-    "session.pause": async ({ sessionId, reason, pauseId, kind, interruption }, ctx) => {
+    "session.pause": async ({ sessionId, reason, pauseId, kind, interruption, cue }, ctx) => {
       requireApp(ctx?.experimental_caller);
       // `interruption` is the app's older word for an interruption's pause, from before `kind`.
-      return { paused: await sessions.pause(sessionId, reason, pauseId, kind ?? (interruption === true ? "interruption" : "away")) };
+      return { paused: await sessions.pause(sessionId, reason, pauseId, kind ?? (interruption === true ? "interruption" : "away"), cue === true) };
+    },
+    "session.report": async ({ sessionId, what, facts }, ctx) => {
+      requireApp(ctx?.experimental_caller);
+      sessions.report(sessionId, REPORT_TITLES[what], facts);
+      return null;
     },
     "session.resume": async ({ sessionId, sdp }, ctx) => {
       requireApp(ctx?.experimental_caller);

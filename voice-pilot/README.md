@@ -107,6 +107,11 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin voice-
   then shows **Resume** where the buttons were, with **End**; only **Resume** (or play on the lock screen or
   headphones) picks it up, not coming back to bb. The voice says it is back, remembers the conversation, and
   tells you what happened meanwhile. Half an hour paused ends the session.
+- **It says "Pausing" when you pause.** When you pause, with **Pause** or with a headphone press (below), the
+  microphone goes off at once and the voice says "Pausing", cutting off whatever it was saying. It is the
+  voice's own word, on the call already playing, and usually starts within a second; the call is let go once it
+  has played, after two and a half seconds at most. Nothing you say meanwhile is heard. Pauses Voice Pilot makes
+  by itself (a phone call, bb leaving a phone's screen) say nothing.
 - **A phone call pauses it too, anywhere.** When something takes the microphone (a phone call, another app's
   audio, a microphone unplugged), the session pauses the same way, with the card saying *Paused*, and keeps
   following your threads. Come back to bb, or tap **Resume**, and the voice says it is back and tells you

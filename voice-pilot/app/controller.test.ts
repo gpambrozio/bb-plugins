@@ -7,6 +7,30 @@ class FakeLeg {
   offer = `v=0 offer ${legs.length + 1}`;
   closed = false;
   fail: Error | null = null;
+  /** Whether its data channel is open: closed unless a test opens it, so only the cue's tests see it used. */
+  channelOpen = false;
+  readonly sent: Record<string, unknown>[] = [];
+  private readonly listeners = new Set<(event: { type: string; [key: string]: unknown }) => void>();
+  statsReport: unknown = null;
+  send(event: Record<string, unknown>): boolean {
+    if (!this.channelOpen || this.closed) return false;
+    this.sent.push(event);
+    return true;
+  }
+  watch(listener: (event: { type: string; [key: string]: unknown }) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  /** An event from OpenAI on the data channel. */
+  emit(event: { type: string; [key: string]: unknown }): void {
+    for (const listener of [...this.listeners]) listener(event);
+  }
+  get watchers(): number {
+    return this.listeners.size;
+  }
+  async stats(): Promise<unknown> {
+    return this.statsReport;
+  }
   async accept(): Promise<void> {
     if (this.fail !== null) throw this.fail;
   }
@@ -27,7 +51,7 @@ vi.mock("./webrtc", () => ({
 }));
 vi.mock("./platform", async (original) => ({ ...(await original<typeof import("./platform")>()), voicePlatform: () => platform.value }));
 
-const { MIC_MUTED_PAUSE_MS, VoiceController } = await import("./controller");
+const { CALL_AUDIO_REPORT_MS, MIC_MUTED_PAUSE_MS, PAUSE_CUE_INSTRUCTIONS, PAUSE_CUE_MAX_MS, PAUSE_CUE_TAIL_MS, VoiceController, legAudioStats } = await import("./controller");
 
 class FakeTrack {
   stopped = false;
@@ -1267,5 +1291,237 @@ describe("the Media Session", () => {
     expect(media.metadata).toBeNull();
     expect(media.playbackState).toBe("none");
     expect([...media.handlers.values()].every((handler) => handler === null)).toBe(true);
+  });
+});
+
+// The owner asked to hear "Pausing" when they pause, from the headphones or the card.
+describe("the voice's \"Pausing\" as the user pauses", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const WEBKIT = ["play", "pause", "hangup", "togglemicrophone"];
+  const press = (media: ReturnType<typeof fakeMediaSession>, isActivating: unknown) => media.handlers.get("togglemicrophone")?.({ action: "togglemicrophone", isActivating });
+  const audioOf = (voice: InstanceType<typeof VoiceController>) => (voice as unknown as { audio: { srcObject: unknown } }).audio;
+  const reports = (calls: { method: string; input: Record<string, unknown> }[], what: string) => calls.filter((call) => call.method === "session.report" && call.input.what === what).map((call) => call.input.facts as Record<string, unknown>);
+  /** OpenAI saying the cue on the leg: created, its audio, and the audio's end. */
+  const say = (leg: FakeLeg, id = "resp_cue") => {
+    leg.emit({ type: "response.created", response: { id, metadata: { vp_cue: "pausing" } } });
+    leg.emit({ type: "output_audio_buffer.started", response_id: id });
+    leg.emit({ type: "response.done", response: { id, status: "completed", metadata: { vp_cue: "pausing" } } });
+    leg.emit({ type: "output_audio_buffer.stopped", response_id: id });
+  };
+
+  it("the card's Pause: the microphone is off at once, the call says only \"Pausing\", and the leg goes once it has played", async () => {
+    const { voice, calls, tracks } = await liveIn("desktop");
+    const leg = legs[0] as FakeLeg;
+    leg.channelOpen = true;
+    // What the leg plays, as its track arrived.
+    audioOf(voice).srcObject = "the call's audio";
+    voice.pauseByUser();
+    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user" });
+    expect(tracks[0]).toMatchObject({ enabled: false, stopped: false });
+    expect(audioOf(voice).srcObject).toBe("the call's audio");
+    // Whatever was under way is cut, then one out-of-band response with no conversation and no tools.
+    expect(leg.sent).toEqual([
+      { type: "response.cancel", event_id: "cue_cancel" },
+      { type: "output_audio_buffer.clear", event_id: "cue_clear" },
+      { type: "response.create", event_id: "cue_say", response: { conversation: "none", input: [], instructions: PAUSE_CUE_INSTRUCTIONS, tool_choice: "none", metadata: { vp_cue: "pausing" } } },
+    ]);
+    expect(PAUSE_CUE_INSTRUCTIONS).toContain('exactly one word, "Pausing"');
+    // The server keeps the call up for it, and the session is paused there as here.
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused by you", pauseId: "pause_1", kind: "user", cue: true });
+    expect(leg.closed).toBe(false);
+
+    // The end of what was cut is not the cue's.
+    leg.emit({ type: "response.created", response: { id: "resp_cue", metadata: { vp_cue: "pausing" } } });
+    leg.emit({ type: "output_audio_buffer.stopped", response_id: "resp_before" });
+    leg.emit({ type: "output_audio_buffer.cleared", response_id: "resp_before" });
+    vi.advanceTimersByTime(PAUSE_CUE_TAIL_MS);
+    expect(leg.closed).toBe(false);
+    say(leg);
+    vi.advanceTimersByTime(PAUSE_CUE_TAIL_MS - 1);
+    expect(leg.closed).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(leg.closed).toBe(true);
+    expect(leg.watchers).toBe(0);
+    expect(tracks[0]?.stopped).toBe(true);
+    expect(audioOf(voice).srcObject).toBeNull();
+    expect(reports(calls, "pause-cue")).toEqual([expect.objectContaining({ how: "said", hidden: false })]);
+    expect(voice.snapshot.phase).toBe("paused");
+    await voice.end("ended by you");
+  });
+
+  it("a headphone press with the setting on: the same cue, the microphone held, and the shell never told to unmute", async () => {
+    const { told } = bbShell();
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, calls, tracks } = await liveIn("mobile", media);
+    voice.setPressPauses(true);
+    const leg = legs[0] as FakeLeg;
+    leg.channelOpen = true;
+    const before = told.length;
+    press(media, false);
+    tracks[0]?.fire("mute");
+    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user" });
+    expect(leg.sent.map((event) => event.type)).toEqual(["response.cancel", "output_audio_buffer.clear", "response.create"]);
+    expect(calls.find((call) => call.method === "session.pause")?.input).toMatchObject({ reason: "paused from your headphones", cue: true });
+    say(leg);
+    vi.advanceTimersByTime(PAUSE_CUE_TAIL_MS);
+    expect(leg.closed).toBe(true);
+    // The held microphone stays captured and off; the shell heard "paused, muted" and nothing that would unmute it.
+    expect(tracks[0]).toMatchObject({ stopped: false, enabled: false });
+    expect(told.slice(before)).toEqual([expect.objectContaining({ state: "paused", muted: true })]);
+    // The next press still picks it up, on the held microphone.
+    press(media, true);
+    await flush();
+    expect(voice.snapshot).toMatchObject({ phase: "live", muted: false });
+    expect(tracks).toHaveLength(1);
+    await voice.end("ended by you");
+  });
+
+  it("lets the leg go after the limit when OpenAI says nothing, and at once when it refuses or cuts the cue", async () => {
+    const quiet = await liveIn("desktop");
+    (legs[0] as FakeLeg).channelOpen = true;
+    quiet.voice.pauseByUser();
+    vi.advanceTimersByTime(PAUSE_CUE_MAX_MS - 1);
+    expect(legs[0]?.closed).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(legs[0]?.closed).toBe(true);
+    expect(reports(quiet.calls, "pause-cue")).toEqual([expect.objectContaining({ how: "let go at the limit", audioMs: null })]);
+    await quiet.voice.end("ended by you");
+
+    legs.length = 0;
+    const refused = await liveIn("desktop");
+    const leg = legs[0] as FakeLeg;
+    leg.channelOpen = true;
+    refused.voice.pauseByUser();
+    // A refusal of the cancel (nothing was under way) is not the cue's.
+    leg.emit({ type: "error", error: { code: "response_cancel_not_active", event_id: "cue_cancel" } });
+    expect(leg.closed).toBe(false);
+    leg.emit({ type: "error", error: { code: "invalid_value", event_id: "cue_say" } });
+    expect(leg.closed).toBe(true);
+    await refused.voice.end("ended by you");
+
+    legs.length = 0;
+    const cut = await liveIn("desktop");
+    (legs[0] as FakeLeg).channelOpen = true;
+    cut.voice.pauseByUser();
+    (legs[0] as FakeLeg).emit({ type: "response.created", response: { id: "resp_cue", metadata: { vp_cue: "pausing" } } });
+    // Another response's end is not the cue's.
+    (legs[0] as FakeLeg).emit({ type: "response.done", response: { id: "resp_other", status: "cancelled" } });
+    expect(legs[0]?.closed).toBe(false);
+    (legs[0] as FakeLeg).emit({ type: "response.done", response: { id: "resp_cue", status: "cancelled" } });
+    expect(legs[0]?.closed).toBe(true);
+    await cut.voice.end("ended by you");
+  });
+
+  it("is cut when the session picks up or ends before it has played", async () => {
+    const media = fakeMediaSession(WEBKIT);
+    const { voice, tracks } = await liveIn("mobile", media);
+    voice.setPressPauses(true);
+    (legs[0] as FakeLeg).channelOpen = true;
+    press(media, false);
+    press(media, true);
+    await flush();
+    expect(legs[0]?.closed).toBe(true);
+    expect(voice.snapshot.phase).toBe("live");
+    // The new leg is not let go by the old cue's timers.
+    vi.advanceTimersByTime(PAUSE_CUE_MAX_MS);
+    expect(legs[1]?.closed).toBe(false);
+
+    (legs[1] as FakeLeg).channelOpen = true;
+    voice.pauseByUser();
+    await voice.end("ended by you");
+    expect(legs[1]?.closed).toBe(true);
+    expect(tracks[0]?.stopped).toBe(true);
+  });
+
+  it("is not said for a pause Voice Pilot makes itself, or with the data channel closed", async () => {
+    const interrupted = await liveIn("desktop");
+    (legs[0] as FakeLeg).channelOpen = true;
+    interrupted.tracks[0]?.fire("mute");
+    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS);
+    expect(interrupted.voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "interruption" });
+    expect((legs[0] as FakeLeg).sent).toEqual([]);
+    expect(legs[0]?.closed).toBe(true);
+    expect(interrupted.calls.find((call) => call.method === "session.pause")?.input.cue).toBeUndefined();
+    await interrupted.voice.end("ended by you");
+
+    legs.length = 0;
+    const away = await liveIn("mobile");
+    (legs[0] as FakeLeg).channelOpen = true;
+    page.show("hidden");
+    expect(away.voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "away" });
+    expect((legs[0] as FakeLeg).sent).toEqual([]);
+    await away.voice.end("ended by you");
+
+    legs.length = 0;
+    page.show("visible");
+    const closed = await liveIn("desktop");
+    closed.voice.pauseByUser();
+    expect(legs[0]?.closed).toBe(true);
+    expect(closed.tracks[0]?.stopped).toBe(true);
+    expect(closed.calls.find((call) => call.method === "session.pause")?.input.cue).toBeUndefined();
+    await closed.voice.end("ended by you");
+  });
+});
+
+// A resume made while bb shell was in the background connected, and OpenAI spoke into it, but nothing was heard: the
+// window now says, a few seconds into each call, which way its audio goes.
+describe("the window's audio, reported a few seconds into a call", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const reports = (calls: { method: string; input: Record<string, unknown> }[]) => calls.filter((call) => call.method === "session.report" && call.input.what === "call-audio").map((call) => call.input.facts as Record<string, unknown>);
+  const statsOf = (...stats: Record<string, unknown>[]) => new Map(stats.map((stat, at) => [`s${at}`, stat]));
+
+  it("after a start and after a resume, hidden or not, with the leg's packets and energy each way", async () => {
+    const { voice, calls } = await liveIn("mobile");
+    (legs[0] as FakeLeg).statsReport = statsOf(
+      { type: "inbound-rtp", kind: "audio", packetsReceived: 210, totalSamplesReceived: 192000, totalAudioEnergy: 0.41234, audioLevel: 0.02 },
+      { type: "outbound-rtp", kind: "audio", packetsSent: 200 },
+      { type: "media-source", kind: "audio", totalAudioEnergy: 0, audioLevel: 0 },
+      { type: "inbound-rtp", kind: "video", packetsReceived: 999 },
+    );
+    vi.advanceTimersByTime(CALL_AUDIO_REPORT_MS - 1);
+    await flush();
+    expect(reports(calls)).toEqual([]);
+    vi.advanceTimersByTime(1);
+    await flush();
+    expect(reports(calls)).toEqual([
+      expect.objectContaining({ why: "start", hidden: false, heldMic: false, playRefused: null, micEnabled: true, micState: null, inPackets: 210, inSamples: 192000, inEnergy: 0.412, outPackets: 200, micEnergy: 0, micLevel: 0 }),
+    ]);
+
+    voice.pause("bb left the screen", true, "away");
+    page.visibilityState = "hidden";
+    await voice.resume();
+    await flush();
+    vi.advanceTimersByTime(CALL_AUDIO_REPORT_MS);
+    await flush();
+    expect(reports(calls)[1]).toMatchObject({ why: "resume", hidden: true, stats: null });
+    page.visibilityState = "visible";
+    await voice.end("ended by you");
+  });
+
+  it("says nothing of a call that is no longer the one under way", async () => {
+    const { voice, calls } = await liveIn("desktop");
+    vi.advanceTimersByTime(CALL_AUDIO_REPORT_MS / 2);
+    voice.pauseByUser();
+    vi.advanceTimersByTime(CALL_AUDIO_REPORT_MS);
+    await flush();
+    expect(reports(calls)).toEqual([]);
+    await voice.end("ended by you");
+  });
+
+  it("reads only audio from the statistics, and nothing when there are none", () => {
+    expect(legAudioStats(null)).toEqual({ stats: null });
+    expect(legAudioStats(new Map([["a", { type: "outbound-rtp", kind: "audio", packetsSent: Number.NaN }]]) as unknown as RTCStatsReport)).toEqual({ outPackets: null });
   });
 });
