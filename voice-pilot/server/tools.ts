@@ -28,7 +28,7 @@ import type { BbPort, ThreadInfo } from "./bb-port";
 import { linkLabel, linkTarget, type LinkTarget } from "./links";
 import { PromptChangeSchema, SUMMARY_MAX } from "../shared/prompt-edit";
 import type { DebugLog } from "./debug-log";
-import { RateLimit, SendGate, askedToDeny, saidYes } from "./policy";
+import { RateLimit, SendGate, askedToDeny, saidYes, type Answer } from "./policy";
 import type { StageRequest, StageResult } from "./prompt-edits";
 import { errorText, type Clock } from "./ports";
 import { LinkList, linkBrief, linksIn, parts, readableReply } from "./rich";
@@ -221,11 +221,11 @@ export interface ToolDeps {
   clock: Clock;
   debug: DebugLog;
   /**
-   * Whether every utterance after `from` and by `to` was transcribed: false when one failed or never came, so
-   * words may be missing. Without it, every answer counts as complete.
+   * The user's answer after `from` and by `to`, read once: their words and whether all of it was transcribed
+   * (`UtteranceLog.answer`). A denial, a yes to a read-back and a question's answer are taken on it alone.
    */
-  complete?(from: number, to: number): Promise<boolean>;
-  /** What the user said after `from` and by `to`, word for word; null for nothing. */
+  answer(from: number, to: number): Promise<Answer>;
+  /** What the user said after `from` and by `to`, word for word; null for nothing. For context, never for a decision. */
   words(from: number, to: number): Promise<string | null>;
   /** Shows a thread in the window holding the call; `label` is what its session card says was opened. */
   open(threadId: string, label?: string): Promise<boolean | null>;
@@ -341,7 +341,7 @@ interface ReadEntry {
 }
 
 /** What a decision on words that are not all there answers: they are spent, and a fresh answer is asked for. */
-const INCOMPLETE = "Part of what the user said since could not be transcribed, so their answer may be missing words (a \"no, wait\"). Ask them again, and wait for a fresh answer.";
+const INCOMPLETE = "Part of what the user said since could not be transcribed, so their answer may be missing words (a \"no, wait\"). Nothing was done. Ask them again, and wait for a fresh answer.";
 
 /** One session's tools: what was read, a link that waits for a yes, and the limits on sends. */
 export class VoiceTools {
@@ -620,17 +620,9 @@ export class VoiceTools {
     // (another question it asked after takes the words said after it), and in words no other answer used.
     const to = Math.min(askedAt, heard.until ?? askedAt);
     const from = Math.max(heard.heardAt, this.consumedTo);
-    const words = await this.deps.words(from, to);
-    if (!(await this.answerComplete(from, to))) return { expired: INCOMPLETE };
+    const { words, complete } = await this.deps.answer(from, to);
+    if (!complete) return { expired: INCOMPLETE };
     return { yes: saidYes(words), words };
-  }
-
-  /**
-   * Whether the user's words after `from` and by `to` are all there: a decision (a denial, a yes to a read-back)
-   * is taken only on a fresh, complete answer, never on what is left of one whose transcript failed or never came.
-   */
-  private async answerComplete(from: number, to: number): Promise<boolean> {
-    return this.deps.complete === undefined || (await this.deps.complete(from, to));
   }
 
   /** The user's own words for the request behind a send, word for word: null when there are none. */
@@ -809,7 +801,14 @@ export class VoiceTools {
     if (picks.length === 0) return fail("Give the user's answer to each question.");
     // Every answer, an option as much as free text, is in words the user said for it: since it was read, and
     // since the last answer to any question (review pass 3).
-    const words = await this.deps.words(Math.max(wordsFrom, this.consumedTo), askedAt);
+    const { words, complete } = await this.deps.answer(Math.max(wordsFrom, this.consumedTo), askedAt);
+    // Part of the answer could not be transcribed: nothing is kept or sent, the question stays open, and those words
+    // are spent, so the answer to asking again is taken on its own. "The first one" and then a failed transcript once
+    // sent the first option (astra review 2, pass 4, finding 37).
+    if (!complete) {
+      this.read.set(key, { ...found.entry, wordsFrom: askedAt });
+      return fail(INCOMPLETE);
+    }
     if (words === null) return fail("The user has not answered since it was read. Ask them, and wait for their answer.");
     // A form of several questions takes one answer at a time, to the question asked: the next one in order. One
     // "the second one" once answered the question asked and the one after it, unasked (astra review pass 4,
@@ -888,8 +887,8 @@ export class VoiceTools {
     if (!pending.canDeny) return fail("bb does not offer to deny it. It is decided in bb.");
     // On the user's own words since it was read, asking to deny it: never on the model's say-so.
     const from = Math.max(wordsFrom, this.consumedTo);
-    const words = await this.deps.words(from, askedAt);
-    if (!(await this.answerComplete(from, askedAt))) {
+    const { words, complete } = await this.deps.answer(from, askedAt);
+    if (!complete) {
       this.read.set(`${pending.threadId}/${pending.interactionId}`, { ...found.entry, wordsFrom: askedAt });
       return fail(INCOMPLETE);
     }

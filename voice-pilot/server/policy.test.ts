@@ -77,18 +77,33 @@ describe("UtteranceLog", () => {
     const start = clock.now() - 1;
     log.committed("a");
     log.transcribed("a", "Deny it.");
-    expect(await log.complete(start, clock.now())).toBe(true);
+    expect(await log.answer(start, clock.now())).toEqual({ words: "Deny it.", complete: true });
     await clock.advance(1);
     log.committed("b");
     log.failed("b");
-    expect(await log.complete(start, clock.now())).toBe(false);
-    expect(await log.between(start, clock.now())).toBe("Deny it.");
+    expect(await log.answer(start, clock.now())).toEqual({ words: "Deny it.", complete: false });
     await clock.advance(1);
     const later = clock.now() - 1;
     log.committed("c");
-    const waiting = log.complete(later, clock.now());
+    const waiting = log.answer(later, clock.now());
     await clock.advance(TRANSCRIPT_WAIT_MS);
-    expect(await waiting).toBe(false);
+    expect(await waiting).toEqual({ words: null, complete: false });
+  });
+
+  // Astra review 2, pass 4, finding 31: words and completeness read in two waits let a transcript that came after the
+  // first wait ("No, wait") make the earlier words ("Deny it.") count as the whole answer.
+  it("reads an answer's words and whether it is complete together, once", async () => {
+    const clock = new FakeClock();
+    const log = new UtteranceLog(clock);
+    const start = clock.now() - 1;
+    log.committed("a");
+    log.transcribed("a", "Deny it.");
+    await clock.advance(1);
+    log.committed("b");
+    const reading = log.answer(start, clock.now());
+    await clock.advance(TRANSCRIPT_WAIT_MS);
+    log.transcribed("b", "No, wait.");
+    expect(await reading).toEqual({ words: "Deny it.", complete: false });
   });
 
   it("gives what was said between two moments, word for word and in order", async () => {

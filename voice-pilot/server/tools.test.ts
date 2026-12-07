@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { DebugLog } from "./debug-log";
-import { UtteranceLog } from "./policy";
+import { TRANSCRIPT_WAIT_MS, UtteranceLog } from "./policy";
 import { PromptEdits } from "./prompt-edits";
 import { TOOLS, VoiceTools, roughly, type ToolDeps } from "./tools";
 import { FakeBb, FakeClock, commandApproval, fileChangeApproval, providerQuestion, thread } from "./testing/fakes";
@@ -22,7 +22,7 @@ function setup(extra: Partial<ToolDeps> = {}) {
     clock,
     debug,
     words: (from, to) => utterances.between(from, to),
-    complete: (from, to) => utterances.complete(from, to),
+    answer: (from, to) => utterances.answer(from, to),
     open: async (id) => {
       opened.push(id);
       return true;
@@ -55,12 +55,20 @@ function setup(extra: Partial<ToolDeps> = {}) {
     utterances.committed(`u${n}`);
     utterances.failed(`u${n}`);
   };
+  /** The user says something whose transcript comes only when the returned function is called with it. */
+  const sayLate = async () => {
+    await clock.advance(500);
+    n += 1;
+    const id = `u${n}`;
+    utterances.committed(id);
+    return (text: string) => utterances.transcribed(id, text);
+  };
   /** A tool call from a response that starts now. */
   const run = async (name: string, args: Record<string, unknown> = {}) => {
     await clock.advance(200);
     return tools.run(name, args, clock.now());
   };
-  return { clock, bb, debug, tools, opened, links, sent, say, garbled, run, ended: () => ended, muted: () => muted, focus: (id: string | null) => (focused = id) };
+  return { clock, bb, debug, tools, opened, links, sent, say, sayLate, garbled, run, ended: () => ended, muted: () => muted, focus: (id: string | null) => (focused = id) };
 }
 
 describe("the tool list", () => {
@@ -236,6 +244,23 @@ describe("open_link", () => {
     expect(links).toEqual([]);
   });
 
+  // Astra review 2, pass 4, finding 31: words and completeness read in two waits; "No, wait" coming after the first
+  // completed the answer, and the yes before it opened the link.
+  it("does not open on a yes whose answer was still being transcribed when it was read", async () => {
+    const { run, say, sayLate, clock, tools, links } = setup();
+    const url = "https://github.com/acme/web/pulls";
+    await run("open_link", { url });
+    await say("yes, open it");
+    const late = await sayLate();
+    await clock.advance(200);
+    const result = tools.run("open_link", { url }, clock.now());
+    await clock.advance(1);
+    await clock.advance(TRANSCRIPT_WAIT_MS);
+    late("No, wait.");
+    expect(await result).toMatchObject({ ok: false, error: expect.stringContaining("could not be transcribed") });
+    expect(links).toEqual([]);
+  });
+
   // Astra review pass 6, finding 31: the read-back used the card's short label, so two addresses differing in scheme
   // and host read the same, and a long one was cut with an ellipsis. It reads the whole address.
   it("reads back the whole address of a link the voice wrote, scheme and host included, never cut", async () => {
@@ -382,6 +407,23 @@ describe("bb's questions", () => {
     const read = await run("read_question", { thread_id: "thr_a" });
     expect(read).toMatchObject({ ok: true, waiting: [{ interaction_id: "int_q1", kind: "question", read_aloud: expect.stringContaining("1. Postgres") }] });
     expect(bb.answers).toEqual([]);
+  });
+
+  // Astra review 2, pass 4, finding 37: "The first one" and then an utterance whose transcript failed sent Postgres and
+  // closed the question; the lost words could have been "no, SQLite". The same rule as a denial: a complete answer.
+  it("stay open when part of the answer could not be transcribed, and take a fresh one", async () => {
+    const { run, bb, say, garbled } = withQuestion();
+    await run("read_question", { thread_id: "thr_a" });
+    await say("The first one.");
+    await garbled();
+    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["1"] }] })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("could not be transcribed"),
+    });
+    expect(bb.answers).toEqual([]);
+    expect(bb.pending.get("thr_a")).toHaveLength(1);
+    await say("The second one.");
+    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: true, answered: "SQLite" });
   });
 
   it("are answered with the user's choice, and the result says what was sent", async () => {
@@ -732,6 +774,22 @@ describe("approvals", () => {
     expect(bb.decisions).toEqual([]);
     await say("Deny it.");
     expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: true, sent: "deny it" });
+  });
+
+  // Astra review 2, pass 4, finding 31: the same with a late transcript: "Deny it." was read after one wait, and
+  // "No, wait." coming during a second made the answer complete, so the request was denied.
+  it("are not denied on words read before the rest of the answer was transcribed", async () => {
+    const { run, bb, say, sayLate, clock, tools } = withApproval();
+    await run("read_question", { thread_id: "thr_a" });
+    await say("Deny it.");
+    const late = await sayLate();
+    await clock.advance(200);
+    const result = tools.run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" }, clock.now());
+    await clock.advance(1);
+    await clock.advance(TRANSCRIPT_WAIT_MS);
+    late("No, wait.");
+    expect(await result).toMatchObject({ ok: false, error: expect.stringContaining("could not be transcribed") });
+    expect(bb.decisions).toEqual([]);
   });
 
   it("need a read first, and a deny bb offers", async () => {

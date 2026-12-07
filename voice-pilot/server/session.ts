@@ -402,7 +402,7 @@ export class VoiceSession {
       clock: deps.clock,
       debug: this.debug,
       words: (from, to) => this.utterances.between(from, to),
-      complete: (from, to) => this.utterances.complete(from, to),
+      answer: (from, to) => this.utterances.answer(from, to),
       open: (threadId, label) => {
         this.debug.add("session", `Showing a thread in the window holding the call: ${threadId}`);
         return this.inWindow((openId) => ({ sessionId: this.id, type: "open", threadId, ...(label === undefined ? {} : { label }), openId }));

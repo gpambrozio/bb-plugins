@@ -34,6 +34,25 @@ const KEPT = 40;
 /** The most of your words one read returns; the oldest segments go first. */
 export const MAX_WORDS_CHARS = 4_000;
 
+/** What the user said in a span, and whether all of it was transcribed (`UtteranceLog.answer`). */
+export interface Answer {
+  words: string | null;
+  complete: boolean;
+}
+
+/** Transcripts joined in order, kept to `MAX_WORDS_CHARS` (the oldest dropped first); null for nothing. */
+function joined(texts: readonly string[]): string | null {
+  const said = texts.filter((text) => text !== "");
+  const kept: string[] = [];
+  let length = -1;
+  for (const text of said.reverse()) {
+    if (length + 1 + text.length > MAX_WORDS_CHARS) break;
+    kept.unshift(text);
+    length += 1 + text.length;
+  }
+  return kept.length === 0 ? null : kept.join(" ");
+}
+
 export class UtteranceLog {
   private readonly items: Utterance[] = [];
   private waiters: (() => void)[] = [];
@@ -61,14 +80,17 @@ export class UtteranceLog {
   }
 
   /**
-   * Whether every utterance after `from` and by `to` has its transcript, once those still on their way have had
-   * `TRANSCRIPT_WAIT_MS`: false when one failed or never came. A denial or a yes is taken only on a complete answer:
-   * "Deny it" followed by an utterance whose transcript failed ("No, wait", for all anyone knows) once denied
-   * (astra review 2, pass 3, finding 31).
+   * The user's answer after `from` and by `to`: their words (as `between`) and whether every utterance in that span
+   * was transcribed, read together once, after one wait of at most `TRANSCRIPT_WAIT_MS`. `complete` is false when a
+   * transcript failed or had not come by then. Every decision taken on the user's words (a denial, a yes to a
+   * read-back, a question's answer) acts only on a complete one: "Deny it" and then an utterance whose transcript
+   * failed ("No, wait", for all anyone knows) once denied (astra review 2, pass 3, finding 31), and words and
+   * completeness read in two waits once let a late "No, wait" complete the earlier words (pass 4, finding 31).
    */
-  async complete(from: number, to: number): Promise<boolean> {
+  async answer(from: number, to: number): Promise<Answer> {
     await this.until(() => this.within(from, to).every((item) => item.text !== null), TRANSCRIPT_WAIT_MS);
-    return this.within(from, to).every((item) => item.text !== null && item.failed !== true);
+    const items = this.within(from, to);
+    return { words: joined(items.map((item) => item.text ?? "")), complete: items.every((item) => item.text !== null && item.failed !== true) };
   }
 
   private within(from: number, to: number): Utterance[] {
@@ -81,18 +103,7 @@ export class UtteranceLog {
    * nothing. Waits for transcripts still on their way. Keeps to `MAX_WORDS_CHARS`, dropping the oldest first.
    */
   async between(from: number, to: number): Promise<string | null> {
-    await this.until(() => this.within(from, to).every((item) => item.text !== null), TRANSCRIPT_WAIT_MS);
-    const said = this.within(from, to)
-      .map((item) => item.text ?? "")
-      .filter((text) => text !== "");
-    const kept: string[] = [];
-    let length = -1;
-    for (const text of said.reverse()) {
-      if (length + 1 + text.length > MAX_WORDS_CHARS) break;
-      kept.unshift(text);
-      length += 1 + text.length;
-    }
-    return kept.length === 0 ? null : kept.join(" ");
+    return (await this.answer(from, to)).words;
   }
 
   /** When the last utterance committed by `to` was committed; null for none. */
