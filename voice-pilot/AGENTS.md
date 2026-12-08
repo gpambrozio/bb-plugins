@@ -218,9 +218,10 @@ the voice.
   words do not tell its news is said again**, once (`tellsNews`: half of the title's words, and for a waiting or a
   failed thread a word that says so, `NEWS_WORDS`; `Announcer.said`, judged when the response is done or as its words
   come after). "I sent your message to Fix the login test" once passed for that thread's waiting announcement (astra
-  review 2, pass 5, finding 43). The news word must be the speaker's own: the thread's title and project words are
-  taken out first, once each, so "I sent your message to Fix approval dialog" does not pass on its title's
-  "approval", and "Retry failed jobs in web failed." still does (pass 6, finding 43). The model reads a response's
+  review 2, pass 5, finding 43). The news word must come after the thread's name, as in the script, and not be the
+  project's: "I sent your message to Fix approval dialog" does not pass on its title's "approval" (pass 6), nor "I
+  sent your question to Fix approval dialog" on the "question" before it (pass 7), and "Retry failed jobs failed."
+  still does (finding 43). The model reads a response's
   instructions with the conversation and answered the talk before it when that was last: in the owner's session of
   2026-12-07 the four announcements asked for right after their news item were told, and the four asked for after
   more talk, or with no item at all (a thread waiting on the user), answered the talk instead, so a waiting question
@@ -270,10 +271,15 @@ the voice.
   server keeps when the screen changed and when speech started, and `current_thread` gives every thread on screen
   from the start of the words its response answers until now (`onScreenSince`); when that is more than one, it names
   them and the voice asks which one the user means before acting. "Stop this thread", said in A, once stopped B, moved
-  to before the voice asked (pass 6, finding 40). `confirmFocus` asks only while its start or resume is current: one
+  to before the voice asked (pass 6, finding 40). Those words start at the first utterance of the request that may
+  hold words (`requestStart`, `UtteranceLog.firstWordsAfter`), not its last: "Stop this thread" in A, a move, and
+  "Please" in B made one request that stopped B (pass 7). And while "this thread" is unclear, no tool that changes a
+  thread (`CHANGES_A_THREAD`) runs until the user has spoken since: one of the threads named, passed straight on,
+  was once stopped (pass 7). `confirmFocus` asks only while its start or resume is current: one
   ended meanwhile once asked for ever, bb answering for a session it no longer had (pass 6, finding 47); and a
   failure ends it only when its report is still the newest, so an older one failing after a newer one was taken
-  does not end a Talk on the right thread (finding 48). A Resume overtaken by a newer one changes neither the newer
+  does not end a Talk on the right thread, nor one whose number a move's own report got taken (passes 6 and 7, finding
+  48). A Resume overtaken by a newer one changes neither the newer
   one's microphone hold nor its stream (pass 5, finding 41). A system mute
   during the start counts once live only while the track is still muted; an ended track always does (finding 21).
   **A peer that fails while the system holds the microphone** (muted not by the user, or ended) pauses as an
@@ -292,7 +298,8 @@ the voice.
   6, finding 49).
   The old leg's words are matched to the response made for them, not to whatever response ends next; transcripts
   still on their way are waited for (`TRANSCRIPT_WAIT_MS`) before its call is hung up, those committed on the call
-  before the renewal began included (`Call.transcribing`, pass 6, finding 36); the answer waits until the new
+  before the renewal began included (`Call.transcribing`, pass 6, finding 36, which a socket drop empties: a
+  transcript lost with it once held up a renewal much later, pass 7, finding 50); the answer waits until the new
   call has the talk (`answerOnPrime`); and words that could not be made out are asked again (`HANDOVER_LOST`) (pass
   5, finding 36). **A call's announcer
   starts nothing until the call has its conversation** (`Announcer.ready`, at priming): an announcement carried to

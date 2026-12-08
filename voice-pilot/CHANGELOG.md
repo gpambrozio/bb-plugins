@@ -16,7 +16,7 @@
 - Send a message to a thread, start a thread in a project, stop a thread or show one on screen, by voice.
   "This thread" is always the one on screen as you said it: right after you move to another thread, the
   microphone waits until Voice Pilot has caught up, and if you move just as you ask, the voice asks which thread
-  you mean. Nothing is merged, archived, deleted or published by voice. Changes go one at a
+  you mean and changes nothing until you say. Nothing is merged, archived, deleted or published by voice. Changes go one at a
   time: one asked for right after another goes a moment later, and past a dozen in five minutes the voice says
   it's too soon and when to try again.
 - Reads everything in a thread's reply, tables, cards and lists included, and opens a link you ask for (a
