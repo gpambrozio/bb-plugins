@@ -44,6 +44,16 @@ this" and spaced retrieval are later phases.
      children, and workflows set a lifecycle owner, so the other checks keep them out.
    - **Manual starts are wider** (`canStartByHand`): any visible, unarchived thread except this plugin's
      own session threads, so a sub-agent thread can be a session's source.
+   - **A child thread's session is a fork, always** (`forkOnly`, issue #123). From bb 0.50.1 every
+     `bb.ui.requestInput` card in a child thread sends its parent a needs-attention notice ("Pending
+     plugin request: …" with the interaction id, get-bb/bb#7729), which invites the parent's agent to
+     answer or cancel the learner's card; bb skips that for any thread with an `originKind` (a fork). So
+     `startLocked` forks a child whatever `sessionLocation` says, refuses "Run it in this thread", refuses
+     (`FORK_ONLY_NO_FORK`) when the provider cannot fork, and when the fork fails deletes the reserved
+     row and refuses instead of falling back to the child. `threadView` says so (`forkOnly`, and
+     `startNote` in place of Start where no fork is possible). Every child counts, even one whose parent
+     notifications are off: one rule, nothing to read. A "here" session a build before 0.4.0 started in a
+     child still resumes there.
    - **The Learning tab.** The fixed "Learning" tab is on the tab bar of every thread the sidebar lists
      (hidden threads are not listed), session threads included, where it shows the session with Pause and
      Finish but no Start. Earlier builds offered it in sub-agent threads only as the action tab
@@ -114,6 +124,8 @@ this" and spaced retrieval are later phases.
 | `app/draft.ts` | The card's unsent answer: restored on mount, saved as the learner types (below) |
 | `app/tab.tsx` | The "Learning" tab, on the tab bar of every listed thread; the retired on-demand tab's clean-up |
 | `app/file-refs.tsx` | File references as links that open the file in bb, at a line or range (below) |
+| `app/context-item.tsx` | The Learning row in bb 0.51's thread context card (below) |
+| `app/message-link.ts` | Opening a thread at one message (`messageSeq`), or the thread on a bb without it (below) |
 | `server/question.ts` | What the server checks of a question before showing it: its length and that its code blocks close |
 | `shared/answer-form.ts`, `app/answer-form.tsx` | Answer forms: the schema, its checks and limits, reading and summarising an answer; the controls in the card and the read-only view (below) |
 | `app/thread-action.ts`, `app/settings-section.tsx` | "Learning offers" in the thread menu; the never-list under settings |
@@ -332,6 +344,28 @@ existed to carry it.
   have the feedback. A later verdict on the same question replaces the text and the turn it passes.
 - **The finish summary stays a message.** It is the turn's last message, so it is what the last card
   sits above.
+
+## The context card and message links (bb 0.51)
+
+- **The context card row is card-only.** `experimental_threadContextItem` (get-bb/bb#8088) is
+  registered with a `card.row` and no `banner`: the context row above the composer would repeat the offer
+  banner and the question card that sit right there. The slot is feature-checked (`registerContextItem`),
+  so a bb before 0.51 loses only the row; `engines.bb` stays 0.48.1. The row reads `threadView` and shows
+  the open session (hosted or started from the thread), else an offer already seen. **Never an unseen
+  offer**: only the banner claims an offer (`offerSeen`), and the caps may hold an unseen one back
+  (invariant 4). The click opens the fixed Learning tab through `experimental_useAppPanel().openTab`.
+- **Where a feedback card sits comes from the app.** bb 0.51 gives message metadata components
+  `messageSeq` (get-bb/bb#7954). The anchor of a feedback card reports it with `placeFeedback` (a change:
+  another plugin is refused) for each of its cards whose stored seq (`exercises.feedback_seq`, migration
+  0.4.0) is lower or unknown. The store keeps only a higher seq: while the turn runs the card follows the
+  turn's newest message, and an older message of the turn on screen (a fold expanded) must not move it
+  back up. A verdict recorded in another turn moves the card, so it clears the seq; one in the same turn
+  keeps it. The server never computes a seq: bb's timeline rows carry one too, but finding the turn's last
+  message there is Herald's placement problem, and the app already knows.
+- **Links fall back to the thread.** `openThreadAt` passes `{ messageSeq }` only for a non-negative
+  integer (bb throws `RangeError` otherwise). A bb before 0.51 passes no seq, so nothing is stored and the
+  tab's links open the thread; an older bb also ignores the option. **Show in thread** shows only where a
+  seq is known; a previous session's **Open thread** goes to its newest feedback seq, or the thread.
 
 ## The agent's replies, and questions that stand on their own
 

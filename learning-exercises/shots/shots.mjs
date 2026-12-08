@@ -527,6 +527,16 @@ export async function shoot({ bb, shots, VARIANTS }) {
     await shots.closePage(page);
   }
 
+  // The thread context card (bb 0.51) at the pane's upper right, with the session's Learning row.
+  for (const [variant, file] of pairs(VARIANTS, "context-card", { size: wide })) {
+    const page = await openThread(shots, variant, timeout, cardReady);
+    const row = page.getByRole("button", { name: /^Learning: / });
+    await row.waitFor();
+    await settle(page);
+    await shots.still(page, file, { around: [row], pad: 24 });
+    await shots.closePage(page);
+  }
+
   // The Orientation section in the Learning tab of the thread that committed, its key files open.
   for (const [variant, file] of pairs(VARIANTS, "orientation", { phone: true, size: wide })) {
     const page = await openThread(shots, variant, retry, offerReady);
@@ -563,6 +573,31 @@ export async function shoot({ bb, shots, VARIANTS }) {
     await shots.still(page, file, { around: [purpose, page.getByLabel("File name"), page.getByRole("button", { name: "Cancel" })] });
     await shots.closePage(page);
   }
+
+  // The demo: the context card's Learning row opens the tab, and the history's Show in thread goes to the
+  // message the feedback card sits above.
+  await shots.video(
+    "message-link-demo",
+    { ...VARIANTS.desktopLight, viewport: { width: 1440, height: 900 } },
+    async (page) => {
+      await page.goto(new URL(`/threads/${timeout}`, page.url()).href, { waitUntil: "networkidle" });
+      await cardReady(page);
+      // Up the transcript, so the jump to the feedback shows.
+      await page.mouse.move(500, 400);
+      await page.mouse.wheel(0, -2400);
+      await page.waitForTimeout(1500);
+      await page.getByRole("button", { name: /^Learning: / }).click();
+      await page.waitForTimeout(1500);
+      await page.getByRole("button", { name: /^Questions and feedback so far/ }).click();
+      const link = page.getByRole("button", { name: "Show in thread" }).first();
+      await link.waitFor();
+      await page.waitForTimeout(1500);
+      await link.click();
+      await page.getByText("Feedback on question 1", { exact: true }).first().waitFor();
+      await page.waitForTimeout(3000);
+    },
+    { formats: ["gif"] },
+  );
 
   // The demo: from the Learning tab's orientation to the walkthrough, and through its chapters.
   await shots.video(

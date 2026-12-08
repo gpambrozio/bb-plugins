@@ -58,6 +58,16 @@ export function canStartByHand(thread: GateThread): boolean {
   return thread.originPluginId !== PLUGIN_ID && thread.visibility === "visible" && thread.archivedAt === null;
 }
 
+/**
+ * A session started by hand from a child (sub-agent) thread runs only in a fork of it. A question card in
+ * the child itself would send its parent a needs-attention notice (bb 0.50.1, get-bb/bb#7729), inviting
+ * the parent's agent to answer or cancel the learner's exercise; bb never notifies for a fork, whatever
+ * its parent.
+ */
+export function forkOnly(thread: Pick<GateThread, "parentThreadId">): boolean {
+  return thread.parentThreadId !== null;
+}
+
 export interface ThreadState {
   optOut: boolean;
   /** Sessions started from this thread that finished. */

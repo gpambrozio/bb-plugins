@@ -13,14 +13,21 @@
  *
  * Nothing is drawn from the timeline itself: a reload, another window and another device read the same
  * stored feedback and the same turn ids.
+ *
+ * Where the card sits is reported back (`placeFeedback`) with bb's link number for that message
+ * (`messageSeq`, bb 0.51), so the Learning tab can open the thread at it. The server keeps the highest
+ * one: while the turn runs the card moves down to newer messages, and it ends on the turn's last one. A bb
+ * before 0.51 passes no seq, and nothing is reported.
  */
 import { experimental_useRpcQuery, type ExperimentalMessageMetadataProps } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
 import { cn } from "@/lib/utils";
 import { rpcContract } from "../shared/contract";
 import type { FeedbackCard as FeedbackCardData, Verdict } from "../shared/types";
+import { useLearningRpc } from "./data";
 import { FileMarkdown } from "./file-refs";
+import { linkSeq } from "./message-link";
 
 export const FEEDBACK_METADATA_ID = "feedback";
 
@@ -107,10 +114,34 @@ function useIsAnchor(message: MessageContext, active: boolean): boolean {
   return active && anchor === id;
 }
 
+/**
+ * Reports the message these cards are drawn above, for each card whose stored place is lower or unknown.
+ * The server keeps the highest and invalidates, so the next read carries it and nothing repeats.
+ */
+function useReportPlacement(threadId: string, cards: readonly FeedbackCardData[], messageSeq: unknown): void {
+  const rpc = useLearningRpc();
+  const rpcRef = useRef(rpc);
+  rpcRef.current = rpc;
+  const seq = linkSeq(messageSeq);
+  const behind = seq === null ? [] : cards.filter((card) => (card.messageSeq ?? -1) < seq).map((card) => [card.sessionId, card.ordinal] as const);
+  const behindKey = JSON.stringify(behind);
+  useEffect(() => {
+    if (seq === null) return;
+    for (const [sessionId, ordinal] of JSON.parse(behindKey) as [string, number][]) {
+      rpcRef.current.call("placeFeedback", { threadId, sessionId, ordinal, messageSeq: seq }).catch((error: unknown) => {
+        // Only the tab's link to the message is lost; the card itself is drawn either way.
+        console.warn(`Learning Exercises: could not record where the feedback on question ${ordinal} of ${sessionId} is: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
+  }, [threadId, behindKey, seq]);
+}
+
 export function FeedbackAboveMessage({ message }: ExperimentalMessageMetadataProps) {
   const { data } = experimental_useRpcQuery({ contract: rpcContract, method: "feedbackCards", input: { threadId: message.threadId } });
   const cards = message.turnId === null ? [] : (data?.cards ?? []).filter((card) => card.turnId === message.turnId);
   const anchor = useIsAnchor(message, cards.length > 0);
+  // A bb before 0.51 passes no `messageSeq`, whatever the typings say.
+  useReportPlacement(message.threadId, anchor ? cards : [], (message as { messageSeq?: unknown }).messageSeq);
   if (!anchor) return null;
   // bb's metadata row is small, muted and aligned to the message's side: the cards take the whole line,
   // set their own size and colour, and leave 10 px before the message.

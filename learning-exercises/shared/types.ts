@@ -111,6 +111,11 @@ export const ExerciseSchema = z.object({
    * next question, read from the event log. Null when there is neither.
    */
   reply: z.string().nullable(),
+  /**
+   * The message the chat's feedback card on this question sits above, as bb numbers it for links
+   * (`messageSeq`, bb 0.51); null until a client on bb 0.51 has drawn the card. Absent from a build before 0.4.0.
+   */
+  messageSeq: z.number().int().nullable().optional(),
 });
 export type Exercise = z.infer<typeof ExerciseSchema>;
 
@@ -125,6 +130,8 @@ export const FeedbackCardSchema = z.object({
   verdict: VerdictSchema.nullable(),
   feedback: z.string(),
   workspace: WorkspaceSchema.nullable(),
+  /** The message the card was last drawn above (`messageSeq`); null until then. Absent from a build before 0.4.0. */
+  messageSeq: z.number().int().nullable().optional(),
 });
 export type FeedbackCard = z.infer<typeof FeedbackCardSchema>;
 
@@ -177,8 +184,18 @@ export const ThreadViewSchema = z.object({
   projectNever: z.boolean(),
   /** True when the plugin's offers are turned off in its settings. */
   offersOffGlobally: z.boolean(),
-  /** Where a session started from this thread runs: a fork, unless the setting or the provider says otherwise. */
+  /**
+   * Where a session started from this thread runs: a fork, unless the setting or the provider says
+   * otherwise. Always a fork in a child thread (`forkOnly`).
+   */
   sessionWhere: SessionModeSchema,
+  /**
+   * A child (sub-agent) thread: a session started here runs only in a side thread, never in this thread,
+   * so its question cards never notify the parent. Absent in a view from a build before 0.4.0.
+   */
+  forkOnly: z.boolean().optional(),
+  /** Why Start is missing where the learner could expect it (a child thread whose provider cannot fork); null otherwise. */
+  startNote: z.string().nullable().optional(),
   /** This thread's workspace, for links in the offer's topic. */
   workspace: WorkspaceSchema.nullable(),
 });

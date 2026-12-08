@@ -35,6 +35,15 @@ chat as a card._
 _The Learning tab with the session in progress: Pause, Finish, and the questions and feedback so far._
 
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/context-card-dark.png">
+  <img alt="The thread context card at the upper right of the thread, with the row Learning: Waiting for your answer, and 1/2 answered at its end" src="docs/screenshots/context-card-light.png">
+</picture>
+
+_On bb 0.51, the thread's context card shows the session in progress; click it to open the Learning tab._
+
+![The context card's Learning row opens the Learning tab, and Show in thread under a piece of feedback opens the thread at that feedback](docs/screenshots/message-link-demo.gif)
+
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/orientation-dark.png">
   <img alt="The Learning tab's Orientation section for Acme API: its purpose, its key files open, and Start orientation session, Read walkthrough, Verify and Export to repo" src="docs/screenshots/orientation-light.png">
 </picture>
@@ -128,6 +137,13 @@ _A question card, the Learning tab and the walkthrough on a phone._
   checkout; it is told not to edit, and Start says so. Orientations are never offered, only started.
   A file with Windows (CRLF) line endings will not pass `showboat verify`: listings are captured
   without the `\r`, so showboat's output never matches (the plugin's own Verify ignores line endings).
+- **In the thread's context card.** On bb 0.51, the card at the upper right of a wide thread pane has a
+  Learning row while a session is under way (its state and how many questions are answered) or an
+  exercise is on offer; it opens the Learning tab. It is not repeated above the composer, where the offer
+  and the question card already are.
+- **Back to the exact message.** On bb 0.51, each piece of feedback in the Learning tab has **Show in
+  thread**, which opens the session's thread at the message the feedback card sits above, and a previous
+  session's **Open thread** goes back to its last feedback. On an older bb they open the thread.
 - **Files open from the question.** File names in a question, its list of files to open, your past
   answers and an offer are links that open the file in bb, at the line or range the question points to.
 - **Pause and come back.** A paused session — by you, by a 30-minute timeout, or by a bb restart —
@@ -140,7 +156,8 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin learni
 ```
 
 Needs bb 0.48.1 or later, with bb's bundled **Git** plugin on (it reads commits) and, for pull-request
-offers, **GitHub PR Status**.
+offers, **GitHub PR Status**. The context card row and the links to a message need bb 0.51; on an older
+bb they are left out.
 
 ## Settings
 
@@ -170,8 +187,11 @@ project** are listed under the settings, each with Undo.
   threads, or the threads of plugins listed under *Plugins whose threads get no offers* (automations
   by default; add any plugin's id there).
 - In those threads the Learning tab is still on the tab bar, so you can start or resume a session by
-  hand, with that thread as the source. A session run "here" in a child thread is a turn like any other, so its parent hears when
-  it ends; the side-thread default keeps it out of the child.
+  hand, with that thread as the source. In a child thread the session always runs in a side thread,
+  whatever *Where a session runs* says: from bb 0.50.1 a question waiting in a child thread is reported to
+  its parent, which would invite the parent's agent to answer or cancel your exercise, and bb reports
+  nothing from a side thread. A child thread whose agent cannot open a side thread has no Start, and the
+  tab says why.
 - Each question card counts as "waiting for you" like any question an agent asks, so push
   notifications and Herald announce it.
 - While a card is open it takes the composer's place in that thread: answer, skip or pause it.

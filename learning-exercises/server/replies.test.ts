@@ -166,7 +166,7 @@ describe("feedback passed with the verdict (thr_9fuduh4nry)", () => {
     ports.say(threadId, "Let me check the code.");
     await expect(sessions.feedback(threadId, { verdict: "correct", feedback: `  ${FEEDBACK}\n`, gap: null, concepts: [] })).resolves.toContain("question 1");
     expect(store.exercises(sessionId)[0]).toMatchObject({ verdict: "correct", reply: FEEDBACK });
-    expect(store.feedbackCards(threadId)).toEqual([{ sessionId, ordinal: 1, turnId: "turn_2", verdict: "correct", feedback: FEEDBACK }]);
+    expect(store.feedbackCards(threadId)).toEqual([{ sessionId, ordinal: 1, turnId: "turn_2", verdict: "correct", feedback: FEEDBACK, messageSeq: null }]);
     // The next card and the history show the same text; asking does not replace it with the log's messages.
     ports.advance(1);
     void sessions.ask(threadId, Q2, "tool");
@@ -184,7 +184,7 @@ describe("feedback passed with the verdict (thr_9fuduh4nry)", () => {
     ports.advance(1);
     ports.say(threadId, "Thanks for working through these.");
     await sessions.finishFromAgent(threadId, { summary: "Crown maths.", concepts: [] });
-    expect(store.feedbackCards(threadId)).toEqual([{ sessionId, ordinal: 1, turnId: "turn_8", verdict: "partly", feedback: LAST }]);
+    expect(store.feedbackCards(threadId)).toEqual([{ sessionId, ordinal: 1, turnId: "turn_8", verdict: "partly", feedback: LAST, messageSeq: null }]);
     expect(store.exercises(sessionId)[0]?.reply).toBe(LAST);
   });
 
@@ -196,7 +196,7 @@ describe("feedback passed with the verdict (thr_9fuduh4nry)", () => {
     ports.say(threadId, FEEDBACK);
     ports.advance(1);
     await sessions.feedback(threadId, { verdict: "incorrect", gap: null, concepts: [] });
-    expect(store.feedbackCards(threadId)).toEqual([{ sessionId, ordinal: 1, turnId: "turn_2", verdict: "incorrect", feedback: FEEDBACK }]);
+    expect(store.feedbackCards(threadId)).toEqual([{ sessionId, ordinal: 1, turnId: "turn_2", verdict: "incorrect", feedback: FEEDBACK, messageSeq: null }]);
   });
 
   it("a later verdict on the same question keeps the text and the turn it does not replace, and an unknown turn draws no card", async () => {
@@ -208,10 +208,10 @@ describe("feedback passed with the verdict (thr_9fuduh4nry)", () => {
     expect(store.exercises(sessionId)[0]?.reply).toBe(LAST);
     ports.running.set(threadId, "turn_2");
     await sessions.feedback(threadId, { verdict: "incorrect", gap: null, concepts: [] });
-    expect(store.feedbackCards(threadId)).toEqual([{ sessionId, ordinal: 1, turnId: "turn_2", verdict: "incorrect", feedback: LAST }]);
+    expect(store.feedbackCards(threadId)).toEqual([{ sessionId, ordinal: 1, turnId: "turn_2", verdict: "incorrect", feedback: LAST, messageSeq: null }]);
     ports.running.set(threadId, "turn_3");
     await sessions.feedback(threadId, { verdict: "correct", feedback: "On reflection, right.", gap: null, concepts: [] });
-    expect(store.feedbackCards(threadId)).toEqual([{ sessionId, ordinal: 1, turnId: "turn_3", verdict: "correct", feedback: "On reflection, right." }]);
+    expect(store.feedbackCards(threadId)).toEqual([{ sessionId, ordinal: 1, turnId: "turn_3", verdict: "correct", feedback: "On reflection, right.", messageSeq: null }]);
   });
 
   it("refuses feedback longer than the card takes, and records nothing", async () => {
