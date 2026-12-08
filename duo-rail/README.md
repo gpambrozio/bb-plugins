@@ -104,6 +104,12 @@ A button can:
 | Reload bb | Reloads the page. |
 | Menu | A menu of its own items, each any of the above. More is one. |
 
+| A Settings button, named after its page | Archive thread, with bb's Undo |
+| --- | --- |
+| ![The editor with a button that opens bb's Appearance settings](docs/screenshots/editor-settings-light.png) | ![After Archive thread on the folded cover screen: bb's Thread archived notice with Undo](docs/screenshots/cover-archive-light.png) |
+
+![On the folded cover screen, a Settings button opens bb's Appearance settings, Back returns to the thread, Archive thread archives it, and Undo brings it back](docs/screenshots/duo-rail-settings-archive.gif)
+
 ### The Duo Rail item in the sidebar's footer
 
 Duo Rail adds an item to bb's sidebar footer: a phone symbol named **Duo Rail**. bb lets a plugin open its
