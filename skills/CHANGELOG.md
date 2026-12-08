@@ -5,6 +5,21 @@ Notable changes to `skills`. The other plugins in this repository version separa
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.5.0
+
+### Added
+
+- **Shared skills are labelled.** On bb 0.51 and later, a skill that more than one agent reads, such as
+  one in your shared `~/.agents/skills` folder or a Claude Code plugin's skill that Grok Build reads too,
+  shows a **Shared** label in the list, as on bb's own Skills page. Point at it, or open the skill, to
+  see which agents read it.
+
+### Changed
+
+- **Open in panel** and the command palette's *Skills: show this thread's skills* open the Skills tab
+  the way bb 0.48 and later expect, so they keep working as bb retires the old way. Older bb versions
+  work as before.
+
 ## 0.4.1
 
 ### Fixed

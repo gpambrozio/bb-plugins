@@ -234,9 +234,36 @@ function skillsDirOf(filePath: string): string {
   return filePath.split(separator).slice(0, -2).join(separator);
 }
 
-async function bbEntries(ports: SkillsPorts, workspace: ThreadWorkspace, route: BbSkillRoute): Promise<SkillEntry[]> {
+/**
+ * Every agent that reads each file bb's list names several readers for, keyed
+ * by its `SKILL.md` path: bb 0.51's shared skills. A file one agent reads, and
+ * every row of bb before 0.51, is not in it.
+ */
+export function sharedReadersByPath(skills: readonly BbSkill[]): ReadonlyMap<string, readonly string[]> {
+  const byPath = new Map<string, readonly string[]>();
+  for (const skill of skills) {
+    const providers = providersOf(skill);
+    if (providers.length > 1) byPath.set(skill.filePath, providers);
+  }
+  return byPath;
+}
+
+/**
+ * Marks each entry whose file several agents read, whoever listed it:
+ * discovery finds most shared files (`~/.agents/skills`, a Claude Code
+ * plugin's skills) itself, and only bb's list says who else reads them. The
+ * match is by path, as both scans spell it on the workspace's machine.
+ */
+function withReaders(entries: SkillEntry[], readersByPath: ReadonlyMap<string, readonly string[]>): SkillEntry[] {
+  return entries.map((entry) => {
+    const readers = readersByPath.get(entry.path);
+    return readers === undefined ? entry : { ...entry, readers: [...readers] };
+  });
+}
+
+function bbEntries(skills: readonly BbSkill[], workspace: ThreadWorkspace, route: BbSkillRoute): SkillEntry[] {
   const entries: SkillEntry[] = [];
-  for (const skill of await ports.bbSkills(route.scope)) {
+  for (const skill of skills) {
     if (route.serverOwnedOnly && !isServerOwned(skill)) continue;
     const source = sourceFor(skill, workspace.provider);
     if (source === null) continue;
@@ -274,21 +301,26 @@ async function loadReported(
 }
 
 /**
- * bb's rows for the list. When they come from another machine than the
- * workspace's (`serverOwnedOnly`), that machine being out of reach must not
- * lose the rest of the list, so the failure travels with the list instead;
- * otherwise it fails the list, as discovery's would.
+ * bb's rows for the list, and who reads each shared file. When they come from
+ * another machine than the workspace's (`serverOwnedOnly`), that machine being
+ * out of reach must not lose the rest of the list, so the failure travels with
+ * the list instead; otherwise it fails the list, as discovery's would. Rows
+ * from another machine say nothing about who reads this machine's files, so
+ * then no file is marked shared.
  */
 async function loadBbEntries(
   ports: SkillsPorts,
   workspace: ThreadWorkspace,
-): Promise<{ entries: SkillEntry[]; error: string | null }> {
+): Promise<{ entries: SkillEntry[]; readersByPath: ReadonlyMap<string, readonly string[]>; error: string | null }> {
   const route = await bbSkillRoute(ports, workspace);
-  if (!route.serverOwnedOnly) return { entries: await bbEntries(ports, workspace, route), error: null };
+  if (!route.serverOwnedOnly) {
+    const skills = await ports.bbSkills(route.scope);
+    return { entries: bbEntries(skills, workspace, route), readersByPath: sharedReadersByPath(skills), error: null };
+  }
   try {
-    return { entries: await bbEntries(ports, workspace, route), error: null };
+    return { entries: bbEntries(await ports.bbSkills(route.scope), workspace, route), readersByPath: new Map(), error: null };
   } catch (error) {
-    return { entries: [], error: error instanceof Error ? error.message : String(error) };
+    return { entries: [], readersByPath: new Map(), error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -297,7 +329,9 @@ export async function listSkills(ports: SkillsPorts, subject: SkillSubject): Pro
   const [discovery, bb] = await Promise.all([ports.discover(workspace), loadBbEntries(ports, workspace)]);
   // Discovery's scopes come first, so a name both define is listed once, under
   // the copy the provider's own search path finds.
-  const skills = dedupeByName([...discovery.skills, ...bb.entries]).sort((a, b) => a.name.localeCompare(b.name));
+  const skills = withReaders(dedupeByName([...discovery.skills, ...bb.entries]), bb.readersByPath).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
   return {
     provider: workspace.provider,
     scanned: discovery.scanned,
@@ -319,7 +353,7 @@ export async function readSkill(ports: SkillsPorts, subject: SkillSubject, skill
   if (!skillId.startsWith(BB_ID_PREFIX)) return ports.readDiscovered(workspace, skillId);
 
   const route = await bbSkillRoute(ports, workspace);
-  const entry = (await bbEntries(ports, workspace, route)).find((candidate) => candidate.id === skillId);
+  const entry = bbEntries(await ports.bbSkills(route.scope), workspace, route).find((candidate) => candidate.id === skillId);
   if (entry === undefined) throw new Error(`Skill not available: ${skillId}`);
   const content = await ports.bbSkillContent(route.scope, skillId.slice(BB_ID_PREFIX.length));
   return { name: entry.name, description: entry.description, path: entry.path, body: parseFrontmatter(content).body };

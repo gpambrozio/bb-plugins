@@ -11,10 +11,14 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import {
   type ComposerMention,
   type ExperimentalComposerCommandRegistration,
+  type ExperimentalPanelController,
   type JsonValue,
   type PluginAppBuilder,
   type PluginAppSlots,
+  type PluginCommandContext,
   type PluginCommandRegistration,
+  type PluginComposerScope,
+  type PluginProvidersState,
   useComposer,
 } from "@get-bb/plugin-sdk/app";
 import { type ComponentType, useState } from "react";
@@ -24,6 +28,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RpcContract } from "../shared/contract";
 import type { SkillDocument, SkillEntry, SkillList } from "../shared/skills";
 
+import { readerNames } from "./browser";
 import { SkillsComposerButton } from "./composer-button";
 import { SkillsPopup, toggleSkillsPopup } from "./composer-popup";
 import { SKILLS_ICON } from "./icons";
@@ -35,6 +40,21 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+/** A thread composer's scope; bb 0.51 adds the thread's project and environment (get-bb/bb#8051). */
+function threadScope(threadId: string): PluginComposerScope {
+  return { kind: "thread", threadId, projectId: "proj_example", environmentId: "env_example" };
+}
+
+function queuedScope(): PluginComposerScope {
+  return {
+    kind: "queued-message",
+    threadId: "thr_example",
+    queuedMessageId: "msg_example",
+    projectId: "proj_example",
+    environmentId: "env_example",
+  };
+}
 
 function entry(name: string, kind: SkillEntry["source"]["kind"], label: string, extra: Partial<SkillEntry> = {}): SkillEntry {
   return {
@@ -86,7 +106,7 @@ const rpc = {
 function renderPanel(
   options: {
     list?: () => SkillList;
-    composer?: { text?: string; mentions?: readonly ComposerMention[]; scope?: { kind: "thread"; threadId: string } };
+    composer?: { text?: string; mentions?: readonly ComposerMention[]; scope?: PluginComposerScope };
     params?: JsonValue;
   } = {},
 ) {
@@ -95,7 +115,7 @@ function renderPanel(
     { threadId: "thr_example", params: options.params ?? null },
     {
       rpc: { ...rpc, list: options.list ?? rpc.list },
-      composer: { scope: { kind: "thread", threadId: "thr_example" }, ...options.composer },
+      composer: { scope: threadScope("thr_example"), ...options.composer },
     },
   );
 }
@@ -146,23 +166,26 @@ describe("registrations", () => {
         return wasOpen;
       },
     } as unknown as Parameters<ExperimentalComposerCommandRegistration["run"]>[0]["composer"];
-    await composerCommands[0]?.run({ composer });
+    // The command reads only its composer.
+    const composerContext = { composer } as Parameters<ExperimentalComposerCommandRegistration["run"]>[0];
+    await composerCommands[0]?.run(composerContext);
     expect(open).toBe(true);
-    await composerCommands[0]?.run({ composer });
+    await composerCommands[0]?.run(composerContext);
     expect(open).toBe(false);
     expect(commands.map((registration) => registration.id)).toEqual(["open"]);
     const [command] = commands;
-    expect(command?.isAvailable?.({ threadId: null, projectId: null, openPanel: () => true })).toBe(false);
+    // The palette command reads only the thread and the panel.
     const opened: unknown[] = [];
-    await command?.run({
-      threadId: "thr_example",
-      projectId: null,
-      openPanel: (options) => {
+    const panel = {
+      openTab: (options: unknown) => {
         opened.push(options);
         return true;
       },
-    });
-    expect(opened).toEqual([{ actionId: "skills" }]);
+    };
+    const context = (threadId: string | null) => ({ threadId, projectId: null, panel }) as unknown as PluginCommandContext;
+    expect(command?.isAvailable?.(context(null))).toBe(false);
+    await command?.run(context("thr_example"));
+    expect(opened).toEqual([{ tab: { id: "skills", context: { kind: "thread" }, availability: "action" } }]);
   });
 });
 
@@ -366,7 +389,7 @@ describe("the panel", () => {
   });
 
   it("offers no Add to chat when the composer it would write to is another thread's", async () => {
-    renderPanel({ composer: { scope: { kind: "thread", threadId: "thr_other" } } });
+    renderPanel({ composer: { scope: threadScope("thr_other") } });
     fireEvent.click(await screen.findByText("deploy"));
     await screen.findByText("Description for deploy");
     expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
@@ -401,7 +424,7 @@ function popupHost(handle: ReturnType<typeof useComposer>) {
   return host;
 }
 
-function renderComposer(component: ComponentType, options: { openThreadPanel?: () => boolean } = {}) {
+function renderComposer(component: ComponentType, options: { experimental_panel?: Partial<ExperimentalPanelController> } = {}) {
   let host: ReturnType<typeof popupHost> | undefined;
   function WithHost() {
     const composer = useComposer();
@@ -411,7 +434,7 @@ function renderComposer(component: ComponentType, options: { openThreadPanel?: (
   }
   const rendered = renderSlot<object, RpcContract>({ component: WithHost }, {}, {
     rpc,
-    composer: { scope: { kind: "thread", threadId: "thr_example" } },
+    composer: { scope: threadScope("thr_example") },
     ...options,
   });
   return { ...rendered, host: () => host! };
@@ -426,7 +449,7 @@ describe("the composer button", () => {
   it("draws nothing in a queued message's editor", () => {
     const { container } = renderSlot<object, RpcContract>({ component: SkillsComposerButton }, {}, {
       rpc,
-      composer: { scope: { kind: "queued-message", threadId: "thr_example", queuedMessageId: "msg_example" } },
+      composer: { scope: queuedScope() },
     });
     expect(container.textContent).toBe("");
   });
@@ -468,7 +491,7 @@ describe("the composer popup", () => {
         },
       },
       {},
-      { rpc: { ...rpc, list: () => answer }, composer: { scope: { kind: "thread", threadId: "thr_example" } } },
+      { rpc: { ...rpc, list: () => answer }, composer: { scope: threadScope("thr_example") } },
     );
     await screen.findByRole("button", { name: "Skills: 6" });
     answer = { ...LIST, skills: LIST.skills.slice(1) };
@@ -501,7 +524,7 @@ describe("the composer popup", () => {
       {},
       {
         rpc: { ...rpc, list: () => new Promise<SkillList>((resolve, reject) => scans.push({ resolve, reject })) },
-        composer: { scope: { kind: "thread", threadId: "thr_example" } },
+        composer: { scope: threadScope("thr_example") },
       },
     );
     await waitFor(() => expect(scans).toHaveLength(1));
@@ -570,7 +593,7 @@ describe("the composer popup", () => {
         },
       },
       {},
-      { rpc, composer: { scope: { kind: "thread", threadId: "thr_example" } } },
+      { rpc, composer: { scope: threadScope("thr_example") } },
     );
     const popup = await screen.findByTestId("skills-popup");
     const row = (await screen.findByText("deploy")).closest("button")!;
@@ -626,7 +649,7 @@ describe("the composer popup", () => {
         },
       },
       {},
-      { rpc, composer: { scope: { kind: "thread", threadId: "thr_example" } } },
+      { rpc, composer: { scope: threadScope("thr_example") } },
     );
     fireEvent.mouseDown(await screen.findByText("Project"));
     fireEvent.mouseDown(screen.getByText("Skills"));
@@ -634,24 +657,33 @@ describe("the composer popup", () => {
   });
 
   it("opens the panel, closing itself", async () => {
-    const { inspection, host } = renderComposer(SkillsPopup, { openThreadPanel: () => true });
+    const { inspection, host } = renderComposer(SkillsPopup, { experimental_panel: { openTab: () => true } });
     host().open = true;
     await screen.findByText("deploy");
     fireEvent.click(screen.getByRole("button", { name: "Open in panel" }));
-    expect(inspection.navigateCalls).toEqual([{ method: "openThreadPanel", options: { actionId: "skills" } }]);
+    expect(inspection.experimental_panelCalls).toEqual([{ method: "openTab", options: { tab: { id: "skills", context: { kind: "thread" }, availability: "action" } } }]);
     expect(host().open).toBe(false);
   });
 
+  it("says so when the surface has no side panel to open", async () => {
+    const error = vi.spyOn(toast, "error").mockImplementation(() => 0);
+    renderComposer(SkillsPopup, { experimental_panel: { openTab: () => false } });
+    await screen.findByText("deploy");
+    fireEvent.click(screen.getByRole("button", { name: "Open in panel" }));
+    expect(error).toHaveBeenCalledWith("This view has no side panel. Open the thread itself to see the Skills panel.");
+    error.mockRestore();
+  });
+
   it("opens the panel on the skill it is showing", async () => {
-    const { inspection } = renderComposer(SkillsPopup, { openThreadPanel: () => true });
+    const { inspection } = renderComposer(SkillsPopup, { experimental_panel: { openTab: () => true } });
     fireEvent.click(await screen.findByText("deploy"));
     await screen.findByText("Description for deploy");
     fireEvent.click(screen.getByRole("button", { name: "Open in panel" }));
-    expect(inspection.navigateCalls).toEqual([
+    expect(inspection.experimental_panelCalls).toEqual([
       {
-        method: "openThreadPanel",
+        method: "openTab",
         options: {
-          actionId: "skills",
+          tab: { id: "skills", context: { kind: "thread" }, availability: "action" },
           title: "Skills: deploy",
           params: { skill: { kind: "discovered", id: "personal:/skills:deploy" } },
         },
@@ -660,30 +692,30 @@ describe("the composer popup", () => {
   });
 
   it("opens the panel on a reported entry it is showing", async () => {
-    const { inspection } = renderComposer(SkillsPopup, { openThreadPanel: () => true });
+    const { inspection } = renderComposer(SkillsPopup, { experimental_panel: { openTab: () => true } });
     fireEvent.click(await screen.findByText("explain"));
     fireEvent.click(await screen.findByRole("button", { name: "Open in panel" }));
-    expect(inspection.navigateCalls).toEqual([
+    expect(inspection.experimental_panelCalls).toEqual([
       {
-        method: "openThreadPanel",
-        options: { actionId: "skills", title: "Skills: explain", params: { skill: { kind: "reported", name: "explain" } } },
+        method: "openTab",
+        options: { tab: { id: "skills", context: { kind: "thread" }, availability: "action" }, title: "Skills: explain", params: { skill: { kind: "reported", name: "explain" } } },
       },
     ]);
   });
 
   it("opens the panel on the list again once it is back on its list", async () => {
-    const { inspection } = renderComposer(SkillsPopup, { openThreadPanel: () => true });
+    const { inspection } = renderComposer(SkillsPopup, { experimental_panel: { openTab: () => true } });
     fireEvent.click(await screen.findByText("deploy"));
     fireEvent.click(await screen.findByRole("button", { name: "← All skills" }));
     await screen.findByLabelText("Search skills");
     fireEvent.click(screen.getByRole("button", { name: "Open in panel" }));
-    expect(inspection.navigateCalls).toEqual([{ method: "openThreadPanel", options: { actionId: "skills" } }]);
+    expect(inspection.experimental_panelCalls).toEqual([{ method: "openTab", options: { tab: { id: "skills", context: { kind: "thread" }, availability: "action" } } }]);
   });
 
   it("draws nothing in a queued message's editor", () => {
     const { container } = renderSlot<object, RpcContract>({ component: SkillsPopup }, {}, {
       rpc,
-      composer: { scope: { kind: "queued-message", threadId: "thr_example", queuedMessageId: "msg_example" } },
+      composer: { scope: queuedScope() },
     });
     expect(container.textContent).toBe("");
   });
@@ -914,5 +946,57 @@ describe("the new-thread composer", () => {
     expect(inspection.rpcCalls.filter((call) => call.method === "read").map((call) => call.input)).toEqual([
       { ...newThread("proj_a"), skillId: "personal:/skills:deploy" },
     ]);
+  });
+});
+
+// bb 0.51 lists a skill several agents read as Shared, with its readers
+// (get-bb/bb#7851); the browser labels those rows the same way.
+describe("shared skills", () => {
+  const shared = entry("superpowers:brainstorming", "plugin", "superpowers", { readers: ["claude-code", "acp-grok"] });
+  const sharedList: SkillList = { ...LIST, skills: [...LIST.skills, shared] };
+  const roster = {
+    status: "ready" as const,
+    providers: [
+      { id: "claude-code", displayName: "Claude Code" },
+      { id: "acp-grok", displayName: "Grok Build" },
+    ] as unknown as PluginProvidersState["providers"],
+  };
+
+  function renderShared() {
+    return renderSlot<{ threadId: string; params: JsonValue }, RpcContract>(
+      { component: SkillsPanel },
+      { threadId: "thr_example", params: null },
+      {
+        rpc: {
+          list: () => sharedList,
+          read: ({ skillId }: { skillId: string }) =>
+            skillId === shared.id
+              ? { name: shared.name, description: shared.description, path: shared.path, body: "Brainstorm." }
+              : documentFor(skillId),
+        },
+        providers: roster,
+      },
+    );
+  }
+
+  it("labels a skill several agents read as Shared, naming its readers as bb does", async () => {
+    renderShared();
+    const row = (await screen.findByText("superpowers:brainstorming")).closest("button")!;
+    const badge = within(row).getByText("Shared");
+    expect(badge.getAttribute("title")).toBe("Read by Claude Code, Grok Build");
+    // A skill one agent reads has no label.
+    const single = screen.getByText("deploy").closest("button")!;
+    expect(within(single).queryByText("Shared")).toBeNull();
+  });
+
+  it("names the readers in the skill's detail", async () => {
+    renderShared();
+    fireEvent.click(await screen.findByText("superpowers:brainstorming"));
+    expect(await screen.findByText("Read by Claude Code, Grok Build")).toBeTruthy();
+  });
+
+  it("names readers bb does not list by our name for them, or their id", () => {
+    expect(readerNames(["codex", "acp-new", "claude-code"], new Map())).toBe("acp-new, Claude Code, Codex");
+    expect(readerNames(["acp-grok"], new Map([["acp-grok", "Grok Build"]]))).toBe("Grok Build");
   });
 });

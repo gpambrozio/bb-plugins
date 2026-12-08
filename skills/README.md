@@ -73,6 +73,9 @@ bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.3.0' --plugin skills
   send it. Anything else already typed stays, after the command. (The Paseo plugin invoked the skill
   itself; this one deliberately leaves sending to you.)
 
+On bb 0.51 and later, a skill several agents read, such as one in `~/.agents/skills`, is labelled
+**Shared**, as on bb's Skills page; point at the label, or open the skill, to see which agents read it.
+
 Skills are grouped by where they come from, in the order the provider reads them. A name defined in
 two places is listed once, under the copy that wins. **Built-in skills** and **Built-in commands** are
 what bb's `/` menu offers that no file was found for; they have a description and can be added to the

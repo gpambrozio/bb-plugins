@@ -27,6 +27,8 @@ conversation.
 - Hermes's archived and organisation-mirror folders are left out, as Hermes leaves them out.
 - Every thread also lists the skills bb adds to all threads, and what bb's `/` menu offers that has no
   file, such as an agent's built-in commands.
+- On bb 0.51 and later, a skill several agents read is labelled Shared, with the agents that read it,
+  as on bb's own Skills page.
 - The files are read on the machine the thread runs on, including another enrolled machine.
 
 ## What it needs
