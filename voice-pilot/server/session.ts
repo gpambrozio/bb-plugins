@@ -770,6 +770,8 @@ export class VoiceSession {
     this.generation += 1;
     if (this.pausedAt !== null && this.call === null) return true;
     this.pausedAt ??= this.clock.now();
+    // A change read back and waiting for a yes is over: once back, the user confirms it again if still wanted.
+    this.tools.forget("the session paused");
     const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
     this.carryAnnouncements(calls);
     // Back from the pause, the ten quiet minutes start over.

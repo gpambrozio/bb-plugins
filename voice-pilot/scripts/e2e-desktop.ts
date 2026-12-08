@@ -122,6 +122,16 @@ function lastToolResult(_page: Page, since: number, tool: string): string | null
   return debugEntries().filter((entry) => entry.at > since && entry.title === `Tool answer: ${tool}`).at(-1)?.text ?? null;
 }
 
+/**
+ * Every change is read back for the user's yes: once the voice read back the change `tool` proposed since `since` and
+ * fell quiet, the user says yes. Answers when the yes was said.
+ */
+async function yesToReadBack(page: Page, since: number, tool: string): Promise<number> {
+  await until(`the read-back of ${tool}`, 60_000, () => (lastToolResult(page, since, tool) ?? "").includes("read_back"));
+  await quiet(page);
+  return speak(page, "Yes.");
+}
+
 async function until<T>(what: string, ms: number, check: () => T | null | undefined | false | Promise<T | null | undefined | false>): Promise<T> {
   const started = Date.now();
   for (;;) {
@@ -318,6 +328,7 @@ try {
 
   // 3. The spoken choice answers it, and the voice says back what was sent.
   const answeredAt = await speak(page, values.answer);
+  await yesToReadBack(page, answeredAt, "answer_question");
   const resolved = await until("the question to be answered", 45_000, () => {
     const found = interaction(questionId);
     return found.status === "pending" ? null : found;
@@ -350,7 +361,8 @@ try {
     console.log("opened:", opened, "| card:", card, "| new tabs:", popups);
 
     const tellAt = await speak(page, "Tell the release review thread to add a third row for the docs fix, pull request twenty-two, which waits on me.");
-    const told = await until("the message sent", 60_000, () => lastToolResult(page, tellAt, "send_message"));
+    const tellYes = await yesToReadBack(page, tellAt, "send_message");
+    const told = await until("the message sent", 60_000, () => lastToolResult(page, tellYes, "send_message"));
     await quiet(page);
     console.log("told:", told);
     const queued = await until("the finished turn announced", 180_000, () =>
@@ -489,11 +501,13 @@ try {
     if (values.project === undefined) throw new Error("--actions needs --project.");
     const threadsBefore = threadIds(values.project);
     const messagedAt = await speak(page, values.tell);
-    const toldTax = await until("a message in the tax thread", 60_000, () => lastToolResult(page, messagedAt, "send_message"));
+    const messageYes = await yesToReadBack(page, messagedAt, "send_message");
+    const toldTax = await until("a message in the tax thread", 60_000, () => lastToolResult(page, messageYes, "send_message"));
     await quiet(page);
     report.message = { result: toldTax, said: await voiceSaid(page, messagedAt) };
     console.log("message:", toldTax, "| voice said:", report.message);
     const startedAt = await speak(page, "Start a new thread in Demo shop to write a one-line footer for the receipts.");
+    await yesToReadBack(page, startedAt, "start_thread");
     const started = await until("a new thread in the project", 60_000, () => threadIds(values.project ?? "").find((id) => !threadsBefore.includes(id)));
     await quiet(page);
     report.started = { threadId: started, said: await voiceSaid(page, startedAt) };

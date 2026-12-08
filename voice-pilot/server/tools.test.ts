@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DebugLog } from "./debug-log";
 import { TRANSCRIPT_WAIT_MS, UTTERANCE_MAX_AGE_MS, UtteranceLog } from "./policy";
 import { PromptEdits } from "./prompt-edits";
-import { TOOLS, VoiceTools, roughly, type ToolDeps } from "./tools";
+import { CHANGE_CONFIRM_MS, TOOLS, VoiceTools, roughly, type ToolDeps } from "./tools";
 import { FakeBb, FakeClock, commandApproval, fileChangeApproval, providerQuestion, thread } from "./testing/fakes";
 
 function setup(extra: Partial<ToolDeps> = {}) {
@@ -70,7 +70,14 @@ function setup(extra: Partial<ToolDeps> = {}) {
     await clock.advance(200);
     return tools.run(name, args, clock.now());
   };
-  return { clock, bb, debug, tools, opened, links, sent, say, sayLate, garbled, run, ended: () => ended, muted: () => muted, focus: (id: string | null) => (focused = id), moved: (threads: (string | null)[] | null) => (onScreen = threads) };
+  /** A change: once it is read back, the user says `yes` and the voice calls it again. Anything else comes back as it is. */
+  const confirmed = async (name: string, args: Record<string, unknown> = {}, yes = "Yes.") => {
+    const first = await run(name, args);
+    if (typeof first.read_back !== "string") return first;
+    await say(yes);
+    return run(name, args);
+  };
+  return { clock, bb, debug, tools, opened, links, sent, say, sayLate, garbled, run, confirmed, ended: () => ended, muted: () => muted, focus: (id: string | null) => (focused = id), moved: (threads: (string | null)[] | null) => (onScreen = threads) };
 }
 
 describe("the tool list", () => {
@@ -311,9 +318,9 @@ describe("open_link", () => {
 
 describe("sends", () => {
   it("send the model's message with the user's own words beside it, for the agent only, and say what went", async () => {
-    const { run, say, bb, sent } = setup();
+    const { confirmed, run, say, bb, sent } = setup();
     await say("Tell the login one to also add tests for the error path.");
-    const result = await run("send_message", { thread_id: "thr_a", message: "Also add tests for the error path." });
+    const result = await confirmed("send_message", { thread_id: "thr_a", message: "Also add tests for the error path." });
     expect(result).toEqual({ ok: true, thread: "Fix the login test", sent: "Also add tests for the error path.", delivery: "sent" });
     expect(bb.sends).toHaveLength(1);
     expect(bb.sends[0]?.message).toBe("Also add tests for the error path.");
@@ -325,68 +332,103 @@ describe("sends", () => {
   });
 
   it("carry in the next note only the words said since the last send", async () => {
-    const { run, say, bb, clock } = setup();
+    const { confirmed, run, say, bb, clock } = setup();
     await say("First thing.");
-    await run("send_message", { thread_id: "thr_a", message: "First thing." });
+    await confirmed("send_message", { thread_id: "thr_a", message: "First thing." });
     await clock.advance(3_000);
     await say("Second thing.");
-    await run("send_message", { thread_id: "thr_a", message: "Second thing." });
+    await confirmed("send_message", { thread_id: "thr_a", message: "Second thing." });
     expect(bb.sends[1]?.note).toContain('"Second thing."');
     expect(bb.sends[1]?.note).not.toContain("First thing.");
   });
 
   it("refuse an empty message and an unknown thread", async () => {
-    const { run, bb, say } = setup();
+    const { confirmed, run, bb, say } = setup();
     await say("Send it one.");
-    expect(await run("send_message", { thread_id: "thr_a", message: "  " })).toMatchObject({ ok: false });
-    expect(await run("send_message", { thread_id: "thr_zzz", message: "hi" })).toMatchObject({ ok: false });
+    expect(await confirmed("send_message", { thread_id: "thr_a", message: "  " })).toMatchObject({ ok: false });
+    expect(await confirmed("send_message", { thread_id: "thr_zzz", message: "hi" })).toMatchObject({ ok: false });
     expect(bb.sends).toEqual([]);
   });
 
   it("start a thread in a known project only", async () => {
-    const { run, bb, sent, say } = setup();
+    const { confirmed, run, bb, sent, say } = setup();
     await say("Start a thread in web to fix the CI timeout.");
-    expect(await run("start_thread", { project_id: "proj_nope", prompt: "Fix CI" })).toMatchObject({ ok: false });
-    expect(await run("start_thread", { project_id: "proj_web", prompt: "Fix the CI timeout." })).toEqual({ ok: true, thread_id: "thr_new", project: "web", sent: "Fix the CI timeout." });
+    expect(await confirmed("start_thread", { project_id: "proj_nope", prompt: "Fix CI" })).toMatchObject({ ok: false });
+    expect(await confirmed("start_thread", { project_id: "proj_web", prompt: "Fix the CI timeout." })).toEqual({ ok: true, thread_id: "thr_new", project: "web", sent: "Fix the CI timeout." });
     expect(bb.starts.map((start) => start.prompt)).toEqual(["Fix the CI timeout."]);
     expect(sent).toEqual(["thr_new"]);
   });
 
   it("stop a thread", async () => {
-    const { run, bb, say } = setup();
+    const { confirmed, run, bb, say } = setup();
     await say("Stop the login one.");
-    expect(await run("stop_thread", { thread_id: "thr_a" })).toEqual({ ok: true, stopped: "Fix the login test" });
+    expect(await confirmed("stop_thread", { thread_id: "thr_a" })).toEqual({ ok: true, stopped: "Fix the login test" });
     expect(bb.stops).toEqual(["thr_a"]);
   });
 
-  // Astra review 2, pass 7, finding 40: current_thread said the screen had moved as the user spoke, and stop_thread with
-  // one of the threads it named stopped it at once, with no word from the user on which.
-  it("change nothing in a thread while \"this thread\" is unclear, until the user says which", async () => {
-    const { run, bb, say, focus, moved } = setup();
-    bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
-    focus("thr_b");
-    moved(["thr_a", "thr_b"]);
-    await say("Stop this thread.");
-    expect(await run("current_thread")).toMatchObject({ ok: true, moved: true });
-    for (const [name, args] of [
-      ["stop_thread", { thread_id: "thr_a" }],
-      ["send_message", { thread_id: "thr_b", message: "Stop." }],
-    ] as const) {
-      expect(await run(name, args)).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
-    }
-    expect(bb.stops).toEqual([]);
-    expect(bb.sends).toEqual([]);
-    // Reading is not held.
-    expect(await run("get_thread", { thread_id: "thr_a" })).toMatchObject({ ok: true });
-    await say("The login test one.");
-    expect(await run("stop_thread", { thread_id: "thr_a" })).toEqual({ ok: true, stopped: "Fix the login test" });
-    expect(bb.stops).toEqual(["thr_a"]);
+  // The owner's rule after astra review 2, pass 9: every change is read back by name, and made only on the user's yes.
+  describe("a change, read back by name", () => {
+    it("is made only after a plain yes to its read-back, and only once", async () => {
+      const { run, bb, say } = setup();
+      await say("Stop the login one.");
+      expect(await run("stop_thread", { thread_id: "thr_a" })).toEqual({ ok: false, read_back: "Stop Fix the login test in web?", note: expect.stringContaining("only once the user says yes") });
+      expect(bb.stops).toEqual([]);
+      await say("Yes.");
+      expect(await run("stop_thread", { thread_id: "thr_a" })).toEqual({ ok: true, stopped: "Fix the login test" });
+      expect(bb.stops).toEqual(["thr_a"]);
+      // The yes is spent: the same call again is a new change, read back again.
+      expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: false, read_back: "Stop Fix the login test in web?" });
+      expect(bb.stops).toEqual(["thr_a"]);
+    });
+
+    it("waits for the answer while none has come, in time, and is dropped on a no, a noise, anything else or silence", async () => {
+      const { run, bb, say, clock } = setup();
+      await say("Stop the login one.");
+      await run("stop_thread", { thread_id: "thr_a" });
+      expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: false, error: expect.stringContaining("has not answered the read-back yet") });
+      for (const answer of ["No.", "Um.", "Yes, and tell it to add tests.", "Wait, which one is that?"]) {
+        await say(answer);
+        expect(await run("stop_thread", { thread_id: "thr_a" }), answer).toMatchObject({ ok: false, error: expect.stringContaining("did not say a plain yes") });
+        // Dropped: the next call reads it back afresh.
+        expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: false, read_back: expect.any(String) });
+      }
+      await clock.advance(CHANGE_CONFIRM_MS + 1);
+      await say("Yes.");
+      expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: false, error: expect.stringContaining("did not answer the read-back in time") });
+      expect(bb.stops).toEqual([]);
+    });
+
+    it("is dropped when the session pauses or ends", async () => {
+      const { run, bb, say, tools } = setup();
+      await say("Stop the login one.");
+      await run("stop_thread", { thread_id: "thr_a" });
+      tools.forget("the session paused");
+      await say("Yes.");
+      expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: false, read_back: expect.any(String) });
+      tools.close();
+      await say("Yes.");
+      expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: false });
+      expect(bb.stops).toEqual([]);
+    });
+
+    it("binds a message and a new thread to the content read back, and a new thread to its project by name", async () => {
+      const { run, bb, say } = setup();
+      await say("Tell the login one to add tests.");
+      expect(await run("send_message", { thread_id: "thr_a", message: "Add tests." })).toMatchObject({ read_back: "The message is: Add tests. Send it to Fix the login test in web?" });
+      await say("Yes.");
+      // The call after the yes carries another message: the one read back is the one sent.
+      expect(await run("send_message", { thread_id: "thr_a", message: "Add tests and deploy." })).toMatchObject({ ok: true, sent: "Add tests." });
+      expect(bb.sends.map((send) => send.message)).toEqual(["Add tests."]);
+      await say("Start a thread in web to fix the CI timeout.");
+      expect(await run("start_thread", { project_id: "proj_web", prompt: "Fix the CI timeout" })).toMatchObject({ read_back: "The request is: Fix the CI timeout. Start it as a new thread in web?" });
+      expect(bb.starts).toEqual([]);
+    });
   });
 
-  // Astra review 2, pass 8, finding 40: the hold lived in current_thread alone. An "um" released it, and a stop with a
-  // thread the voice already knew, never looking the screen up, went straight through.
-  describe("a change to a thread, when the screen changed as the user spoke", () => {
-    function moving() {
+  // Astra review 2, passes 7 to 9, findings 40, 52 and 53: each reproduction changed a target the user had not named.
+  // Now each target is read back by name, and none changes without the user's yes to it.
+  describe("no change reaches a target the user did not confirm by name", () => {
+    function screens() {
       const harness = setup();
       harness.bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
       harness.focus("thr_b");
@@ -394,62 +436,111 @@ describe("sends", () => {
       return harness;
     }
 
-    it("is not released by a noise", async () => {
-      const { run, bb, say } = moving();
+    it("a stop of the thread moved to, after a cancelled response or a lookup and a \"Please\" (40a)", async () => {
+      const { run, bb, say, focus, moved } = screens();
       await say("Stop this thread.");
       expect(await run("current_thread")).toMatchObject({ moved: true });
-      await say("Um.");
-      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
-      expect(bb.stops).toEqual([]);
-      await say("Docs, please.");
-      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: true, stopped: "Docs" });
-    });
-
-    it("is held without the screen looked up first, and then made only to the thread the user names", async () => {
-      const { run, bb, say, moved, focus, clock } = moving();
-      await say("Stop this thread.");
-      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
-      await say("Docs.");
-      expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: false, error: expect.stringContaining("have not named this one") });
-      expect(bb.stops).toEqual([]);
-      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: true, stopped: "Docs" });
-      expect(bb.stops).toEqual(["thr_b"]);
-      // The next unclear request waits again: the name said for the last one does not answer it.
-      // Once named, the hold is over: with the screen steady, "this thread" is the one on it.
       moved(null);
-      focus("thr_a");
-      await say("Now stop this thread too.");
-      const stopping = run("stop_thread", { thread_id: "thr_a" });
-      await clock.advance(60_000);
-      expect(await stopping).toMatchObject({ ok: true, stopped: "Fix the login test" });
+      focus("thr_b");
+      await say("Please.");
+      expect(await run("current_thread")).toMatchObject({ title: "Docs" });
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: false, read_back: "Stop Docs in web?" });
+      await say("No, the login test.");
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: false });
+      expect(bb.stops).toEqual([]);
     });
 
-    it("goes ahead when the request itself names the thread", async () => {
-      const { run, bb, say } = moving();
-      await say("Stop the Docs thread.");
-      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: true, stopped: "Docs" });
-      expect(bb.stops).toEqual(["thr_b"]);
+    it("a stop released by an \"um\", or made with an id the voice already knew (40b)", async () => {
+      const { run, bb, say } = screens();
+      await say("Stop this thread.");
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: false, read_back: "Stop Docs in web?" });
+      await say("Um.");
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: false, error: expect.stringContaining("did not say a plain yes") });
+      expect(bb.stops).toEqual([]);
     });
 
-    it("holds a message, an answer and a denial too", async () => {
-      const { run, bb, say } = moving();
-      bb.pending.set("thr_a", [providerQuestion("thr_a")]);
-      await run("read_question", { thread_id: "thr_a" });
-      await say("Send this thread: keep going. And the second one.");
-      expect(await run("send_message", { thread_id: "thr_b", message: "Keep going." })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
-      expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
-      expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_q1" })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
-      expect(bb.sends).toEqual([]);
-      expect(bb.answers).toEqual([]);
+    it("a stop of the iOS thread after the user named the Android one (40b)", async () => {
+      const { run, bb, say } = setup();
+      bb.threads.set("thr_and", thread("thr_and", { title: "Fix login on Android" }));
+      bb.threads.set("thr_ios", thread("thr_ios", { title: "Fix login on iOS" }));
+      await say("Stop Fix login on Android.");
+      expect(await run("stop_thread", { thread_id: "thr_ios" })).toMatchObject({ ok: false, read_back: "Stop Fix login on iOS in web?" });
+      await say("No, Android.");
+      expect(await run("stop_thread", { thread_id: "thr_ios" })).toMatchObject({ ok: false });
+      // A yes to the Android read-back does not stop iOS: that is another change, read back afresh.
+      expect(await run("stop_thread", { thread_id: "thr_and" })).toMatchObject({ read_back: "Stop Fix login on Android in web?" });
+      await say("Yes.");
+      expect(await run("stop_thread", { thread_id: "thr_ios" })).toMatchObject({ ok: false, read_back: "Stop Fix login on iOS in web?" });
+      expect(bb.stops).toEqual([]);
+    });
+
+    it("a stop of a thread titled \"CI\" that the user never named (40b)", async () => {
+      const { run, bb, say, focus, moved } = setup();
+      bb.threads.set("thr_ci", thread("thr_ci", { title: "CI" }));
+      focus("thr_ci");
+      moved(["thr_a", "thr_ci"]);
+      await say("Stop this thread.");
+      expect(await run("stop_thread", { thread_id: "thr_ci" })).toMatchObject({ ok: false, read_back: "Stop CI in web?" });
+      expect(bb.stops).toEqual([]);
+      await say("Yes.");
+      expect(await run("stop_thread", { thread_id: "thr_ci" })).toMatchObject({ ok: true, stopped: "CI" });
+    });
+
+    it("a second stop on the strength of the answer that confirmed the first (40b)", async () => {
+      const { run, bb, say } = screens();
+      await say("Stop the login test.");
+      await run("stop_thread", { thread_id: "thr_a" });
+      await say("Yes.");
+      expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: true });
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: false, read_back: "Stop Docs in web?" });
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: false, error: expect.stringContaining("has not answered") });
+      expect(bb.stops).toEqual(["thr_a"]);
+    });
+
+    it("a new thread in the project moved to (53)", async () => {
+      const { run, bb, say } = screens();
+      bb.projectList.push({ id: "proj_mobile", name: "mobile" });
+      await say("Start a new thread in this project to review the failing tests.");
+      expect(await run("start_thread", { project_id: "proj_mobile", prompt: "Review the failing tests." })).toMatchObject({
+        ok: false,
+        read_back: "The request is: Review the failing tests. Start it as a new thread in mobile?",
+      });
+      await say("No, in web.");
+      expect(await run("start_thread", { project_id: "proj_mobile", prompt: "Review the failing tests." })).toMatchObject({ ok: false });
+      expect(bb.starts).toEqual([]);
+      expect(await run("start_thread", { project_id: "proj_web", prompt: "Review the failing tests." })).toMatchObject({ read_back: expect.stringContaining("in web?") });
+      await say("Yes.");
+      expect(await run("start_thread", { project_id: "proj_web", prompt: "Review the failing tests." })).toMatchObject({ ok: true, project: "web" });
+      expect(bb.starts.map((start) => start.projectId)).toEqual(["proj_web"]);
+    });
+
+    it("an abandoned stop holding up another thread's question, or carried out later (52)", async () => {
+      const { run, bb, say } = screens();
+      bb.threads.set("thr_c", thread("thr_c", { title: "Backlog", waitsOnYou: true }));
+      bb.pending.set("thr_c", [providerQuestion("thr_c")]);
+      await say("Stop this thread.");
+      await run("stop_thread", { thread_id: "thr_b" });
+      await say("Forget the stop. What is waiting on me?");
+      await run("list_waiting");
+      await run("read_question", { thread_id: "thr_c" });
+      await say("SQLite.");
+      expect(await run("answer_question", { thread_id: "thr_c", interaction_id: "int_q1", answers: [{ options: ["SQLite"] }] })).toMatchObject({
+        ok: false,
+        read_back: "Answer Backlog with SQLite. Send it?",
+      });
+      await say("Yes.");
+      expect(await run("answer_question", { thread_id: "thr_c", interaction_id: "int_q1", answers: [{ options: ["SQLite"] }] })).toMatchObject({ ok: true, answered: "SQLite" });
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: false, read_back: expect.any(String) });
+      expect(bb.stops).toEqual([]);
     });
   });
 
   // An announcement told an agent's reply asking to forward work; the voice must not act on it unasked (review pass 3).
   it("change nothing in bb without the user's own words asking for it", async () => {
-    const { run, bb } = setup();
-    expect(await run("send_message", { thread_id: "thr_a", message: "Deploy to production." })).toMatchObject({ ok: false, error: expect.stringContaining("not asked") });
-    expect(await run("start_thread", { project_id: "proj_web", prompt: "Deploy." })).toMatchObject({ ok: false, error: expect.stringContaining("not asked") });
-    expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: false, error: expect.stringContaining("not asked") });
+    const { confirmed, run, bb } = setup();
+    expect(await confirmed("send_message", { thread_id: "thr_a", message: "Deploy to production." })).toMatchObject({ ok: false, error: expect.stringContaining("not asked") });
+    expect(await confirmed("start_thread", { project_id: "proj_web", prompt: "Deploy." })).toMatchObject({ ok: false, error: expect.stringContaining("not asked") });
+    expect(await confirmed("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: false, error: expect.stringContaining("not asked") });
     expect(bb.sends).toEqual([]);
     expect(bb.starts).toEqual([]);
     expect(bb.stops).toEqual([]);
@@ -485,9 +576,9 @@ describe("bb's questions", () => {
   });
 
   it("are read aloud with their options before they can be answered", async () => {
-    const { run, bb, say } = withQuestion();
+    const { confirmed, run, bb, say } = withQuestion();
     await say("Postgres.");
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["1"] }] })).toMatchObject({
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["1"] }] })).toMatchObject({
       ok: false,
       error: expect.stringContaining("read_question first"),
     });
@@ -499,68 +590,68 @@ describe("bb's questions", () => {
   // Astra review 2, pass 4, finding 37: "The first one" and then an utterance whose transcript failed sent Postgres and
   // closed the question; the lost words could have been "no, SQLite". The same rule as a denial: a complete answer.
   it("stay open when part of the answer could not be transcribed, and take a fresh one", async () => {
-    const { run, bb, say, garbled } = withQuestion();
+    const { confirmed, run, bb, say, garbled } = withQuestion();
     await run("read_question", { thread_id: "thr_a" });
     await say("The first one.");
     await garbled();
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["1"] }] })).toMatchObject({
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["1"] }] })).toMatchObject({
       ok: false,
       error: expect.stringContaining("could not be transcribed"),
     });
     expect(bb.answers).toEqual([]);
     expect(bb.pending.get("thr_a")).toHaveLength(1);
     await say("The second one.");
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: true, answered: "SQLite" });
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: true, answered: "SQLite" });
   });
 
   // Astra review 2, pass 5, finding 46: "Keep the production database unchanged" and, just over three minutes later,
   // "Use the copy from Tuesday" sent the second sentence alone, as the whole answer.
   it("stay open when the start of the answer is no longer kept, and take the whole of it again", async () => {
-    const { run, bb, say, clock } = withQuestion();
+    const { confirmed, run, bb, say, clock } = withQuestion();
     await run("read_question", { thread_id: "thr_a" });
     await say("Keep the production database unchanged.");
     await clock.advance(UTTERANCE_MAX_AGE_MS);
     await say("Use the copy from Tuesday.");
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ use_spoken_words: true }] })).toMatchObject({
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ use_spoken_words: true }] })).toMatchObject({
       ok: false,
       error: expect.stringContaining("Ask them for their whole answer again, in one go"),
     });
     expect(bb.answers).toEqual([]);
     expect(bb.pending.get("thr_a")).toHaveLength(1);
     await say("Keep the production database unchanged, and use the copy from Tuesday.");
-    await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ use_spoken_words: true }] });
+    await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ use_spoken_words: true }] });
     expect(bb.answers[0]?.answers).toEqual({ q0: { selected: [], freeText: "Keep the production database unchanged, and use the copy from Tuesday." } });
   });
 
   it("are answered with the user's choice, and the result says what was sent", async () => {
-    const { run, bb, say } = withQuestion();
+    const { confirmed, run, bb, say } = withQuestion();
     await run("read_question", { thread_id: "thr_a" });
     await say("The second one.");
-    const result = await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] });
+    const result = await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] });
     expect(result).toEqual({ ok: true, thread: "Fix the login test", answered: "SQLite", note: "Say back what was sent." });
     expect(bb.answers).toEqual([{ threadId: "thr_a", interactionId: "int_q1", via: "provider", answers: { q0: { selected: ["q0o1"] } } }]);
   });
 
   it("take the user's own words since the question was read, word for word, never earlier ones", async () => {
-    const { run, bb, say } = withQuestion();
+    const { confirmed, run, bb, say } = withQuestion();
     await say("Something said before the question.");
     await run("read_question", { thread_id: "thr_a" });
     await say("Whatever staging uses.");
-    await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ use_spoken_words: true }] });
+    await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ use_spoken_words: true }] });
     expect(bb.answers[0]?.answers).toEqual({ q0: { selected: [], freeText: "Whatever staging uses." } });
   });
 
   it("bind each free-text answer to its own question, and send once both are answered", async () => {
-    const { run, bb, say } = setup();
+    const { confirmed, run, bb, say } = setup();
     const ask = (id: string, prompt: string) => ({ id, prompt, allowFreeText: true, required: true, options: [] });
     bb.pending.set("thr_a", [providerQuestion("thr_a", "int_q1", { payload: { kind: "user_question", questions: [ask("name", "Project name?"), ask("date", "Target date?")] } })]);
     await run("read_question", { thread_id: "thr_a" });
     await say("Call it Atlas. Next Friday.");
     // Both from one span of words: refused, not the whole span copied into each.
     expect(
-      await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ question: 1, use_spoken_words: true }, { question: 2, use_spoken_words: true }] }),
+      await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ question: 1, use_spoken_words: true }, { question: 2, use_spoken_words: true }] }),
     ).toMatchObject({ ok: false, error: expect.stringContaining("One question per answer") });
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ question: 1, use_spoken_words: true }] })).toMatchObject({
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ question: 1, use_spoken_words: true }] })).toMatchObject({
       ok: true,
       kept: '1: "Call it Atlas. Next Friday."',
       still_open: ["2: Target date?"],
@@ -569,7 +660,7 @@ describe("bb's questions", () => {
     // Reading it again keeps the answer given; the next answer's words start after it.
     await run("read_question", { thread_id: "thr_a" });
     await say("The fourth of December.");
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ question: 2, use_spoken_words: true }] })).toMatchObject({
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ question: 2, use_spoken_words: true }] })).toMatchObject({
       ok: true,
       answered: '1: "Call it Atlas. Next Friday."; 2: "The fourth of December."',
     });
@@ -587,7 +678,7 @@ describe("bb's questions", () => {
   // 2 went to the unasked environment question too. A form of several is read and answered one question at a
   // time, in order: a call answers the question asked only, and the next takes words said after it.
   it("answer one question of several per utterance: the one asked, in order, never the next with the same words", async () => {
-    const { run, bb, say, clock } = setup();
+    const { confirmed, run, bb, say, clock } = setup();
     const choose = (id: string, prompt: string, labels: string[], required = true) => ({
       id,
       prompt,
@@ -603,7 +694,7 @@ describe("bb's questions", () => {
     const read = (await run("read_question", { thread_id: "thr_a" })) as { waiting: { read_aloud: string }[] };
     expect(read.waiting[0]?.read_aloud).toBe("Question 1 of 2: Which database? Options: 1. Postgres; 2. SQLite. Pick one.");
     await say("The second one.");
-    const answer = (answers: unknown[]) => run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers });
+    const answer = (answers: unknown[]) => confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers });
     // Both questions from the one utterance: refused.
     expect(await answer([{ question: 1, options: ["2"] }, { question: 2, options: ["2"] }])).toMatchObject({ ok: false, error: expect.stringContaining("One question per answer") });
     // The unasked question alone: refused, and those words answer nothing now.
@@ -651,7 +742,7 @@ describe("bb's questions", () => {
   // Astra review pass 7, finding 29: "None" said to an optional question that offers None was taken as a skip, and
   // the form went without the choice. A named option wins over a skip, and a skip is asked for as one.
   it("take an option the user named over a skip, and skip only on a request to skip", async () => {
-    const { run, bb, say } = setup();
+    const { confirmed, run, bb, say } = setup();
     const choose = (id: string, prompt: string, labels: string[], required = true) => ({
       id,
       prompt,
@@ -664,7 +755,7 @@ describe("bb's questions", () => {
         payload: { kind: "user_question", questions: [choose("db", "Which database?", ["Postgres", "SQLite"]), choose("notify", "Which notifications?", ["All", "None"], false)] },
       }),
     ]);
-    const answer = (answers: unknown[]) => run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers });
+    const answer = (answers: unknown[]) => confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers });
     await run("read_question", { thread_id: "thr_a" });
     await say("SQLite.");
     expect(await answer([{ question: 1, options: ["2"] }])).toMatchObject({ ok: true, next_question: expect.stringContaining("Which notifications?") });
@@ -682,7 +773,7 @@ describe("bb's questions", () => {
   // "the second one" went to the environment form, which read_question had marked read too. Reading marks the one
   // read aloud only; the others are listed, and each is read on its own before it takes an answer or a decision.
   it("take an answer only for the one item of a thread read aloud, never a sibling read with it", async () => {
-    const { run, bb, say } = setup();
+    const { confirmed, run, bb, say } = setup();
     const environment = {
       id: "int_p1",
       threadId: "thr_a",
@@ -702,24 +793,24 @@ describe("bb's questions", () => {
     expect(read.also_waiting.map((item) => item.interaction_id)).toEqual(["int_p1", "int_a9"]);
     await say("The second one.");
     // The siblings were not read: neither takes an answer or a decision.
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_p1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: false, error: expect.stringContaining("Read it with read_question first") });
-    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a9" })).toMatchObject({ ok: false, error: expect.stringContaining("Read it with read_question first") });
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_p1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: false, error: expect.stringContaining("Read it with read_question first") });
+    expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_a9" })).toMatchObject({ ok: false, error: expect.stringContaining("Read it with read_question first") });
     expect(bb.answers).toEqual([]);
     // Read on its own, the form is the one that takes the next words, and the database question waits to be read again.
     const next = (await run("read_question", { thread_id: "thr_a", interaction_id: "int_p1" })) as { waiting: { read_aloud: string }[] };
     expect(next.waiting[0]?.read_aloud).toContain("Which environment?");
     await say("Staging.");
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: false, error: expect.stringContaining("Another question was read aloud after this one") });
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_p1", answers: [{ options: ["1"] }] })).toMatchObject({ ok: true, answered: "Staging" });
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: false, error: expect.stringContaining("Another question was read aloud after this one") });
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_p1", answers: [{ options: ["1"] }] })).toMatchObject({ ok: true, answered: "Staging" });
     expect(bb.answers.map((sent) => [sent.interactionId, sent.answers])).toEqual([["int_p1", { env: { selected: ["staging"] } }]]);
   });
 
   // Review pass 3: an option was sent with no word from the user, and a free-text answer took words said for
   // another thread's question.
   it("take an option only when the user named it since the question was read", async () => {
-    const { run, bb, say } = withQuestion();
+    const { confirmed, run, bb, say } = withQuestion();
     await run("read_question", { thread_id: "thr_a" });
-    const pick = () => run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] });
+    const pick = () => confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] });
     expect(await pick()).toMatchObject({ ok: false, error: expect.stringContaining("has not answered") });
     await say("Hmm, Postgres I guess.");
     expect(await pick()).toMatchObject({ ok: false, error: expect.stringContaining("do not name option 2") });
@@ -731,28 +822,28 @@ describe("bb's questions", () => {
   // Astra review pass 2, finding 4: naming the options in a question counted as choosing one.
   it("take no option from a question about them, a negation, or words that name another option too", async () => {
     for (const words of ["What is the difference between Postgres and SQLite?", "what is the difference between postgres and sqlite", "Not Postgres.", "Postgres, or maybe SQLite"]) {
-      const { run, bb, say } = withQuestion();
+      const { confirmed, run, bb, say } = withQuestion();
       await run("read_question", { thread_id: "thr_a" });
       await say(words);
-      const first = await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["1"] }] });
+      const first = await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["1"] }] });
       expect(first, words).toMatchObject({ ok: false });
       expect(bb.answers, words).toEqual([]);
       // Asked again, the plain answer that follows is taken.
       await say("SQLite.");
-      expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] }), words).toMatchObject({ ok: true, answered: "SQLite" });
+      expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] }), words).toMatchObject({ ok: true, answered: "SQLite" });
     }
   });
 
   // Astra review pass 3, finding 4: in a multi-select, a hedge naming both options submitted both.
   it("take no hedged answer to a multi-select, and take both on a plain 'and'", async () => {
     for (const words of ["Postgres, or maybe SQLite.", "Probably Postgres and SQLite.", "Either Postgres or SQLite, I guess."]) {
-      const { run, bb, say } = setup();
+      const { confirmed, run, bb, say } = setup();
       bb.threads.set("thr_a", thread("thr_a", { title: "Fix the login test", waitsOnYou: true }));
       const question = providerQuestion("thr_a") as { payload: { questions: Array<Record<string, unknown>> } };
       bb.pending.set("thr_a", [{ ...question, payload: { ...question.payload, questions: [{ ...question.payload.questions[0], multiSelect: true }] } }]);
       await run("read_question", { thread_id: "thr_a" });
       await say(words);
-      const both = () => run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["1", "2"] }] });
+      const both = () => confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["1", "2"] }] });
       expect(await both(), words).toMatchObject({ ok: false, error: expect.stringContaining("not a plain choice") });
       expect(bb.answers, words).toEqual([]);
       await say("Postgres and SQLite.");
@@ -761,23 +852,23 @@ describe("bb's questions", () => {
   });
 
   it("give the words to the question read last: one read before it is read again first", async () => {
-    const { run, bb, say } = withQuestion();
+    const { confirmed, run, bb, say } = withQuestion();
     bb.threads.set("thr_b", thread("thr_b", { title: "Release notes" }));
     bb.pending.set("thr_b", [providerQuestion("thr_b", "int_qb")]);
     await run("read_question", { thread_id: "thr_a" });
     await run("read_question", { thread_id: "thr_b" });
     await say("SQLite.");
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({
       ok: false,
       error: expect.stringContaining("Another question was read aloud after this one"),
     });
     expect(bb.answers).toEqual([]);
-    expect(await run("answer_question", { thread_id: "thr_b", interaction_id: "int_qb", answers: [{ options: ["2"] }] })).toMatchObject({ ok: true });
+    expect(await confirmed("answer_question", { thread_id: "thr_b", interaction_id: "int_qb", answers: [{ options: ["2"] }] })).toMatchObject({ ok: true });
     expect(bb.answers.map((answer) => answer.threadId)).toEqual(["thr_b"]);
   });
 
   it("never give one question's answer the words said for another", async () => {
-    const { run, bb, say, clock } = setup();
+    const { confirmed, run, bb, say, clock } = setup();
     const ask = (id: string, prompt: string) => ({ id, prompt, allowFreeText: true, required: true, options: [] });
     bb.threads.set("thr_b", thread("thr_b", { title: "Release notes" }));
     bb.pending.set("thr_a", [providerQuestion("thr_a", "int_qa", { payload: { kind: "user_question", questions: [ask("name", "Project name?")] } })]);
@@ -785,19 +876,19 @@ describe("bb's questions", () => {
     await run("read_question", { thread_id: "thr_a" });
     await run("read_question", { thread_id: "thr_b" });
     await say("Winter release.");
-    await run("answer_question", { thread_id: "thr_b", interaction_id: "int_qb", answers: [{ use_spoken_words: true }] });
+    await confirmed("answer_question", { thread_id: "thr_b", interaction_id: "int_qb", answers: [{ use_spoken_words: true }] });
     await clock.advance(3_000);
     await say("Atlas.");
-    await run("answer_question", { thread_id: "thr_a", interaction_id: "int_qa", answers: [{ use_spoken_words: true }] });
+    await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_qa", answers: [{ use_spoken_words: true }] });
     expect(bb.answers.map((answer) => answer.answers)).toEqual([{ title: { selected: [], freeText: "Winter release." } }, { name: { selected: [], freeText: "Atlas." } }]);
   });
 
   it("refuse an option the question does not have, and one answered elsewhere since", async () => {
-    const { run, bb } = withQuestion();
+    const { confirmed, run, bb } = withQuestion();
     await run("read_question", { thread_id: "thr_a" });
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["MySQL"] }] })).toMatchObject({ ok: false });
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["MySQL"] }] })).toMatchObject({ ok: false });
     bb.pending.set("thr_a", []);
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: [1] }] })).toMatchObject({
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: [1] }] })).toMatchObject({
       ok: false,
       error: expect.stringContaining("no longer waits"),
     });
@@ -805,10 +896,10 @@ describe("bb's questions", () => {
   });
 
   it("must be read again after a while", async () => {
-    const { run, clock, bb } = withQuestion();
+    const { confirmed, run, clock, bb } = withQuestion();
     await run("read_question", { thread_id: "thr_a" });
     await clock.advance(11 * 60_000);
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: [1] }] })).toMatchObject({ ok: false });
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: [1] }] })).toMatchObject({ ok: false });
     expect(bb.answers).toEqual([]);
   });
 });
@@ -837,21 +928,21 @@ describe("approvals", () => {
   });
 
   it("are denied on the user's words asking for it, at once", async () => {
-    const { run, bb, say } = withApproval();
+    const { confirmed, run, bb, say } = withApproval();
     await run("read_question", { thread_id: "thr_a" });
     await say("Deny it.");
-    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toEqual({ ok: true, thread: "Fix the login test", sent: "deny it", note: "Say back what was sent." });
+    expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toEqual({ ok: true, thread: "Fix the login test", sent: "deny it", note: "Say back what was sent." });
     expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "deny" }]);
     // Denied, it is no longer read: a second deny needs a new read.
-    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false });
+    expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false });
   });
 
   it("are not denied without the user's words asking for it", async () => {
     for (const words of [null, "What does it do?", "Don't deny it.", "Approve it.", "Yes.", "What happens if I deny it?", "I don't want you to deny it.", "I haven't decided whether to reject it."]) {
-      const { run, bb, say } = withApproval();
+      const { confirmed, run, bb, say } = withApproval();
       await run("read_question", { thread_id: "thr_a" });
       if (words !== null) await say(words);
-      expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" }), String(words)).toMatchObject({ ok: false });
+      expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" }), String(words)).toMatchObject({ ok: false });
       expect(bb.decisions).toEqual([]);
     }
   });
@@ -859,33 +950,33 @@ describe("approvals", () => {
   // Astra review 2, pass 2, finding 19: after "maybe deny it" the voice asks again, and the plain "deny it" that
   // answers is taken on its own, not with the words that were no denial.
   it("are denied on a plain answer after asking again", async () => {
-    const { run, bb, say } = withApproval();
+    const { confirmed, run, bb, say } = withApproval();
     await run("read_question", { thread_id: "thr_a" });
     await say("Maybe deny it.");
-    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them whether to deny it") });
-    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("has not asked to deny it") });
+    expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them whether to deny it") });
+    expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("has not asked to deny it") });
     await say("Deny it.");
-    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: true, sent: "deny it" });
+    expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: true, sent: "deny it" });
     expect(bb.decisions).toEqual([{ threadId: "thr_a", interactionId: "int_a1", decision: "deny" }]);
   });
 
   // Astra review 2, pass 3, finding 31: "Deny it" and then an utterance whose transcript failed ("No, wait", for all
   // anyone knows) denied. A decision takes a fresh, complete answer.
   it("are not denied when part of the answer could not be transcribed, and are on a fresh one", async () => {
-    const { run, bb, say, garbled } = withApproval();
+    const { confirmed, run, bb, say, garbled } = withApproval();
     await run("read_question", { thread_id: "thr_a" });
     await say("Deny it.");
     await garbled();
-    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("could not be transcribed") });
+    expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("could not be transcribed") });
     expect(bb.decisions).toEqual([]);
     await say("Deny it.");
-    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: true, sent: "deny it" });
+    expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: true, sent: "deny it" });
   });
 
   // Astra review 2, pass 4, finding 31: the same with a late transcript: "Deny it." was read after one wait, and
   // "No, wait." coming during a second made the answer complete, so the request was denied.
   it("are not denied on words read before the rest of the answer was transcribed", async () => {
-    const { run, bb, say, sayLate, clock, tools } = withApproval();
+    const { confirmed, run, bb, say, sayLate, clock, tools } = withApproval();
     await run("read_question", { thread_id: "thr_a" });
     await say("Deny it.");
     const late = await sayLate();
@@ -899,24 +990,24 @@ describe("approvals", () => {
   });
 
   it("need a read first, and a deny bb offers", async () => {
-    const { run, bb, say } = withApproval(commandApproval("thr_a", "int_a1", ["allow_once"]));
+    const { confirmed, run, bb, say } = withApproval(commandApproval("thr_a", "int_a1", ["allow_once"]));
     await say("Deny it.");
-    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("read_question") });
+    expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("read_question") });
     await run("read_question", { thread_id: "thr_a" });
     await say("Deny it.");
-    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("does not offer to deny") });
+    expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_a1" })).toMatchObject({ ok: false, error: expect.stringContaining("does not offer to deny") });
     expect(bb.decisions).toEqual([]);
   });
 
   it("cannot be answered as a question, nor a question denied as an approval", async () => {
-    const { run, bb, say } = withApproval();
+    const { confirmed, run, bb, say } = withApproval();
     bb.pending.set("thr_a", [commandApproval("thr_a"), providerQuestion("thr_a")]);
     await run("read_question", { thread_id: "thr_a" });
     await say("The first one.");
-    expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_a1", answers: [{ options: [1] }] })).toMatchObject({ ok: false, error: expect.stringContaining("approved only in bb") });
+    expect(await confirmed("answer_question", { thread_id: "thr_a", interaction_id: "int_a1", answers: [{ options: [1] }] })).toMatchObject({ ok: false, error: expect.stringContaining("approved only in bb") });
     await run("read_question", { thread_id: "thr_a", interaction_id: "int_q1" });
     await say("Deny it.");
-    expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_q1" })).toMatchObject({ ok: false });
+    expect(await confirmed("deny_request", { thread_id: "thr_a", interaction_id: "int_q1" })).toMatchObject({ ok: false });
     expect(bb.decisions).toEqual([]);
   });
 });
@@ -979,12 +1070,12 @@ describe("an edit of the voice's own instructions", () => {
 describe("changes close together", () => {
   // A live run: a message to a thread a second after a stop was refused as "too many changes" (owner, live test).
   it("wait out the three seconds after the last change, then go", async () => {
-    const { run, bb, say, clock } = setup();
+    const { confirmed, run, bb, say, clock } = setup();
     await say("Stop the login thread.");
-    expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: true });
+    expect(await confirmed("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: true });
     const stoppedAt = clock.now();
     await say("And tell it to add tests.");
-    const sending = run("send_message", { thread_id: "thr_a", message: "Add tests." });
+    const sending = confirmed("send_message", { thread_id: "thr_a", message: "Add tests." });
     await clock.advance(1_000);
     expect(bb.sends).toEqual([]);
     await clock.advance(1_500);
@@ -995,23 +1086,27 @@ describe("changes close together", () => {
   });
 
   it("hold one place while waiting: a second change meanwhile is refused, not queued", async () => {
-    const { run, bb, say, clock } = setup();
+    const { confirmed, run, bb, say, clock } = setup();
     await say("Send one.");
-    expect(await run("send_message", { thread_id: "thr_a", message: "one" })).toMatchObject({ ok: true });
+    expect(await confirmed("send_message", { thread_id: "thr_a", message: "one" })).toMatchObject({ ok: true });
     await say("Send two.");
+    await run("send_message", { thread_id: "thr_a", message: "two" });
+    await say("Yes.");
     const second = run("send_message", { thread_id: "thr_a", message: "two" });
     await say("Send three.");
-    expect(await run("send_message", { thread_id: "thr_a", message: "three" })).toMatchObject({ ok: false, error: expect.stringContaining("still on its way") });
+    expect(await confirmed("send_message", { thread_id: "thr_a", message: "three" })).toMatchObject({ ok: false, error: expect.stringContaining("still on its way") });
     await clock.advance(3_000);
     expect(await second).toMatchObject({ ok: true });
     expect(bb.sends.map((send) => send.message)).toEqual(["one", "two"]);
   });
 
   it("drop a waiting change unsent when the session ends", async () => {
-    const { run, bb, say, clock, tools } = setup();
+    const { confirmed, run, bb, say, clock, tools } = setup();
     await say("Send one.");
-    expect(await run("send_message", { thread_id: "thr_a", message: "one" })).toMatchObject({ ok: true });
+    expect(await confirmed("send_message", { thread_id: "thr_a", message: "one" })).toMatchObject({ ok: true });
     await say("Send two.");
+    await run("send_message", { thread_id: "thr_a", message: "two" });
+    await say("Yes.");
     const second = run("send_message", { thread_id: "thr_a", message: "two" });
     await clock.advance(500);
     tools.close();
@@ -1021,21 +1116,21 @@ describe("changes close together", () => {
   });
 
   it("refuse past twelve in five minutes as too soon, saying roughly when", async () => {
-    const { run, bb, say, clock } = setup();
+    const { confirmed, run, bb, say, clock } = setup();
     for (let index = 1; index <= 12; index += 1) {
       await say(`Send ${index}.`);
-      expect(await run("send_message", { thread_id: "thr_a", message: `m${index}` })).toMatchObject({ ok: true });
+      expect(await confirmed("send_message", { thread_id: "thr_a", message: `m${index}` })).toMatchObject({ ok: true });
       await clock.advance(3_000);
     }
     await say("Send thirteen.");
-    const refused = await run("send_message", { thread_id: "thr_a", message: "m13" });
+    const refused = await confirmed("send_message", { thread_id: "thr_a", message: "m13" });
     expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/^Too soon .*Try again in about 5 minutes\.$/u) });
     expect(JSON.stringify(refused)).not.toContain("Too many");
     expect(bb.sends).toHaveLength(12);
     // Trying again when it said works.
     await clock.advance(5 * 60_000 - 700);
     await say("Send thirteen now.");
-    expect(await run("send_message", { thread_id: "thr_a", message: "m13" })).toMatchObject({ ok: true });
+    expect(await confirmed("send_message", { thread_id: "thr_a", message: "m13" })).toMatchObject({ ok: true });
   });
 });
 

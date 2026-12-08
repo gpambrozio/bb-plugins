@@ -52,6 +52,29 @@ async function respond(sideband: FakeSideband, options: { tool?: { name: string;
   return id;
 }
 
+/**
+ * A change read back and confirmed on the call: the voice says the read-back the last tool answer gave, heard to its
+ * end, the user says `yes`, and the reply to it calls `tool` again.
+ */
+async function confirmOnCall(sideband: FakeSideband, clock: FakeClock, tool: { name: string; args?: Record<string, unknown> }, yes = "Yes.") {
+  const readback = (toolAnswer(sideband) as { read_back?: string } | null)?.read_back;
+  if (readback === undefined) throw new Error("The last tool answer has no read-back.");
+  responses += 1;
+  const id = `resp_${responses}`;
+  sideband.emit({ type: "response.created", response: { id, metadata: null } });
+  sideband.emit({ type: "output_audio_buffer.started", response_id: id });
+  sideband.emit({ type: "response.output_audio_transcript.done", response_id: id, item_id: `item_${id}`, output_index: 0, content_index: 0, transcript: readback });
+  await clock.advance(1_000);
+  sideband.emit({ type: "response.done", response: { id, status: "completed", metadata: null } });
+  sideband.emit({ type: "output_audio_buffer.stopped", response_id: id });
+  await settle();
+  await clock.advance(500);
+  sideband.emit({ type: "input_audio_buffer.committed", item_id: `yes_${id}` });
+  sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: `yes_${id}`, transcript: yes });
+  await settle();
+  return respond(sideband, { tool });
+}
+
 describe("a session's start", () => {
   it("speaks first: tools, the running threads and a greeting go out before the user says anything", async () => {
     const { realtime, sideband } = await started();
@@ -338,33 +361,73 @@ describe("tools on the sideband", () => {
     expect(sideband.outputs().at(-1)).toMatchObject({ title: "Docs" });
   });
 
-  // Astra review 2, pass 8, finding 40: with the screen moved during "Stop this thread", a stop with B's id, made
-  // without looking the screen up, went through, and so did one after an "um".
-  it("hold a stop made while the screen moved, through a noise, until the user names the thread", async () => {
+  // Astra review 2, passes 8 and 9, finding 40: "Stop this thread" said in A, a lookup that found A, a move to B and a
+  // "Please" over the reply stopped B; so did a stop with B's id after an "um". Every change is now read back by name,
+  // and B is stopped only on the user's yes to "Stop Docs".
+  it("change no thread the user did not confirm by name, after a lookup, a move, a \"Please\" and an \"um\"", async () => {
     const { sideband, sessions, sessionId, bb, clock } = await started();
     bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
     await respond(sideband);
-    const say = async (id: string, text: string, move?: () => void) => {
+    const say = async (id: string, text: string) => {
       await clock.advance(1_000);
       sideband.emit({ type: "input_audio_buffer.speech_started" });
-      await clock.advance(400);
-      move?.();
-      await clock.advance(400);
+      await clock.advance(800);
       sideband.emit({ type: "input_audio_buffer.committed", item_id: id });
       sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: id, transcript: text });
       await clock.advance(100);
     };
-    await say("u1", "Stop this thread.", () => sessions.focus(sessionId, "thr_b", 2));
-    await respond(sideband, { tool: { name: "stop_thread", args: { thread_id: "thr_b" } } });
-    expect(sideband.outputs().at(-1)).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
-    await say("u2", "Um.");
-    await respond(sideband, { tool: { name: "stop_thread", args: { thread_id: "thr_b" } } });
-    expect(sideband.outputs().at(-1)).toMatchObject({ ok: false });
+    await say("u1", "Stop this thread.");
+    // The reply looks the screen up (A), then the user moves to B and talks over it.
+    sideband.emit({ type: "response.created", response: { id: "resp_lookup", metadata: null } });
+    sideband.emit({ type: "response.function_call_arguments.done", response_id: "resp_lookup", call_id: "call_lookup", name: "current_thread", arguments: "{}" });
+    await settle();
+    expect(toolAnswer(sideband)).toMatchObject({ title: "Fix the login test" });
+    sessions.focus(sessionId, "thr_b", 2);
+    await clock.advance(300);
+    sideband.emit({ type: "input_audio_buffer.speech_started" });
+    sideband.emit({ type: "response.done", response: { id: "resp_lookup", status: "cancelled", metadata: null } });
+    await say("u2", "Please.");
+    await respond(sideband, { tool: { name: "current_thread" } });
+    const stopB = { name: "stop_thread", args: { thread_id: "thr_b" } };
+    await respond(sideband, { tool: stopB });
+    expect(toolAnswer(sideband)).toMatchObject({ ok: false, read_back: "Stop Docs in web?" });
     expect(bb.stops).toEqual([]);
-    await say("u3", "Docs, please.");
-    await respond(sideband, { tool: { name: "stop_thread", args: { thread_id: "thr_b" } } });
-    expect(sideband.outputs().at(-1)).toMatchObject({ ok: true, stopped: "Docs" });
-    expect(bb.stops).toEqual(["thr_b"]);
+    // An "um" after the read-back is no yes.
+    await confirmOnCall(sideband, clock, stopB, "Um.");
+    expect(bb.stops).toEqual([]);
+    // Read back again, a "no" naming the other thread is no yes either.
+    await respond(sideband, { tool: stopB });
+    await confirmOnCall(sideband, clock, stopB, "No, the login test.");
+    expect(toolAnswer(sideband)).toMatchObject({ ok: false });
+    expect(bb.stops).toEqual([]);
+    // The thread they named, read back and confirmed, is stopped.
+    const stopA = { name: "stop_thread", args: { thread_id: "thr_a" } };
+    await respond(sideband, { tool: stopA });
+    expect(toolAnswer(sideband)).toMatchObject({ read_back: "Stop Fix the login test in web?" });
+    await confirmOnCall(sideband, clock, stopA);
+    expect(bb.stops).toEqual(["thr_a"]);
+  });
+
+  it("drop a change waiting for its yes when the session pauses", async () => {
+    const { sideband, sessions, sessionId, bb, clock, realtime } = await started({ phone: true });
+    await respond(sideband);
+    await clock.advance(1_000);
+    sideband.emit({ type: "input_audio_buffer.committed", item_id: "u1" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u1", transcript: "Stop the login thread." });
+    const stop = { name: "stop_thread", args: { thread_id: "thr_a" } };
+    await respond(sideband, { tool: stop });
+    expect(toolAnswer(sideband)).toMatchObject({ read_back: "Stop Fix the login test in web?" });
+    await sessions.pause(sessionId, "paused by you", undefined, "user");
+    await sessions.resume(sessionId, "v=0 back", "thr_a");
+    const next = realtime.last;
+    next.open();
+    await settle();
+    await clock.advance(1_000);
+    next.emit({ type: "input_audio_buffer.committed", item_id: "u2" });
+    next.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u2", transcript: "Yes." });
+    await respond(next, { tool: stop });
+    expect(toolAnswer(next)).toMatchObject({ ok: false, read_back: "Stop Fix the login test in web?" });
+    expect(bb.stops).toEqual([]);
   });
 
   it("give the thread moved to when only a noise came before the move", async () => {
@@ -401,8 +464,12 @@ describe("tools on the sideband", () => {
     await clock.advance(1_000);
     sideband.emit({ type: "input_audio_buffer.committed", item_id: "item_1" });
     sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_1", transcript: "Tell it to add tests." });
-    await respond(sideband, { tool: { name: "send_message", args: { thread_id: "thr_a", message: "Add tests." } } });
+    const send = { name: "send_message", args: { thread_id: "thr_a", message: "Add tests." } };
+    await respond(sideband, { tool: send });
+    expect(bb.sends).toEqual([]);
+    await confirmOnCall(sideband, clock, send);
     expect(bb.sends[0]?.note).toContain('"Tell it to add tests."');
+    expect(bb.sends[0]?.note).not.toContain("Yes.");
   });
 
   it("make no change still waiting out its gap once the session ends", async () => {
@@ -410,11 +477,16 @@ describe("tools on the sideband", () => {
     await clock.advance(1_000);
     sideband.emit({ type: "input_audio_buffer.committed", item_id: "item_1" });
     sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_1", transcript: "Tell it to add tests." });
-    await respond(sideband, { tool: { name: "send_message", args: { thread_id: "thr_a", message: "Add tests." } } });
-    await clock.advance(1_000);
+    const send = { name: "send_message", args: { thread_id: "thr_a", message: "Add tests." } };
+    await respond(sideband, { tool: send });
+    await confirmOnCall(sideband, clock, send);
     sideband.emit({ type: "input_audio_buffer.committed", item_id: "item_2" });
     sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_2", transcript: "Now stop it." });
-    await respond(sideband, { tool: { name: "stop_thread", args: { thread_id: "thr_a" } } });
+    const stop = { name: "stop_thread", args: { thread_id: "thr_a" } };
+    await respond(sideband, { tool: stop });
+    // Said and confirmed within the three seconds after the send, the stop waits out the gap.
+    void confirmOnCall(sideband, clock, stop);
+    await settle();
     await sessions.end(sessionId, "ended by the user");
     await clock.advance(5_000);
     expect(bb.sends).toHaveLength(1);
@@ -582,7 +654,9 @@ describe("the note beside a message", () => {
     await clock.advance(500);
     await respond(sideband, { tool: { name: "find_threads", args: { query: "login" } } });
     await clock.advance(500);
-    await respond(sideband, { tool: { name: "send_message", args: { thread_id: "thr_a", message: "Add tests." } } });
+    const send = { name: "send_message", args: { thread_id: "thr_a", message: "Add tests." } };
+    await respond(sideband, { tool: send });
+    await confirmOnCall(sideband, clock, send);
     const note = bb.sends[0]?.note ?? "";
     expect(note).toContain('"Find the login thread and tell it to add tests."');
     expect(note).not.toContain("waiting on me");
@@ -686,7 +760,9 @@ describe("a request's words across a renewal", () => {
     await settle();
     await sessions.renewed(sessionId);
     await say(next, "u3", "Tell the login thread to rerun the tests.");
-    await respond(next, { tool: { name: "send_message", args: { thread_id: "thr_a", message: "Rerun the tests." } } });
+    const send = { name: "send_message", args: { thread_id: "thr_a", message: "Rerun the tests." } };
+    await respond(next, { tool: send });
+    await confirmOnCall(next, clock, send);
     const note = bb.sends[0]?.note ?? "";
     expect(note).toContain('"Tell the login thread to rerun the tests."');
     expect(note).not.toContain("birthday");
@@ -1096,7 +1172,9 @@ describe("announcements", () => {
     await clock.advance(1_000);
     sideband.emit({ type: "input_audio_buffer.committed", item_id: "item_go" });
     sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_go", transcript: "Tell it to go on." });
-    await respond(sideband, { tool: { name: "send_message", args: { thread_id: "thr_a", message: "Go on." } } });
+    const send = { name: "send_message", args: { thread_id: "thr_a", message: "Go on." } };
+    await respond(sideband, { tool: send });
+    await confirmOnCall(sideband, clock, send);
     expect(bb.sends).toHaveLength(1);
     await respond(sideband);
     sessions.news("finished", "thr_a");
@@ -1931,7 +2009,9 @@ describe("the conversation, across a pause or a renewal", () => {
     await clock.advance(1_000);
     await sessions.renewed(sessionId);
     expect(next.ofType("response.create").some((event) => String(event.event_id).startsWith("vp_turn_"))).toBe(true);
-    await respond(next, { tool: { name: "send_message", args: { thread_id: "thr_a", message: "Rerun the tests." } } });
+    const send = { name: "send_message", args: { thread_id: "thr_a", message: "Rerun the tests." } };
+    await respond(next, { tool: send });
+    await confirmOnCall(next, clock, send);
     expect(bb.sends[0]?.note).toContain('"Tell the login thread to rerun the tests."');
 
     // Answered on the old leg and heard to its end: the new call does not answer again.
