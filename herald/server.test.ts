@@ -157,7 +157,7 @@ async function settle(): Promise<void> {
 }
 
 /** The top-level messages of every thread's timeline, as `threads.timeline` serves them; one page, one turn. */
-let timelineMessages: Array<{ id: string; createdAt: number; role: "user" | "assistant"; initiator: "user" | null }> = [];
+let timelineMessages: Array<{ id: string; createdAt: number; role: "user" | "assistant"; initiator: "user" | null; messageSeq?: number }> = [];
 
 /** What the host entry answers, for the speech hooks; set per test. */
 let callHostRpc: ((call: { method: string; input: unknown; hostId: string }) => unknown) | undefined;
@@ -526,6 +526,128 @@ describe("herald server", () => {
     expect(await harness.callRpc("history.placed", { threadId: "thr_user" })).toMatchObject({ sentences: [{ messageId: "m_answer" }] });
     const { items } = (await harness.callRpc("history.list", { threadId: "thr_user" })) as { items: Array<{ messageId?: string | null }> };
     expect(items.map((item) => item.messageId)).toEqual(["m_answer"]);
+  });
+
+  it("places a sentence from the server as it lands, so the page opens it at its message with no thread on screen", async () => {
+    const { bb, harness } = await load();
+    timelineMessages = [
+      { id: "m_prompt", createdAt: Date.now() - 2000, role: "user", initiator: "user", messageSeq: 4 },
+      { id: "m_answer", createdAt: Date.now() - 1000, role: "assistant", initiator: null, messageSeq: 9 },
+    ];
+    await harness.emitThreadEvent("thread.idle", { thread: USER_THREAD, lastAssistantText: "I fixed auth.ts." });
+    // No history.placed call: nothing in the app asked.
+    await vi.waitFor(async () => {
+      const { items } = (await harness.callRpc("history.recent", {})) as { items: Array<{ messageId?: string | null; messageSeq?: number }> };
+      expect(items).toEqual([expect.objectContaining({ messageId: "m_answer", messageSeq: 9 })]);
+    });
+    const [entry] = entriesOf(await harness.callRpc("list", {}));
+    expect(entry).toMatchObject({ threadId: "thr_user", messageSeq: 9 });
+    // The page heard of it: one nudge for the sentence, one for its place.
+    await vi.waitFor(() => expect(harness.realtimeSignals.filter((signal) => signal.channel === ENTRIES_CHANNEL)).toHaveLength(2));
+    // Never stored with the entry: it comes from the history each time the list is read.
+    const keys = (await bb.storage.kv.list()).filter((key) => !key.startsWith("history:"));
+    expect(keys.length).toBeGreaterThan(0);
+    expect(JSON.stringify(await Promise.all(keys.map((key) => bb.storage.kv.get(key))))).not.toContain("messageSeq");
+  });
+
+  it("keeps a place without a link sequence on a bb before 0.51, and the page opens the thread as it is", async () => {
+    const { harness } = await load();
+    timelineMessages = [
+      { id: "m_prompt", createdAt: Date.now() - 2000, role: "user", initiator: "user" },
+      { id: "m_answer", createdAt: Date.now() - 1000, role: "assistant", initiator: null },
+    ];
+    await harness.emitThreadEvent("thread.idle", { thread: USER_THREAD, lastAssistantText: "I fixed auth.ts." });
+    await vi.waitFor(async () => {
+      const { items } = (await harness.callRpc("history.recent", {})) as { items: Array<{ messageId?: string | null }> };
+      expect(items).toEqual([expect.objectContaining({ messageId: "m_answer" })]);
+    });
+    const { items } = (await harness.callRpc("history.recent", {})) as { items: object[] };
+    expect(items[0]).not.toHaveProperty("messageSeq");
+    expect(entriesOf(await harness.callRpc("list", {}))[0]).not.toHaveProperty("messageSeq");
+    // No place with a sequence was kept, so the page is not nudged a second time.
+    await settle();
+    expect(harness.realtimeSignals.filter((signal) => signal.channel === ENTRIES_CHANNEL)).toHaveLength(1);
+    // And the server stops reading timelines for nothing: the next sentence is placed only by a thread on screen.
+    const reads = harness.sdk.callsTo("threads.timeline").length;
+    await harness.emitThreadEvent("thread.idle", { thread: OTHER_THREAD, lastAssistantText: "Docs updated." });
+    await vi.waitFor(async () => {
+      const { items } = (await harness.callRpc("history.recent", {})) as { items: unknown[] };
+      expect(items).toHaveLength(2);
+    });
+    await settle();
+    expect(harness.sdk.callsTo("threads.timeline")).toHaveLength(reads);
+  });
+
+  describe("every way a thread's work ends", () => {
+    it("hears each end once on bb 0.51, which fires experimental_thread.settled beside the separate events", async () => {
+      const { harness } = await load();
+      const { errors } = await harness.emitThreadEvent("thread.failed", { thread: USER_THREAD, error: "Rate limited" });
+      await settle();
+      expect(errors).toEqual([]);
+      // One failure read, not one per event: the separate thread.failed is not listened to as well.
+      expect(harness.sdk.callsTo("threads.interactions.list")).toHaveLength(1);
+      expect(entriesOf(await harness.callRpc("list", {}))).toEqual([expect.objectContaining({ reason: "error", headline: "Rate limited" })]);
+      expect(harness.logEntries.map((line) => line.message).join("\n")).not.toContain("no experimental_thread.settled");
+    });
+
+    it("says nothing for a queued message removed before it ran", async () => {
+      const { harness } = await load();
+      const { errors } = await harness.emitThreadEvent("experimental_thread.settled", {
+        outcome: "cancelled",
+        thread: USER_THREAD,
+        entry: {} as never,
+      });
+      await settle();
+      expect(errors).toEqual([]);
+      expect(entriesOf(await harness.callRpc("list", {}))).toEqual([]);
+      expect(harness.realtimeSignals).toEqual([]);
+    });
+
+    it("falls back to the separate thread events on a bb that refuses experimental_thread.settled", async () => {
+      const host = createFakePluginHost({
+        pluginId: "herald",
+        sdk: {
+          projects: { get: async () => ({ id: "prj_shop", name: "Shop" }) as never },
+          environments: { get: async () => ({ id: "env_1", path: "/Users/me/shop" }) as never },
+          threads: {
+            get: async ({ threadId }: { threadId: string }) => KNOWN_THREADS.find((known) => known.id === threadId) ?? makeThreadResponse({ id: threadId }),
+            promptHistory: async () => [{ id: "m1", createdAt: 1, input: [{ type: "text", text: "Fix the login bug", mentions: [] }] }] as never,
+            interactions: { list: async () => [], get: async () => ({ status: "pending" }) as never },
+            timeline: async () => ({ rows: [], timelinePage: { olderCursor: null } }) as never,
+          },
+        },
+      });
+      track(host);
+      // bb 0.50's events.on throws for an event it does not know.
+      const on = host.bb.events.on.bind(host.bb.events);
+      const events = {
+        on: ((event: string, handler: never) => {
+          if (event === "experimental_thread.settled") throw new Error(`unknown event "${event}"`);
+          on(event as never, handler);
+        }) as typeof host.bb.events.on,
+      };
+      await plugin({ ...host.bb, events } as typeof host.bb);
+      const { harness } = host;
+      expect(harness.logEntries.map((line) => line.message).join("\n")).toContain("no experimental_thread.settled");
+
+      await harness.emitThreadEvent("thread.idle", { thread: USER_THREAD, lastAssistantText: "I fixed auth.ts." });
+      await settle();
+      expect(entriesOf(await harness.callRpc("list", {}))).toEqual([
+        expect.objectContaining({ reason: "finished", summary: { status: "ready", text: "Login fix finished. I fixed auth.ts." } }),
+      ]);
+      await harness.emitThreadEvent("thread.failed", { thread: OTHER_THREAD, error: "Rate limited" });
+      await settle();
+      expect(harness.sdk.callsTo("threads.interactions.list")).toHaveLength(1);
+      await harness.emitThreadEvent("thread.archived", { thread: OTHER_THREAD });
+      await settle();
+      expect(entriesOf(await harness.callRpc("list", {})).map((listed) => listed.threadId)).toEqual(["thr_user"]);
+      await harness.emitThreadEvent("thread.deleted", { thread: USER_THREAD });
+      await settle();
+      expect(entriesOf(await harness.callRpc("list", {}))).toEqual([]);
+      // The deleted thread's history goes; the archived one's stays.
+      const { items } = (await harness.callRpc("history.recent", {})) as { items: Array<{ threadId: string }> };
+      expect(items.map((item) => item.threadId)).toEqual(["thr_other"]);
+    });
   });
 
   it("lists the newest sentences of every thread for the Herald page, as many as configured", async () => {

@@ -33,6 +33,7 @@ import { useEntries } from "./entries";
 import { useGlobalMuted } from "./global-mute";
 import { HERALD_ICONS } from "./icons";
 import { openPluginSettings } from "./open-settings";
+import { openThread } from "./open-thread";
 import { joinRows, type Row, type RowReason } from "./rows";
 import { canPlaySpeech, speechPlatform } from "./speech";
 import { TipButton } from "./tip-button";
@@ -162,14 +163,17 @@ function StatusGlyph({ threadId, indicator }: { threadId: string; indicator: Row
   );
 }
 
-function RowCard({ row, now, onOpen }: { row: Row; now: number; onOpen: (threadId: string) => void }) {
+/** Opens a thread, at the message its sentence was about when that is known. */
+type OnOpen = (threadId: string, messageSeq: number | undefined) => void;
+
+function RowCard({ row, now, onOpen }: { row: Row; now: number; onOpen: OnOpen }) {
   const look = lookOf(row.reason);
   const entry = row.entry;
   // The sentence to read again — spoken, or written down unspoken: none
   // while it is being written, none for a kind that is switched off or a
   // thread Herald has no entry for.
   const sentence = entry === null ? null : sentenceText(entry);
-  const open = () => onOpen(row.threadId);
+  const open = () => onOpen(row.threadId, entry?.messageSeq);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return;
     if (event.key === "Enter" || event.key === " ") {
@@ -269,10 +273,10 @@ function useRecentHistory(): { items: RecentHistoryItem[] | null; error: string 
   return state;
 }
 
-function HistoryCard({ item, now, onOpen }: { item: RecentHistoryItem; now: number; onOpen: (threadId: string) => void }) {
+function HistoryCard({ item, now, onOpen }: { item: RecentHistoryItem; now: number; onOpen: OnOpen }) {
   const look = lookOf(item.reason);
   const title = item.threadTitle ?? (item.threadExists ? "A thread" : "A thread that no longer exists");
-  const open = item.threadExists ? () => onOpen(item.threadId) : undefined;
+  const open = item.threadExists ? () => onOpen(item.threadId, item.messageSeq) : undefined;
   const onKeyDown = (event: KeyboardEvent<HTMLLIElement>) => {
     if (open === undefined || event.target !== event.currentTarget) return;
     if (event.key === "Enter" || event.key === " ") {
@@ -322,7 +326,7 @@ function HistoryCard({ item, now, onOpen }: { item: RecentHistoryItem; now: numb
 }
 
 /** Past sentences from every thread in every project, newest first. */
-function RecentHistory({ now, onOpen }: { now: number; onOpen: (threadId: string) => void }) {
+function RecentHistory({ now, onOpen }: { now: number; onOpen: OnOpen }) {
   const { items, error } = useRecentHistory();
   return (
     <section aria-label="Recent sentences" className="space-y-2 pt-4">
@@ -409,6 +413,7 @@ function hintFor(): string | null {
 export function HeraldPanel() {
   const { rows, error } = useRows();
   const navigate = useBbNavigate();
+  const onOpen: OnOpen = (threadId, messageSeq) => openThread(navigate, threadId, messageSeq);
   const pluginId = experimental_usePluginId();
   const muted = useMutedHere();
   const now = useNow();
@@ -486,9 +491,9 @@ export function HeraldPanel() {
               </p>
             </div>
           ) : (
-            rows.map((row) => <RowCard key={row.threadId} row={row} now={now} onOpen={(id) => navigate.toThread(id)} />)
+            rows.map((row) => <RowCard key={row.threadId} row={row} now={now} onOpen={onOpen} />)
           )}
-          <RecentHistory now={now} onOpen={(id) => navigate.toThread(id)} />
+          <RecentHistory now={now} onOpen={onOpen} />
         </div>
       </div>
     </div>

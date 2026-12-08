@@ -5,6 +5,21 @@ Notable changes to `herald`. The other plugins in this repository version separa
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.14.0
+
+### Added
+
+- **Open a sentence at its message.** On bb 0.51 and newer, tapping a waiting thread or a recent sentence
+  on the Herald page opens the thread at the message the sentence is about, scrolled to and highlighted,
+  instead of at the bottom. Herald finds that message as soon as it says the sentence, whether or not you
+  ever opened the thread. Sentences Herald said before this version, and every sentence on an older bb,
+  still open the thread as before.
+
+### Changed
+
+- **Herald hears every way a thread's work ends through one bb 0.51 event**, so each end is still
+  announced once. On an older bb it listens as before.
+
 ## 0.13.1
 
 ### Fixed

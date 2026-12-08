@@ -18,6 +18,7 @@ what still holds and says what bb changed. The repo root `AGENTS.md` covers what
 | `server/kv-backend.ts` | The store's rows in `bb.storage.kv`, one per thread. |
 | `server/history.ts` | Each thread's past sentences, one kv row per thread, capped; for the thread panel, and merged across threads for the page. |
 | `server/placement.ts` | Which message each past sentence belongs to in the thread's timeline: the one that led to its event, read from bb's timeline and kept once settled. |
+| `server/open-at.ts` | Opening a thread at a sentence's message (bb 0.51): each listed entry's link sequence from the history, and the server's own placement runs, one per thread at a time. |
 | `server/recent.ts` | The page's history: each merged sentence named by its thread and project, looked up when the page reads. |
 | `server/thread-choices.ts` | Each thread's choice from bb's thread menu: its own from Herald's thread metadata, and the nearest ancestor's, in one batched read each. |
 | `server/push.ts` | *Send Herald's sentences as push notifications*: taking a thread's bb notification level over, giving it back, and which events Herald then sends. |
@@ -51,6 +52,7 @@ what still holds and says what bb changed. The repo root `AGENTS.md` covers what
 | `app/timeline.tsx`, `app/timeline-store.ts` | Each sentence as a card in the thread's timeline (bb 0.48.1's message metadata), and the window's one read per thread on screen. |
 | `app/history-panel.tsx`, `app/header-action.tsx` | The Herald tab in a thread's side panel — the sentences of its past turns — and the header button that opens it: the older header slot's megaphone on every bb. |
 | `app/thread-action.ts` | *Herald* in bb's thread menu: reads the rows on screen in one batch, shows each one's choice and where it comes from, saves a pick; and the same list for a sidebar selection (bb 0.48). |
+| `app/open-thread.ts` | The page's way into a thread: `toThread` with the sentence's `messageSeq` when it is known, plain otherwise. |
 | `app/bb-features.ts` | Whether this bb's app is 0.48's (panel controller, tab visibility), read where a named import would break the build on 0.47. |
 | `app/settings-section.tsx`, `app/voice-picker.tsx` | The model-written sentence's tool, custom command (only under custom) and prompt; how many recent sentences the page lists; the voice lists and *Test voice*. |
 
@@ -312,12 +314,22 @@ landed on top of the newer.
 | --- | --- |
 | `permission_requested` | `interaction.pending` (`user_question` → question, `approval` of a `plan` → plan, every other approval → permission) |
 | `turn_started` | `thread.active` — bumps the generation; removes the entry only while its sentence is still being written |
-| `turn_ended` (completed) | `thread.idle`, which carries `lastAssistantText` |
-| `turn_ended` (failed) | `thread.failed`, which carries the error |
-| `archived` | `thread.archived` and `thread.deleted` |
+| `turn_ended` (completed) | `experimental_thread.settled` `completed` (`thread.idle` before bb 0.51), which carries `lastAssistantText` |
+| `turn_ended` (failed) | `experimental_thread.settled` `failed` (`thread.failed`), which carries the error |
+| `archived` | `experimental_thread.settled` `archived` and `deleted` (`thread.archived` and `thread.deleted`) |
 | `permission_resolved` | **nothing** — see *Answering an interaction fires nothing* |
 
 There is no "canceled" reason any more: bb has no event for a turn the user stopped.
+
+**Every end of a thread's work is one listener** (`listenForSettled` in `server.ts`). bb 0.51 fires
+`experimental_thread.settled` beside each `thread.idle`, `thread.failed`, `thread.archived` and
+`thread.deleted`, so Herald listens to one or the other, never both, or each end would be announced, read
+and pushed twice. The event is experimental; bb 0.47 to 0.50 throw "unknown event" from `bb.events.on` for
+it (read in bb-app 0.50.1's server), and that throw is the feature check: the four separate events stand
+in. Its fifth outcome, `cancelled` (a queued message the user removed before it ran), is heard and does
+nothing: no turn ran and nothing waits on the user. The SDK's fake host follows each of the four events with
+its `settled` one, as bb does, so `server.test.ts` checks a failure is read once, and the fallback with an
+`events.on` that throws as bb 0.50's does.
 
 ## Threads another thread started are their parent's to announce
 
@@ -821,13 +833,31 @@ as soon as it is written. What must stay true:
   looked for again on the next read. A sentence replaced for the same event starts with no place.
 - **When a thread reads** (`app/timeline-store.ts`): when its first message shows, when the server
   publishes `SENTENCES_CHANNEL` with its id — once a remembered sentence is saved (which is how the
-  newest card appears), and at every `thread.idle` and `thread.failed`, since a turn that ends folds
+  newest card appears), and at every completed or failed end of a turn, since a turn that ends folds
   what a place was drawn on for now, even a quiet end that remembers nothing; the bridge hears it once
   per window — and after a reconnect. One read per thread at a time, one more queued; a thread with no
   message on screen is forgotten, so opening it reads afresh.
 - **Older bb keeps today's behaviour.** `registerTimelineSentences` registers only when `app.slots` has
   the slot, and the app registers the composer banner only when it did not, so `engines` stays at
-  bb 0.47; the SDK is pinned at 0.6.104 for its typings.
+  bb 0.47; the SDK is pinned at 0.6.216 (bb 0.51) for its typings.
+- **The server places too, so the Herald page opens a sentence at its message** (`server/open-at.ts`,
+  bb 0.51). A settled place keeps its message's `messageSeq` (the timeline's conversation rows carry it
+  from bb 0.51; bb 0.50.1's server has none) beside `messageId`, and the page passes it to
+  `navigate.toThread(threadId, { messageSeq })`. Only a settled place keeps one: a reply still streaming
+  reports the sequence of its latest update. For the page to know it without the thread ever on screen,
+  the server runs the same placement itself once a remembered sentence is saved and at every completed or
+  failed turn end — one run per thread at a time, one more queued, aborted at unload — and nudges
+  `ENTRIES_CHANNEL` only when it kept a new sequence. A thread with no sentence to place costs one kv
+  read. A run that settles a place whose message has no sequence shows a bb before 0.51, and the server
+  stops placing until the next load (`placementRunOf`), so an older bb reads no timeline it did not
+  before. The waiting rows are entries, so `list` adds each entry's sequence from its thread's history by
+  event id; it is never stored on the entry. A sentence placed before 0.14.0, or on an older bb, has a
+  `messageId` and no sequence, is not placed again, and opens the thread as it is. bb 0.47 to 0.50's
+  `toThread` reads only `split` from its options (bb-app 0.50.1's app bundle), so a sequence would be
+  ignored there anyway. bb 0.51.0's reveal itself sometimes loses to the thread's first scroll to the
+  bottom: opened from the Herald page in a fresh dev bb window, it landed on the message five times in
+  six, and at the bottom once, with `#msg=<seq>` in the URL each time. That is bb's; the shot list's
+  `open-at-message` GIF fails its run rather than record a miss.
 - **What it shows is the history**: exactly the sentences the Herald tab lists. A finished turn the
   tool kept quiet, and a waiting event it answered with silence, are not remembered, so they show
   nothing here either; one it wrote down unspoken (`written`) is remembered and has its card. A sentence still being written has no card; the Herald page says *Writing the

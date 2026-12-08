@@ -20,6 +20,7 @@ import {
   type LevelDefaults,
   type OwnLevel,
 } from "../shared/push";
+import { MessageSeqSchema } from "../shared/herald";
 import { CHOICE_METADATA_KEY, ownChoiceOf, type ThreadChoice } from "../shared/thread-choice";
 import type { EventsPort, LivenessPort, Log, NamesPort, PushPort, ThreadChoicesPort, TimelineMark, TimelineMessage, TimelinePort } from "./ports";
 import { lastPrompt, TURN_REQUEST_EVENT_TYPES, turnRequest } from "./timeline";
@@ -165,6 +166,15 @@ export function bbNames(sdk: PluginBbSdk): NamesPort {
 }
 
 /**
+ * A conversation row's link sequence. bb 0.51 added it; an older bb's row has
+ * none, so it is read loosely, and anything bb would refuse is left out.
+ */
+function messageSeqOf(row: object): number | undefined {
+  const seq = (row as { messageSeq?: unknown }).messageSeq;
+  return MessageSeqSchema.safeParse(seq).success ? (seq as number) : undefined;
+}
+
+/**
  * A thread's timeline as bb's app shows it: the top-level rows, a page of
  * twenty turns at a time, content deferred since only ids and times are read.
  */
@@ -181,6 +191,7 @@ export function bbTimeline(sdk: PluginBbSdk): TimelinePort {
       const marks: TimelineMark[] = [];
       for (const row of result.rows) {
         if (row.kind === "conversation") {
+          const seq = messageSeqOf(row);
           messages.push({
             id: row.id,
             createdAt: row.createdAt,
@@ -188,6 +199,7 @@ export function bbTimeline(sdk: PluginBbSdk): TimelinePort {
             initiator: row.role === "user" ? row.initiator : null,
             turnId: row.turnId,
             undelivered: row.role === "user" && row.turnRequest.status !== "accepted",
+            ...(seq === undefined ? {} : { seq }),
           });
         } else if (row.turnId !== null) {
           marks.push({ turnId: row.turnId, startedAt: row.startedAt, folded: row.kind === "turn" });

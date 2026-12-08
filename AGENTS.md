@@ -279,6 +279,11 @@ What a port only learns by running it:
   `hasPendingInteraction` and the `activity` counts; a get row has `queuedMessageCount` and
   `activeBackgroundAgentCount` instead, and neither says whether an interaction is pending (read
   `threads.interactions.list`). Both carry `runtime.displayStatus`, which adds "waiting-for-host" to `status`.
+- **A message link is a `messageSeq`** (bb 0.51): `navigate.toThread(threadId, { messageSeq })` opens the thread
+  at that message, scrolled and highlighted, as a message link does. Timeline conversation rows carry it
+  (`threads.timeline`, none before bb 0.51), as does message metadata's `message.messageSeq`; a reply still
+  streaming reports its latest update's, so keep only a finished message's. bb 0.47–0.50's `toThread` reads
+  only `split`, so the option is ignored there (`herald/server/open-at.ts`, `herald/app/open-thread.ts`).
 - **`threads.list` needs a `limit` from SDK 0.6.216** (bb 0.51; the server still answers every row without
   one, so it is a typing change). Page with `offset` until a page comes back shorter than its `limit`
   (`firstmate-crew/server/bb-ports.ts`); `bb thread list` itself stops at 200 rows unless given

@@ -123,6 +123,8 @@ export interface TimelineMessage {
   turnId: string | null;
   /** A `user` row bb has not delivered yet (a queued prompt, or one it refused): it led to nothing. */
   undelivered: boolean;
+  /** Its link sequence, for `navigate.toThread`; absent on a bb before 0.51, whose timeline has none. */
+  seq?: number;
 }
 
 /** Any other top-level row of a turn — its work, a system row, a finished turn's "Worked for" — by when it started. */

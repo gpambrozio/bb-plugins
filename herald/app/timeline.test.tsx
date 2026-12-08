@@ -24,11 +24,11 @@ const T0 = Date.UTC(2026, 9, 30, 10, 0, 0);
 type Message = ExperimentalMessageMetadataProps["message"];
 
 function userMessage(id: string, second: number): Message {
-  return { id, threadId: "t1", createdAt: T0 + second * 1000, turnId: null, role: "user", initiator: "user" };
+  return { id, threadId: "t1", messageSeq: second, createdAt: T0 + second * 1000, turnId: null, role: "user", initiator: "user" };
 }
 
 function answer(id: string, second: number): Message {
-  return { id, threadId: "t1", createdAt: T0 + second * 1000, turnId: "turn1", role: "assistant" };
+  return { id, threadId: "t1", messageSeq: second, createdAt: T0 + second * 1000, turnId: "turn1", role: "assistant" };
 }
 
 function backend(placed: () => PlacedSentences, reads: string[]) {
