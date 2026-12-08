@@ -11,7 +11,10 @@ of what was done — and the bb app speaks it.
   long ago it happened; the sidebar entry shows how many. The list keeps itself up to date. Tap a row to
   open the thread, or **Read again** on it to hear the sentence again. Below them, **Recent sentences**
   lists what Herald last said about any thread, in every project — the last 20 by default — with the
-  thread, its project and how long ago; tap one to open its thread.
+  thread, its project and how long ago; tap one to open its thread. On bb 0.51 and newer, a row or a
+  recent sentence opens the thread at the message the sentence is about — the same message its card sits
+  above — scrolled to and highlighted; a sentence Herald placed before version 0.14.0, or on an older
+  bb, opens the thread as it is.
 - On bb 0.48.1 and newer, **every sentence stays in the thread's conversation** as a card — "Herald ·
   Finished" (or Question, Plan to approve, Permission, Error), the sentence and a Read again button —
   just above the message it is about: the turn's final answer for a finished turn, the answer before a
@@ -79,6 +82,10 @@ _The cards on a phone._
 _**Herald** in a thread's menu chooses what Herald announces for that thread._
 
 ![From the Herald page to a thread: its cards, then the Herald tab opened from the header](docs/screenshots/demo.gif)
+
+![An older sentence under Recent sentences opens its thread at the answer it was about, highlighted, rather than at the bottom](docs/screenshots/open-at-message.gif)
+
+_On bb 0.51 and newer, a recent sentence opens its thread at the message it is about._
 
 _The sentences in these images are model-written (*Write each sentence with a model* on); without it,
 Herald says the start of the agent's reply instead._

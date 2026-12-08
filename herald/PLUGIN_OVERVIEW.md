@@ -10,7 +10,7 @@ know which thread to go back to without watching the sidebar.
 - A Herald page in the sidebar listing every waiting thread with its reason and sentence, and a count
   on its sidebar entry. Tap a row to open the thread, or Read again to hear it again.
 - Below them on the same page, the latest sentences from every thread in every project, 20 by default
-  and up to 50, each opening its thread.
+  and up to 50, each opening its thread — on bb 0.51 and newer, at the message the sentence is about.
 - Every sentence kept in the thread's conversation as a card with a Read again button, just above the
   message it is about, the newest as soon as it is said (bb 0.48.1 and newer; on older bb the latest
   sits above the composer).
