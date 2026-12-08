@@ -344,6 +344,9 @@ interface ReadEntry {
 }
 
 /** What a decision on words that are not all there answers: they are spent, and a fresh answer is asked for. */
+/** Tools that change something in a thread, held while "this thread" is unclear. */
+const CHANGES_A_THREAD = new Set(["send_message", "stop_thread", "answer_question", "deny_request"]);
+const UNSURE = "It is not clear which thread the user means: the screen changed as they spoke. Nothing was done. Ask them which thread, by name, and wait for their answer.";
 const INCOMPLETE = "Part of what the user said since could not be transcribed, so their answer may be missing words (a \"no, wait\"). Nothing was done. Ask them again, and wait for a fresh answer.";
 /** An answer whose opening is no longer kept: too old, or too long. */
 const LOST = "The start of what the user said since is no longer kept (it was said too long ago, or the whole of it is too long), so their answer may be missing words. Nothing was done. Ask them for their whole answer again, in one go, and wait for it.";
@@ -356,6 +359,8 @@ function incomplete(answer: Answer): string {
 /** One session's tools: what was read, a link that waits for a yes, and the limits on sends. */
 export class VoiceTools {
   private readonly read = new Map<string, ReadEntry>();
+  /** When `current_thread` found "this thread" unclear: the user's words since say which one they mean. */
+  private unsureSince: number | null = null;
   /** A URL the model wrote, read back and waiting for the user's yes. */
   private unseen: { url: string; at: number; mark: unknown; readback: string } | null = null;
   /**
@@ -393,6 +398,10 @@ export class VoiceTools {
 
   private async dispatch(name: string, args: Record<string, unknown>, askedAt: number): Promise<Result> {
     const { bb } = this.deps;
+    // "This thread" was unclear (`current_thread` found the screen moved as the user spoke): nothing is changed in a
+    // thread until they have said which one they mean. One of the threads it named, passed straight on, was once
+    // stopped with no word from the user (astra review 2, pass 7, finding 40).
+    if (this.unsureSince !== null && CHANGES_A_THREAD.has(name) && (await this.deps.words(this.unsureSince, askedAt)) === null) return fail(UNSURE);
     switch (name) {
       case "get_briefing":
         return { ok: true, briefing: await bb.briefing() };
@@ -421,6 +430,7 @@ export class VoiceTools {
         // is theirs to say.
         if (onScreen.length > 1) {
           const threads = (await Promise.all(onScreen.map((onIt) => (onIt === null ? null : bb.thread(onIt))))).filter((thread): thread is ThreadInfo => thread !== null);
+          this.unsureSince = askedAt;
           return {
             ok: true,
             moved: true,

@@ -359,6 +359,30 @@ describe("sends", () => {
     expect(bb.stops).toEqual(["thr_a"]);
   });
 
+  // Astra review 2, pass 7, finding 40: current_thread said the screen had moved as the user spoke, and stop_thread with
+  // one of the threads it named stopped it at once, with no word from the user on which.
+  it("change nothing in a thread while \"this thread\" is unclear, until the user says which", async () => {
+    const { run, bb, say, focus, moved } = setup();
+    bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
+    focus("thr_b");
+    moved(["thr_a", "thr_b"]);
+    await say("Stop this thread.");
+    expect(await run("current_thread")).toMatchObject({ ok: true, moved: true });
+    for (const [name, args] of [
+      ["stop_thread", { thread_id: "thr_a" }],
+      ["send_message", { thread_id: "thr_b", message: "Stop." }],
+    ] as const) {
+      expect(await run(name, args)).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
+    }
+    expect(bb.stops).toEqual([]);
+    expect(bb.sends).toEqual([]);
+    // Reading is not held.
+    expect(await run("get_thread", { thread_id: "thr_a" })).toMatchObject({ ok: true });
+    await say("The login test one.");
+    expect(await run("stop_thread", { thread_id: "thr_a" })).toEqual({ ok: true, stopped: "Fix the login test" });
+    expect(bb.stops).toEqual(["thr_a"]);
+  });
+
   // An announcement told an agent's reply asking to forward work; the voice must not act on it unasked (review pass 3).
   it("change nothing in bb without the user's own words asking for it", async () => {
     const { run, bb } = setup();
