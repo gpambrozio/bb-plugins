@@ -23,20 +23,25 @@ function card(ordinal: number, turnId: string, feedback: string, verdict: Feedba
   return { sessionId: "ses_1", ordinal, turnId, verdict, feedback, workspace: WORKSPACE };
 }
 
+/** A message's link seq rises with it; here it is its time. */
 function assistant(id: string, turnId: string | null, createdAt: number): Message {
-  return { id, threadId: THREAD, createdAt, turnId, role: "assistant" };
+  return { id, threadId: THREAD, messageSeq: createdAt, createdAt, turnId, role: "assistant" };
 }
 
 /** The tool result bb delivers as a system message, which starts the agent's next turn. */
 function prompt(id: string, turnId: string, createdAt: number): Message {
-  return { id, threadId: THREAD, createdAt, turnId, role: "user", initiator: "system" };
+  return { id, threadId: THREAD, messageSeq: createdAt, createdAt, turnId, role: "user", initiator: "system" };
 }
 
-function backend(cards: FeedbackCard[], reads: string[] = []) {
+function backend(cards: FeedbackCard[], reads: string[] = [], placed: unknown[] = []) {
   return {
     feedbackCards: ({ threadId }: { threadId: string }) => {
       reads.push(threadId);
       return { cards: threadId === THREAD ? cards : [] };
+    },
+    placeFeedback: (input: unknown) => {
+      placed.push(input);
+      return { placed: true };
     },
   } as never;
 }
@@ -113,5 +118,42 @@ describe("the feedback card in the chat", () => {
     const closing = renderMessage(assistant("a8", "turn_8", 300), rpc);
     await waitFor(() => expect(closing.cards()).toEqual(["Feedback on question 7"]));
     expect(reads).toContain(THREAD);
+  });
+
+  it("reports the message it is drawn above (bb 0.51's messageSeq), so the Learning tab can open the thread there", async () => {
+    const placed: unknown[] = [];
+    const rpc = backend([card(1, "turn_2", "Right outcome.", "correct"), card(2, "turn_2", "Second.")], [], placed);
+    // Only the anchor reports: the turn's newest message on screen, not an older one shown later (a fold expanded).
+    const closing = renderMessage(assistant("a2", "turn_2", 200), rpc);
+    renderMessage(assistant("a1", "turn_2", 100), rpc);
+    await waitFor(() => expect(closing.cards()).toEqual(["Feedback on question 1", "Feedback on question 2"]));
+    await waitFor(() =>
+      expect(placed).toEqual(
+        expect.arrayContaining([
+          { threadId: THREAD, sessionId: "ses_1", ordinal: 1, messageSeq: 200 },
+          { threadId: THREAD, sessionId: "ses_1", ordinal: 2, messageSeq: 200 },
+        ]),
+      ),
+    );
+    expect(placed.every((input) => (input as { messageSeq: number }).messageSeq === 200)).toBe(true);
+  });
+
+  it("reports nothing once the stored place is that message or a later one", async () => {
+    const placed: unknown[] = [];
+    const rpc = backend([{ ...card(1, "turn_2", "Kept."), messageSeq: 300 }], [], placed);
+    const closing = renderMessage(assistant("a2", "turn_2", 200), rpc);
+    await waitFor(() => expect(closing.cards()).toEqual(["Feedback on question 1"]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(placed).toEqual([]);
+  });
+
+  it("on a bb before 0.51, whose messages carry no messageSeq, draws the card and reports nothing", async () => {
+    const placed: unknown[] = [];
+    const rpc = backend([card(1, "turn_2", "Kept.")], [], placed);
+    const { messageSeq: _dropped, ...old } = assistant("a2", "turn_2", 200);
+    const closing = renderMessage(old as Message, rpc);
+    await waitFor(() => expect(closing.cards()).toEqual(["Feedback on question 1"]));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(placed).toEqual([]);
   });
 });

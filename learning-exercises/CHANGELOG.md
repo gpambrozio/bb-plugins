@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+- **Exercises in a sub-agent thread stay with you.** From bb 0.50.1, a question waiting in a sub-agent
+  thread is reported to the thread above it, so the agent there could be invited to answer or cancel your
+  exercise. A session you start in a sub-agent thread now always runs in a side thread, whatever the
+  "Where a session runs" setting says, and bb does not report side threads. Where the agent cannot open
+  a side thread, the Learning tab says so instead of offering Start.
+- **Learning in the thread's context card.** On bb 0.51, the card at the upper right of a thread shows
+  the session in progress (how far it has got) or the exercise on offer. Click it to open the Learning tab.
+- **Back to the exact message.** On bb 0.51, each piece of feedback in the Learning tab has **Show in
+  thread**, which opens the session's thread at that feedback and highlights it, and a previous session's
+  **Open thread** goes back to its last feedback instead of the end of the thread. On an older bb these
+  open the thread as before.
+
 ## 0.3.0
 
 - **Orient a project.** The Learning tab has a new Orientation section. Start builds a short guide to the

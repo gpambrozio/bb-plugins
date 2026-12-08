@@ -319,7 +319,7 @@ describe("from a commit to an answered question", () => {
     expect(recorded).toMatchObject({ exitCode: 0, stdout: expect.stringContaining("Recorded your verdict on question 1") });
     const workspace = { threadId: WORK, environmentId: "env_1", rootPath: "/work/calc" };
     expect(await harness.callRpc("feedbackCards", { threadId: WORK })).toEqual({
-      cards: [{ sessionId: expect.any(String), ordinal: 1, turnId: "turn_2", verdict: "partly", feedback, workspace }],
+      cards: [{ sessionId: expect.any(String), ordinal: 1, turnId: "turn_2", verdict: "partly", feedback, workspace, messageSeq: null }],
     });
     // The next card carries it above the question too.
     expect(await ask("And `mean([1])`?")).toMatchObject({ previous: { ordinal: 1, answered: true, reply: feedback } });

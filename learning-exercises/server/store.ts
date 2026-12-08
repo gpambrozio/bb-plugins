@@ -221,6 +221,9 @@ export const MIGRATIONS: string[] = [
      orientation_id TEXT NOT NULL,
      failed_at INTEGER NOT NULL
    )`,
+  // 0.4.0: the message the chat's feedback card sits above (bb's `messageSeq`, bb 0.51), as the app reports it,
+  // so the Learning tab's links open the thread at that message.
+  `ALTER TABLE exercises ADD COLUMN feedback_seq INTEGER`,
 ];
 
 const ReplyProgressSchema = z.object({
@@ -367,6 +370,7 @@ interface ExerciseRecord {
   reply: string | null;
   feedback: string | null;
   feedback_turn: string | null;
+  feedback_seq: number | null;
 }
 
 /** Stored JSON read back through its schema; null when it is missing or no longer reads. */
@@ -441,6 +445,7 @@ function toExercise(row: ExerciseRecord): Exercise {
     // The feedback the agent passed wins; a reply read from the log stands in for it. "" is a reply read
     // and found empty (`unreadReplies`); the app sees no reply either way.
     reply: row.feedback ?? (row.reply === null || row.reply === "" ? null : row.reply),
+    messageSeq: row.feedback_seq,
   };
 }
 
@@ -721,16 +726,34 @@ export class LearningStore {
    * The feedback cards of a thread's sessions, oldest first: every question whose verdict was recorded in a
    * known turn and that has feedback, passed with the verdict or read from the log.
    */
-  feedbackCards(threadId: string): { sessionId: string; ordinal: number; turnId: string; verdict: Verdict | null; feedback: string }[] {
+  feedbackCards(threadId: string): { sessionId: string; ordinal: number; turnId: string; verdict: Verdict | null; feedback: string; messageSeq: number | null }[] {
     const rows = this.db
       .prepare(
-        `SELECT e.session_id AS sessionId, e.ordinal, e.feedback_turn AS turnId, e.verdict, COALESCE(e.feedback, NULLIF(e.reply, '')) AS feedback
+        `SELECT e.session_id AS sessionId, e.ordinal, e.feedback_turn AS turnId, e.verdict, COALESCE(e.feedback, NULLIF(e.reply, '')) AS feedback,
+                e.feedback_seq AS messageSeq
            FROM exercises e JOIN sessions s ON s.id = e.session_id
            WHERE s.thread_id = ? AND e.feedback_turn IS NOT NULL AND COALESCE(e.feedback, NULLIF(e.reply, '')) IS NOT NULL
            ORDER BY s.created_at, e.ordinal`,
       )
-      .all(threadId) as { sessionId: string; ordinal: number; turnId: string; verdict: Verdict | null; feedback: string }[];
+      .all(threadId) as { sessionId: string; ordinal: number; turnId: string; verdict: Verdict | null; feedback: string; messageSeq: number | null }[];
     return rows;
+  }
+
+  /**
+   * Records the message a feedback card sits above in the session's thread (bb's `messageSeq`). The card
+   * follows its turn's newest message on screen, and the turn's last message has the highest seq, so only a
+   * higher seq replaces the stored one. Answers whether it changed; false for a question with no card there.
+   */
+  placeFeedback(threadId: string, sessionId: string, ordinal: number, messageSeq: number): boolean {
+    return (
+      this.db
+        .prepare(
+          `UPDATE exercises SET feedback_seq = ?
+             WHERE session_id = ? AND ordinal = ? AND feedback_turn IS NOT NULL AND (feedback_seq IS NULL OR feedback_seq < ?)
+               AND session_id IN (SELECT id FROM sessions WHERE thread_id = ?)`,
+        )
+        .run(messageSeq, sessionId, ordinal, messageSeq, threadId).changes > 0
+    );
   }
 
   /** Where an unfinished read of a question's reply stopped, and what it had found; null when none is under way. */
@@ -813,8 +836,13 @@ export class LearningStore {
       (this.db.prepare(`SELECT MAX(ordinal) AS n FROM exercises WHERE session_id = ? AND answered_at IS NOT NULL`).get(sessionId) as { n: number | null }).n;
     if (target === null) return null;
     const changed = this.db
-      .prepare(`UPDATE exercises SET verdict = ?, gap = ?, feedback = COALESCE(?, feedback), feedback_turn = COALESCE(?, feedback_turn) WHERE session_id = ? AND ordinal = ?`)
-      .run(verdict, gap, feedback.text, feedback.turnId, sessionId, target).changes;
+      .prepare(
+        // A verdict in another turn moves the card there: the message it sat above no longer holds it.
+        `UPDATE exercises SET verdict = ?, gap = ?, feedback = COALESCE(?, feedback), feedback_turn = COALESCE(?, feedback_turn),
+            feedback_seq = CASE WHEN ? IS NULL OR ? IS feedback_turn THEN feedback_seq ELSE NULL END
+           WHERE session_id = ? AND ordinal = ?`,
+      )
+      .run(verdict, gap, feedback.text, feedback.turnId, feedback.turnId, feedback.turnId, sessionId, target).changes;
     return changed > 0 ? target : null;
   }
 

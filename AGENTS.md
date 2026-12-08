@@ -377,7 +377,10 @@ board card's thread as on an automation's run, and the first `client/turn/reques
 is `"user"` for both (bb 0.49), so a rule over "threads the user drives" needs a list of plugin ids
 (`learning-exercises`' `noOfferPlugins`).
 Do not make a helper a child of the thread it works for: a child notifies its parent when it finishes,
-which puts a message in that thread. **bb cannot make a helper thread tool-free**: its least privileged
+which puts a message in that thread. From bb 0.50.1 a `bb.ui.requestInput` form in a child also sends the
+parent a needs-attention notice with the interaction's id (get-bb/bb#7729), inviting the parent's agent to
+answer it; bb skips both notices for a fork (any thread with an `originKind`), so a form meant for a person
+in a child thread belongs in a fork of it (`learning-exercises`' `forkOnly`). **bb cannot make a helper thread tool-free**: its least privileged
 `permissionMode` is `accept-edits` (Claude Code reads and edits files in the workspace without asking),
 `threads.spawn` takes no tool list, and the only plugin hook is `message.dispatch`. A Claude Code helper
 *can* be held to a list from inside: the provider loads project settings from the thread's working
@@ -468,7 +471,7 @@ mounted once per window. Paseo contribution → bb slot:
 | `addSettingsScreen` | host-rendered form from `bb.settings.define`, plus `app.slots.settingsSection` for anything custom |
 | `addCommandCenterItem` | `app.commands.register` — from bb 0.51 (SDK 0.6.216) its `run` gets `{ sdk, navigate, panel, composer, threadId, projectId }` for the surface that ran it (`github-board/app.tsx`), and `ctx.sdk.plugins.callRpc({ pluginId, method, input, outputSchema })` reaches the plugin's own RPCs (`firstmate-crew/app/commands.tsx`); before 0.51 it got no navigation, and a plugin handed it `useBbNavigate()` from an `app.slots.experimental_appOverlay` component that renders nothing |
 | slash commands, composer pills | `app.composer.customize` (`actions` draws a component in the thread composer's toolbar; a pop-up over the composer is `experimental_popups`, opened with `useComposer().experimental_openPopup` — drawn *inside the composer's `<form>`*, so give every button `type="button"` and stop `mousedown` at its root, see `skills/AGENTS.md`), `app.composer.experimental_registerCommand` for a bindable key, a `{ kind: "command" }` mention through `composer.replace` for the pill bb's `/` menu inserts, `app.slots.pendingInteraction` |
-| `addTimelineRenderer` | `app.slots.experimental_timelineRenderer` (kind `<pluginId>/<name>`), or `messageDirective` — but only for rows a provider bridge or `bb.ui.requestInput` writes. **A plugin cannot append a row to a thread's timeline** (no `timeline.append`); put the context in the prompt and `pluginMetadata` instead. What it can do, from bb 0.48.1, is draw beside every message: `app.slots.experimental_messageMetadata({ id, placement: "above" \| "actionRow", component })` gets each message's `id`, `threadId`, `createdAt`, `turnId` and `role` — above it, never below (the `actionRow` is drawn after the message but only while it is hovered or focused, on one 20 px line) — and the ids are the row ids `bb.sdk.threads.timeline` returns (pages of twenty turns, `timelinePage.olderCursor`; a finished turn folds its messages into a `kind: "turn"` row). `herald/server/placement.ts` places a sentence that way. A `bb.ui.requestInput` form's own row is a work row kept where the form opened, so it folds with its turn as well. `turnId` is the event log's `scope.turnId`: a tool or CLI call learns its own turn from the newest `turn/started` row (`learning-exercises/app/feedback.tsx` draws a card above that turn's last message) |
+| `addTimelineRenderer` | `app.slots.experimental_timelineRenderer` (kind `<pluginId>/<name>`), or `messageDirective` — but only for rows a provider bridge or `bb.ui.requestInput` writes. **A plugin cannot append a row to a thread's timeline** (no `timeline.append`); put the context in the prompt and `pluginMetadata` instead. What it can do, from bb 0.48.1, is draw beside every message: `app.slots.experimental_messageMetadata({ id, placement: "above" \| "actionRow", component })` gets each message's `id`, `threadId`, `createdAt`, `turnId` and `role` — above it, never below (the `actionRow` is drawn after the message but only while it is hovered or focused, on one 20 px line) — and the ids are the row ids `bb.sdk.threads.timeline` returns (pages of twenty turns, `timelinePage.olderCursor`; a finished turn folds its messages into a `kind: "turn"` row). `herald/server/placement.ts` places a sentence that way. A `bb.ui.requestInput` form's own row is a work row kept where the form opened, so it folds with its turn as well. `turnId` is the event log's `scope.turnId`: a tool or CLI call learns its own turn from the newest `turn/started` row (`learning-exercises/app/feedback.tsx` draws a card above that turn's last message). bb 0.51 adds `messageSeq`, the message's link number: `navigate.toThread(threadId, { messageSeq })` opens the thread there and highlights it (an older bb passes none and ignores the option; a seq that is not a non-negative integer throws `RangeError`) |
 | `useRpc(contract)` | `useRpc<typeof rpcContract>().call(method, input)`, the contract imported *as a type* from `./server` |
 | `usePaseo()` | `useSdk()` — prefer it over a plugin RPC for anything that only reads or changes bb state |
 | `navigation.openAgent`, `openExternalUrl` | `useBbNavigate()` — `toThread`, `toProject`, `toPluginPanel`, `openUrl` (follows the user's in-app/external browser preference; there is no "open a browser tab here"), `experimental_openFilePreview` (a workspace file, at `experimental_ref` `HEAD` or a SHA from bb 0.48); a thread's panel tab opens through the panel controller (above) |
@@ -659,6 +662,17 @@ tab open, the new app rendered a read shaped by the old version (bb 0.50.1): `fi
 crashed whole on cards that had no `files`, a field 0.12.0 added. Read a field a release adds as possibly
 missing in the app, and put an error boundary around each item of a list, so one item cannot take the
 slot down (`firstmate-crew/app/error-boundary.tsx`).
+
+**A big surface can load from its own chunk** (bb 0.51, SDK 0.6.216): `experimental_lazy(() =>
+import("./app/page"))`, called at module scope and passed straight to a slot's `component`, and
+`bb plugin build` writes it to `dist/chunks/`; the module needs a default export. There is no fallback
+before bb 0.51, where the call throws at load, so it means `engines.bb >=0.51`. Code shared by the
+eager entry and the lazy part lands in a chunk every window loads at startup (`entryChunks` in
+`dist/app.meta.json`), so one eager import of a module that also holds a zod schema or imports xterm
+undoes the split: check the chunk sizes after a build, and keep the entry's imports on small modules.
+A module both sides import is one instance. `loadPluginApp` waits for the lazy chunks. `terminals`
+took its startup bundle from 706 KB to 19 KB this way, with a test that walks the entry's imports
+(`terminals/app/startup-bundle.test.ts`).
 
 **A bb component the SDK does not export can be copied from bb** (MIT; `get-bb/bb`'s
 `apps/app/src`), with its source, commit and licence noted — `terminals/app/bb-tab-strip/` holds bb's

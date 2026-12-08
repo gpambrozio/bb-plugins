@@ -91,6 +91,7 @@ async function plugin(bb: BbPluginApi, deps: { ports?: (bb: BbPluginApi, changed
     projectSessions: (input) => api.projectSessions(input),
     sessionDetail: (input) => api.sessionDetail(input),
     feedbackCards: (input) => api.feedbackCards(input),
+    placeFeedback: fromUser((input) => api.placeFeedback(input)),
     topicChoices: (input) => api.topicChoices(input),
     offerSeen: fromUser((input) => api.offerSeen(input)),
     answerOffer: fromUser((input) => api.answerOffer(input)),

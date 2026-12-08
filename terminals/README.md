@@ -208,7 +208,7 @@ _The **+** menu opens a new terminal on any enrolled machine._
 
 ## What you need
 
-- bb 0.48 or later.
+- bb 0.51 or later.
 - At least one machine connected to bb. A terminal runs that machine's own shell (`$SHELL`, else zsh,
   bash or sh; PowerShell on Windows), as the user bb runs as there.
 

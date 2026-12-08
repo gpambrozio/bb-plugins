@@ -5,10 +5,10 @@
 import type { RpcContract } from "../shared/contract";
 import type { Session, ThreadView, TopicChoice } from "../shared/types";
 import type { OfferEngine } from "./offers";
-import { canStartByHand, isHumanThread, projectKey } from "./policy";
+import { canStartByHand, forkOnly, isHumanThread, projectKey } from "./policy";
 import type { Ports, ThreadInfo } from "./ports";
 import type { SessionService } from "./sessions";
-import { SessionError } from "./sessions";
+import { FORK_ONLY_NO_FORK, SessionError } from "./sessions";
 import type { LearningSettings } from "./settings";
 import { relativize } from "./signals";
 import { OPEN_STATES, publicSession, type LearningStore } from "./store";
@@ -55,9 +55,13 @@ export class LearningApi {
     const { key, name } = await this.keyOf(thread);
     const hosted = store.sessionInThread(threadId);
     const started = store.openSessionFrom(threadId);
+    const canFork = await this.deps.ports.canFork(thread.providerId);
+    // A child thread's sessions run only in a fork (`forkOnly`): without one there is no Start.
+    const childThread = forkOnly(thread);
+    const byHand = canStartByHand(thread);
     const view: ThreadView = {
       eligible: isHumanThread(thread, this.deps.settings().noOfferPlugins),
-      canStart: canStartByHand(thread),
+      canStart: byHand && (!childThread || canFork),
       offer: isHumanThread(thread, this.deps.settings().noOfferPlugins) ? this.deps.offers.visibleOffer(threadId) : null,
       hosted: hosted === null ? null : publicSession(hosted),
       started: started === null || started.id === hosted?.id ? null : publicSession(started),
@@ -66,7 +70,9 @@ export class LearningApi {
       projectName: name,
       projectNever: store.isNever(key),
       offersOffGlobally: !this.deps.settings().offersEnabled,
-      sessionWhere: this.deps.settings().sessionLocation === "fork" && (await this.deps.ports.canFork(thread.providerId)) ? "fork" : "here",
+      sessionWhere: canFork && (childThread || this.deps.settings().sessionLocation === "fork") ? "fork" : "here",
+      forkOnly: childThread,
+      startNote: byHand && childThread && !canFork ? FORK_ONLY_NO_FORK : null,
       workspace: await workspaceOf(this.deps.ports, thread),
     };
     return view;
@@ -106,6 +112,13 @@ export class LearningApi {
     if (cards.length === 0) return { cards: [] };
     const workspace = await workspaceOf(ports, threadId);
     return { cards: cards.map((card) => ({ ...card, workspace })) };
+  }
+
+  /** The app saw a feedback card above this message; the tab's links reread when it moved. */
+  placeFeedback({ threadId, sessionId, ordinal, messageSeq }: Input<"placeFeedback">): Output<"placeFeedback"> {
+    const placed = this.deps.store.placeFeedback(threadId, sessionId, ordinal, messageSeq);
+    if (placed) this.deps.ports.changed();
+    return { placed };
   }
 
   cardDraft({ sessionId, ordinal }: Input<"cardDraft">): Output<"cardDraft"> {

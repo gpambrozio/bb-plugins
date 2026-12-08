@@ -41,5 +41,5 @@ chat helps with which tab and any agent instructions you wrote: never output, ke
 
 ## What it needs
 
-bb 0.48 or newer, and at least one machine connected to bb. A terminal runs that machine's own shell as
+bb 0.51 or newer, and at least one machine connected to bb. A terminal runs that machine's own shell as
 the user bb runs as there.

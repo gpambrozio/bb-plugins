@@ -31,7 +31,7 @@ import { ANSWER_MAX_CHARS, FEEDBACK_MAX_CHARS, PAUSE_REASONS, readCardValue, REP
 import type { OrientationSummary } from "../shared/orientation";
 import { SESSION_METADATA_KEY } from "./bb-ports";
 import { BRIEF_VERSION, buildBrief, buildOrientationSessionBrief, ORIENTATION_MAX_QUESTIONS, startLine } from "./content";
-import { canStartByHand, DAY, projectKey } from "./policy";
+import { canStartByHand, DAY, forkOnly, projectKey } from "./policy";
 import type { Ports, ThreadInfo } from "./ports";
 import { questionProblem } from "./question";
 import type { LearningSettings } from "./settings";
@@ -51,6 +51,9 @@ export const REPLY_READ_CHUNKS = 50;
 export class SessionError extends Error {}
 
 const ALREADY_OPEN = "A learning session is already open for this thread. Resume or finish it from the Learning tab.";
+/** Why a sub-agent thread whose provider cannot fork has no Start (`forkOnly`). */
+export const FORK_ONLY_NO_FORK = "In a sub-agent thread a session runs only in a side thread, and this thread's provider cannot fork one.";
+const FORK_ONLY_HERE = "In a sub-agent thread a session runs only in a side thread, so its questions never reach the parent thread.";
 
 export { ORIENTATION_MAX_QUESTIONS };
 
@@ -208,9 +211,13 @@ export class SessionService {
     if (input.trigger === "orientation") throw new SessionError("Orientation sessions are started from the Orient tab, not here.");
     const { source, key } = await this.startSource(input.sourceThreadId);
     const settings = this.settings();
-    const wantsFork = input.mode !== "here" && settings.sessionLocation === "fork";
+    // A child thread's session is a fork, whatever the setting: a card in the child would notify its parent.
+    const childThread = forkOnly(source);
+    if (childThread && input.mode === "here") throw new SessionError(FORK_ONLY_HERE);
+    const wantsFork = childThread || (input.mode !== "here" && settings.sessionLocation === "fork");
     let mode: "fork" | "here" = wantsFork && (await this.ports.canFork(source.providerId)) ? "fork" : "here";
     this.alive();
+    if (childThread && mode !== "fork") throw new SessionError(FORK_ONLY_NO_FORK);
     const session = this.reserve(source, key, { mode, topic: input.topic, trigger: input.trigger, refs: input.refs, offerId: input.offerId });
     const visible = startLine(input.topic, input.trigger, input.refs);
     const brief = (forMode: "fork" | "here") =>
@@ -234,6 +241,12 @@ export class SessionService {
       } catch (error) {
         if (error instanceof SessionError) throw error;
         this.alive();
+        if (childThread) {
+          // No falling back to the child thread itself: its cards would reach the parent.
+          this.store.deleteSession(session.id);
+          this.ports.changed();
+          throw new SessionError(`Could not start the session in a side thread: ${error instanceof Error ? error.message : String(error)}`);
+        }
         this.ports.warn(`Could not fork ${source.id} for a learning session, running it in the thread instead: ${error instanceof Error ? error.message : String(error)}`);
         mode = "here";
         this.store.setSessionMode(session.id, "here", this.ports.now());

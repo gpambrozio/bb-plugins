@@ -40,6 +40,7 @@ import { AnswerView } from "./answer-form";
 import { forgetSessionDrafts, useDraftSweep } from "./draft";
 import { errorText, useLearningRpc, useProjectSessions, useSessionDetail, useSidebarThread, useThreadView, useTopicChoices } from "./data";
 import { FileMarkdown, TextWithFileRefs } from "./file-refs";
+import { lastSeq, linkSeq, openThreadAt } from "./message-link";
 import { OfferCard } from "./offer-card";
 import { OrientationSection } from "./orientation-section";
 import { openSettings } from "./open-settings";
@@ -98,7 +99,7 @@ export function LearningOnDemandTab(props: ExperimentalThreadTabProps & { params
   return <LearningTab threadId={props.threadId} environment={props.environment} />;
 }
 
-const STATE_LABELS: Record<Session["state"], string> = {
+export const STATE_LABELS: Record<Session["state"], string> = {
   starting: "Starting",
   active: "In progress",
   "awaiting-answer": "Waiting for your answer",
@@ -299,7 +300,7 @@ function Start(props: { threadId: string; view: ThreadView; visible: boolean }) 
         <Button type="button" size="sm" disabled={busy !== null || topic === ""} onClick={() => start(false)}>
           {busy === "start" ? "Starting…" : props.view.sessionWhere === "fork" ? "Start in a side thread" : "Start here"}
         </Button>
-        {props.view.sessionWhere === "fork" && (
+        {props.view.sessionWhere === "fork" && props.view.forkOnly !== true && (
           <Button type="button" size="sm" variant="ghost" disabled={busy !== null || topic === ""} onClick={() => start(true)}>
             Run it in this thread
           </Button>
@@ -310,9 +311,11 @@ function Start(props: { threadId: string; view: ThreadView; visible: boolean }) 
 }
 
 function ExerciseList(props: { sessionId: string }) {
+  const navigate = useBbNavigate();
   const detail = useSessionDetail(props.sessionId);
   const exercises = detail.data?.exercises ?? [];
   const workspace = detail.data?.workspace ?? null;
+  const sessionThread = detail.data?.session.threadId ?? null;
   if (detail.isLoading) return <p className="text-xs text-muted-foreground">Loading…</p>;
   if (exercises.length === 0) return <p className="text-xs text-muted-foreground">No questions were asked.</p>;
   return (
@@ -334,7 +337,14 @@ function ExerciseList(props: { sessionId: string }) {
           </span>
           {exercise.reply !== null && (
             <div className="flex flex-col gap-0.5 rounded-md border border-border px-2 py-1.5">
-              <span className="font-medium text-muted-foreground">{exercise.answer !== null ? "Feedback" : "After this question"}</span>
+              <span className="flex items-center justify-between gap-2">
+                <span className="font-medium text-muted-foreground">{exercise.answer !== null ? "Feedback" : "After this question"}</span>
+                {sessionThread !== null && linkSeq(exercise.messageSeq) !== null && (
+                  <Button type="button" size="sm" variant="link" className="h-auto p-0 text-xs" onClick={() => openThreadAt(navigate, sessionThread, exercise.messageSeq)}>
+                    Show in thread
+                  </Button>
+                )}
+              </span>
               <FileMarkdown content={exercise.reply} workspace={workspace} className="text-xs" />
             </div>
           )}
@@ -351,6 +361,9 @@ function SessionRow(props: { session: Session; currentThreadId: string }) {
   const [expanded, setExpanded] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const { busy, act } = useAct();
+  // The same read as the expanded question list: "Open thread" goes back to the session's last feedback card.
+  const detail = useSessionDetail(expanded ? session.id : null);
+  const backTo = lastSeq((detail.data?.exercises ?? []).map((exercise) => exercise.messageSeq));
   return (
     <li className="flex flex-col gap-1.5 rounded-md border border-border p-2 text-sm">
       <button type="button" className="flex items-start justify-between gap-2 text-left" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
@@ -371,7 +384,7 @@ function SessionRow(props: { session: Session; currentThreadId: string }) {
           <div className="flex flex-wrap gap-1.5">
             {session.state === "paused" && <SessionControls session={session} currentThreadId={props.currentThreadId} />}
             {session.state !== "paused" && session.threadId !== null && (
-              <Button type="button" size="sm" variant="ghost" onClick={() => navigate.toThread(session.threadId!)}>
+              <Button type="button" size="sm" variant="ghost" onClick={() => openThreadAt(navigate, session.threadId!, backTo)}>
                 Open thread
               </Button>
             )}
@@ -495,6 +508,11 @@ export function LearningTab({ threadId }: ExperimentalThreadTabProps) {
     <div className="flex flex-col gap-5 text-sm">
       <Now view={data} threadId={threadId} visible={visible} />
       {data.canStart && !sessionOpen && <Start threadId={threadId} view={data} visible={visible} />}
+      {!data.canStart && !sessionOpen && typeof data.startNote === "string" && (
+        <Section title="Start an exercise">
+          <p className="text-xs text-muted-foreground">{data.startNote}</p>
+        </Section>
+      )}
       <OrientationSection threadId={threadId} visible={visible} />
       <Lists threadId={threadId} visible={visible} />
       <Footer view={data} threadId={threadId} />

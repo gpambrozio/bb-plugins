@@ -36,7 +36,8 @@ Only in top-level threads, including ones another plugin starts for you, such as
 card's: never in child threads, automations (or other plugins you list in the settings), sessions'
 own threads or hidden workers. Turn offers off per thread from the thread menu, per project from the offer, or
 everywhere in the settings. In a sub-agent thread the Learning tab is still on the side panel's tab
-bar, to start an exercise on that thread's work by hand.
+bar, to start an exercise on that thread's work by hand; it runs in a side thread, so its questions
+never reach the thread above.
 
 ## Requirements
 

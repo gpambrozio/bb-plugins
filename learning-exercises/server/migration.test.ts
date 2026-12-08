@@ -79,6 +79,10 @@ const V0_3_0_HASHES = [
   "57778c47ae2ac356927f1906c783954e0813964c3490d3d9ac2bb97e8c4c8130", // orientations.verified_at
   "fab1b3ac1299851bdc13b4452993486792c9fe59c2601dd985453316cd2cf4ca", // orientation_putaways
 ];
+/** 0.4.0's statement, after 0.3.0's: where each feedback card sits in its thread (`feedback_seq`). */
+const V0_4_0_HASHES = [
+  "503bad2287078e2eb4071b918f00ff4c2d97685bdd6b925dcce18aafa063e6a7", // exercises.feedback_seq
+];
 /** 0.2.0's last statement (the answered-offer seed); everything after it is newer. */
 const SEED_INDEX = 20;
 
@@ -110,9 +114,13 @@ describe("migrations", () => {
     expect(MIGRATIONS.slice(0, 21).map(sha)).toEqual(V0_2_0_HASHES);
   });
 
-  it("keeps 0.3.0's statements unchanged, and adds nothing unpinned after them", () => {
-    expect(MIGRATIONS.slice(21).map(sha)).toEqual(V0_3_0_HASHES);
-    expect(MIGRATIONS.at(-1)).toMatch(/^CREATE TABLE orientation_putaways \(/);
+  it("keeps 0.3.0's statements unchanged", () => {
+    expect(MIGRATIONS.slice(21, 21 + V0_3_0_HASHES.length).map(sha)).toEqual(V0_3_0_HASHES);
+    expect(MIGRATIONS[21 + V0_3_0_HASHES.length - 1]).toMatch(/^CREATE TABLE orientation_putaways \(/);
+  });
+
+  it("keeps 0.4.0's statements unchanged, and adds nothing unpinned after them", () => {
+    expect(MIGRATIONS.slice(21 + V0_3_0_HASHES.length).map(sha)).toEqual(V0_4_0_HASHES);
   });
 
   it("an e54db75 store with duplicate open sessions loads: one survives, the others are kept as history", async () => {
@@ -236,7 +244,8 @@ describe("the orientation migration rebuilds sessions", () => {
       seed(db);
       const before = dump(db);
       expect(before.exercises).toHaveLength(2);
-      bb.storage.migrate(db, MIGRATIONS);
+      // Up to 0.3.0's last statement: a later one may add a column.
+      bb.storage.migrate(db, MIGRATIONS.slice(0, 21 + V0_3_0_HASHES.length));
       expect(dump(db)).toEqual(before);
       const store = new LearningStore(db);
       expect(() => insertSession(db, "ses_b", "paused", 20)).toThrow(/UNIQUE/);
