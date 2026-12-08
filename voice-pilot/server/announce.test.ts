@@ -64,9 +64,16 @@ describe("a scripted announcement's words", () => {
     const crash = { title: "Investigate crash on startup", project: "web", news: "failed" as const };
     expect(tellsNews("I sent your note to Investigate crash on startup.", crash)).toBe(false);
     expect(tellsNews("Investigate crash on startup in web failed.", crash)).toBe(true);
+    // Pass 7: nor do words before its name.
+    expect(tellsNews("I sent your question to Fix approval dialog.", approval)).toBe(false);
+    expect(tellsNews("There is a question waiting, I sent it to Fix approval dialog.", approval)).toBe(false);
+    expect(tellsNews("Fix approval dialog needs your answer.", approval)).toBe(true);
+    expect(tellsNews("Investigate crash on startup in errors failed.", { ...crash, project: "errors" })).toBe(true);
+    expect(tellsNews("Investigate crash on startup in errors.", { ...crash, project: "errors" })).toBe(false);
     const retry = { title: "Retry failed jobs", project: "web", news: "failed" as const };
     expect(tellsNews("I sent your note to Retry failed jobs.", retry)).toBe(false);
     expect(tellsNews("Retry failed jobs in web failed.", retry)).toBe(true);
+    expect(tellsNews("Retry failed jobs failed.", retry)).toBe(true);
     // A finished turn is told in the model's words: its name is enough.
     expect(tellsNews("Fix the login test: the agent pushed the fix.", { title: "Fix the login test", project: "web", news: "finished", replied: true })).toBe(true);
   });

@@ -112,21 +112,29 @@ const NEWS_WORDS: Partial<Record<ThreadNews, RegExp>> = {
 };
 
 /**
- * Whether `said` tells subject's news: names its thread and, for a scripted one, says what happened to it in words of
- * its own, not the thread's: "I sent your message to Fix approval dialog" once passed for that thread's waiting, its
- * title saying "approval" (astra review 2, pass 6, finding 43).
+ * Whether `said` tells subject's news: names its thread and, for a scripted one, says what happened to it after its
+ * name, as the script does ("<thread> is waiting on you", "<thread> failed"), in words other than the project's. "I
+ * sent your message to Fix approval dialog" once passed on its title's "approval", and "I sent your question to Fix
+ * approval dialog" on the "question" before it (astra review 2, passes 6 and 7, finding 43).
  */
 export function tellsNews(said: string, subject: Subject): boolean {
   const news = NEWS_WORDS[subject.news];
   if (!namesThread(said, subject.title)) return false;
   if (news === undefined) return true;
-  // Each of the thread's words is taken out once: a thread titled "Retry failed jobs" still fails in so many words.
-  const rest = words(said);
-  for (const word of words(`${subject.title} ${subject.project ?? ""}`)) {
-    const at = rest.indexOf(word);
-    if (at !== -1) rest.splice(at, 1);
+  const heard = words(said);
+  const title = new Set(words(subject.title));
+  // The name: from the first of its words, as many of them in a row as the title has.
+  const named = heard.findIndex((word) => title.has(word));
+  if (named === -1) return false;
+  let end = named;
+  while (end + 1 < heard.length && end + 1 - named < title.size && title.has(heard[end + 1] ?? "")) end += 1;
+  const after = heard.slice(end + 1);
+  // Each of the project's words is taken out once: a project named "errors" says nothing of a failure.
+  for (const word of words(subject.project ?? "")) {
+    const at = after.indexOf(word);
+    if (at !== -1) after.splice(at, 1);
   }
-  return news.test(rest.join(" "));
+  return news.test(after.join(" "));
 }
 
 /** Every word of `text`, in lower case, punctuation aside. */
