@@ -271,10 +271,10 @@ describe("Herald's app", () => {
     const calls = { list: 0 };
     renderSlot<object, RpcContract>({ component: HeraldBridge }, {}, { rpc: rpc(() => [entry({ eventId: "t1:idle:3" })], calls) });
     const options = { sidebarThreads: { status: "ready" as const, threads: [sidebarThread] } };
-    renderSlot({ component: HeraldBanner }, {}, { ...options, composer: { scope: { kind: "thread", threadId: "t1" } } });
+    renderSlot({ component: HeraldBanner }, {}, { ...options, composer: { scope: { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null } } });
     await screen.findByText("Herald · Finished");
     cleanup();
-    renderSlot({ component: HeraldBanner }, {}, { ...options, composer: { scope: { kind: "thread", threadId: "other" } } });
+    renderSlot({ component: HeraldBanner }, {}, { ...options, composer: { scope: { kind: "thread", threadId: "other", projectId: "p1", environmentId: null } } });
     expect(screen.queryByText(/Herald ·/)).toBeNull();
   });
 
@@ -283,7 +283,7 @@ describe("Herald's app", () => {
     const written = entry({ eventId: "t1:idle:4", summary: { status: "written", text: "A worker is on the login fix." } });
     renderSlot<object, RpcContract>({ component: HeraldBridge }, {}, { rpc: rpc(() => [written], calls) });
     const options = { sidebarThreads: { status: "ready" as const, threads: [sidebarThread] } };
-    renderSlot({ component: HeraldBanner }, {}, { ...options, composer: { scope: { kind: "thread", threadId: "t1" } } });
+    renderSlot({ component: HeraldBanner }, {}, { ...options, composer: { scope: { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null } } });
     await screen.findByText("A worker is on the login fix.");
   });
 
@@ -294,7 +294,7 @@ describe("Herald's app", () => {
     renderSlot(
       { component: HeraldBanner },
       {},
-      { sidebarThreads: { status: "ready" as const, threads: [readAndWorking] }, composer: { scope: { kind: "thread", threadId: "t1" } } },
+      { sidebarThreads: { status: "ready" as const, threads: [readAndWorking] }, composer: { scope: { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null } } },
     );
     await screen.findByText("Login fix is done.");
   });
@@ -358,7 +358,7 @@ describe("Herald's app", () => {
     const options = { rpc: rpc(() => current, calls), sidebarThreads: { status: "ready" as const, threads: [sidebarThread] } };
     const bridge = renderSlot<object, RpcContract>({ component: HeraldBridge }, {}, options);
     renderSlot<object, RpcContract>({ component: HeraldPanel }, {}, options);
-    renderSlot({ component: HeraldBanner }, {}, { ...options, composer: { scope: { kind: "thread", threadId: "t1" } } });
+    renderSlot({ component: HeraldBanner }, {}, { ...options, composer: { scope: { kind: "thread", threadId: "t1", projectId: "p1", environmentId: null } } });
     expect(await screen.findAllByText("Writing the sentence…")).toHaveLength(2);
     // The card's button waits, disabled; the banner shows none until there is a sentence.
     expect(screen.getAllByLabelText("Read again").map((button) => (button as HTMLButtonElement).disabled)).toEqual([true]);

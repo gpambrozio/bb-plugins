@@ -28,6 +28,7 @@ function target(id: string, parentThreadId: string | null = null, archivedAt: nu
     sectionId: null,
     isUnread: false,
     status: "idle" as const,
+    isHidden: false,
     environment: null,
     parentNotifications: "auto" as const,
   };
@@ -104,13 +105,13 @@ function mount(handlers: ReturnType<typeof server>["handlers"], threadIds: strin
   function Probe() {
     const [shown, show] = useState(threadIds);
     seen.show = show;
-    seen.data = registration.useData?.({ threadIds: shown }) ?? null;
+    seen.data = registration.useData?.({ threadIds: shown, experimental_threads: shown.map((id) => target(id)) }) ?? null;
     return null;
   }
   const slot = renderSlot<object, RpcContract>({ component: Probe }, {}, { rpc: handlers, settings });
   const item = (thread: ReturnType<typeof target>): PluginThreadAction | null => {
     if (seen.data === null) throw new Error("useData has not run");
-    return registration.item({ thread, data: seen.data, sdk: {} as never, navigate: {} as never, experimental_panel: {} as never });
+    return registration.item({ thread, data: seen.data, sdk: {} as never, navigate: {} as never, panel: {} as never, composer: null, threadRequests: {} as never });
   };
   const bulkItem = (threads: Array<ReturnType<typeof target>>): PluginThreadAction | null => {
     if (seen.data === null) throw new Error("useData has not run");
@@ -120,7 +121,9 @@ function mount(handlers: ReturnType<typeof server>["handlers"], threadIds: strin
       data: seen.data,
       sdk: {} as never,
       navigate: {} as never,
-      experimental_panel: {} as never,
+      panel: {} as never,
+      composer: null,
+      threadRequests: {} as never,
     });
   };
   return { slot, seen, item, bulkItem };
