@@ -112,29 +112,52 @@ const NEWS_WORDS: Partial<Record<ThreadNews, RegExp>> = {
 };
 
 /**
- * Whether `said` tells subject's news: names its thread and, for a scripted one, says what happened to it after its
- * name, as the script does ("<thread> is waiting on you", "<thread> failed"), in words other than the project's. "I
- * sent your message to Fix approval dialog" once passed on its title's "approval", and "I sent your question to Fix
- * approval dialog" on the "question" before it (astra review 2, passes 6 and 7, finding 43).
+ * Whether `said` tells subject's news: names its thread and, for a scripted one, says in one sentence the thread's
+ * name and then what happened to it, as the script does ("<thread> is waiting on you", "<thread> failed"), in words
+ * other than the project's. "I sent your message to Fix approval dialog" once passed on its title's "approval" (astra
+ * review 2, pass 6, finding 43), "I sent your question to Fix approval dialog" on the "question" before it (pass 7),
+ * and "I sent the question to Fix the login test" on taking its first "the" for the name (pass 8).
  */
 export function tellsNews(said: string, subject: Subject): boolean {
   const news = NEWS_WORDS[subject.news];
   if (!namesThread(said, subject.title)) return false;
   if (news === undefined) return true;
-  const heard = words(said);
-  const title = new Set(words(subject.title));
-  // The name: from the first of its words, as many of them in a row as the title has.
-  const named = heard.findIndex((word) => title.has(word));
-  if (named === -1) return false;
-  let end = named;
-  while (end + 1 < heard.length && end + 1 - named < title.size && title.has(heard[end + 1] ?? "")) end += 1;
-  const after = heard.slice(end + 1);
-  // Each of the project's words is taken out once: a project named "errors" says nothing of a failure.
-  for (const word of words(subject.project ?? "")) {
-    const at = after.indexOf(word);
-    if (at !== -1) after.splice(at, 1);
+  const title = words(subject.title);
+  return said.split(/[.!?;]+/u).some((sentence) => {
+    const heard = words(sentence);
+    const end = nameEnd(heard, title);
+    if (end === null) return false;
+    const after = heard.slice(end);
+    // Each of the project's words is taken out once: a project named "errors" says nothing of a failure.
+    for (const word of words(subject.project ?? "")) {
+      const at = after.indexOf(word);
+      if (at !== -1) after.splice(at, 1);
+    }
+    return news.test(after.join(" "));
+  });
+}
+
+/**
+ * Where the thread's name ends in `heard`: after the longest run of the title's words in their order (a word of it
+ * left out now and then, as a transcript does), when that run holds at least half of them; null when none does.
+ */
+function nameEnd(heard: readonly string[], title: readonly string[]): number | null {
+  let best: { matched: number; end: number } | null = null;
+  for (let start = 0; start < heard.length; start += 1) {
+    let at = start;
+    let next = 0;
+    let matched = 0;
+    while (at < heard.length && next < title.length) {
+      if (heard[at] === title[next]) {
+        at += 1;
+        next += 1;
+        matched += 1;
+      } else if (title[next + 1] === heard[at]) next += 1;
+      else break;
+    }
+    if (matched > 0 && (best === null || matched > best.matched)) best = { matched, end: at };
   }
-  return news.test(after.join(" "));
+  return best !== null && best.matched * 2 >= title.length ? best.end : null;
 }
 
 /** Every word of `text`, in lower case, punctuation aside. */

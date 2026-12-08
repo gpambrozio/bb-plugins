@@ -70,6 +70,11 @@ describe("a scripted announcement's words", () => {
     expect(tellsNews("Fix approval dialog needs your answer.", approval)).toBe(true);
     expect(tellsNews("Investigate crash on startup in errors failed.", { ...crash, project: "errors" })).toBe(true);
     expect(tellsNews("Investigate crash on startup in errors.", { ...crash, project: "errors" })).toBe(false);
+    // Pass 8: the name and its news, together, in one sentence.
+    expect(tellsNews("I sent the question to Fix the login test.", waiting)).toBe(false);
+    expect(tellsNews("Fix the login test. I sent the question.", waiting)).toBe(false);
+    expect(tellsNews("The login question went to Fix the login test.", waiting)).toBe(false);
+    expect(tellsNews("Fix login test is waiting on you.", waiting)).toBe(true);
     const retry = { title: "Retry failed jobs", project: "web", news: "failed" as const };
     expect(tellsNews("I sent your note to Retry failed jobs.", retry)).toBe(false);
     expect(tellsNews("Retry failed jobs in web failed.", retry)).toBe(true);
