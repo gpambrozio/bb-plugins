@@ -71,6 +71,29 @@ function harness() {
   };
 }
 
+/** Until when `churn` keeps changing the pages, and how often: always inside a settle wait. */
+const CHURN_UNTIL_MS = 1800;
+const CHURN_EVERY_MS = 300;
+
+/**
+ * Draws the disclosure over each list in turn, one every `CHURN_EVERY_MS` from now through `CHURN_UNTIL_MS`,
+ * so the pages never hold still for `SETTLE_MS`. The last list drawn is the last of `lists`.
+ */
+function churn(
+  bridge: ReturnType<typeof createSidebarBridge>,
+  navigation: (items: readonly ExperimentalSidebarNavigationItem[]) => { items: readonly ExperimentalSidebarNavigationItem[]; actions: never },
+  advance: (ms: number) => void,
+  lists: readonly (readonly ExperimentalSidebarNavigationItem[])[],
+) {
+  expect(CHURN_EVERY_MS).toBeLessThan(SETTLE_MS);
+  const steps = CHURN_UNTIL_MS / CHURN_EVERY_MS;
+  for (let step = 0; step <= steps; step++) {
+    if (step > 0) advance(CHURN_EVERY_MS);
+    // Counted back from the last step, so the last list drawn is the last of `lists`.
+    bridge.serve(navigation(lists.at(-1 - ((steps - step) % lists.length)) ?? []), vi.fn());
+  }
+}
+
 describe("the sidebar bridge", () => {
   it("opens the footer disclosure, activates the page asked for and closes the disclosure", async () => {
     const { bridge, controller, activate, navigation } = harness();
@@ -109,13 +132,26 @@ describe("the sidebar bridge", () => {
   });
 
   it("says a page is missing at the timeout when the pages never held still", async () => {
-    const { bridge, navigation, expire } = harness();
+    const { bridge, controller, navigation, advance } = harness();
     const result = bridge.open("terminals/terminals");
-    bridge.serve(navigation([SKILLS]), vi.fn());
-    // A change just before each settle: the list never holds still.
-    bridge.serve(navigation([NEW_THREAD, SKILLS]), vi.fn());
-    expire();
-    await expect(result).resolves.toMatchObject({ outcome: "missing" });
+    const settled = vi.fn();
+    void result.then(settled);
+    // A change every 300 ms, inside each settle wait, through 1,800 ms: the list never holds still.
+    churn(bridge, navigation, advance, [[SKILLS], [NEW_THREAD, SKILLS]]);
+    advance(BRIDGE_TIMEOUT_MS - 1 - CHURN_UNTIL_MS);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    expect(bridge.isWaiting()).toBe(true);
+    expect(controller.close).not.toHaveBeenCalled();
+    advance(1);
+    await expect(result).resolves.toEqual({
+      outcome: "missing",
+      pages: [
+        { id: "__bb__/new-thread", label: "New thread", pluginId: null },
+        { id: "__bb__/skills", label: "Skills", pluginId: null },
+      ],
+    });
+    expect(controller.close).toHaveBeenCalledOnce();
   });
 
   it("does not activate a page the sidebar shows as disabled", async () => {
@@ -259,13 +295,26 @@ describe("the sidebar bridge", () => {
   });
 
   it("lists the pages seen last when they never held still before the timeout", async () => {
-    const { bridge, navigation, expire } = harness();
+    const { bridge, controller, navigation, advance } = harness();
     const listed = bridge.list();
-    bridge.serve(navigation([SKILLS]), vi.fn());
-    bridge.serve(navigation(PAGES), vi.fn());
-    // Not long enough to hold still, then the time is up with a change pending.
-    expire();
-    await expect(listed).resolves.toMatchObject({ outcome: "listed" });
+    const settled = vi.fn();
+    void listed.then(settled);
+    // A change every 300 ms, inside each settle wait, through 1,800 ms: the list never holds still.
+    churn(bridge, navigation, advance, [[SKILLS], PAGES]);
+    advance(BRIDGE_TIMEOUT_MS - 1 - CHURN_UNTIL_MS);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    expect(bridge.isWaiting()).toBe(true);
+    expect(controller.close).not.toHaveBeenCalled();
+    advance(1);
+    await expect(listed).resolves.toEqual({
+      outcome: "listed",
+      pages: [
+        { id: "__bb__/skills", label: "Skills", pluginId: null },
+        { id: "terminals/terminals", label: "Terminals", pluginId: "terminals" },
+      ],
+    });
+    expect(controller.close).toHaveBeenCalledOnce();
   });
 
   it("tells the disclosure about each new request", () => {
