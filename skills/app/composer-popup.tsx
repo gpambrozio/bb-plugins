@@ -10,7 +10,7 @@
  * open, so it has no such button; its list is the selected project's, and a
  * change of selection under the open popup is a new list.
  */
-import { useBbNavigate, useComposer } from "@get-bb/plugin-sdk/app";
+import { type BbNavigate, useBbNavigate, useComposer } from "@get-bb/plugin-sdk/app";
 import { type MouseEvent, useCallback, useRef } from "react";
 import { toast } from "sonner";
 
@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 
 import type { SkillSubject } from "../shared/skills";
 import { type Selection, SkillBrowser } from "./browser";
-import { PANEL_ACTION_ID } from "./panel";
+import { type LegacyPanelOpener, openSkillsTab, type SkillsTabRequest, usePanelController } from "./open-tab";
 import { showsSkills, subjectOf } from "./subject";
 import { useSkillList } from "./use-skills";
 
@@ -63,7 +63,10 @@ export function SkillsPopup() {
 }
 
 function SkillsPopupContent() {
-  const navigate = useBbNavigate();
+  // bb 0.48 opens the tab through this surface's panel controller; bb
+  // 0.45–0.47 have none, and open it through navigation instead.
+  const panel = usePanelController();
+  const navigate = useBbNavigate() as BbNavigate & { openThreadPanel?: LegacyPanelOpener };
   const composer = useComposer();
   const subject = subjectOf(composer.scope, composer.selection);
   // Mounted each time the popup opens, so each opening scans again; the
@@ -84,22 +87,23 @@ function SkillsPopupContent() {
     if (focused === null || focused === document.body) root.current?.focus({ preventScroll: true });
   }, []);
 
-  function panelOptions() {
+  function tabRequest(): SkillsTabRequest {
     const skill = selection.current;
-    if (skill === null) return { actionId: PANEL_ACTION_ID };
+    if (skill === null) return {};
     const name =
       skill.kind === "reported"
         ? skill.name
         : state.status === "ready"
           ? state.data.skills.find((entry) => entry.id === skill.id)?.name
           : undefined;
-    return { actionId: PANEL_ACTION_ID, title: name === undefined ? "Skills" : `Skills: ${name}`, params: { skill } };
+    return { title: name === undefined ? "Skills" : `Skills: ${name}`, params: { skill } };
   }
 
   function openPanel() {
-    const options = panelOptions();
+    const request = tabRequest();
     composer.experimental_closePopup();
-    if (!navigate.openThreadPanel(options)) {
+    const legacy = navigate.openThreadPanel?.bind(navigate) ?? null;
+    if (!openSkillsTab(panel, legacy, request)) {
       toast.error("This view has no side panel. Open the thread itself to see the Skills panel.");
     }
   }

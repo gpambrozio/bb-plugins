@@ -7,9 +7,9 @@ const worktree = { type: "managed-worktree", baseBranch: { kind: "default" } } a
 
 describe("showsSkills", () => {
   it("shows in a thread's composer and the new-thread composer only", () => {
-    expect(showsSkills({ kind: "thread", threadId: "thr_a" })).toBe(true);
+    expect(showsSkills({ kind: "thread", threadId: "thr_a", projectId: "proj_a", environmentId: "env_a" })).toBe(true);
     expect(showsSkills({ kind: "new-thread", projectId: null })).toBe(true);
-    expect(showsSkills({ kind: "queued-message", threadId: "thr_a", queuedMessageId: "msg_a" })).toBe(false);
+    expect(showsSkills({ kind: "queued-message", threadId: "thr_a", queuedMessageId: "msg_a", projectId: "proj_a", environmentId: "env_a" })).toBe(false);
   });
 });
 
@@ -45,7 +45,7 @@ describe("placeOf", () => {
 
 describe("subjectOf", () => {
   it("is the thread in a thread's composer", () => {
-    expect(subjectOf({ kind: "thread", threadId: "thr_a" }, null)).toEqual({ threadId: "thr_a" });
+    expect(subjectOf({ kind: "thread", threadId: "thr_a", projectId: "proj_a", environmentId: "env_a" }, null)).toEqual({ threadId: "thr_a" });
   });
 
   it("is the scope's project with the selected provider and place in the new-thread composer", () => {
@@ -61,7 +61,7 @@ describe("subjectOf", () => {
     expect(subjectOf({ kind: "new-thread", projectId: null }, { providerId: "codex" })).toBeNull();
     expect(subjectOf({ kind: "new-thread", projectId: "proj_a" }, { projectId: "proj_a" })).toBeNull();
     expect(subjectOf({ kind: "new-thread", projectId: "proj_a" }, null)).toBeNull();
-    expect(subjectOf({ kind: "queued-message", threadId: "thr_a", queuedMessageId: "msg_a" }, null)).toBeNull();
+    expect(subjectOf({ kind: "queued-message", threadId: "thr_a", queuedMessageId: "msg_a", projectId: "proj_a", environmentId: "env_a" }, null)).toBeNull();
   });
 });
 

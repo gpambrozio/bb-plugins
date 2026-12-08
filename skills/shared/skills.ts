@@ -42,6 +42,14 @@ export const SkillEntrySchema = z.object({
   path: z.string(),
   userInvocable: z.boolean(),
   status: z.enum(["discovered"]),
+  /**
+   * Every agent that reads this same file, when more than one does: a shared
+   * skill, as bb 0.51's skill list names them (get-bb/bb#7851), such as one in
+   * `~/.agents/skills` or a Claude Code plugin's once Grok Build reads it too.
+   * Absent for a skill one agent reads, and on bb before 0.51, whose list names
+   * a single reader.
+   */
+  readers: z.array(z.string()).optional(),
 });
 
 export type SkillEntry = z.infer<typeof SkillEntrySchema>;

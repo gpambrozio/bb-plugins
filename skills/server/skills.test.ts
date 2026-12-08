@@ -604,3 +604,118 @@ describe("which agents read a skill, on bb 0.50 and on bb 0.51", () => {
     expect(result.skills.map((skill) => skill.name)).toEqual(["plugin-guide"]);
   });
 });
+
+// bb 0.51 lists a file several agents read once, with every reader
+// (get-bb/bb#7851), and bb's Skills page labels it Shared. The list marks the
+// same entries with their readers, whoever found them.
+describe("shared skills", () => {
+  // The row get-bb/bb#7851 sends for a Claude Code plugin's skill once the
+  // Grok Build CLI is installed: no single provider, two readers.
+  const twoReaders: BbSkill = {
+    id: "skill_x_tool",
+    name: "x:tool",
+    description: "A plugin skill two agents read",
+    scope: "plugin",
+    provider: null,
+    providers: ["acp-grok", "claude-code"],
+    pluginId: "x",
+    filePath: "/home/me/.claude/plugins/cache/x/skills/tool/SKILL.md",
+  };
+
+  test("lists the two-reader plugin row as the thread's agent's plugin skill, with its readers", async () => {
+    const result = await listSkills(portsFor({ provider: "claude-code", bb: [twoReaders] }).ports, THREAD);
+
+    expect(result.skills).toEqual([
+      expect.objectContaining({
+        name: "x:tool",
+        source: expect.objectContaining({ kind: "plugin", label: "x" }),
+        readers: ["acp-grok", "claude-code"],
+      }),
+    ]);
+    expect(() => SkillListSchema.parse(result)).not.toThrow();
+  });
+
+  test("leaves the two-reader plugin row out of a thread of an agent that does not read it", async () => {
+    const result = await listSkills(portsFor({ provider: "codex", bb: [twoReaders] }).ports, THREAD);
+
+    expect(result.skills).toEqual([]);
+  });
+
+  test("does not count the two-reader plugin row as bb's server's, off the primary host", async () => {
+    const { ports } = portsFor({
+      bb: [twoReaders],
+      workspace: async () => ({ provider: "claude-code", projectId: "proj_example", environmentId: null, hostId: "host_b", cwd }),
+    });
+
+    const result = await listSkills(ports, {
+      newThread: { projectId: "proj_example", providerId: "claude-code", hostId: "host_b", environmentId: null },
+    });
+
+    expect(result.skills).toEqual([]);
+  });
+
+  test("marks a file discovery found with the readers bb lists for it", async () => {
+    const dir = path.join(roots.agentsHome, "skills");
+    await writeSkill(dir, "shared-tool", "Read by two agents");
+    await writeSkill(dir, "codex-tool", "Read by one");
+    const shared = bbSkill051({
+      name: "shared-tool",
+      scope: "shared-user",
+      providers: ["claude-code", "codex"],
+      pluginId: null,
+      filePath: path.join(dir, "shared-tool", "SKILL.md"),
+    });
+    const single = bbSkill051({
+      name: "codex-tool",
+      scope: "provider-user",
+      providers: ["codex"],
+      pluginId: null,
+      filePath: path.join(dir, "codex-tool", "SKILL.md"),
+    });
+
+    const result = await listSkills(portsFor({ provider: "codex", bb: [shared, single] }).ports, THREAD);
+
+    expect(result.skills.map((skill) => [skill.name, skill.source.kind, skill.readers])).toEqual([
+      ["codex-tool", "personal", undefined],
+      ["shared-tool", "personal", ["claude-code", "codex"]],
+    ]);
+  });
+
+  test("marks nothing shared on bb 0.50, whose rows name one provider", async () => {
+    const dir = path.join(roots.agentsHome, "skills");
+    await writeSkill(dir, "shared-tool", "Read by two agents");
+    const row = bbSkill({
+      name: "shared-tool",
+      scope: "shared-user",
+      provider: "codex",
+      pluginId: null,
+      filePath: path.join(dir, "shared-tool", "SKILL.md"),
+    });
+
+    const result = await listSkills(portsFor({ provider: "codex", bb: [row] }).ports, THREAD);
+
+    expect(result.skills.map((skill) => [skill.name, skill.readers])).toEqual([["shared-tool", undefined]]);
+  });
+
+  test("takes no readers from another machine's rows", async () => {
+    const dir = path.join(roots.agentsHome, "skills");
+    await writeSkill(dir, "shared-tool", "Read by two agents");
+    const primaryHostRow = bbSkill051({
+      name: "shared-tool",
+      scope: "shared-user",
+      providers: ["claude-code", "codex"],
+      pluginId: null,
+      filePath: path.join(dir, "shared-tool", "SKILL.md"),
+    });
+    const { ports } = portsFor({
+      bb: [primaryHostRow],
+      workspace: async () => ({ provider: "codex", projectId: "proj_example", environmentId: null, hostId: "host_b", cwd }),
+    });
+
+    const result = await listSkills(ports, {
+      newThread: { projectId: "proj_example", providerId: "codex", hostId: "host_b", environmentId: null },
+    });
+
+    expect(result.skills.map((skill) => [skill.name, skill.readers])).toEqual([["shared-tool", undefined]]);
+  });
+});

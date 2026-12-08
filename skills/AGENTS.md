@@ -24,6 +24,7 @@ specific to `skills`.
 | `shared/contract.ts`, `shared/host-contract.ts` | App ⇄ server and server ⇄ host contracts. The app imports them as types only. |
 | `app/browser.tsx` | List, search, both detail screens, Add to chat — drawn by the panel and the composer popup. |
 | `app/panel.tsx`, `app/composer-button.tsx`, `app/composer-popup.tsx` | The thread-panel tab and its registration (`registerSkillsTab`); the composer button with its count; the list in bb's composer popup, which the button and the composer command toggle. |
+| `app/open-tab.ts` | Opening the Skills tab: through bb's panel controller where bb has one, through the older openers otherwise. |
 | `app/subject.ts` | Which composers show Skills, and a composer's subject: its thread, or the new-thread composer's project, provider and place. |
 | `app/use-skills.ts`, `app/answer-channel.ts` | The two RPC reads; the list shared by every surface showing one subject's skills. |
 | `app/insert.ts` | Add to chat: the pill, where it goes in the draft, the text fallback, and which composers it may write to. |
@@ -67,6 +68,17 @@ replaced `app.slots.threadPanelAction` with `experimental_tab` (`context: { kind
 otherwise calls the old slot with the same id, title, icon and layout. That keeps `engines.bb` at
 `>=0.45`; both open by the id `skills`. Drop the fallback when the plugin needs bb 0.47 for something
 else.
+
+**The tab opens through bb's panel controller, with the older openers as a fallback.** bb 0.48 (SDK
+0.6.88) opens a tab through the panel controller of the surface asking: `experimental_useAppPanel()` in
+the composer popup, and a palette command's context (`experimental_panel`, renamed `panel` in bb
+0.51). bb 0.45–0.47 have no controller and open a thread panel action by its id
+(`useBbNavigate().openThreadPanel`, the command's `openPanel`), names the SDK's types dropped and bb 0.51
+runs only through adapters. `app/open-tab.ts` takes the controller when there is one and the old opener
+otherwise; `usePanelController` reads the shim's throw on bb 0.45–0.47 as "none", which happens before
+any hook runs, so a component's hooks stay the same. Reading `experimental_panel` and registering
+`threadPanelAction` make `bb plugin build` warn on bb 0.51; both warnings are the price of
+`engines.bb >=0.45`. Drop the fallbacks, and the warnings with them, when the plugin needs bb 0.51.
 
 **Copy path goes through bb's clipboard writer, with the browser's as a fallback.**
 `experimental_copyToClipboard` (bb 0.46) writes the native clipboard in bb's desktop app and uses the
@@ -132,6 +144,17 @@ a `.bb/skills` copy identical to a `~/.bb/skills` one comes back once, as the pe
 first-wins dedupe here already showed one of them, so only its source label can differ from bb 0.47.0.
 bb's scans now follow symlinked skill folders and `SKILL.md` files, as the resolvers here always have.
 
+**A skill several agents read is labelled Shared, as bb's Skills page labels it.** bb 0.51 lists a file
+several agents read once, with every reader in `providers` (a skill in `~/.agents/skills`, a Claude
+Code plugin's once Grok Build reads it too), and its Skills page shows those as **Shared** with "Read by
+…" in the tooltip, the readers by bb's display names, sorted. `listSkills` takes every row with more
+than one reader (`sharedReadersByPath`) and gives each listed entry with that `SKILL.md` path a
+`readers` list, whoever found it: discovery finds most shared files itself, and only bb's list knows who
+else reads them. Rows asked from another machine (`serverOwnedOnly`) mark nothing. The browser draws the
+badge on the row and "Read by …" in the detail; the names come from `experimental_useProviders()`,
+called only where a shared entry is drawn, which only a bb 0.51 server lists. `readers` is optional in
+the schema, so an app handed an older server's list shows no label.
+
 **The reported list is bb's `/` menu.** Paseo asked the live session (`agent.commands()`); bb's
 equivalent is `bb.sdk.projects.commands({ projectId, environmentId, provider })`, the list behind the
 composer's `/` menu. Its `source` (`skill` | `command`) splits the two built-in sections, so the browser
@@ -167,8 +190,9 @@ desktop-v0.45.0), each with a test:
   answer is dropped once nothing shows it. Answers, failures included, are ordered by when they were
   asked for, so the button's slower first scan cannot overwrite the popup's newer one.
 
-**Open in panel** (a thread's composer only: the new-thread composer has no thread panel) calls
-`useBbNavigate().openThreadPanel({ actionId: "skills" })` after closing the popup; the command palette entry opens the same tab. When the popup is showing a skill, **Open in
+**Open in panel** (a thread's composer only: the new-thread composer has no thread panel) opens the
+Skills tab (`openSkillsTab`, see *The tab opens through bb's panel controller*) after closing the popup;
+the command palette entry opens the same tab. When the popup is showing a skill, **Open in
 panel** passes it as the tab's `params` (`{ skill: { kind, id | name } }`, titled `Skills: <name>`),
 and the panel opens on it (`selectionFrom` in `app/browser.tsx`; anything else in `params` opens the
 list). bb persists `params` with the tab and opens a tab per distinct `params`, so each skill opened
@@ -290,5 +314,7 @@ writer, see *Copy path*) and react-query (each surface holds one small fetch).
   plugins' skills but not that checkout's `.bb/skills`, the server's `~/.bb/skills`, bb's built-in
   skills or Codex's plugin skills from bb's list: bb's skill list can only be asked for the primary
   host's checkout there. The provider's own skills on that machine are listed as ever.
+- **A shared file is matched by its path as both scans spell it.** A file bb lists under another
+  spelling than discovery's (through a symlinked folder, say) is listed without its Shared label.
 - **`user-invocable: false`** is read from scanned files only (such a skill gets no Add to chat); bb's
   rows are assumed invocable.

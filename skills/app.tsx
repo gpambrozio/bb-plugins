@@ -9,7 +9,8 @@ import { definePluginApp } from "@get-bb/plugin-sdk/app";
 
 import { SkillsComposerButton } from "./app/composer-button";
 import { SKILLS_POPUP_ID, SkillsPopup, toggleSkillsPopup } from "./app/composer-popup";
-import { PANEL_ACTION_ID, registerSkillsTab } from "./app/panel";
+import { openSkillsTabFrom } from "./app/open-tab";
+import { registerSkillsTab } from "./app/panel";
 
 export default definePluginApp((app) => {
   registerSkillsTab(app.slots);
@@ -35,7 +36,7 @@ export default definePluginApp((app) => {
     title: "Skills: show this thread's skills",
     isAvailable: (context) => context.threadId !== null,
     run: (context) => {
-      context.openPanel({ actionId: PANEL_ACTION_ID });
+      openSkillsTabFrom(context);
     },
   });
 });
