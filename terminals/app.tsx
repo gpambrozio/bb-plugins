@@ -5,13 +5,20 @@
 // invisible overlay that closes this copy's sockets when bb unloads it, and
 // another that puts a selection sent with "Add to chat" into the chat's
 // composer once that composer is on screen (app/chat-delivery.tsx).
+//
+// The page, with xterm and the agent panel, is most of the app, so it loads
+// from its own chunk (`experimental_lazy`, bb 0.51) instead of with every
+// window. Keep this file's own imports clear of it and of xterm:
+// app/startup-bundle.test.ts walks them.
 import { useEffect } from "react";
-import { definePluginApp } from "@get-bb/plugin-sdk/app";
+import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
 
 import { AgentInstructionsSection } from "./app/agent-instructions-section";
+import { runAppUnload } from "./app/app-unload";
 import { ChatDelivery } from "./app/chat-delivery";
-import { releaseAllTerminals } from "./app/live-terminals";
-import { PANEL_PATH, TerminalsPage } from "./app/terminals-page";
+import { PANEL_PATH } from "./app/panel-path";
+
+const TerminalsPage = experimental_lazy(() => import("./app/terminals-page"));
 
 /**
  * Mounted once per window for as long as this copy of the app is loaded, and
@@ -19,7 +26,7 @@ import { PANEL_PATH, TerminalsPage } from "./app/terminals-page";
  * disabled the plugin, when this copy's sockets must close.
  */
 function TerminalsLifetime() {
-  useEffect(() => releaseAllTerminals, []);
+  useEffect(() => runAppUnload, []);
   return null;
 }
 

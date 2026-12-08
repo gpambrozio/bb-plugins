@@ -32,7 +32,7 @@ function mount(scope: Parameters<typeof renderSlot>[2] extends infer O ? O : nev
 
 describe("ChatDelivery", () => {
   it("adds the block to the thread's draft, keeping what the user wrote, and focuses it", async () => {
-    const { rendered, store } = mount({ composer: { scope: { kind: "thread", threadId: "thr_1" }, text: "Look:" } });
+    const { rendered, store } = mount({ composer: { scope: { kind: "thread", threadId: "thr_1", projectId: "proj_app", environmentId: null }, text: "Look:" } });
     store.request({ target: { kind: "thread", threadId: "thr_1" }, block, deadline: Date.now() + 10_000 });
     await waitFor(() => expect(rendered.composer.text).toBe(`Look:\n\n${block}\n`));
     expect(rendered.composer.focusCount).toBe(1);
@@ -41,14 +41,14 @@ describe("ChatDelivery", () => {
   });
 
   it("waits for the composer of the thread it is for", async () => {
-    const { rendered, store } = mount({ composer: { scope: { kind: "thread", threadId: "thr_other" } } });
+    const { rendered, store } = mount({ composer: { scope: { kind: "thread", threadId: "thr_other", projectId: "proj_app", environmentId: null } } });
     store.request({ target: { kind: "thread", threadId: "thr_1" }, block, deadline: Date.now() + 10_000 });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(rendered.composer.text).toBe("");
     expect(store.get()).not.toBeNull();
 
     // bb opened the thread: its composer is now on screen.
-    await rendered.setComposerScope({ kind: "thread", threadId: "thr_1" });
+    await rendered.setComposerScope({ kind: "thread", threadId: "thr_1", projectId: "proj_app", environmentId: null });
     await waitFor(() => expect(rendered.composer.text).toBe(`${block}\n`));
     expect(store.get()).toBeNull();
   });
@@ -64,7 +64,7 @@ describe("ChatDelivery", () => {
 
   it("puts the block on the clipboard when the composer does not show up in time", async () => {
     const { rendered, store } = mount({
-      composer: { scope: { kind: "thread", threadId: "thr_other" } },
+      composer: { scope: { kind: "thread", threadId: "thr_other", projectId: "proj_app", environmentId: null } },
       experimental_copyToClipboard: async () => true,
     });
     store.request({ target: { kind: "thread", threadId: "thr_1" }, block, deadline: Date.now() + 30 });

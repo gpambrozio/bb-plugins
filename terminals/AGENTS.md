@@ -15,7 +15,8 @@ specific to `terminals`.
 | `shared/tabs.ts` | The stored tab (with the user's name for it, null for the default title), its status, the realtime channel, the tab and name limits, name normalising, tab labels, moving a tab in the list. No SDK import, so the app may use it. |
 | `shared/host-choice.ts` | Which machines "+" offers (connected and active, the server's own first) and whether it asks. No SDK import. |
 | `shared/contract.ts` | The app ⇄ server RPC contract. The app imports it as a type only (`app/imports.test.ts`). |
-| `app.tsx` | The nav panel; an invisible app overlay whose unmount (bb reloading or disabling the plugin) releases this copy's terminals and sockets; and the chat-delivery overlay. |
+| `app.tsx` | The nav panel, whose page loads from its own chunk (`experimental_lazy`); an invisible app overlay whose unmount (bb reloading or disabling the plugin) runs `app/app-unload.ts`, which releases this copy's terminals and sockets; and the chat-delivery overlay. |
+| `app/app-unload.ts`, `app/panel-path.ts` | What app.tsx needs from the page's side without importing it: the clean-ups to run when this copy goes (`app/live-terminals.ts` registers its own as it loads) and the page's path. |
 | `app/terminals-page.tsx` | The page: the tabs it hands the strip, "+" and its machine menu, renaming in place (double click, F2, the tab's context menu), moving a dropped tab, the shown terminal, the offline and ended notices, the empty state. |
 | `app/bb-tab-strip/` | bb's own tab strip and tab pill, copied from bb (MIT, `LICENSE` beside them): drag to reorder, overflow arrows and fades, the close button, the context menu. |
 | `app/bb-late-ime/` | bb's `forwardLateImeInput` and its test, copied from bb (MIT, `LICENSE` beside them): sends text an iOS keyboard (the system Pinyin one) inserts after xterm stopped listening for it. Installed right after each xterm's `open()`. |
@@ -34,7 +35,8 @@ specific to `terminals`.
 | `shared/shell-marks.ts` | Shell integration on any xterm (the page's, the server's headless one): OSC 133/633 prompt and command marks and OSC 7 (and where each was), the phase the shell is in, each finished command's line, output and exit code read from the terminal's own buffer. |
 | `shared/prompt-ready.ts` | Whether the terminal plainly shows the shell waiting at an empty prompt, from marks or, without them, from a directory report and the prompt's shape; and what is typed on either side of the cursor. |
 | `shared/osc7.ts` | The directory an OSC 7 sequence names. |
-| `shared/agent.ts` | What the page tells a tab's agent (the one-line failure prompt, the fixed line and the built-in instructions text, filling `{{tab}}` and `{{machine}}`), which failures to offer help for, the tool names and the `agent-typed` channel. No SDK import. |
+| `shared/agent.ts` | What the page tells a tab's agent (the one-line failure prompt, the fixed line and the built-in instructions text, filling `{{tab}}` and `{{machine}}`), which failures to offer help for and the tool names. No SDK import and no zod: the settings section loads it at startup. |
+| `shared/agent-typed.ts` | The `agent-typed` channel and its zod schema, for the page only. |
 | `server/agent-links.ts` | Which thread helps with which tab: one per tab, stored before the thread exists so `configure` recognises it, bound once `spawn` answers, if the link is still the one that spawn began (its token). |
 | `server/agent.ts` | `terminal_read` and `terminal_run`, `configure` (the tools for a tab's own thread, the skill for all), and starting, messaging and letting go of a tab's thread. |
 | `server/terminal-agent.ts` | The tools' work: bb's kept output replayed into `@xterm/headless`, one run per tab at a time, typing, the echo check before Enter, and waiting for the command's end (or quiet output without marks). |
@@ -56,6 +58,16 @@ mocked, canvas and `matchMedia` stubbed) only to check that a finger's drag reac
 drags waits that out (`afterDrop`) or the next test's first click vanishes.
 
 ## Decisions
+
+**The page is its own chunk.** Every window loads `app.tsx` at startup; the page (xterm, the agent
+panel, zod) loads through `experimental_lazy` (bb 0.51), from `dist/chunks/`, once bb has settled.
+That took the startup bundle from 706 KB (`dist/app.js`) to 3 KB plus a 16 KB shared chunk
+(`entryChunks` in `dist/app.meta.json`). A module the startup graph imports pulls everything it
+imports into that shared startup chunk, so app.tsx, the overlays and the settings section reach the
+page's side only through `app/app-unload.ts` and `app/panel-path.ts`, and `shared/agent.ts` carries no
+zod. `app/startup-bundle.test.ts` walks app.tsx's run-time imports and fails when one reaches the page,
+xterm or zod. A module both sides import is one instance, which `app-unload` depends on. There is no
+eager fallback: `experimental_lazy` does not exist before bb 0.51, so `engines.bb` is `>=0.51`.
 
 **bb's terminals, drawn by the plugin.** bb has a public terminal API — `bb.sdk.terminals` with a
 `host_path` scope, where `cwd: null` is the machine's home folder — and the shells it makes are
@@ -119,7 +131,9 @@ stays "offline" retrying, and the shells are unharmed.
 
 **Acknowledged as drawn.** With `outputAcks=1`, bb paces a shell's output to the acknowledgements of
 its visible clients, as a real terminal's PTY back-pressure does; a client that has not acknowledged
-for 3 s stops governing, and a hidden one never does (bb 0.48.1, `TerminalOutputFlowControl`). The
+for 3 s stops governing, and a hidden one never does (bb 0.48.1, `TerminalOutputFlowControl`; bb 0.51
+sends a machine's output to the server only while a client is subscribed, and paces every streamed
+terminal, which leaves an acknowledging socket as it was). The
 connection acknowledges each chunk once xterm has parsed it, which keeps happening while the page is
 away, and never reports itself hidden. A window that stops processing (a throttled background browser
 tab) can hold a printing program back for those 3 s at most.

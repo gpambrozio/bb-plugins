@@ -646,6 +646,17 @@ crashed whole on cards that had no `files`, a field 0.12.0 added. Read a field a
 missing in the app, and put an error boundary around each item of a list, so one item cannot take the
 slot down (`firstmate-crew/app/error-boundary.tsx`).
 
+**A big surface can load from its own chunk** (bb 0.51, SDK 0.6.216): `experimental_lazy(() =>
+import("./app/page"))`, called at module scope and passed straight to a slot's `component`, and
+`bb plugin build` writes it to `dist/chunks/`; the module needs a default export. There is no fallback
+before bb 0.51, where the call throws at load, so it means `engines.bb >=0.51`. Code shared by the
+eager entry and the lazy part lands in a chunk every window loads at startup (`entryChunks` in
+`dist/app.meta.json`), so one eager import of a module that also holds a zod schema or imports xterm
+undoes the split: check the chunk sizes after a build, and keep the entry's imports on small modules.
+A module both sides import is one instance. `loadPluginApp` waits for the lazy chunks. `terminals`
+took its startup bundle from 706 KB to 19 KB this way, with a test that walks the entry's imports
+(`terminals/app/startup-bundle.test.ts`).
+
 **A bb component the SDK does not export can be copied from bb** (MIT; `get-bb/bb`'s
 `apps/app/src`), with its source, commit and licence noted — `terminals/app/bb-tab-strip/` holds bb's
 tab strip that way (the SDK and the `@bb` registry have only its parts, at bb 0.48.1). A copy meets

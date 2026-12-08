@@ -19,6 +19,7 @@ import { scrollTerminalByTouch, type TouchScrollHandle } from "./touch-scroll";
 import { ShellTracker, type FinishedCommand, type ShellPhase } from "../shared/shell-marks";
 import { currentFontFamily, currentTheme } from "./theme";
 import { rememberViewport, restoreViewport, type ViewportPlace } from "./viewport";
+import { onAppUnload } from "./app-unload";
 
 export interface LiveTerminal {
   readonly terminalId: string;
@@ -265,6 +266,8 @@ export function releaseClosedTerminals(openIds: ReadonlySet<string>): void {
 export function releaseAllTerminals(): void {
   releaseClosedTerminals(new Set());
 }
+
+onAppUnload(releaseAllTerminals);
 
 /** Re-reads bb's theme into every terminal, after bb's light/dark mode or theme changes. */
 export function applyThemeToAll(): void {
