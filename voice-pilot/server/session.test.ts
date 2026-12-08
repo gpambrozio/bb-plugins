@@ -2066,6 +2066,32 @@ describe("the conversation, across a pause or a renewal", () => {
       expect(turns(next)).toHaveLength(0);
     });
 
+    // Astra review 2, pass 8, finding 51: a reconnect a second before the renewal forgot the question just committed;
+    // its transcript came 100 ms after the old call was hung up, and the new call neither answered nor asked again.
+    it("committed a second before a reconnect and a renewal are still waited for and answered", async () => {
+      const { sessions, sessionId, sideband, clock, realtime } = await started();
+      await respond(sideband);
+      await clock.advance(1_000);
+      sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_fresh" });
+      sideband.drop();
+      await clock.advance(1_000);
+      const again = realtime.last;
+      again.open();
+      await settle();
+      await sessions.renew(sessionId, "v=0 renewal");
+      const next = realtime.last;
+      next.open();
+      await settle();
+      const switched = sessions.renewed(sessionId);
+      await settle();
+      expect(realtime.hungUp).toEqual([]);
+      await clock.advance(100);
+      again.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u_fresh", transcript: "Which thread failed?" });
+      await switched;
+      expect(next.messages().some((message) => message.text === "Which thread failed?")).toBe(true);
+      expect(turns(next)).toHaveLength(1);
+    });
+
     it("still being transcribed at the switch are waited for, and asked again when they never come", async () => {
       const { sessions, sessionId, sideband, next, clock } = await renewing();
       next.open();

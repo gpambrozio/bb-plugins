@@ -251,7 +251,7 @@ class Call {
   /** The tools went out; the rest of the priming may still be to send. */
   toolsSet = false;
   /** Utterances committed on this call whose transcript has not come yet: a renewal starting now waits for them too. */
-  readonly transcribing = new Set<string>();
+  readonly transcribing = new Map<string, number>();
   /** Words said into the old leg at a renewal, to answer once this call has the talk: `repeat` when some were lost. */
   answerOnPrime: "answer" | "repeat" | null = null;
   /** A resumed call that has the conversation but not yet the note and the news (`finishResume`); `cut` is the note's. */
@@ -539,8 +539,13 @@ export class VoiceSession {
       this.handover = null;
       // Words committed just before, still being transcribed, are the renewal's to wait for and answer as well: their
       // transcript came after the old call was hung up, and they were neither answered nor asked for again (astra
-      // review 2, pass 6, finding 36).
-      if (previous !== null && previous.transcribing.size > 0) for (const itemId of previous.transcribing) this.handoverOf().transcribing.add(itemId);
+      // review 2, pass 6, finding 36). Only those committed within the wait a transcript is given: one older is not
+      // coming (lost with a dropped socket, say), and a renewal much later once waited for it and asked the user to
+      // repeat words said long before (pass 7, finding 50), while forgetting every one at a reconnect lost a question
+      // asked a second before it (pass 8, finding 51).
+      for (const [itemId, committedAt] of previous?.transcribing ?? []) {
+        if (this.clock.now() - committedAt <= TRANSCRIPT_WAIT_MS) this.handoverOf().transcribing.add(itemId);
+      }
     }
     return this.openCall(sdp, "renew", generation);
   }
@@ -1012,9 +1017,6 @@ export class VoiceSession {
     call.askedAt = null;
     call.userTalking = false;
     call.awaitingWords = [];
-    // Transcripts due when it dropped went with it: a renewal much later once waited for them and asked the user to
-    // repeat words said long before (astra review 2, pass 7, finding 50).
-    call.transcribing.clear();
     call.announcer.refused();
     call.announcer.audioEnded(true, null);
     call.announcer.userSpeaking(false);
@@ -1178,7 +1180,7 @@ export class VoiceSession {
       case "input_audio_buffer.committed":
         if (typeof event.item_id === "string") {
           this.utterances.committed(event.item_id);
-          call.transcribing.add(event.item_id);
+          call.transcribing.set(event.item_id, this.clock.now());
         }
         break;
       case "conversation.item.input_audio_transcription.completed":
