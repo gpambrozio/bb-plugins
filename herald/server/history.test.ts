@@ -116,6 +116,27 @@ describe("SentenceHistory", () => {
     expect((await history.list("t1"))[0]?.messageId).toBeUndefined();
   });
 
+  it("keeps a settled place's link sequence with it, and leaves a sentence placed without one as it is", async () => {
+    const kv = fakeKv();
+    const history = new SentenceHistory(kv, recordingLog());
+    history.append("t1", item(1));
+    history.append("t1", item(2));
+    history.append("t1", item(3));
+    // Sentence 1 was placed by an older Herald, or on a bb before 0.51: it has a place and no sequence.
+    history.place("t1", new Map([["t1:idle:1", "m1"]]));
+    history.place(
+      "t1",
+      new Map([["t1:idle:1", "m1"], ["t1:idle:2", "m2"], ["t1:idle:3", null]]),
+      new Map([["t1:idle:1", 11], ["t1:idle:2", 12]]),
+    );
+    await history.flush();
+    expect((await history.list("t1")).map(({ messageId, messageSeq }) => ({ messageId, messageSeq }))).toEqual([
+      { messageId: null, messageSeq: undefined },
+      { messageId: "m2", messageSeq: 12 },
+      { messageId: "m1", messageSeq: undefined },
+    ]);
+  });
+
   describe("recent", () => {
     function at(threadId: string, second: number): HistoryItem {
       return item(second, { eventId: `${threadId}:idle:${second}`, text: `${threadId} ${second}.` });

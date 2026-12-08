@@ -53,9 +53,10 @@ export class SentenceHistory {
 
   /**
    * Keeps where each sentence sits in the timeline (`server/placement.ts`),
-   * by event id, on the items that have no place yet. Never rejects.
+   * by event id, on the items that have no place yet, with the message's link
+   * sequence where bb gave one. Never rejects.
    */
-  place(threadId: string, settled: ReadonlyMap<string, string | null>): void {
+  place(threadId: string, settled: ReadonlyMap<string, string | null>, messageSeqs: ReadonlyMap<string, number> = new Map()): void {
     if (settled.size === 0) return;
     this.enqueue(threadId, async () => {
       const current = await this.list(threadId);
@@ -64,7 +65,8 @@ export class SentenceHistory {
         const messageId = settled.get(item.eventId);
         if (messageId === undefined || item.messageId !== undefined) return item;
         changed = true;
-        return { ...item, messageId };
+        const messageSeq = messageSeqs.get(item.eventId);
+        return messageSeq === undefined ? { ...item, messageId } : { ...item, messageId, messageSeq };
       });
       if (changed) await this.kv.set(`${HISTORY_PREFIX}${threadId}`, next);
     });

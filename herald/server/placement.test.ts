@@ -88,7 +88,32 @@ function placesOf(placement: { sentences: Array<{ eventId: string; messageId: st
   return Object.fromEntries(placement.sentences.map((entry) => [entry.eventId, entry.messageId]));
 }
 
+/** The same message as bb 0.51's timeline serves it, with its link sequence. */
+function withSeq(message: TimelineMessage, seq: number): TimelineMessage {
+  return { ...message, seq };
+}
+
 describe("placeSentences", () => {
+  it("keeps the link sequence of a settled place's message, from bb 0.51's timeline", async () => {
+    const { port } = fakeTimeline([withSeq(prompt("u1", 0, "t1"), 3), withSeq(answer("a1", 10, "t1"), 17)], { marks: [workedFor(1, "t1")] });
+    const placed = await placeSentences("t1", [sentence("t1:idle:1", 11)], port, recordingLog());
+    expect(placed.settled).toEqual(new Map([["t1:idle:1", "a1"]]));
+    expect(placed.messageSeqs).toEqual(new Map([["t1:idle:1", 17]]));
+  });
+
+  it("keeps no link sequence for a place that may still move, nor from a bb before 0.51", async () => {
+    // A question while its turn runs: placed for now, not settled, and a reply still streaming has no final sequence.
+    const running = fakeTimeline([withSeq(prompt("u1", 0, "t1"), 3), withSeq(answer("a1", 10, "t1"), 17)], { marks: [work(1, "t1")], running: true });
+    const during = await placeSentences("t1", [question("t1:interaction:i1", 11)], running.port, recordingLog());
+    expect(placesOf(during)).toEqual({ "t1:interaction:i1": "a1" });
+    expect(during.messageSeqs.size).toBe(0);
+    // bb 0.50's rows carry no sequence: the place is kept, without one.
+    const older = fakeTimeline([prompt("u1", 0, "t1"), answer("a1", 10, "t1")], { marks: [workedFor(1, "t1")] });
+    const placed = await placeSentences("t1", [sentence("t1:idle:1", 11)], older.port, recordingLog());
+    expect(placed.settled).toEqual(new Map([["t1:idle:1", "a1"]]));
+    expect(placed.messageSeqs.size).toBe(0);
+  });
+
   it("puts a finished turn's sentence on the turn's final answer, at once, and keeps that place", async () => {
     // The answer is written just before the turn ends; the sentence just after.
     const { port } = fakeTimeline([prompt("u1", 0, "t1"), answer("a1", 10, "t1")], { marks: [workedFor(1, "t1")] });

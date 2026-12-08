@@ -7,7 +7,7 @@ import type { PluginBbSdk } from "@get-bb/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import { NO_CHOICE } from "../shared/thread-choice";
-import { bbEvents } from "./bb-ports";
+import { bbEvents, bbTimeline } from "./bb-ports";
 import { createHooks, type HeraldConfig } from "./hooks";
 import { AttentionStore } from "./store";
 import { recordingLog, settle, thread } from "./testing/fixtures";
@@ -120,5 +120,27 @@ describe("the prompt's request, over the event log", () => {
     await hooks.failed(thread(), "Rate limited");
     await settle();
     expect(prompts).toEqual(["Request: Review PR 105"]);
+  });
+});
+
+describe("bbTimeline", () => {
+  /** One page of conversation rows as `threads.timeline` serves them; `extra` is what each row adds. */
+  function timelineSdk(extras: Array<Record<string, unknown>>) {
+    const rows = extras.map((extra, index) => ({
+      kind: "conversation",
+      id: `m${index}`,
+      createdAt: index,
+      role: "assistant",
+      turnId: "turn_1",
+      turnRequest: null,
+      ...extra,
+    }));
+    return { threads: { timeline: async () => ({ rows, timelinePage: { olderCursor: null } }) } } as unknown as PluginBbSdk;
+  }
+
+  it("reads each message's link sequence from bb 0.51's rows, and none from an older bb's or one bb would refuse", async () => {
+    const page = await bbTimeline(timelineSdk([{ messageSeq: 7 }, {}, { messageSeq: -1 }, { messageSeq: 2.5 }])).page("t1", null);
+    expect(page.messages.map((message) => message.seq)).toEqual([7, undefined, undefined, undefined]);
+    expect(page.messages[1]).not.toHaveProperty("seq");
   });
 });

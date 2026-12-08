@@ -456,6 +456,42 @@ describe("Herald's app", () => {
     await waitFor(() => expect(screen.queryByLabelText("Custom command")).toBeNull());
   });
 
+  it("opens a waiting thread and a past sentence at the message they were about, and the rest as they are", async () => {
+    const calls = { list: 0 };
+    const recent = (overrides: Partial<RecentHistoryItem>): RecentHistoryItem => ({
+      threadId: "t2",
+      threadTitle: "Docs",
+      projectName: "Guide",
+      threadExists: true,
+      eventId: "t2:idle:1",
+      reason: "finished",
+      createdAt: new Date(Date.now() - 3_600_000).toISOString(),
+      headline: "Finished",
+      text: "Docs is written.",
+      ...overrides,
+    });
+    const items = [
+      recent({ messageId: "m7", messageSeq: 7 }),
+      // Placed by an older Herald, or on a bb before 0.51: no sequence.
+      recent({ threadId: "t3", threadTitle: "Notes", eventId: "t3:idle:1", text: "Notes are tidy.", messageId: "m1" }),
+    ];
+    const backend = { ...rpc(() => [entry({ eventId: "t1:idle:40", messageSeq: 12 })], calls), "history.recent": () => ({ items }) };
+    const options = { rpc: backend, sidebarThreads: { status: "ready" as const, threads: [sidebarThread] } };
+    renderSlot<object, RpcContract>({ component: HeraldBridge }, {}, options);
+    const page = renderSlot<object, RpcContract>({ component: HeraldPanel }, {}, options);
+    await screen.findByText("Notes are tidy.");
+    await screen.findByLabelText("Open Login fix");
+
+    fireEvent.click(screen.getByLabelText("Open Login fix"));
+    fireEvent.click(screen.getByLabelText("Open Docs"));
+    fireEvent.click(screen.getByLabelText("Open Notes"));
+    expect(page.inspection.navigateCalls).toEqual([
+      { method: "toThread", threadId: "t1", options: { messageSeq: 12 } },
+      { method: "toThread", threadId: "t2", options: { messageSeq: 7 } },
+      { method: "toThread", threadId: "t3" },
+    ]);
+  });
+
   it("lists past sentences from every project below the waiting threads, opens one, and re-reads on a nudge", async () => {
     const calls = { list: 0 };
     const recent = (overrides: Partial<RecentHistoryItem>): RecentHistoryItem => ({
