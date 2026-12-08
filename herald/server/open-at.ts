@@ -49,24 +49,40 @@ export async function withMessageSeqs(
 }
 
 /**
+ * What one placement run did: kept a new link sequence (the app reads
+ * again), kept nothing new, or settled a place whose message had none, which
+ * only a bb before 0.51 does.
+ */
+export type PlacementRun = "kept" | "nothing" | "no-seqs";
+
+/** What a run answers, from what `placeSentences` settled and what it found a sequence for. */
+export function placementRunOf(settled: ReadonlyMap<string, string | null>, messageSeqs: ReadonlyMap<string, number>): PlacementRun {
+  if (messageSeqs.size > 0) return "kept";
+  return [...settled.values()].some((messageId) => messageId !== null) ? "no-seqs" : "nothing";
+}
+
+/**
  * Places a thread's sentences in the background, one run per thread at a
  * time: a request while one runs asks for one more run after it, however
- * many come. `placeThread` answers whether it kept a new link sequence,
- * and then `onPlaced` tells the app to read again. Unload aborts the runs
- * and waits for them.
+ * many come. A run that kept a new link sequence has `onPlaced` tell the
+ * app to read again. One that settled a place with no sequence shows a bb
+ * before 0.51, where the page cannot open a message: the server stops
+ * placing (a thread on screen still places its own), until the next load.
+ * Unload aborts the runs and waits for them.
  */
 export class BackgroundPlacement {
   private readonly runs = new Map<string, { again: boolean; done: Promise<void> }>();
   private readonly abort = new AbortController();
+  private off = false;
 
   constructor(
-    private readonly placeThread: (threadId: string, signal: AbortSignal) => Promise<boolean>,
+    private readonly placeThread: (threadId: string, signal: AbortSignal) => Promise<PlacementRun>,
     private readonly onPlaced: () => void,
     private readonly log: Log,
   ) {}
 
   request(threadId: string): void {
-    if (this.abort.signal.aborted) return;
+    if (this.abort.signal.aborted || this.off) return;
     const running = this.runs.get(threadId);
     if (running !== undefined) {
       running.again = true;
@@ -76,7 +92,7 @@ export class BackgroundPlacement {
     this.runs.set(threadId, run);
     run.done = (async () => {
       try {
-        while (run.again && !this.abort.signal.aborted) {
+        while (run.again && !this.abort.signal.aborted && !this.off) {
           run.again = false;
           await this.placeOnce(threadId);
         }
@@ -98,7 +114,13 @@ export class BackgroundPlacement {
 
   private async placeOnce(threadId: string): Promise<void> {
     try {
-      if ((await this.placeThread(threadId, this.abort.signal)) && !this.abort.signal.aborted) this.onPlaced();
+      const outcome = await this.placeThread(threadId, this.abort.signal);
+      if (this.abort.signal.aborted) return;
+      if (outcome === "kept") this.onPlaced();
+      if (outcome === "no-seqs" && !this.off) {
+        this.off = true;
+        this.log.info("This bb's timeline gives no message link sequences (bb 0.51), so the Herald page opens threads as they are; Herald places sentences only for threads on screen.");
+      }
     } catch (error) {
       if (!this.abort.signal.aborted) this.log.warn(`Could not place ${threadId}'s sentences in its timeline: ${reasonOf(error)}`);
     }

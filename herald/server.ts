@@ -33,7 +33,7 @@ import { createHooks, type HeraldConfig } from "./server/hooks";
 import { kvBackend } from "./server/kv-backend";
 import { Liveness } from "./server/liveness";
 import { GlobalMute } from "./server/mute";
-import { BackgroundPlacement, withMessageSeqs } from "./server/open-at";
+import { BackgroundPlacement, placementRunOf, withMessageSeqs } from "./server/open-at";
 import { placeSentences } from "./server/placement";
 import type { EventsPort, LivenessPort, NamesPort, PushPort, TimelinePort } from "./server/ports";
 import { PushTakeover } from "./server/push";
@@ -226,7 +226,7 @@ export default async function plugin(bb: BbPluginApi) {
       const { settled, messageSeqs } = await placeSentences(threadId, await history.list(threadId), timelinePort(), bb.log, signal);
       history.place(threadId, settled, messageSeqs);
       await history.flush();
-      return messageSeqs.size > 0;
+      return placementRunOf(settled, messageSeqs);
     },
     publish,
     bb.log,

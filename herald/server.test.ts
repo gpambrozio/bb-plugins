@@ -567,6 +567,15 @@ describe("herald server", () => {
     // No place with a sequence was kept, so the page is not nudged a second time.
     await settle();
     expect(harness.realtimeSignals.filter((signal) => signal.channel === ENTRIES_CHANNEL)).toHaveLength(1);
+    // And the server stops reading timelines for nothing: the next sentence is placed only by a thread on screen.
+    const reads = harness.sdk.callsTo("threads.timeline").length;
+    await harness.emitThreadEvent("thread.idle", { thread: OTHER_THREAD, lastAssistantText: "Docs updated." });
+    await vi.waitFor(async () => {
+      const { items } = (await harness.callRpc("history.recent", {})) as { items: unknown[] };
+      expect(items).toHaveLength(2);
+    });
+    await settle();
+    expect(harness.sdk.callsTo("threads.timeline")).toHaveLength(reads);
   });
 
   describe("every way a thread's work ends", () => {

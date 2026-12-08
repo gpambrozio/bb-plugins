@@ -848,7 +848,9 @@ as soon as it is written. What must stay true:
   the server runs the same placement itself once a remembered sentence is saved and at every completed or
   failed turn end — one run per thread at a time, one more queued, aborted at unload — and nudges
   `ENTRIES_CHANNEL` only when it kept a new sequence. A thread with no sentence to place costs one kv
-  read. The waiting rows are entries, so `list` adds each entry's sequence from its thread's history by
+  read. A run that settles a place whose message has no sequence shows a bb before 0.51, and the server
+  stops placing until the next load (`placementRunOf`), so an older bb reads no timeline it did not
+  before. The waiting rows are entries, so `list` adds each entry's sequence from its thread's history by
   event id; it is never stored on the entry. A sentence placed before 0.14.0, or on an older bb, has a
   `messageId` and no sequence, is not placed again, and opens the thread as it is. bb 0.47 to 0.50's
   `toThread` reads only `split` from its options (bb-app 0.50.1's app bundle), so a sequence would be

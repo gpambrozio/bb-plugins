@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AttentionEntry, HistoryItem } from "../shared/herald";
-import { BackgroundPlacement, withMessageSeqs } from "./open-at";
+import { BackgroundPlacement, placementRunOf, withMessageSeqs, type PlacementRun } from "./open-at";
 import { recordingLog } from "./testing/fixtures";
 
 function entry(threadId: string, eventId: string): AttentionEntry {
@@ -55,7 +55,37 @@ describe("withMessageSeqs", () => {
   });
 });
 
+describe("placementRunOf", () => {
+  it("tells a kept sequence from nothing new and from a bb whose timeline has none", () => {
+    expect(placementRunOf(new Map([["e1", "m1"]]), new Map([["e1", 4]]))).toBe("kept");
+    expect(placementRunOf(new Map(), new Map())).toBe("nothing");
+    // Given up on is not a place: it says nothing about the bb.
+    expect(placementRunOf(new Map([["e1", null]]), new Map())).toBe("nothing");
+    expect(placementRunOf(new Map([["e1", "m1"]]), new Map())).toBe("no-seqs");
+  });
+});
+
 describe("BackgroundPlacement", () => {
+  it("stops placing for good once a run shows bb's timeline has no link sequences", async () => {
+    const log = recordingLog();
+    const runs: string[] = [];
+    const placement = new BackgroundPlacement(
+      async (threadId) => {
+        runs.push(threadId);
+        return "no-seqs";
+      },
+      () => {},
+      log,
+    );
+    placement.request("t1");
+    placement.request("t1");
+    await placement.settled();
+    placement.request("t2");
+    await placement.settled();
+    expect(runs).toEqual(["t1"]);
+    expect(log.lines.filter((line) => line.includes("no message link sequences"))).toHaveLength(1);
+  });
+
   function gate() {
     let open: () => void = () => {};
     const opened = new Promise<void>((resolve) => (open = resolve));
@@ -70,7 +100,7 @@ describe("BackgroundPlacement", () => {
       async (threadId) => {
         runs.push(threadId);
         if (runs.length === 1) await first.opened;
-        return threadId === "t1";
+        return threadId === "t1" ? "kept" : "nothing";
       },
       () => (placed += 1),
       recordingLog(),
@@ -93,7 +123,7 @@ describe("BackgroundPlacement", () => {
       async () => {
         calls += 1;
         if (calls === 1) throw new Error("bb is down");
-        return false;
+        return "nothing";
       },
       () => {},
       log,
@@ -113,7 +143,7 @@ describe("BackgroundPlacement", () => {
     const placement = new BackgroundPlacement(
       (_threadId, signal) => {
         signals.push(signal);
-        return new Promise<boolean>((resolve) => signal.addEventListener("abort", () => resolve(true)));
+        return new Promise<PlacementRun>((resolve) => signal.addEventListener("abort", () => resolve("kept")));
       },
       () => (placed += 1),
       log,
