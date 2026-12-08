@@ -998,6 +998,9 @@ export class VoiceSession {
     call.askedAt = null;
     call.userTalking = false;
     call.awaitingWords = [];
+    // Transcripts due when it dropped went with it: a renewal much later once waited for them and asked the user to
+    // repeat words said long before (astra review 2, pass 7, finding 50).
+    call.transcribing.clear();
     call.announcer.refused();
     call.announcer.audioEnded(true, null);
     call.announcer.userSpeaking(false);

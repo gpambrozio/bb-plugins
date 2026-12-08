@@ -1964,6 +1964,30 @@ describe("the conversation, across a pause or a renewal", () => {
       expect(failed.realtime.hungUp).toEqual(["rtc_1"]);
     });
 
+    // Astra review 2, pass 7, finding 50: a transcript lost when the socket dropped stayed due; a renewal much later
+    // (45 minutes, in the review) waited for it and asked the user to repeat something said long before.
+    it("do not include a transcript lost with a dropped socket long before", async () => {
+      const { sessions, sessionId, sideband, clock, realtime } = await started();
+      await respond(sideband);
+      await clock.advance(1_000);
+      sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_lost" });
+      sideband.drop();
+      await clock.advance(1_000);
+      const again = realtime.last;
+      again.open();
+      await settle();
+      await clock.advance(10_000);
+      await sessions.renew(sessionId, "v=0 renewal");
+      const next = realtime.last;
+      next.open();
+      await settle();
+      void sessions.renewed(sessionId);
+      await settle();
+      expect(realtime.hungUp).toEqual(["rtc_1"]);
+      expect(next.items().some((item) => item.includes("could not be made out"))).toBe(false);
+      expect(turns(next)).toHaveLength(0);
+    });
+
     it("still being transcribed at the switch are waited for, and asked again when they never come", async () => {
       const { sessions, sessionId, sideband, next, clock } = await renewing();
       next.open();
