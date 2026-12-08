@@ -272,13 +272,17 @@ export async function diff(run: RunGit, root: string, spec: HostDiffSpec, ignore
     });
   }
   if (untracked) {
-    const listed = await run(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
+    // Paths from the repository's top level, as `git diff` writes the tracked ones and bb's Git plugin
+    // lists them, even when the workspace is a subfolder of its repository: the server finds a file
+    // from its repository's top level (`repoPlace`), so a workspace-relative path names another file.
+    const top = (await run(root, ["rev-parse", "--show-toplevel"])).stdout.trim();
+    const listed = await run(root, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", ":/"]);
     for (const path of listed.stdout.split("\0").filter((entry) => entry !== "")) {
       if (files.length >= DIFF_MAX_FILES) {
         truncated = true;
         break;
       }
-      files.push(await untrackedFile(root, path, bytes, (added) => (bytes += added)));
+      files.push(await untrackedFile(top, path, bytes, (added) => (bytes += added)));
     }
   }
   return { files, truncated, baseSha, headSha };

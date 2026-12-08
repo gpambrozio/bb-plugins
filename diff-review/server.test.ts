@@ -1,4 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createFakePluginHost, experimental_scanPublicSdkOnly, makePluginAgentConfigurationContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
@@ -6,6 +10,7 @@ import type { ProviderInfo } from "@get-bb/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import plugin, { diffReviewPlugin } from "./server";
+import { createRunGit, diff as hostDiff } from "./host/git";
 import { repoPlace } from "./server/diff";
 import { REPORT_LINE } from "./server/run-prompts";
 import { placeThread } from "./shared/anchors";
@@ -95,6 +100,12 @@ interface Setup {
    * `../shared`, with one changed file. Without it, bb answers `repos` as bb before 0.51 does: no such call.
    */
   sharedRepo?: boolean;
+  /**
+   * A real git checkout on disk whose subfolder `workspace` is the thread's workspace: bb's Git plugin
+   * lists `top` as the main repository, the host's diffs run git there, and bb's files read and write
+   * the disk under `top`.
+   */
+  checkout?: { top: string; workspace: string };
   /** The permission modes each provider supports, as `providers.list` reports them; every mode when unlisted. */
   providerModes?: Record<string, ("auto" | "accept-edits" | "full")[]>;
 }
@@ -124,6 +135,7 @@ async function setup(options: Setup = {}) {
     listed: 0,
     prStatusSignals: [] as (AbortSignal | undefined)[],
   };
+  const onDisk = (path: string) => options.checkout !== undefined && path.startsWith(`${options.checkout.top}/`);
   const revisionOf = (path: string) => (path === "big.txt" ? `rev-big-${workspace.bigVersion}` : `rev-${path}`);
   const gitAnswer = (method: string, input: Record<string, unknown>): unknown => {
     switch (method) {
@@ -177,6 +189,7 @@ async function setup(options: Setup = {}) {
         };
       }
       case "repos":
+        if (options.checkout !== undefined) return { repos: [{ label: "", rootPath: options.checkout.top, source: "main" }] };
         if (options.sharedRepo !== true) throw new Error("Unknown plugin RPC method: repos");
         return { repos: REPOS };
       case "patches":
@@ -212,6 +225,10 @@ async function setup(options: Setup = {}) {
       }
       if (call.method === "fetchPull") return { headSha: "h".repeat(40).replace(/h/g, "a"), baseSha: "b".repeat(40) };
       if (call.method !== "diff") throw new Error(`no host method ${call.method}`);
+      if (options.checkout !== undefined) {
+        const input = call.input as { root: string; spec: never; ignoreWhitespace: boolean };
+        return hostDiff(createRunGit(), input.root, input.spec, input.ignoreWhitespace);
+      }
       const { spec } = call.input as { spec: { kind: string } };
       if (spec.kind === "range" && (spec as { from: string }).from === "nope") throw new Error("Unknown revision 'nope'.");
       return {
@@ -280,7 +297,7 @@ async function setup(options: Setup = {}) {
       environments: {
         get: async () => {
           await options.holdEnvironmentGet?.();
-          return environment();
+          return environment(options.checkout === undefined ? {} : { path: options.checkout.workspace });
         },
       },
       plugins: {
@@ -317,6 +334,13 @@ async function setup(options: Setup = {}) {
       },
       files: {
         write: async ({ path, content, expectedSha256 }: { path: string; content: string; expectedSha256?: string | null }) => {
+          if (onDisk(path)) {
+            const current = readFileSync(path, "utf8");
+            if (expectedSha256 !== undefined && expectedSha256 !== null && sha(current) !== expectedSha256) return { outcome: "conflict", currentSha256: sha(current) } as never;
+            writeFileSync(path, content);
+            writes.push(path);
+            return { outcome: "written", sha256: sha(content) } as never;
+          }
           const current = files[path];
           // bb answers a write whose file changed since it was read with a conflict, not an error.
           if (expectedSha256 !== undefined && expectedSha256 !== null && (current === undefined || sha(current) !== expectedSha256)) return { outcome: "conflict", currentSha256: current === undefined ? null : sha(current) } as never;
@@ -349,6 +373,10 @@ async function setup(options: Setup = {}) {
             return { content: committed, contentEncoding: "utf8", sha256: sha(committed) };
           }
           reads.push(path);
+          if (onDisk(path)) {
+            const content = readFileSync(path, "utf8");
+            return { content, contentEncoding: "utf8", sha256: sha(content) };
+          }
           if (path === "/work/repo/.diffityignore" && options.diffityignore !== undefined) {
             return { content: options.diffityignore, contentEncoding: "utf8", sha256: "x" };
           }
@@ -592,6 +620,33 @@ describe("changing the workspace from the tab", () => {
     await rpc("revertChanges", { threadId: THREAD, path: "big.txt", revision: "rev-big-1", hunks: null });
     expect(hostCalls.at(-1)).toMatchObject({ method: "revert", input: { path: "big.txt", hunks: null, patch: null } });
     expect(writes).toEqual([]);
+  });
+
+  it("applies a suggestion in an untracked file of the Unstaged view to that file, in a project inside its repository", async () => {
+    // The repository is `top`, the thread's workspace its subfolder `app`, and both hold a `new.ts` with
+    // the same line: committed at the top, untracked in `app`. Only `app/new.ts` is under review.
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "diff-review-subfolder-")));
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-C", top, "-c", "user.name=t", "-c", "user.email=t@e", ...args], { stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(top, "new.ts"), "const x = 1;\n");
+      git("add", "-A");
+      git("commit", "-qm", "first");
+      mkdirSync(join(top, "app"));
+      writeFileSync(join(top, "app", "new.ts"), "const x = 1;\n");
+
+      const { rpc, view } = await setup({ checkout: { top, workspace: join(top, "app") } });
+      const unstaged = await view({ kind: "unstaged" });
+      // Every path is the repository's, as git diff and bb's Git plugin write them.
+      expect(unstaged.files.map((file) => [file.path, file.changeKind])).toEqual([["app/new.ts", "added"]]);
+      const made = ((await rpc("createThread", { sessionId: unstaged.sessionId, filePath: "app/new.ts", side: "new", startLine: 1, endLine: 1, severity: null, anchorContent: "const x = 1;", body: suggestion("const x = 2;") })) as { thread: ReviewThread }).thread;
+      const applied = (await rpc("applySuggestion", { threadId: THREAD, reviewThreadId: made.id, commentId: made.comments[0]!.id, startLine: 1, endLine: 1, expected: "const x = 1;", code: "const x = 2;\n" })) as { thread: ReviewThread };
+      expect(applied.thread.status).toBe("resolved");
+      expect(readFileSync(join(top, "app", "new.ts"), "utf8")).toBe("const x = 2;\n");
+      expect(readFileSync(join(top, "new.ts"), "utf8")).toBe("const x = 1;\n");
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
   });
 
   it("lists another of the thread's repositories' files under its label, with bb's list of repositories", async () => {

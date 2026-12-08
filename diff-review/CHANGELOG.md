@@ -25,7 +25,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Send to agent** marks the thread read again once the comments are in it, as it did before bb 0.50.
 - On bb 0.51, **Apply suggestion** and **Revert…** change the right file in a project that is a
-  folder inside its repository, rather than looking for it one folder off.
+  folder inside its repository, rather than looking for it one folder off. In such a project the
+  **Unstaged** view lists the repository's new files as it lists its changed ones, by their place in
+  the repository.
 
 ## 0.5.1
 

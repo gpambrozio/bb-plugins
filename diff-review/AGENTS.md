@@ -303,7 +303,11 @@ are two or more (`repoHeaders`). What touches the disk resolves the path first (
 top level as `rootPath`, and Revert runs git in that repository on the path inside it. The workspace's
 own files go through it too, because bb 0.51 lists them relative to the repository's top level, which
 is not the workspace's folder when a project is a subfolder of its repository. A bb without `repos`
-(before 0.51) or a failed call leaves every path the workspace's own. A path with a `..` segment
+(before 0.51) or a failed call leaves every path the workspace's own. So every path a view lists must be
+relative to its repository's top level: the host entry's untracked files (`ls-files --full-name -- :/`)
+are too, like the tracked ones `git diff` writes; a workspace-relative one would make Apply suggestion
+write a file of the same name elsewhere in the repository (`server.test.ts`, "project inside its
+repository"). A path with a `..` segment
 inside its repository is refused. The ignore patterns judge each file by its path inside its
 repository. The host entry's views (staged, unstaged, range, pull request) read the workspace's own
 repository only, and a workspace that is not a repository itself is still refused (`workspaceOf`),
