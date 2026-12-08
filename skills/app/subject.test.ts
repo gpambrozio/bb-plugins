@@ -4,12 +4,15 @@ import { subjectKey } from "../shared/skills";
 import { placeOf, showsSkills, subjectOf } from "./subject";
 
 const worktree = { type: "managed-worktree", baseBranch: { kind: "default" } } as const;
+/** Composer scopes as bb 0.51 has them, with their thread's project and environment (get-bb/bb#8051). */
+const threadScope = { kind: "thread", threadId: "thr_a", projectId: "proj_a", environmentId: "env_a" } as const;
+const queuedScope = { ...threadScope, kind: "queued-message", queuedMessageId: "msg_a" } as const;
 
 describe("showsSkills", () => {
   it("shows in a thread's composer and the new-thread composer only", () => {
-    expect(showsSkills({ kind: "thread", threadId: "thr_a", projectId: "proj_a", environmentId: "env_a" })).toBe(true);
+    expect(showsSkills(threadScope)).toBe(true);
     expect(showsSkills({ kind: "new-thread", projectId: null })).toBe(true);
-    expect(showsSkills({ kind: "queued-message", threadId: "thr_a", queuedMessageId: "msg_a", projectId: "proj_a", environmentId: "env_a" })).toBe(false);
+    expect(showsSkills(queuedScope)).toBe(false);
   });
 });
 
@@ -45,7 +48,7 @@ describe("placeOf", () => {
 
 describe("subjectOf", () => {
   it("is the thread in a thread's composer", () => {
-    expect(subjectOf({ kind: "thread", threadId: "thr_a", projectId: "proj_a", environmentId: "env_a" }, null)).toEqual({ threadId: "thr_a" });
+    expect(subjectOf(threadScope, null)).toEqual({ threadId: "thr_a" });
   });
 
   it("is the scope's project with the selected provider and place in the new-thread composer", () => {
@@ -61,7 +64,7 @@ describe("subjectOf", () => {
     expect(subjectOf({ kind: "new-thread", projectId: null }, { providerId: "codex" })).toBeNull();
     expect(subjectOf({ kind: "new-thread", projectId: "proj_a" }, { projectId: "proj_a" })).toBeNull();
     expect(subjectOf({ kind: "new-thread", projectId: "proj_a" }, null)).toBeNull();
-    expect(subjectOf({ kind: "queued-message", threadId: "thr_a", queuedMessageId: "msg_a", projectId: "proj_a", environmentId: "env_a" }, null)).toBeNull();
+    expect(subjectOf(queuedScope, null)).toBeNull();
   });
 });
 
