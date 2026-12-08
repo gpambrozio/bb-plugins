@@ -9,7 +9,8 @@
 // rail, a thread's right pane leaves it showing (folded and unfolded), its buttons navigate, and a
 // layout saved in the Buttons editor reaches the rail, with a thread-menu action and a `bb` command
 // that run, and buttons that open sidebar pages (Terminals, installed from this repository, and bb's
-// Search) through Duo Rail's item in bb's sidebar footer, hidden or not.
+// Search) through Duo Rail's item in bb's sidebar footer, hidden or not, and bb 0.51's Settings and Archive
+// thread buttons (bb's Settings at a section, and bb's own Archive with its Undo).
 
 /** The folded Duo's cover screen, in CSS px (= pt in bb's web view). */
 const COVER = { width: 466, height: 678 };
@@ -701,6 +702,90 @@ export async function shoot({ bb, shots, VARIANTS }) {
     await shots.closePage(page);
     bb.cli(["plugin", "enable", "terminals"]);
   }
+
+  // bb 0.51: a Settings button (a section of bb's Settings, named after it) and Archive thread, added in the
+  // editor; on the folded screen, Settings opens that section and Archive runs bb's own flow, with Undo.
+  {
+    const page = await shots.page(VARIANTS.desktopLight, "/settings/plugins/duo-rail");
+    const editor = page.getByTestId("duo-rail-editor");
+    await editor.waitFor();
+    const buttons = editor.getByRole("list", { name: "Buttons" });
+    await editor.getByRole("button", { name: "Back to the default buttons" }).click();
+    await editor.getByRole("button", { name: "Add button" }).click();
+    let row = buttons.locator(":scope > li").last();
+    await row.getByLabel("Action").selectOption("settings");
+    const section = row.getByLabel("Settings page");
+    const sections = await section.locator("option").allTextContents();
+    check(sections[0] === "Duo Rail's settings" && sections.includes("Appearance") && sections.includes("Machines"), `the editor offers Duo Rail's own settings and bb's sections (${sections.join(", ")})`);
+    check((await row.getByLabel("Name", { exact: true }).inputValue()) === "General settings", "a new Settings button opens General and is named after it");
+    await section.selectOption({ label: "Appearance" });
+    check((await row.getByLabel("Name", { exact: true }).inputValue()) === "Appearance settings", "picking a section renames the button after it");
+    await page.waitForTimeout(300);
+    await shots.still(page, "editor-settings-light.png", { around: [row] });
+    await buttons.getByRole("button", { name: "Edit Appearance settings" }).click();
+    await editor.getByRole("button", { name: "Add button" }).click();
+    row = buttons.locator(":scope > li").last();
+    await row.getByLabel("Action").selectOption("archiveThread");
+    check((await row.getByLabel("Name", { exact: true }).inputValue()) === "Archive thread", "an Archive thread button is named so");
+    await editor.getByRole("button", { name: "Save" }).click();
+    await editor.getByText("Saved.", { exact: false }).waitFor();
+    await shots.closePage(page);
+  }
+  {
+    const page = await shots.page({ ...VARIANTS.phoneLight, viewport: COVER }, threadPath());
+    await withInsets(page, DUO_RIGHT);
+    const rail = page.getByTestId("duo-rail");
+    await page.getByText("rejects addresses without a domain").waitFor();
+    await rail.getByRole("button", { name: "Appearance settings" }).click();
+    await page.waitForURL(/\/settings\/appearance/);
+    check(true, "the Settings button opens bb's Appearance settings");
+    await page.waitForTimeout(800);
+    await rail.getByRole("button", { name: "Back" }).click();
+    await page.getByText("rejects addresses without a domain").waitFor();
+    await rail.getByRole("button", { name: "Archive thread" }).click();
+    const undo = page.locator("[data-sonner-toast]").getByRole("button", { name: "Undo" });
+    await undo.waitFor({ timeout: 10_000 });
+    await bb.waitFor("the thread to be archived", () => bb.cliJson(["thread", "show", threadId, "--json"]).thread.archivedAt != null);
+    check(true, "the Archive thread button archives the open thread through bb's flow, which offers Undo");
+    await page.waitForTimeout(500);
+    await shots.still(page, "cover-archive-light.png");
+    await undo.click();
+    await bb.waitFor("the thread to be restored", () => bb.cliJson(["thread", "show", threadId, "--json"]).thread.archivedAt == null);
+    check(true, "Undo restores it");
+    await page.goto(new URL("/", page.url()).href);
+    await rail.waitFor();
+    await page.waitForTimeout(1000);
+    check(await rail.getByRole("button", { name: "Archive thread" }).isDisabled(), "with no thread open, Archive thread is greyed out");
+    await shots.closePage(page);
+  }
+  // The proof: Settings opens bb's Appearance settings, Back returns, Archive archives the thread and Undo
+  // brings it back.
+  await shots.video(
+    "duo-rail-settings-archive",
+    { ...VARIANTS.phoneLight, viewport: COVER },
+    async (page) => {
+      await page.goto(new URL(threadPath(), page.url()).href, { waitUntil: "networkidle" });
+      await withInsets(page, DUO_RIGHT);
+      const rail = page.getByTestId("duo-rail");
+      await page.getByText("rejects addresses without a domain").waitFor();
+      await page.waitForTimeout(1500);
+      await rail.getByRole("button", { name: "Appearance settings" }).click();
+      await page.waitForURL(/\/settings\/appearance/);
+      await page.waitForTimeout(2000);
+      await rail.getByRole("button", { name: "Back" }).click();
+      await page.getByText("rejects addresses without a domain").waitFor();
+      await page.waitForTimeout(1500);
+      await rail.getByRole("button", { name: "Archive thread" }).click();
+      const undo = page.locator("[data-sonner-toast]").getByRole("button", { name: "Undo" });
+      await undo.waitFor({ timeout: 10_000 });
+      await page.waitForTimeout(2000);
+      await undo.click();
+      await page.getByText("rejects addresses without a domain").waitFor();
+      await page.waitForTimeout(1500);
+    },
+    { formats: ["gif"], gifWidth: 466, fps: 12 },
+  );
+  await bb.waitFor("the thread to be restored", () => bb.cliJson(["thread", "show", threadId, "--json"]).thread.archivedAt == null);
 }
 
 /** The folded rail's labels on a fresh page. */

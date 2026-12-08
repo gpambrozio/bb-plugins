@@ -24,6 +24,7 @@ import {
   MAX_RECENT_THREADS,
   parseLayout,
   serializeLayout,
+  SETTINGS_SECTIONS,
   type Display,
   type Layout,
   type LeafAction,
@@ -39,20 +40,24 @@ import {
   ICON_CHOICES,
   iconLabel,
   iconOptions,
+  isAvailable,
   isKnownIcon,
   matchIcons,
   MENU_ITEM_CHOICES,
   moveAt,
   newButton,
   newMenuItem,
+  offeredChoices,
   removeAt,
   replaceAt,
+  SETTINGS_SECTION_LABELS,
   withAction,
   withKind,
   type ActionChoice,
   type Names,
   type Offers,
 } from "./editor-model";
+import { useBbFeatures } from "./bb-features";
 import { CommandPicker } from "./command-picker";
 import { sidebarBridge, type SidebarPage } from "./sidebar-bridge";
 import { useStoredLayout } from "./stored-layout";
@@ -275,6 +280,9 @@ function SidebarPageField({ pageId, sidebar, onChange }: { pageId: string; sideb
   );
 }
 
+/** bb's settings sections, by name. */
+const SETTINGS_OPTIONS = SETTINGS_SECTIONS.map((section) => ({ value: section, label: SETTINGS_SECTION_LABELS[section] })).sort((a, b) => a.label.localeCompare(b.label));
+
 function ActionFields({ action, choices, onChange }: { action: LeafAction; choices: Choices; onChange(action: LeafAction): void }) {
   const projectOptions = choices.projects.map((project) => ({ value: project.id, label: project.name }));
   switch (action.kind) {
@@ -346,6 +354,27 @@ function ActionFields({ action, choices, onChange }: { action: LeafAction; choic
             />
           )}
         </Field>
+      );
+    case "settings":
+      return (
+        <Field label="Settings page" hint="Opens bb's Settings at this section, or Duo Rail's own settings, where these buttons are set.">
+          {(id) => (
+            <PickOne
+              id={id}
+              value={action.section ?? ""}
+              options={SETTINGS_OPTIONS}
+              missing={action.section ?? ""}
+              none="Duo Rail's settings"
+              onChange={(value) => onChange({ ...action, section: value === "" ? null : (value as typeof action.section) })}
+            />
+          )}
+        </Field>
+      );
+    case "archiveThread":
+      return (
+        <p className="text-xs text-muted-foreground">
+          Archives the thread in view the way bb's thread menu does: it asks first when bb's settings say to, and offers Undo. Greyed out where no thread is open.
+        </p>
       );
     case "openSidebarPage":
       return <SidebarPageField pageId={action.pageId} sidebar={choices.sidebar} onChange={(pageId) => onChange({ ...action, pageId })} />;
@@ -495,6 +524,8 @@ function EntryEditor<T extends Entry>({
   onChange(entry: T): void;
 }) {
   const { action } = entry;
+  const features = useBbFeatures();
+  const available = isAvailable(action.kind, features);
   return (
     <div className="flex flex-col gap-3 border-t border-border pt-3">
       <div className="flex items-start gap-2">
@@ -512,14 +543,19 @@ function EntryEditor<T extends Entry>({
             value={action.kind}
             onChange={(event) => onChange(withKind(entry, event.target.value as T["action"]["kind"], choices.offers, choices.names))}
           >
-            {kinds.map((kind) => (
+            {offeredChoices(kinds, features, action.kind).map((kind) => (
               <option key={kind.kind} value={kind.kind}>
-                {kind.title}
+                {isAvailable(kind.kind, features) ? kind.title : `${kind.title} (needs bb 0.51)`}
               </option>
             ))}
           </Select>
         )}
       </Field>
+      {!available && (
+        <p role="alert" className="text-xs text-destructive">
+          This bb cannot do that: it needs bb 0.51 or newer. The button shows greyed out until bb is updated.
+        </p>
+      )}
       {action.kind === "menu" ? (
         <EntryList
           what="menu item"
