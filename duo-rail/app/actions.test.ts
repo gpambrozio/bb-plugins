@@ -17,6 +17,22 @@ function deps(overrides: Partial<ActionDeps> = {}) {
 }
 
 describe("runAction", () => {
+  it("opens bb's Settings at a section, or Duo Rail's own settings", () => {
+    const toSettings = vi.fn();
+    const { deps: d } = deps();
+    d.navigate.experimental_toSettings = toSettings;
+    runAction({ kind: "settings", section: "appearance" }, d);
+    runAction({ kind: "settings", section: null }, d);
+    expect(toSettings).toHaveBeenNthCalledWith(1, { section: "appearance" });
+    expect(toSettings).toHaveBeenNthCalledWith(2, undefined);
+  });
+
+  it("says a settings button needs bb 0.51 on a bb that cannot open Settings, rather than throw", () => {
+    const { deps: d, notify } = deps();
+    expect(() => runAction({ kind: "settings", section: "general" }, d, "Settings")).not.toThrow();
+    expect(notify.error).toHaveBeenCalledWith("Settings needs bb 0.51 or newer", expect.anything());
+  });
+
   it("goes back, forward and reloads", () => {
     const { deps: d } = deps();
     runAction({ kind: "back" }, d);

@@ -5,6 +5,24 @@ Notable changes to `duo-rail`. The other plugins in this repository version sepa
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.0
+
+### Added
+
+- **A button that opens bb's Settings**: at the section you pick, such as General, Appearance, Machines or
+  Plugins, or at Duo Rail's own settings, where the buttons are set. It is named after the page until you
+  name it yourself.
+- **A button that archives the thread you are looking at**, the way bb's thread menu does: bb asks first
+  when its settings say to, and offers Undo. It is greyed out where no thread is open.
+
+Both need bb 0.51. On an older bb the editor does not offer them, and a button that already has one shows
+greyed out.
+
+### Changed
+
+- On bb 0.51, a button running an action from bb's thread menu also works on a thread bb's sidebar does
+  not list, such as a side chat.
+
 ## 0.2.0
 
 ### Added

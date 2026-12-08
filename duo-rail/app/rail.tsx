@@ -11,7 +11,6 @@ import {
   useSdk,
   useSettings,
   type PluginBoundThreadAction,
-  type PluginThreadActionTarget,
 } from "@get-bb/plugin-sdk/app";
 import { Fragment, forwardRef, useEffect, useMemo, useRef, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -32,11 +31,13 @@ import { displayFor, NEW_THREAD_ICON, type MenuItem, type RailButton as RailButt
 import { railPlacement, type RailPlacement, type RailSide } from "../shared/placement";
 import { CLEARANCE_SETTINGS, DEBUG_SETTING, DEFAULT_CLEARANCES, DEFAULT_SHOW_DEBUG } from "../shared/settings";
 import { runAction, type ActionDeps } from "./actions";
+import { useBbFeatures, useThreadRequests } from "./bb-features";
+import { isAvailable } from "./editor-model";
 import { cancelBbRuns, runBbCommand } from "./bb-command";
 import { useCovered } from "./covered";
 import { DebugReadout } from "./debug";
 import { PROBE_STYLE, useViewport } from "./insets";
-import { openThreadTarget } from "./open-thread";
+import { openThreadTarget, type ThreadTarget } from "./open-thread";
 import { recentThreads } from "./recent";
 import { sidebarBridge } from "./sidebar-bridge";
 import { useStoredLayout } from "./stored-layout";
@@ -112,15 +113,16 @@ function useActionDeps(): ActionDeps {
   );
 }
 
-/** The thread in view, for bb's thread-menu actions; null when none is open. */
-function useOpenThread(): PluginThreadActionTarget | null {
+/** The thread in view, for bb's thread-menu actions; null when none is open (see open-thread.ts). */
+function useOpenThread(): ThreadTarget | null {
   const { threadId } = useBbContext();
   const { threads } = experimental_useSidebarThreads();
-  return useMemo(() => openThreadTarget(threads, threadId), [threads, threadId]);
+  const resolvesIds = useBbFeatures().threadRequests;
+  return useMemo(() => openThreadTarget(threads, threadId, resolvesIds), [threads, threadId, resolvesIds]);
 }
 
 /** One of bb's thread-menu actions, evaluated for the open thread; null when it does not apply there. */
-function useThreadAction(thread: PluginThreadActionTarget, key: string): PluginBoundThreadAction | null {
+function useThreadAction(thread: ThreadTarget, key: string): PluginBoundThreadAction | null {
   const entries = experimental_useThreadActions(thread, { keys: [key] });
   return entries[0]?.action ?? null;
 }
@@ -147,8 +149,39 @@ function RecentThreadsSection({ count }: { count: number }) {
   );
 }
 
+/**
+ * Archives the thread in view through bb's own flow, which confirms when bb's settings say to, counts child
+ * threads, offers Undo and reports a failure itself. Null where no thread is open, or on a bb before 0.51.
+ */
+function useArchiveOpenThread(): (() => void) | null {
+  const { threadId } = useBbContext();
+  const requests = useThreadRequests();
+  if (threadId === null || requests === null) return null;
+  return () => void requests.requestArchive([threadId]).catch(reportFailure("Archive thread"));
+}
+
+function ArchiveThreadButton({ button, size }: { button: RailButtonConfig; size: number }) {
+  const archive = useArchiveOpenThread();
+  return (
+    <RailButton label={button.label} size={size} disabled={archive === null} onClick={archive ?? undefined}>
+      <ActionIcon icon={button.icon} />
+    </RailButton>
+  );
+}
+
+function ArchiveThreadRow({ item }: { item: MenuItem }) {
+  const archive = useArchiveOpenThread();
+  if (archive === null) return <DisabledRow item={item} />;
+  return (
+    <DropdownMenuItem onSelect={archive}>
+      <ActionIcon icon={item.icon} />
+      {item.label}
+    </DropdownMenuItem>
+  );
+}
+
 /** A thread-menu action as menu rows: one row, or a labelled section of its choices. */
-function ThreadActionRows({ item, thread }: { item: MenuItem & { action: { kind: "threadAction" } }; thread: PluginThreadActionTarget }) {
+function ThreadActionRows({ item, thread }: { item: MenuItem & { action: { kind: "threadAction" } }; thread: ThreadTarget }) {
   const action = useThreadAction(thread, item.action.key);
   if (action === null) return <DisabledRow item={item} />;
   if (action.choices !== undefined) {
@@ -184,6 +217,7 @@ function DisabledRow({ item }: { item: MenuItem }) {
 function MenuRows({ items }: { items: readonly MenuItem[] }) {
   const deps = useActionDeps();
   const thread = useOpenThread();
+  const features = useBbFeatures();
   // The recent threads are a section of their own, with a separator from their neighbours.
   const isSection = (item: MenuItem) => item.action.kind === "recentThreads";
   return (
@@ -192,7 +226,10 @@ function MenuRows({ items }: { items: readonly MenuItem[] }) {
         const separated = index > 0 && (isSection(item) || isSection(items[index - 1] as MenuItem));
         let row: ReactNode;
         const { action } = item;
-        if (action.kind === "recentThreads") row = <RecentThreadsSection count={action.count} />;
+        // A kind this bb cannot run (a layout saved on a newer bb) is drawn, greyed out.
+        if (!isAvailable(action.kind, features)) row = <DisabledRow item={item} />;
+        else if (action.kind === "recentThreads") row = <RecentThreadsSection count={action.count} />;
+        else if (action.kind === "archiveThread") row = <ArchiveThreadRow item={item} />;
         else if (action.kind === "threadAction")
           row = thread === null ? <DisabledRow item={item} /> : <ThreadActionRows item={{ ...item, action }} thread={thread} />;
         else
@@ -234,7 +271,7 @@ function MenuButton({ label, icon, items, size, side }: { label: string; icon: s
   );
 }
 
-function ThreadActionButton({ button, thread, size, side }: { button: RailButtonConfig; thread: PluginThreadActionTarget; size: number; side: RailSide }) {
+function ThreadActionButton({ button, thread, size, side }: { button: RailButtonConfig; thread: ThreadTarget; size: number; side: RailSide }) {
   const key = button.action.kind === "threadAction" ? button.action.key : "";
   const action = useThreadAction(thread, key);
   if (action === null) return <RailButton label={button.label} size={size} disabled><ActionIcon icon={button.icon} /></RailButton>;
@@ -252,7 +289,10 @@ function ThreadActionButton({ button, thread, size, side }: { button: RailButton
 function RailItem({ button, size, side }: { button: RailButtonConfig; size: number; side: RailSide }) {
   const deps = useActionDeps();
   const thread = useOpenThread();
+  const features = useBbFeatures();
   const { action } = button;
+  if (!isAvailable(action.kind, features)) return <RailButton label={button.label} size={size} disabled><ActionIcon icon={button.icon} /></RailButton>;
+  if (action.kind === "archiveThread") return <ArchiveThreadButton button={button} size={size} />;
   if (action.kind === "menu") return <MenuButton label={button.label} icon={button.icon} items={action.items} size={size} side={side} />;
   if (action.kind === "recentThreads") return <MenuButton label={button.label} icon={button.icon} items={[{ ...button, action }]} size={size} side={side} />;
   if (action.kind === "threadAction") {
