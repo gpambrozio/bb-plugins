@@ -4,15 +4,13 @@
  * read as the view showed them; and reverting an uncommitted file or some of its hunks, done by the
  * host entry against the revision the tab showed.
  */
-import { posix } from "node:path";
-
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import { bodyParts, replaceLines } from "../shared/suggestion";
 import type { ReviewThread } from "../shared/types";
-import { ReviewUnavailable, workspaceOf } from "./diff";
+import { repoPlace, ReviewUnavailable, workspaceOf } from "./diff";
 import type { GitReads } from "./git";
-import type { HostRevert } from "./host-git";
+import type { HostRevert, HostTopLevel } from "./host-git";
 import { ReviewError, targetFromKey } from "./review";
 import type { ReviewStore } from "./store";
 
@@ -72,9 +70,11 @@ async function guarded<T>(work: () => Promise<T>): Promise<T> {
 export class WorkspaceEdits {
   constructor(
     private readonly sdk: Sdk,
+    private readonly log: BbPluginApi["log"],
     private readonly store: ReviewStore,
     private readonly git: GitReads,
     private readonly hostRevert: HostRevert,
+    private readonly hostTopLevel: HostTopLevel,
     /** Tells the workspace's tabs to reload, and the comment thread's that it changed. */
     private readonly changed: (environmentId: string, sessionId: string | null) => void,
   ) {}
@@ -96,12 +96,14 @@ export class WorkspaceEdits {
       if (environment.id !== session.environmentId || environment.path === null) {
         throw new ReviewError("That comment belongs to another workspace's review.", "wrong_workspace");
       }
-      const path = posix.join(environment.path, thread.filePath);
-      if (!path.startsWith(`${environment.path.replace(/\/$/, "")}/`)) throw new ReviewError("That comment's file is outside the workspace.", "invalid_place");
-      const file = await this.sdk.files.read({ hostId: environment.hostId, rootPath: environment.path, path });
+      // A file of another of the thread's repositories is read and written in that repository.
+      const place = await repoPlace(this.git, this.hostTopLevel, this.log, { ...environment, path: environment.path }, thread.filePath);
+      if (place === null) throw new ReviewError("That comment's file is outside the workspace.", "invalid_place");
+      const { root, absolute: path } = place;
+      const file = await this.sdk.files.read({ hostId: environment.hostId, rootPath: root, path });
       const next = replaceLines(text(file, thread.filePath), input.startLine, input.endLine, input.expected, input.code);
       if (next === null) throw new ReviewError(`Lines ${input.startLine}-${input.endLine} of ${thread.filePath} changed since the diff was loaded; reload and try again.`, "changed");
-      written(await this.sdk.files.write({ hostId: environment.hostId, rootPath: environment.path, path, content: next, contentEncoding: "utf8", expectedSha256: file.sha256 }), thread.filePath);
+      written(await this.sdk.files.write({ hostId: environment.hostId, rootPath: root, path, content: next, contentEncoding: "utf8", expectedSha256: file.sha256 }), thread.filePath);
       this.store.setStatus(thread.id, "resolved", false);
       this.changed(environment.id, session.id);
       return this.store.thread(thread.id)!;
@@ -134,8 +136,11 @@ export class WorkspaceEdits {
         if (loaded.truncated) throw new ReviewError(`${entry.path}'s diff is cut short, so its hunks cannot be reverted one by one; revert the whole file.`, "invalid_place");
         patch = loaded.patch;
       }
+      // git runs in the file's own repository, on the path inside it.
+      const place = await repoPlace(this.git, this.hostTopLevel, this.log, { ...environment, path: environment.path }, entry.path);
+      if (place === null) throw new ReviewError(`${entry.path} is outside the workspace.`, "invalid_place");
       try {
-        await this.hostRevert(environment.hostId, { root: environment.path, path: entry.path, revision: input.revision, hunks: input.hunks, patch });
+        await this.hostRevert(environment.hostId, { root: place.root, path: place.path, revision: input.revision, hunks: input.hunks, patch });
       } catch (error) {
         throw new ReviewError(error instanceof Error ? error.message : String(error), "changed");
       }

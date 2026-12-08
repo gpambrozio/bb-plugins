@@ -17,6 +17,13 @@ _The Review tab with a comment from an AI review, and **Send to agent** picking 
 
 _A branch's diff in the Review tab, and the **AI review** dialog choosing what the reviewing agent focuses on._
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/review-context-and-repositories-dark.png">
+  <img alt="A thread's context card with a Review row counting 2 open comments, and the Review tab it opened, with the changes of two repositories under a heading each" src="docs/screenshots/review-context-and-repositories-light.png">
+</picture>
+
+_On bb 0.51, the **Review** row in the thread's context card opens the Review tab, where a thread working in two repositories shows each one's changes under its own heading._
+
 ## What you get
 
 - **A Review tab** in each thread's side panel, opened from the **Review** icon button in the thread's
@@ -95,7 +102,18 @@ _A branch's diff in the Review tab, and the **AI review** dialog choosing what t
   needed", and the thread's agent is told these notices are reports, so it reads them without acting.
 - **Leave generated files out.** List gitignore patterns in Settings → Plugins → Diff Review, and
   the workspace's own `.diffityignore` (and `.git/info/diffityignore`, the main repository's in a git worktree) is read too, as diffity does.
-
+- **Review in the thread's context.** On bb 0.51, the card at the top right of a wide thread has a
+  **Review** row whenever the workspace has review comments, with the open ones counted at its end;
+  it opens the Review tab. Where no card fits (a narrow window, a phone, a thread inside a panel), the
+  line above the message box shows the open comments while there are any, and opens the tab too. bb
+  0.50 shows the row in its card only (for those who have the card); older bb keep the Info tab's count.
+- **More than one repository.** When a thread's project has extra folders, or its folder holds
+  several repositories (bb 0.51), their changes are in the Review tab too, under a heading per
+  repository as in bb's Changes panel, each file written `<repository>/<path>` as bb lists it.
+  Comments, suggestions, Revert… and Viewed work on them as on the workspace's own files; the ignore
+  patterns apply inside each repository. The staged, unstaged, range and pull request views, and the AI
+  runs' own reading of the diff, cover the workspace's own repository only, and a workspace that is not
+  a repository itself is not reviewed.
 - **The Reviews page** in bb's sidebar lists every review with comments, across projects, newest
   first, with the number of open comment threads on its entry (in the reviews it lists: a review whose
   workspace was archived is in neither); pick one to see it in full. Under the list, the page says how

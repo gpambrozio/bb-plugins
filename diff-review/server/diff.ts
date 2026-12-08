@@ -9,7 +9,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import type { HostDiffSpec } from "../shared/git-spec";
 import { isHostTarget, type Commit, type DiffFile, type HostTarget, type Target, type TargetRequest, type Viewed } from "../shared/types";
-import type { HostGit } from "./host-git";
+import { locateRepoPath, type DiffRepo } from "../shared/repos";
+import type { HostGit, HostTopLevel } from "./host-git";
 import { failureMessage, type GitReads, type GitStatus, type GitTarget } from "./git";
 import { gitfileTarget, ignoreMatcher, INFO_IGNORE_FILE, patternLines, WORKSPACE_IGNORE_FILE } from "./ignore";
 
@@ -217,6 +218,8 @@ export interface LoadedDiff {
   headRef: string | null;
   /** Whether the view takes bb's Viewed marks. */
   viewable: boolean;
+  /** The repositories the files come from (bb 0.51); empty where only the workspace's own is read. */
+  repos: DiffRepo[];
 }
 
 /** Where the diff of a view comes from: bb's Git plugin, or the plugin's host entry for the views only raw git gives. */
@@ -251,7 +254,11 @@ export async function loadDiff(
   const git = sources.git;
   const result = await git.files(environment.id, gitTarget(target), ignoreWhitespace);
   if (result.outcome !== "available") throw new ReviewUnavailable(failureMessage(result));
-  const ignored = ignoreMatcher(patterns);
+  const repos = (result.repos ?? []).map((repo) => ({ label: repo.label, rootPath: repo.rootPath, source: repo.source, error: repo.error ?? null }));
+  // Another repository's file is judged by its path inside that repository, so `package-lock.json`
+  // leaves out every repository's lockfile.
+  const matches = ignoreMatcher(patterns);
+  const ignored = (path: string) => matches(locateRepoPath(repos, path)?.relativePath ?? path);
   const patches = new Map(result.initialPatches.map((patch) => [patch.path, patch]));
   const shown = result.files.filter((file) => !ignored(file.path));
   let marks = new Map<string, string>();
@@ -279,7 +286,7 @@ export async function loadDiff(
     };
   });
   const ignoredPaths = result.files.filter((file) => ignored(file.path)).map((file) => file.path);
-  return { files, ignoredPaths, truncated: result.truncated, mergeBaseRef: result.mergeBaseRef, headRef: null, viewable: true };
+  return { files, ignoredPaths, truncated: result.truncated, mergeBaseRef: result.mergeBaseRef, headRef: null, viewable: true, repos };
 }
 
 /**
@@ -314,7 +321,48 @@ async function loadHostDiff(host: HostGit, environment: Environment, target: Hos
       patchTruncated: false,
     }));
   const ignoredPaths = result.files.filter((file) => ignored(file.path)).map((file) => file.path);
-  return { files, ignoredPaths, truncated: result.truncated, mergeBaseRef: result.baseSha, headRef: result.headSha, viewable: false };
+  return { files, ignoredPaths, truncated: result.truncated, mergeBaseRef: result.baseSha, headRef: result.headSha, viewable: false, repos: [] };
+}
+
+/**
+ * Where a path of a view's file list is on the workspace's machine: its repository's top level and the
+ * path inside it. Every list names a file from its repository's top level: bb's Git plugin does, and the
+ * host's diffs do (`git diff`, `ls-files --full-name`), and that top level is not the workspace's
+ * folder when a project is a subfolder of its repository. A path from another of the thread's
+ * repositories is `<label>/<path>` (bb 0.51, `shared/repos.ts`). Where bb lists no repositories (before
+ * bb 0.51, or the call failed, which is logged), git on the host says where the workspace's repository
+ * is; when it cannot, this throws, rather than guess a folder and change a file of the same name there.
+ * Null for a path that would leave its repository.
+ */
+export async function repoPlace(
+  git: GitReads,
+  topLevel: HostTopLevel,
+  log: BbPluginApi["log"],
+  environment: Environment & { path: string },
+  path: string,
+): Promise<{ root: string; path: string; absolute: string } | null> {
+  let repos: { label: string; rootPath: string }[] = [];
+  try {
+    repos = await git.repos(environment.id);
+  } catch (error) {
+    // A bb before 0.51 refuses the call, and with Git off nothing else lists them either.
+    log.debug(`No repository list for ${environment.id}, so git on its host finds ${path}'s repository: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const located = locateRepoPath(repos, path);
+  let top = located?.repo.rootPath;
+  if (top === undefined) {
+    try {
+      top = await topLevel(environment.hostId, environment.path);
+    } catch (error) {
+      throw new ReviewUnavailable(`Could not find the repository of ${path}, so it is left unchanged: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const root = top.replace(/\/+$/, "");
+  const inside = located?.relativePath ?? path;
+  if (root === "" || inside === "" || inside.startsWith("/") || inside.split("/").includes("..")) return null;
+  const absolute = posix.join(root, inside);
+  if (!absolute.startsWith(`${root}/`)) return null;
+  return { root, path: inside, absolute };
 }
 
 /** Patches for files bb left to load on demand, at the revisions the file list gave. */

@@ -9,7 +9,20 @@ import type { TargetRequest } from "../shared/types";
 
 export const REVIEW_TAB = { id: "review", context: { kind: "thread" }, availability: "action" } as const satisfies ExperimentalTabReference;
 
-/** Opens (or focuses) the Review tab of the panel's thread, on `target` when given. */
-export function openReviewTab(panel: ExperimentalPanelController, target?: TargetRequest): boolean {
+/** Opens (or focuses) the Review tab of the panel's thread, on `target` when given; false without a panel. */
+export function openReviewTab(panel: ExperimentalPanelController | undefined, target?: TargetRequest): boolean {
+  if (panel === undefined) return false;
   return panel.openTab({ tab: REVIEW_TAB, ...(target === undefined ? {} : { params: { target } }) });
 }
+
+/**
+ * The panel controller a command or thread action's context carries. bb 0.51 renamed it from
+ * `experimental_panel` to `panel` (get-bb/bb#7853) and still passes the old name too; bb 0.48–0.50
+ * pass only the old one.
+ */
+export function contextPanel(context: { panel?: ExperimentalPanelController }): ExperimentalPanelController | undefined {
+  // Read by key: bb's build warns at any `.`-access of the old name, a fallback like this one included.
+  return context.panel ?? (context as Record<string, ExperimentalPanelController | undefined>)[LEGACY_PANEL];
+}
+
+const LEGACY_PANEL = "experimental_panel";

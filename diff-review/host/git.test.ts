@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -52,6 +52,24 @@ describe("the host's git diffs", () => {
     ]);
     expect(unstaged.files[0]!.patch).toContain("+three");
     expect(unstaged.files[1]!.patch).toBe(newFilePatch("new.txt", "fresh\n"));
+  });
+
+  it("lists untracked files from the repository's top level when the workspace is a subfolder of it", async () => {
+    const root = repo();
+    mkdirSync(join(root, "app"));
+    writeFileSync(join(root, "app", "new.txt"), "inside\n");
+    writeFileSync(join(root, "top.txt"), "outside\n");
+    writeFileSync(join(root, "a.txt"), "one\nTWO\n");
+
+    const unstaged = await diff(run, join(root, "app"), { kind: "unstaged" }, false);
+    // Tracked and untracked alike, as `git diff` from the subfolder writes the tracked ones.
+    expect(unstaged.files.map((file) => [file.path, file.untracked])).toEqual([
+      ["a.txt", false],
+      ["app/new.txt", true],
+      ["top.txt", true],
+    ]);
+    expect(unstaged.files[1]!.patch).toBe(newFilePatch("app/new.txt", "inside\n"));
+    expect(unstaged.files[2]!.patch).toBe(newFilePatch("top.txt", "outside\n"));
   });
 
   it("diffs a range from the merge base, and a merged branch from where it forked", async () => {

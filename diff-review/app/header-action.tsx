@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
-import { openReviewTab, REVIEW_TAB } from "./tab";
+import { contextPanel, openReviewTab, REVIEW_TAB } from "./tab";
 
 const LABEL = "Review this thread's changes";
 
@@ -61,12 +61,12 @@ export function registerReviewHeader(app: PluginAppBuilder): "icon" | "thread-ac
     icon: "FileDiff",
     group: "diff-review",
     placement: "header",
-    item: ({ experimental_panel }) => ({
+    item: (context) => ({
       label: "Review",
       detail: LABEL,
       icon: "FileDiff",
       run: () => {
-        openReviewTab(experimental_panel);
+        openReviewTab(contextPanel(context));
       },
     }),
   });

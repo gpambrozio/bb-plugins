@@ -13,7 +13,7 @@
  * kept per thread (`view-memory.ts`), so coming back to the thread shows it again, unless it is gone.
  */
 import { experimental_useTabVisible, useRpc, type ExperimentalThreadActionTabProps } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,7 @@ import type { RpcContract } from "../shared/contract";
 import { parseRange, rangeText } from "../shared/git-spec";
 import { parsePullText, pullText } from "../shared/github";
 import { linesText, parsePatchLines } from "../shared/patch-lines";
+import { repoDisplayName, repoHeaders, type RepoHeader } from "../shared/repos";
 import { describeLocation, GENERAL_PATH, type ReviewThread, type Run, type Target, type TargetRequest } from "../shared/types";
 import { ReviewActionsProvider, useActions } from "./actions";
 import { useReviewCommands } from "./commands";
@@ -90,6 +91,21 @@ export function groupByFile(threads: readonly ReviewThread[], previous: Readonly
     shared.set(path, old !== undefined && old.length === list.length && old.every((thread, index) => thread === list[index]) ? old : list);
   }
   return shared;
+}
+
+const NO_REPOS: NonNullable<ReadyView["repos"]> = [];
+
+/**
+ * The name of one of the thread's repositories and how many of the files shown are its, above its first
+ * file, as bb's Changes panel draws it (only for a thread with two repositories or more).
+ */
+function RepoHeading({ header }: { header: RepoHeader }) {
+  return (
+    <div className="flex min-w-0 items-baseline gap-2 px-3 pt-3 pb-1.5" title={header.rootPath} data-repo-header={header.rootPath}>
+      <span className="min-w-0 truncate text-xs font-semibold text-foreground">{header.name}</span>
+      <span className="shrink-0 text-xs text-muted-foreground">{header.fileCount === 1 ? "1 file" : `${header.fileCount} files`}</span>
+    </div>
+  );
 }
 
 /**
@@ -424,6 +440,9 @@ function ReadyPanel({
   const draftKeyList = useDraftKeys();
   const draftPaths = new Set(draftKeyList.filter((key) => key.startsWith("file:") || key.startsWith("line:")).map((key) => key.slice("file:".length)));
   const files = shownFiles(view.files, byFile, onlyCommented, (path) => draftPaths.has(path));
+  // A view read before 0.6.0 (an app updated with the tab open) has no `repos`.
+  const repos = view.repos ?? NO_REPOS;
+  const headers = useMemo(() => repoHeaders(repos, files), [repos, files]);
   const inView = new Set(view.files.map((file) => file.path));
   const orphanPaths = [...draftPaths].filter((path) => !inView.has(path));
   const additions = files.reduce((sum, file) => sum + file.additions, 0);
@@ -817,6 +836,13 @@ function ReadyPanel({
           {view.ignoredPaths.length === 0 ? "" : ` · ${view.ignoredPaths.length} left out by the ignore patterns`}
           {view.truncated ? " · bb cut this diff short" : ""}
         </p>
+        {repos
+          .filter((repo) => repo.error !== null)
+          .map((repo) => (
+            <p key={repo.rootPath} role="status" className="mx-3 mb-2 rounded-md border border-border px-3 py-2 text-xs text-muted-foreground">
+              Couldn't read the changes in {repoDisplayName(repo)}: {repo.error}
+            </p>
+          ))}
 
         {generalSection}
 
@@ -843,9 +869,12 @@ function ReadyPanel({
         ) : files.length === 0 ? (
           <Centered>No file in this view has comments. Turn off "Only files with comments" to see all {view.files.length} files.</Centered>
         ) : null}
-        {files.map((file) => (
+        {files.map((file) => {
+          const header = headers.get(file.path);
+          return (
+          <Fragment key={file.path}>
+          {header === undefined ? null : <RepoHeading header={header} />}
           <FileDiff
-            key={file.path}
             file={file}
             threads={byFile.get(file.path) ?? NO_THREADS}
             stalePatch={stalePatches.has(file.path)}
@@ -856,7 +885,9 @@ function ReadyPanel({
             scrollRoot={scrollRoot}
             reveal={reveal?.path === file.path ? reveal : null}
           />
-        ))}
+          </Fragment>
+          );
+        })}
       </div>
       )}
       </div>

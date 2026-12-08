@@ -1,4 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createFakePluginHost, experimental_scanPublicSdkOnly, makePluginAgentConfigurationContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
@@ -6,6 +10,8 @@ import type { ProviderInfo } from "@get-bb/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import plugin, { diffReviewPlugin } from "./server";
+import { createRunGit, diff as hostDiff, topLevel as hostTopLevel } from "./host/git";
+import { repoPlace } from "./server/diff";
 import { REPORT_LINE } from "./server/run-prompts";
 import { placeThread } from "./shared/anchors";
 import { parsePatchLines } from "./shared/patch-lines";
@@ -44,6 +50,12 @@ function environment(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** The thread's repositories when it has a second one (`Setup.sharedRepo`), as bb 0.51's Git plugin lists them. */
+const REPOS = [
+  { label: "", rootPath: "/work/repo", source: "main" },
+  { label: "../shared", rootPath: "/work/shared", source: "folder" },
+];
+
 const PATCH = ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -1,2 +1,2 @@", " const a = 1;", "-const b = 2;", "+const b = 3;", ""].join("\n");
 
 interface Setup {
@@ -80,6 +92,20 @@ interface Setup {
   headFiles?: Record<string, string>;
   /** Views (`uncommitted`, `branch_committed`, …) whose diff has no files. */
   emptyTargets?: string[];
+  /** How bb delivers a send (`sent` unless given), and whether marking the thread read then fails. */
+  sendDelivery?: "sent" | "queued";
+  markReadFails?: boolean;
+  /**
+   * A second repository the thread works in (bb 0.51): an extra folder at `/work/shared`, labelled
+   * `../shared`, with one changed file. Without it, bb answers `repos` as bb before 0.51 does: no such call.
+   */
+  sharedRepo?: boolean;
+  /**
+   * A real git checkout on disk whose subfolder `workspace` is the thread's workspace: bb's Git plugin
+   * lists `top` as the main repository, the host's diffs run git there, and bb's files read and write
+   * the disk under `top`.
+   */
+  checkout?: { top: string; workspace: string; /** bb's Git plugin has no `repos` call (before bb 0.51). */ noRepos?: boolean };
   /** The permission modes each provider supports, as `providers.list` reports them; every mode when unlisted. */
   providerModes?: Record<string, ("auto" | "accept-edits" | "full")[]>;
 }
@@ -109,6 +135,7 @@ async function setup(options: Setup = {}) {
     listed: 0,
     prStatusSignals: [] as (AbortSignal | undefined)[],
   };
+  const onDisk = (path: string) => options.checkout !== undefined && path.startsWith(`${options.checkout.top}/`);
   const revisionOf = (path: string) => (path === "big.txt" ? `rev-big-${workspace.bigVersion}` : `rev-${path}`);
   const gitAnswer = (method: string, input: Record<string, unknown>): unknown => {
     switch (method) {
@@ -146,13 +173,25 @@ async function setup(options: Setup = {}) {
             entry("package-lock.json", "modified", 9, 9, "auto", "tracked"),
             entry("big.txt", "added", 9000, 0, "on_demand", "untracked"),
             ...(workspace.extraFile ? [entry("src/new.ts", "added", 3, 0, "auto", "untracked")] : []),
+            ...(options.sharedRepo === true && target !== "commit" ? [entry("../shared/src/b.ts", "modified", 1, 1, "auto", "tracked")] : []),
           ],
-          initialPatches: empty ? [] : [{ path: "src/a.ts", patch: PATCH, truncated: false }],
+          initialPatches: empty
+            ? []
+            : [
+                { path: "src/a.ts", patch: PATCH, truncated: false },
+                // bb prefixes the listed path, not the patch's text, which stays the repository's own.
+                ...(options.sharedRepo === true && target !== "commit" ? [{ path: "../shared/src/b.ts", patch: PATCH.replaceAll("src/a.ts", "src/b.ts"), truncated: false }] : []),
+              ],
           mergeBaseRef: null,
           shortstat: "",
           truncated: false,
+          ...(options.sharedRepo === true ? { repos: REPOS.map((repo) => ({ ...repo, error: null })) } : {}),
         };
       }
+      case "repos":
+        if (options.checkout !== undefined && options.checkout.noRepos !== true) return { repos: [{ label: "", rootPath: options.checkout.top, source: "main" }] };
+        if (options.sharedRepo !== true) throw new Error("Unknown plugin RPC method: repos");
+        return { repos: REPOS };
       case "patches":
         return Object.fromEntries(
           (input.keys as string[]).map((key) => {
@@ -179,6 +218,10 @@ async function setup(options: Setup = {}) {
     experimental_callHostRpc: (call) => {
       hostCalls.push(call);
       if (call.method === "indexState") return { key: index.key };
+      if (call.method === "topLevel") {
+        const { root } = call.input as { root: string };
+        return options.checkout === undefined ? { path: "/work/repo" } : hostTopLevel(createRunGit(), root).then((path) => ({ path }));
+      }
       if (call.method === "rangeCommits") return { baseSha: "fork1234", headSha: "head5678" };
       if (call.method === "revert") {
         if (options.hostRevertRefuses !== undefined) throw new Error(options.hostRevertRefuses);
@@ -186,6 +229,10 @@ async function setup(options: Setup = {}) {
       }
       if (call.method === "fetchPull") return { headSha: "h".repeat(40).replace(/h/g, "a"), baseSha: "b".repeat(40) };
       if (call.method !== "diff") throw new Error(`no host method ${call.method}`);
+      if (options.checkout !== undefined) {
+        const input = call.input as { root: string; spec: never; ignoreWhitespace: boolean };
+        return hostDiff(createRunGit(), input.root, input.spec, input.ignoreWhitespace);
+      }
       const { spec } = call.input as { spec: { kind: string } };
       if (spec.kind === "range" && (spec as { from: string }).from === "nope") throw new Error("Unknown revision 'nope'.");
       return {
@@ -220,7 +267,11 @@ async function setup(options: Setup = {}) {
         getPluginMetadata: async ({ threadId }: { threadId: string }) => spawnedMetadata[threadId] ?? {},
         send: async () => {
           if (options.sendFails === true) throw new Error("thread is archived");
-          return { ok: true as const, delivery: "sent" as const };
+          return { ok: true as const, delivery: options.sendDelivery ?? ("sent" as const) };
+        },
+        markRead: async ({ threadId }: { threadId: string }) => {
+          if (options.markReadFails === true) throw new Error("bb is busy");
+          return { threadId, lastReadAt: 2, latestAttentionAt: 1 } as never;
         },
         spawn: async (input: { pluginMetadata?: Record<string, unknown> }) => {
           await options.holdSpawn?.();
@@ -250,7 +301,7 @@ async function setup(options: Setup = {}) {
       environments: {
         get: async () => {
           await options.holdEnvironmentGet?.();
-          return environment();
+          return environment(options.checkout === undefined ? {} : { path: options.checkout.workspace });
         },
       },
       plugins: {
@@ -287,6 +338,13 @@ async function setup(options: Setup = {}) {
       },
       files: {
         write: async ({ path, content, expectedSha256 }: { path: string; content: string; expectedSha256?: string | null }) => {
+          if (onDisk(path)) {
+            const current = readFileSync(path, "utf8");
+            if (expectedSha256 !== undefined && expectedSha256 !== null && sha(current) !== expectedSha256) return { outcome: "conflict", currentSha256: sha(current) } as never;
+            writeFileSync(path, content);
+            writes.push(path);
+            return { outcome: "written", sha256: sha(content) } as never;
+          }
           const current = files[path];
           // bb answers a write whose file changed since it was read with a conflict, not an error.
           if (expectedSha256 !== undefined && expectedSha256 !== null && (current === undefined || sha(current) !== expectedSha256)) return { outcome: "conflict", currentSha256: current === undefined ? null : sha(current) } as never;
@@ -319,6 +377,10 @@ async function setup(options: Setup = {}) {
             return { content: committed, contentEncoding: "utf8", sha256: sha(committed) };
           }
           reads.push(path);
+          if (onDisk(path)) {
+            const content = readFileSync(path, "utf8");
+            return { content, contentEncoding: "utf8", sha256: sha(content) };
+          }
           if (path === "/work/repo/.diffityignore" && options.diffityignore !== undefined) {
             return { content: options.diffityignore, contentEncoding: "utf8", sha256: "x" };
           }
@@ -562,6 +624,136 @@ describe("changing the workspace from the tab", () => {
     await rpc("revertChanges", { threadId: THREAD, path: "big.txt", revision: "rev-big-1", hunks: null });
     expect(hostCalls.at(-1)).toMatchObject({ method: "revert", input: { path: "big.txt", hunks: null, patch: null } });
     expect(writes).toEqual([]);
+  });
+
+  it("applies a suggestion in an untracked file of the Unstaged view to that file, in a project inside its repository", async () => {
+    // The repository is `top`, the thread's workspace its subfolder `app`, and both hold a `new.ts` with
+    // the same line: committed at the top, untracked in `app`. Only `app/new.ts` is under review.
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "diff-review-subfolder-")));
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-C", top, "-c", "user.name=t", "-c", "user.email=t@e", ...args], { stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      writeFileSync(join(top, "new.ts"), "const x = 1;\n");
+      git("add", "-A");
+      git("commit", "-qm", "first");
+      mkdirSync(join(top, "app"));
+      writeFileSync(join(top, "app", "new.ts"), "const x = 1;\n");
+
+      const { rpc, view } = await setup({ checkout: { top, workspace: join(top, "app") } });
+      const unstaged = await view({ kind: "unstaged" });
+      // Every path is the repository's, as git diff and bb's Git plugin write them.
+      expect(unstaged.files.map((file) => [file.path, file.changeKind])).toEqual([["app/new.ts", "added"]]);
+      const made = ((await rpc("createThread", { sessionId: unstaged.sessionId, filePath: "app/new.ts", side: "new", startLine: 1, endLine: 1, severity: null, anchorContent: "const x = 1;", body: suggestion("const x = 2;") })) as { thread: ReviewThread }).thread;
+      const applied = (await rpc("applySuggestion", { threadId: THREAD, reviewThreadId: made.id, commentId: made.comments[0]!.id, startLine: 1, endLine: 1, expected: "const x = 1;", code: "const x = 2;\n" })) as { thread: ReviewThread };
+      expect(applied.thread.status).toBe("resolved");
+      expect(readFileSync(join(top, "app", "new.ts"), "utf8")).toBe("const x = 2;\n");
+      expect(readFileSync(join(top, "new.ts"), "utf8")).toBe("const x = 1;\n");
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
+  });
+
+  it("applies a suggestion to the reviewed file outside the workspace's folder on a bb that lists no repositories", async () => {
+    // bb before 0.51: no list of repositories. The workspace is `app`, a subfolder of the repository
+    // `top`; both hold a `new.ts` with the same line, committed in `app` and untracked at the top, so
+    // only the top one is in the Unstaged view.
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "diff-review-legacy-")));
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-C", top, "-c", "user.name=t", "-c", "user.email=t@e", ...args], { stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      mkdirSync(join(top, "app"));
+      writeFileSync(join(top, "app", "new.ts"), "const x = 1;\n");
+      git("add", "-A");
+      git("commit", "-qm", "first");
+      writeFileSync(join(top, "new.ts"), "const x = 1;\n");
+
+      const { rpc, view } = await setup({ checkout: { top, workspace: join(top, "app"), noRepos: true } });
+      const unstaged = await view({ kind: "unstaged" });
+      expect(unstaged.files.map((file) => [file.path, file.changeKind])).toEqual([["new.ts", "added"]]);
+      const made = ((await rpc("createThread", { sessionId: unstaged.sessionId, filePath: "new.ts", side: "new", startLine: 1, endLine: 1, severity: null, anchorContent: "const x = 1;", body: suggestion("const x = 2;") })) as { thread: ReviewThread }).thread;
+      const applied = (await rpc("applySuggestion", { threadId: THREAD, reviewThreadId: made.id, commentId: made.comments[0]!.id, startLine: 1, endLine: 1, expected: "const x = 1;", code: "const x = 2;\n" })) as { thread: ReviewThread };
+      expect(applied.thread.status).toBe("resolved");
+      expect(readFileSync(join(top, "new.ts"), "utf8")).toBe("const x = 2;\n");
+      expect(readFileSync(join(top, "app", "new.ts"), "utf8")).toBe("const x = 1;\n");
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
+  });
+
+  it("lists another of the thread's repositories' files under its label, with bb's list of repositories", async () => {
+    const { view } = await setup({ sharedRepo: true });
+    const result = await view();
+    expect(result.files.map((file) => [file.path, file.patch !== null])).toEqual([
+      ["src/a.ts", true],
+      ["package-lock.json", false],
+      ["big.txt", false],
+      ["../shared/src/b.ts", true],
+    ]);
+    expect(result.repos).toEqual([
+      { label: "", rootPath: "/work/repo", source: "main", error: null },
+      { label: "../shared", rootPath: "/work/shared", source: "folder", error: null },
+    ]);
+    // The ignore patterns judge another repository's file by its path inside that repository.
+    const ignoring = await setup({ sharedRepo: true, diffityignore: "src/b.ts\n" });
+    expect((await ignoring.view()).ignoredPaths).toEqual(["../shared/src/b.ts"]);
+    // Without bb 0.51's list, a view has none, as before.
+    expect((await (await setup()).view()).repos).toEqual([]);
+  });
+
+  it("applies a suggestion on another repository's file in that repository", async () => {
+    const { rpc, view, files, harness } = await setup({ sharedRepo: true, files: { "/work/shared/src/b.ts": "const a = 1;\nconst b = 3;\n" } });
+    const { sessionId } = await view();
+    const made = ((await rpc("createThread", { sessionId, filePath: "../shared/src/b.ts", side: "new", startLine: 2, endLine: 2, severity: null, anchorContent: "const b = 3;", body: suggestion("const b = 4;") })) as { thread: ReviewThread }).thread;
+    await rpc("applySuggestion", { threadId: THREAD, reviewThreadId: made.id, commentId: made.comments[0]!.id, startLine: 2, endLine: 2, expected: "const b = 3;", code: "const b = 4;\n" });
+    expect(files["/work/shared/src/b.ts"]).toBe("const a = 1;\nconst b = 4;\n");
+    const write = harness.inspection.sdk.callsTo("files.write").at(-1)![0] as { path: string; rootPath: string };
+    expect([write.path, write.rootPath]).toEqual(["/work/shared/src/b.ts", "/work/shared"]);
+  });
+
+  it("applies a suggestion in the workspace's own checkout on a bb with no list of repositories", async () => {
+    const { rpc, view, harness } = await setup({ files: { "/work/repo/src/a.ts": "const a = 1;\nconst b = 3;\n" } });
+    const { sessionId } = await view();
+    const made = ((await rpc("createThread", { sessionId, filePath: "src/a.ts", side: "new", startLine: 2, endLine: 2, severity: null, anchorContent: "const b = 3;", body: suggestion("const b = 4;") })) as { thread: ReviewThread }).thread;
+    await rpc("applySuggestion", { threadId: THREAD, reviewThreadId: made.id, commentId: made.comments[0]!.id, startLine: 2, endLine: 2, expected: "const b = 3;", code: "const b = 4;\n" });
+    const write = harness.inspection.sdk.callsTo("files.write").at(-1)![0] as { path: string; rootPath: string };
+    expect([write.path, write.rootPath]).toEqual(["/work/repo/src/a.ts", "/work/repo"]);
+  });
+
+  it("reverts another repository's file with git in that repository, on the path inside it", async () => {
+    const { rpc, hostCalls } = await setup({ sharedRepo: true });
+    await rpc("revertChanges", { threadId: THREAD, path: "../shared/src/b.ts", revision: "rev-../shared/src/b.ts", hunks: [0] });
+    expect(hostCalls.at(-1)).toEqual({
+      method: "revert",
+      hostId: "host_1",
+      input: { root: "/work/shared", path: "src/b.ts", revision: "rev-../shared/src/b.ts", hunks: [0], patch: PATCH.replaceAll("src/a.ts", "src/b.ts") },
+    });
+  });
+
+  it("places a listed path in its repository, and refuses one that would leave it", async () => {
+    const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const top = vi.fn(async () => "/work/repo");
+    const checkout = environment();
+    const git = (repos: unknown) => ({ repos: async () => (repos instanceof Error ? Promise.reject(repos) : repos) }) as never;
+    const listed = git([...REPOS, { label: "/Volumes/other", rootPath: "/Volumes/other", source: "folder" }]);
+    expect(await repoPlace(listed, top, log as never, checkout as never, "src/a.ts")).toEqual({ root: "/work/repo", path: "src/a.ts", absolute: "/work/repo/src/a.ts" });
+    expect(await repoPlace(listed, top, log as never, checkout as never, "../shared/src/b.ts")).toEqual({ root: "/work/shared", path: "src/b.ts", absolute: "/work/shared/src/b.ts" });
+    expect(await repoPlace(listed, top, log as never, checkout as never, "/Volumes/other/x.ts")).toEqual({ root: "/Volumes/other", path: "x.ts", absolute: "/Volumes/other/x.ts" });
+    for (const escape of ["../shared/../../etc/passwd", "../elsewhere/x.ts", "src/../../x", "/etc/passwd", ""]) {
+      expect(await repoPlace(listed, top, log as never, checkout as never, escape)).toBeNull();
+    }
+    expect(top).not.toHaveBeenCalled();
+    // A bb that cannot list them (before 0.51): git on the host says where the workspace's repository is,
+    // which is not the workspace's folder in a project inside its repository.
+    const old = git(new Error("Unknown plugin RPC method: repos"));
+    expect(await repoPlace(old, top, log as never, checkout as never, "src/a.ts")).toEqual({ root: "/work/repo", path: "src/a.ts", absolute: "/work/repo/src/a.ts" });
+    expect(top).toHaveBeenCalledWith("host_1", "/work/repo");
+    expect(await repoPlace(old, top, log as never, checkout as never, "../shared/src/b.ts")).toBeNull();
+    const inside = vi.fn(async () => "/work");
+    expect(await repoPlace(old, inside, log as never, checkout as never, "repo/src/a.ts")).toEqual({ root: "/work", path: "repo/src/a.ts", absolute: "/work/repo/src/a.ts" });
+    expect(log.debug).toHaveBeenCalled();
+    // Nor git: no guess at a folder, so nothing is written.
+    const lost = vi.fn(async () => Promise.reject(new Error("host_1 is offline")));
+    await expect(repoPlace(old, lost, log as never, checkout as never, "src/a.ts")).rejects.toThrow(/Could not find the repository of src\/a.ts.*host_1 is offline/);
   });
 
   it("passes the host's refusal on as a conflict", async () => {
@@ -1868,6 +2060,25 @@ describe("sending to the agent and its answers", () => {
     expect(text).toContain("> Why 3?");
     expect(text).toContain("## Review summary\n\nKeep it small.");
     expect(text).toContain("bb diff-review reply <thread-id> --text-base64-stdin");
+  });
+
+  it("marks the thread read once the message is in, as bb 0.50 no longer does for a plugin's send", async () => {
+    const { harness } = await sent();
+    expect(harness.inspection.sdk.callsTo("threads.markRead").map((call) => call[0])).toEqual([{ threadId: THREAD }]);
+  });
+
+  it("leaves the read state alone while the message waits in the queue", async () => {
+    const { harness, result } = await sent({ sendDelivery: "queued" });
+    expect(result).toEqual({ delivery: "queued", count: 1 });
+    expect(harness.inspection.sdk.callsTo("threads.markRead")).toEqual([]);
+  });
+
+  it("keeps a send that bb could not mark read, and logs why", async () => {
+    const { rpc, sessionId, result, harness } = await sent({ markReadFails: true });
+    expect(result).toEqual({ delivery: "sent", count: 1 });
+    const [thread] = ((await rpc("listThreads", { sessionId })) as { threads: ReviewThread[] }).threads;
+    expect(thread!.delivery).toMatchObject({ state: "sent", threadId: THREAD });
+    expect(harness.inspection.logEntries.some((entry) => entry.level === "warn" && entry.message === `Could not mark ${THREAD} read after a send: bb is busy`)).toBe(true);
   });
 
   it("marks the threads as sent to that thread", async () => {

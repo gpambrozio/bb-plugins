@@ -199,7 +199,7 @@ export class ReviewService {
         pull !== null
           ? pull.diff
           : target.kind === "files"
-            ? { files: [], ignoredPaths: [], truncated: false, mergeBaseRef: null, headRef: null, viewable: false }
+            ? { files: [], ignoredPaths: [], truncated: false, mergeBaseRef: null, headRef: null, viewable: false, repos: [] }
             : await loadDiff(this.sources, this.bb.log, environment, target, patterns, ignoreWhitespace);
       if (autoTarget && target.kind === "uncommitted" && diff.files.length === 0 && refs.defaultBase !== null) {
         const branch: Target = { kind: "branch", base: refs.defaultBase };
@@ -234,6 +234,7 @@ export class ReviewService {
         branchPullRequest,
         files,
         ignoredPaths: diff.ignoredPaths,
+        repos: diff.repos,
         truncated: diff.truncated,
         threads,
         runs: this.store.openRuns(session.id).map(publicRun),
@@ -385,10 +386,24 @@ export class ReviewService {
         input: [{ type: "text", text, mentions: [] }],
       });
       this.publish(session.environmentId, session.id);
+      if (result.delivery === "sent") await this.markRead(input.threadId);
       return { delivery: result.delivery, count: chosen.length };
     } catch (error) {
       this.store.dropSend(send);
       throw error;
+    }
+  }
+
+  /**
+   * Marks a thread read after the user's own Send reached it. From bb 0.50 (get-bb/bb#7456) a message
+   * a plugin sends no longer marks its thread read, and bb asks a plugin that relays the person's own
+   * words to do it. The message is in by then, so a failure is logged, not the send's.
+   */
+  private async markRead(threadId: string): Promise<void> {
+    try {
+      await this.bb.sdk.threads.markRead({ threadId });
+    } catch (error) {
+      this.bb.log.warn(`Could not mark ${threadId} read after a send: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 

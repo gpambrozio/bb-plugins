@@ -75,6 +75,10 @@ export type GitFileEntry = z.infer<typeof gitFileEntrySchema>;
 const patchEntrySchema = z.object({ path: z.string(), patch: z.string(), truncated: z.boolean() });
 export type GitPatch = z.infer<typeof patchEntrySchema>;
 
+/** One of the thread's repositories (bb 0.51, `gitDiffRepoSchema`); see `shared/repos.ts`. */
+const gitRepoSchema = z.object({ label: z.string(), rootPath: z.string(), source: z.string(), error: z.string().nullable().optional() });
+export type GitRepo = z.infer<typeof gitRepoSchema>;
+
 export const gitFilesSchema = z.discriminatedUnion("outcome", [
   z.object({
     outcome: z.literal("available"),
@@ -82,6 +86,8 @@ export const gitFilesSchema = z.discriminatedUnion("outcome", [
     truncated: z.boolean(),
     mergeBaseRef: z.string().nullable(),
     initialPatches: z.array(patchEntrySchema),
+    /** Every repository the list covers; bb before 0.51 lists the workspace's own only, and no `repos`. */
+    repos: z.array(gitRepoSchema).optional(),
   }),
   notApplicable,
   unavailable,
@@ -90,6 +96,8 @@ export type GitFiles = z.infer<typeof gitFilesSchema>;
 
 const patchRowSchema = z.discriminatedUnion("outcome", [z.object({ outcome: z.literal("available"), patch: patchEntrySchema }), notApplicable, unavailable]);
 const patchRowsSchema = z.record(z.string(), patchRowSchema);
+
+const reposSchema = z.object({ repos: z.array(gitRepoSchema) });
 
 const viewedSchema = z.object({ files: z.array(z.object({ path: z.string(), revision: z.string() })) });
 const okSchema = z.object({ ok: z.literal(true) });
@@ -200,6 +208,15 @@ export class GitReads {
 
   async clearViewed(environmentId: string, target: GitTarget, path: string): Promise<void> {
     await this.call("clearViewed", { environmentId, target, path }, okSchema);
+  }
+
+  /**
+   * The thread's repositories (bb 0.51's `repos`): the workspace's own and those of its extra
+   * folders, with the labels the file list's paths carry. A bb before 0.51 has no such call, and
+   * refuses it.
+   */
+  async repos(environmentId: string): Promise<GitRepo[]> {
+    return (await this.call("repos", { environmentId }, reposSchema)).repos;
   }
 
   /** One side of a changed file as text, or null when the plugin has none (a new file's old side). */

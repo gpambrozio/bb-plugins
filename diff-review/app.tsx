@@ -9,7 +9,8 @@ import { registerReviewHeader } from "./app/header-action";
 import { ReviewPanel } from "./app/review-panel";
 import { OpenReviewOverlay } from "./app/open-overlay";
 import { REVIEWS_PATH, ReviewsPage, ReviewsSidebar, useReviewsBadge, useReviewsPageTitle } from "./app/reviews-page";
-import { openReviewTab, REVIEW_TAB } from "./app/tab";
+import { contextPanel, openReviewTab, REVIEW_TAB } from "./app/tab";
+import { registerReviewContext } from "./app/thread-context";
 import { ReviewInfoRow } from "./app/thread-info";
 
 export default definePluginApp((app) => {
@@ -43,6 +44,10 @@ export default definePluginApp((app) => {
   // "N open of M comment threads" in the thread's Info tab.
   app.slots.experimental_threadInfoRow({ id: "review", group: experimental_THREAD_INFO_ROW_GROUPS.git, component: ReviewInfoRow });
 
+  // The same counts in the thread's context: a row of the thread context card, and a segment above
+  // the composer where no card shows (`app/thread-context.tsx`).
+  registerReviewContext(app.slots);
+
   // No default key: bb owns the obvious ones (Mod+D is its own diff panel), and a default that
   // clashes is left unbound anyway. Settings binds it.
   app.commands.register({
@@ -50,7 +55,7 @@ export default definePluginApp((app) => {
     title: "Diff Review: review this thread's changes",
     isAvailable: (context) => context.threadId !== null,
     run: (context) => {
-      openReviewTab(context.experimental_panel);
+      openReviewTab(contextPanel(context));
     },
   });
 
@@ -62,7 +67,7 @@ export default definePluginApp((app) => {
       isAvailable: (context) => context.threadId !== null,
       run: (context) => {
         if (context.threadId === null) return;
-        openReviewTab(context.experimental_panel);
+        openReviewTab(contextPanel(context));
         dispatchReviewCommand(context.threadId, id);
       },
     });
