@@ -10,7 +10,7 @@ import { bodyParts, replaceLines } from "../shared/suggestion";
 import type { ReviewThread } from "../shared/types";
 import { repoPlace, ReviewUnavailable, workspaceOf } from "./diff";
 import type { GitReads } from "./git";
-import type { HostRevert } from "./host-git";
+import type { HostRevert, HostTopLevel } from "./host-git";
 import { ReviewError, targetFromKey } from "./review";
 import type { ReviewStore } from "./store";
 
@@ -74,6 +74,7 @@ export class WorkspaceEdits {
     private readonly store: ReviewStore,
     private readonly git: GitReads,
     private readonly hostRevert: HostRevert,
+    private readonly hostTopLevel: HostTopLevel,
     /** Tells the workspace's tabs to reload, and the comment thread's that it changed. */
     private readonly changed: (environmentId: string, sessionId: string | null) => void,
   ) {}
@@ -96,7 +97,7 @@ export class WorkspaceEdits {
         throw new ReviewError("That comment belongs to another workspace's review.", "wrong_workspace");
       }
       // A file of another of the thread's repositories is read and written in that repository.
-      const place = await repoPlace(this.git, this.log, { ...environment, path: environment.path }, thread.filePath);
+      const place = await repoPlace(this.git, this.hostTopLevel, this.log, { ...environment, path: environment.path }, thread.filePath);
       if (place === null) throw new ReviewError("That comment's file is outside the workspace.", "invalid_place");
       const { root, absolute: path } = place;
       const file = await this.sdk.files.read({ hostId: environment.hostId, rootPath: root, path });
@@ -136,7 +137,7 @@ export class WorkspaceEdits {
         patch = loaded.patch;
       }
       // git runs in the file's own repository, on the path inside it.
-      const place = await repoPlace(this.git, this.log, { ...environment, path: environment.path }, entry.path);
+      const place = await repoPlace(this.git, this.hostTopLevel, this.log, { ...environment, path: environment.path }, entry.path);
       if (place === null) throw new ReviewError(`${entry.path} is outside the workspace.`, "invalid_place");
       try {
         await this.hostRevert(environment.hostId, { root: place.root, path: place.path, revision: input.revision, hunks: input.hunks, patch });

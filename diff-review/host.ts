@@ -8,7 +8,7 @@
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk";
 
 import { hostContract } from "./shared/host-contract";
-import { createRunGit, diff, fetchPull, githubRepository, indexState, rangeCommits } from "./host/git";
+import { createRunGit, diff, fetchPull, githubRepository, indexState, rangeCommits, topLevel } from "./host/git";
 import { revert } from "./host/revert";
 
 const runGit = createRunGit();
@@ -18,6 +18,7 @@ export default experimental_defineHostEntry({
   handlers: {
     diff: ({ root, spec, ignoreWhitespace }) => diff(runGit, root, spec, ignoreWhitespace),
     indexState: async ({ root }) => ({ key: await indexState(runGit, root) }),
+    topLevel: async ({ root }) => ({ path: await topLevel(runGit, root) }),
     rangeCommits: ({ root, spec }) => rangeCommits(runGit, root, spec),
     revert: async (input) => {
       await revert(runGit, input);

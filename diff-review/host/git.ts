@@ -275,7 +275,7 @@ export async function diff(run: RunGit, root: string, spec: HostDiffSpec, ignore
     // Paths from the repository's top level, as `git diff` writes the tracked ones and bb's Git plugin
     // lists them, even when the workspace is a subfolder of its repository: the server finds a file
     // from its repository's top level (`repoPlace`), so a workspace-relative path names another file.
-    const top = (await run(root, ["rev-parse", "--show-toplevel"])).stdout.trim();
+    const top = await topLevel(run, root);
     const listed = await run(root, ["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", ":/"]);
     for (const path of listed.stdout.split("\0").filter((entry) => entry !== "")) {
       if (files.length >= DIFF_MAX_FILES) {
@@ -286,6 +286,13 @@ export async function diff(run: RunGit, root: string, spec: HostDiffSpec, ignore
     }
   }
   return { files, truncated, baseSha, headSha };
+}
+
+/** The top level of the repository `root` is in. */
+export async function topLevel(run: RunGit, root: string): Promise<string> {
+  const top = (await run(root, ["rev-parse", "--show-toplevel"])).stdout.trim();
+  if (top === "") throw new GitError(`${root} is not inside a git working tree.`);
+  return top;
 }
 
 async function untrackedFile(root: string, path: string, used: number, use: (bytes: number) => void): Promise<HostDiffFile> {

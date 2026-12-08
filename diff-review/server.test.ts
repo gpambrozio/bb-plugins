@@ -10,7 +10,7 @@ import type { ProviderInfo } from "@get-bb/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import plugin, { diffReviewPlugin } from "./server";
-import { createRunGit, diff as hostDiff } from "./host/git";
+import { createRunGit, diff as hostDiff, topLevel as hostTopLevel } from "./host/git";
 import { repoPlace } from "./server/diff";
 import { REPORT_LINE } from "./server/run-prompts";
 import { placeThread } from "./shared/anchors";
@@ -105,7 +105,7 @@ interface Setup {
    * lists `top` as the main repository, the host's diffs run git there, and bb's files read and write
    * the disk under `top`.
    */
-  checkout?: { top: string; workspace: string };
+  checkout?: { top: string; workspace: string; /** bb's Git plugin has no `repos` call (before bb 0.51). */ noRepos?: boolean };
   /** The permission modes each provider supports, as `providers.list` reports them; every mode when unlisted. */
   providerModes?: Record<string, ("auto" | "accept-edits" | "full")[]>;
 }
@@ -189,7 +189,7 @@ async function setup(options: Setup = {}) {
         };
       }
       case "repos":
-        if (options.checkout !== undefined) return { repos: [{ label: "", rootPath: options.checkout.top, source: "main" }] };
+        if (options.checkout !== undefined && options.checkout.noRepos !== true) return { repos: [{ label: "", rootPath: options.checkout.top, source: "main" }] };
         if (options.sharedRepo !== true) throw new Error("Unknown plugin RPC method: repos");
         return { repos: REPOS };
       case "patches":
@@ -218,6 +218,10 @@ async function setup(options: Setup = {}) {
     experimental_callHostRpc: (call) => {
       hostCalls.push(call);
       if (call.method === "indexState") return { key: index.key };
+      if (call.method === "topLevel") {
+        const { root } = call.input as { root: string };
+        return options.checkout === undefined ? { path: "/work/repo" } : hostTopLevel(createRunGit(), root).then((path) => ({ path }));
+      }
       if (call.method === "rangeCommits") return { baseSha: "fork1234", headSha: "head5678" };
       if (call.method === "revert") {
         if (options.hostRevertRefuses !== undefined) throw new Error(options.hostRevertRefuses);
@@ -649,6 +653,33 @@ describe("changing the workspace from the tab", () => {
     }
   });
 
+  it("applies a suggestion to the reviewed file outside the workspace's folder on a bb that lists no repositories", async () => {
+    // bb before 0.51: no list of repositories. The workspace is `app`, a subfolder of the repository
+    // `top`; both hold a `new.ts` with the same line, committed in `app` and untracked at the top, so
+    // only the top one is in the Unstaged view.
+    const top = realpathSync(mkdtempSync(join(tmpdir(), "diff-review-legacy-")));
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-C", top, "-c", "user.name=t", "-c", "user.email=t@e", ...args], { stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      mkdirSync(join(top, "app"));
+      writeFileSync(join(top, "app", "new.ts"), "const x = 1;\n");
+      git("add", "-A");
+      git("commit", "-qm", "first");
+      writeFileSync(join(top, "new.ts"), "const x = 1;\n");
+
+      const { rpc, view } = await setup({ checkout: { top, workspace: join(top, "app"), noRepos: true } });
+      const unstaged = await view({ kind: "unstaged" });
+      expect(unstaged.files.map((file) => [file.path, file.changeKind])).toEqual([["new.ts", "added"]]);
+      const made = ((await rpc("createThread", { sessionId: unstaged.sessionId, filePath: "new.ts", side: "new", startLine: 1, endLine: 1, severity: null, anchorContent: "const x = 1;", body: suggestion("const x = 2;") })) as { thread: ReviewThread }).thread;
+      const applied = (await rpc("applySuggestion", { threadId: THREAD, reviewThreadId: made.id, commentId: made.comments[0]!.id, startLine: 1, endLine: 1, expected: "const x = 1;", code: "const x = 2;\n" })) as { thread: ReviewThread };
+      expect(applied.thread.status).toBe("resolved");
+      expect(readFileSync(join(top, "new.ts"), "utf8")).toBe("const x = 2;\n");
+      expect(readFileSync(join(top, "app", "new.ts"), "utf8")).toBe("const x = 1;\n");
+    } finally {
+      rmSync(top, { recursive: true, force: true });
+    }
+  });
+
   it("lists another of the thread's repositories' files under its label, with bb's list of repositories", async () => {
     const { view } = await setup({ sharedRepo: true });
     const result = await view();
@@ -700,20 +731,29 @@ describe("changing the workspace from the tab", () => {
 
   it("places a listed path in its repository, and refuses one that would leave it", async () => {
     const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const top = vi.fn(async () => "/work/repo");
     const checkout = environment();
     const git = (repos: unknown) => ({ repos: async () => (repos instanceof Error ? Promise.reject(repos) : repos) }) as never;
     const listed = git([...REPOS, { label: "/Volumes/other", rootPath: "/Volumes/other", source: "folder" }]);
-    expect(await repoPlace(listed, log as never, checkout as never, "src/a.ts")).toEqual({ root: "/work/repo", path: "src/a.ts", absolute: "/work/repo/src/a.ts" });
-    expect(await repoPlace(listed, log as never, checkout as never, "../shared/src/b.ts")).toEqual({ root: "/work/shared", path: "src/b.ts", absolute: "/work/shared/src/b.ts" });
-    expect(await repoPlace(listed, log as never, checkout as never, "/Volumes/other/x.ts")).toEqual({ root: "/Volumes/other", path: "x.ts", absolute: "/Volumes/other/x.ts" });
+    expect(await repoPlace(listed, top, log as never, checkout as never, "src/a.ts")).toEqual({ root: "/work/repo", path: "src/a.ts", absolute: "/work/repo/src/a.ts" });
+    expect(await repoPlace(listed, top, log as never, checkout as never, "../shared/src/b.ts")).toEqual({ root: "/work/shared", path: "src/b.ts", absolute: "/work/shared/src/b.ts" });
+    expect(await repoPlace(listed, top, log as never, checkout as never, "/Volumes/other/x.ts")).toEqual({ root: "/Volumes/other", path: "x.ts", absolute: "/Volumes/other/x.ts" });
     for (const escape of ["../shared/../../etc/passwd", "../elsewhere/x.ts", "src/../../x", "/etc/passwd", ""]) {
-      expect(await repoPlace(listed, log as never, checkout as never, escape)).toBeNull();
+      expect(await repoPlace(listed, top, log as never, checkout as never, escape)).toBeNull();
     }
-    // A bb that cannot list them (before 0.51): the workspace's own checkout, and a debug line.
+    expect(top).not.toHaveBeenCalled();
+    // A bb that cannot list them (before 0.51): git on the host says where the workspace's repository is,
+    // which is not the workspace's folder in a project inside its repository.
     const old = git(new Error("Unknown plugin RPC method: repos"));
-    expect(await repoPlace(old, log as never, checkout as never, "src/a.ts")).toEqual({ root: "/work/repo", path: "src/a.ts", absolute: "/work/repo/src/a.ts" });
-    expect(await repoPlace(old, log as never, checkout as never, "../shared/src/b.ts")).toBeNull();
+    expect(await repoPlace(old, top, log as never, checkout as never, "src/a.ts")).toEqual({ root: "/work/repo", path: "src/a.ts", absolute: "/work/repo/src/a.ts" });
+    expect(top).toHaveBeenCalledWith("host_1", "/work/repo");
+    expect(await repoPlace(old, top, log as never, checkout as never, "../shared/src/b.ts")).toBeNull();
+    const inside = vi.fn(async () => "/work");
+    expect(await repoPlace(old, inside, log as never, checkout as never, "repo/src/a.ts")).toEqual({ root: "/work", path: "repo/src/a.ts", absolute: "/work/repo/src/a.ts" });
     expect(log.debug).toHaveBeenCalled();
+    // Nor git: no guess at a folder, so nothing is written.
+    const lost = vi.fn(async () => Promise.reject(new Error("host_1 is offline")));
+    await expect(repoPlace(old, lost, log as never, checkout as never, "src/a.ts")).rejects.toThrow(/Could not find the repository of src\/a.ts.*host_1 is offline/);
   });
 
   it("passes the host's refusal on as a conflict", async () => {

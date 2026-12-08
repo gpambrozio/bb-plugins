@@ -10,7 +10,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { HostDiffSpec } from "../shared/git-spec";
 import { isHostTarget, type Commit, type DiffFile, type HostTarget, type Target, type TargetRequest, type Viewed } from "../shared/types";
 import { locateRepoPath, type DiffRepo } from "../shared/repos";
-import type { HostGit } from "./host-git";
+import type { HostGit, HostTopLevel } from "./host-git";
 import { failureMessage, type GitReads, type GitStatus, type GitTarget } from "./git";
 import { gitfileTarget, ignoreMatcher, INFO_IGNORE_FILE, patternLines, WORKSPACE_IGNORE_FILE } from "./ignore";
 
@@ -325,25 +325,41 @@ async function loadHostDiff(host: HostGit, environment: Environment, target: Hos
 }
 
 /**
- * Where a path of the Git plugin's file list is on the workspace's machine: its repository's top level
- * and the path inside it. A path from another of the thread's repositories is `<label>/<path>` (bb 0.51,
- * `shared/repos.ts`), and the workspace's own repository is read from its top level too, which is not
- * the workspace's folder when the project is a subfolder of its repository. Where bb lists no
- * repositories (before bb 0.51, or the call failed, which is logged), the path is the workspace's own.
+ * Where a path of a view's file list is on the workspace's machine: its repository's top level and the
+ * path inside it. Every list names a file from its repository's top level: bb's Git plugin does, and the
+ * host's diffs do (`git diff`, `ls-files --full-name`), and that top level is not the workspace's
+ * folder when a project is a subfolder of its repository. A path from another of the thread's
+ * repositories is `<label>/<path>` (bb 0.51, `shared/repos.ts`). Where bb lists no repositories (before
+ * bb 0.51, or the call failed, which is logged), git on the host says where the workspace's repository
+ * is; when it cannot, this throws, rather than guess a folder and change a file of the same name there.
  * Null for a path that would leave its repository.
  */
-export async function repoPlace(git: GitReads, log: BbPluginApi["log"], environment: Environment & { path: string }, path: string): Promise<{ root: string; path: string; absolute: string } | null> {
+export async function repoPlace(
+  git: GitReads,
+  topLevel: HostTopLevel,
+  log: BbPluginApi["log"],
+  environment: Environment & { path: string },
+  path: string,
+): Promise<{ root: string; path: string; absolute: string } | null> {
   let repos: { label: string; rootPath: string }[] = [];
   try {
     repos = await git.repos(environment.id);
   } catch (error) {
     // A bb before 0.51 refuses the call, and with Git off nothing else lists them either.
-    log.debug(`No repository list for ${environment.id}, so ${path} is taken as the workspace's own: ${error instanceof Error ? error.message : String(error)}`);
+    log.debug(`No repository list for ${environment.id}, so git on its host finds ${path}'s repository: ${error instanceof Error ? error.message : String(error)}`);
   }
   const located = locateRepoPath(repos, path);
-  const root = (located?.repo.rootPath ?? environment.path).replace(/\/+$/, "");
+  let top = located?.repo.rootPath;
+  if (top === undefined) {
+    try {
+      top = await topLevel(environment.hostId, environment.path);
+    } catch (error) {
+      throw new ReviewUnavailable(`Could not find the repository of ${path}, so it is left unchanged: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const root = top.replace(/\/+$/, "");
   const inside = located?.relativePath ?? path;
-  if (inside === "" || inside.startsWith("/") || inside.split("/").includes("..")) return null;
+  if (root === "" || inside === "" || inside.startsWith("/") || inside.split("/").includes("..")) return null;
   const absolute = posix.join(root, inside);
   if (!absolute.startsWith(`${root}/`)) return null;
   return { root, path: inside, absolute };

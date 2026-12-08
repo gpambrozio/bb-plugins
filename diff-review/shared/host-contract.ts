@@ -67,6 +67,15 @@ export const hostContract = defineRpcContract({
     input: z.object({ root: z.string().min(1).max(4096), spec: hostRangeSpecSchema }).strict(),
     output: z.object({ baseSha: z.string(), headSha: z.string() }).strict(),
   },
+  /**
+   * The top level of the repository `root` is in (`git rev-parse --show-toplevel`): where a listed path
+   * is, on a bb whose Git plugin does not list the thread's repositories (before 0.51).
+   */
+  topLevel: {
+    experimental_retryable: true,
+    input: z.object({ root: z.string().min(1).max(4096) }).strict(),
+    output: z.object({ path: z.string() }).strict(),
+  },
   diff: {
     experimental_retryable: true,
     input: z
