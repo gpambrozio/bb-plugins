@@ -19,7 +19,8 @@ import {
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
 
-import { AGENT_TYPED, AgentTypedSchema, FAILURE_PROMPT, isAskableFailure } from "../shared/agent";
+import { FAILURE_PROMPT, isAskableFailure } from "../shared/agent";
+import { AGENT_TYPED, AgentTypedSchema } from "../shared/agent-typed";
 import type { RpcContract } from "../shared/contract";
 import { plusAction } from "../shared/host-choice";
 import type { FinishedCommand, ShellPhase } from "../shared/shell-marks";
@@ -57,8 +58,6 @@ import { SETTINGS_PLACE, openPluginSettings } from "./open-settings";
 import { applyThemeToAll, liveTerminal, releaseClosedTerminals, type LiveTerminal, type TerminalsBackend } from "./live-terminals";
 import { resolveSelection, selectionAfterClose, windowSelection } from "./selection";
 import { SelectionMenu, useTerminalSelection } from "./terminal-selection";
-
-export const PANEL_PATH = "terminals";
 
 /** The size a new shell starts at; the tab resizes it as soon as it is on screen. */
 const INITIAL_SIZE = { cols: 100, rows: 30 };
@@ -869,3 +868,6 @@ function EmptyState({ opening, onOpen }: { opening: boolean; onOpen: () => void 
     </div>
   );
 }
+
+/** What app.tsx's `experimental_lazy` loads: this page is its own chunk, with xterm. */
+export default TerminalsPage;

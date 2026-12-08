@@ -31,6 +31,7 @@ vi.mock("./connection", () => ({
 }));
 
 const { liveTerminal, releaseAllTerminals } = await import("./live-terminals");
+const { runAppUnload } = await import("./app-unload");
 
 const ROWS = 24;
 const CELL = 17;
@@ -71,6 +72,16 @@ afterEach(() => {
   document.body.innerHTML = "";
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("when bb drops this copy of the app", () => {
+  // The lifetime overlay in app.tsx loads without this module (it is in the
+  // page's chunk), so the module hands its clean-up to app/app-unload.ts.
+  it("lets go of every tab's terminal, so the next copy starts its own", () => {
+    const first = liveTerminal("t1", backend);
+    runAppUnload();
+    expect(liveTerminal("t1", backend)).not.toBe(first);
+  });
 });
 
 describe("a tab's terminal on a touch screen", () => {

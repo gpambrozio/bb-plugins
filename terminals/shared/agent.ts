@@ -1,18 +1,9 @@
 /**
- * The agent a tab can ask for help: what the page tells it, and what the
- * server tells the page when the agent types into the tab. No SDK import, so
- * the app may use it.
+ * The agent a tab can ask for help: what the page tells it. What the server
+ * tells the page when the agent types into the tab is in shared/agent-typed.ts.
+ * No SDK import and no zod, so the app's startup bundle may use it.
  */
-import { z } from "zod";
-
 import type { FinishedCommand } from "./shell-marks";
-
-/** Published when the agent typed a command into a tab, so every window showing it can say so. */
-export const AGENT_TYPED = "agent-typed";
-
-export const AgentTypedSchema = z.object({ terminalId: z.string().min(1), command: z.string() });
-
-export type AgentTyped = z.infer<typeof AgentTypedSchema>;
 
 /** The tools a tab's helper thread gets. */
 export const READ_TOOL = "terminal_read";

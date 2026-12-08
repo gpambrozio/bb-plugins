@@ -9,7 +9,8 @@ import { randomUUID } from "node:crypto";
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
-import { AGENT_TYPED, MAX_INSTRUCTIONS_LENGTH, normalizeInstructions, type AgentTyped } from "./shared/agent";
+import { MAX_INSTRUCTIONS_LENGTH, normalizeInstructions } from "./shared/agent";
+import { AGENT_TYPED, type AgentTyped } from "./shared/agent-typed";
 import { rpcContract } from "./shared/contract";
 import { selectableHosts } from "./shared/host-choice";
 import { ClosingSchema, TABS_CHANGED, TabSchema, type Closing, type Tab } from "./shared/tabs";

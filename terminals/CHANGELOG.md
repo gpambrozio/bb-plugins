@@ -5,6 +5,18 @@ Notable changes to `terminals`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.6.0
+
+Terminals now needs bb 0.51 or newer. On bb 0.48 to 0.50 it stays at 0.5.1.
+
+### Changed
+
+- **bb starts faster.** The Terminals page, which is most of the plugin, now loads only when it is needed,
+  after bb has finished opening, instead of with every window. What bb loads at the start for Terminals
+  went from about 700 KB to about 20 KB. The page itself works as before.
+- **Shorter instructions for agents.** What agents are told about the Terminals page no longer covers
+  bb 0.48.
+
 ## 0.5.1
 
 ### Fixed
