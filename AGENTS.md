@@ -544,7 +544,10 @@ works only inside bb's sidebar, and `toPluginPanel` reaches only the plugin's ow
 registered with `app.experimental_sidebarFooter.register({ kind: "disclosure", … })` is drawn inside the
 sidebar while open, and the controller it returns opens it from an overlay or a settings section: with
 the phone drawer closed, the wide sidebar collapsed, or the item hidden from the footer (bb 0.50.1). Its
-component reads the items, activates one and dismisses itself (`duo-rail/app/sidebar-bridge.ts`).
+component reads the items, activates one and dismisses itself (`duo-rail/app/sidebar-bridge.ts`). The items
+fill in steps: bb's own come at once, and a plugin's page only once that plugin's app has loaded (a page
+remembered from an earlier visit is listed meanwhile with `isLoading`, but a first visit has none). So the
+first non-empty list can lack every plugin page: wait for it to hold still (bb 0.51, #164).
 
 **An app overlay's panel controller opens no pane's side panel.** `experimental_useAppPanel()` belongs to
 the surface the component renders in, and an `experimental_appOverlay` renders in none: after

@@ -101,7 +101,14 @@ scout report that proposed this plugin.
   opens it was handed and could not answer (a page still loading) are cancelled, silently, so a later
   opening does not navigate on their behalf; the cancel waits a tick and a serve in between calls it off,
   because bb renders under React's `StrictMode`, which unmounts and remounts once in development. The rail's
-  unmount (Duo Rail unloading) cancels every waiting request. A page is stored by its sidebar id (`<pluginId>/<panelId>`, `__bb__/<name>`), and a
+  unmount (Duo Rail unloading) cancels every waiting request. The sidebar fills its list in steps: bb's own
+  pages first, then each plugin's page once that plugin's app has loaded (bb 0.51, the settings page loaded
+  cold: Terminals and Automations about 80 ms after bb's own). A page bb remembers from an earlier visit is
+  listed at once with `isLoading`, but a first visit has nothing remembered. So a `list()`, and an `open`'s
+  "missing" verdict, wait until the pages have held still for `SETTLE_MS` (400 ms; badges and the active
+  page do not count as a change); an `open` whose page is listed goes at once. A list still changing at the
+  timeout answers with the pages seen last. Answering on the first non-empty list was #164: the editor, which
+  asks the moment the settings page mounts, listed only bb's own four pages. A page is stored by its sidebar id (`<pluginId>/<panelId>`, `__bb__/<name>`), and a
   button whose id the sidebar no longer lists says so when pressed. The SDK's app harness draws the
   disclosure (`experimentalSidebarFooterItems`, `sidebarNavigation`), so `app/rail.test.tsx` and
   `app/editor.test.tsx` run the whole round trip.
