@@ -663,11 +663,13 @@ export class VoiceSession {
 
   /**
    * The thread on screen now, and every one on screen from the start of the words a response asked at `askedAt`
-   * answers (the last utterance committed by then, from its speech's start) until now.
+   * answers until now: from the speech of the first utterance of its request that may hold words. Counted from the
+   * last one, "Stop this thread" in A, a move, and "Please" in B made one request that stopped B (astra review 2,
+   * passes 6 and 7, finding 40).
    */
   private onScreenSince(askedAt: number): { threadId: string | null; onScreen: (string | null)[] } {
     const now = this.focusedThread;
-    const spokenAt = this.utterances.lastCommitBefore(askedAt);
+    const spokenAt = this.utterances.firstWordsAfter(this.requestStart(askedAt), askedAt);
     if (spokenAt === null) return { threadId: now, onScreen: [now] };
     const began = this.speechStarts.filter((at) => at <= spokenAt).at(-1) ?? spokenAt;
     const before = this.screenChanges.filter((change) => change.at >= began).map((change) => change.from);

@@ -125,6 +125,12 @@ export class UtteranceLog {
     return (await this.answer(from, to)).words;
   }
 
+  /** When the first utterance after `from` and by `to` that may hold words was committed; null for none. */
+  firstWordsAfter(from: number, to: number): number | null {
+    const first = this.items.find((item) => item.committedAt > from && item.committedAt <= to && (item.text === null || item.failed === true || !isNoise(item.text)));
+    return first?.committedAt ?? null;
+  }
+
   /** When the last utterance committed by `to` was committed; null for none. */
   lastCommitBefore(to: number): number | null {
     const committed = this.items.filter((item) => item.committedAt <= to).map((item) => item.committedAt);
