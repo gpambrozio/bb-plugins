@@ -22,19 +22,27 @@ subscription.
   steps, the links. Ask "which pull requests does it list?" and it answers from the table, in a sentence.
 - **Answers bb's questions.** "What's waiting on me?" finds every thread with a question or an approval
   for you and reads it out with its options, numbered. Say your choice ("the second one", "Green", or your
-  own words where the question allows them) and it answers in bb, then tells you what it sent. It never
+  own words where the question allows them) and it reads your answer back; say yes and it answers in bb, then
+  tells you what it sent. It never
   picks for you: an option must be one of the question's own, and an answer in your own words is your
   words from the transcript, not the model's. With several questions it asks them one at a time, keeps each
   answer, and answers in bb once all are answered.
 - **Approvals happen in bb; the voice can deny them.** A command, a file change, a plan, a tool request or a
   permission is read out with what it asks (and the folder a command runs in), and the voice says that
-  approving it is done in bb's own approval screen. Say "deny it" and it denies it in bb; if any of what you
-  said after it could not be made out, it asks again instead. Nothing is
+  approving it is done in bb's own approval screen. Say "deny it" and, once you say yes to "Deny what <thread>
+  is asking for?", it denies it in bb; if any of what you said could not be made out, it asks again instead.
+  Nothing is
   approved by voice: by ear, `git add src/*.ts` and `git add src/ *.ts` sound the same.
 - **Does what you ask in bb:** sends a message to a thread's agent (queued behind its running turn, never
   cutting in), starts a thread in a project with that project's defaults, stops a thread, shows a thread on
   screen, finds a thread by topic. Messages go in the voice's wording, with your own words beside them for
   the agent, and the voice says back what it sent.
+- **Checks every change with you by name.** Before it sends, starts, stops, answers or denies anything, the
+  voice says the thread's name (for a new thread, the project's), with what it will do: "The message is: Add
+  tests for the error path. Send it to Fix the login test in web?" Only your plain yes, said after you heard
+  all of it, makes that one change, on that thread, once. A no, anything else, or half a minute of silence, and
+  nothing changes; a pause or the end of the session drops it too. "This thread" and "this project" are the ones
+  on screen as you said them, and if the screen changed as you spoke, the voice asks which one you mean.
 - **Opens links** when you ask ("open the first one", "open the login PR"): a web page in a new tab, a bb
   thread in bb, on the device you are talking on. The session's card says what it opened. It opens links
   from what it read in this session (a reply, a finished turn); a web address it came up with itself is
@@ -166,11 +174,12 @@ Things to say:
 - "What's going on?" · "What's running?" · "What did the payments thread say?"
 - "Which pull requests does the release thread list?" → "Open the second one."
 - "What's waiting on me?" → it reads the question → "The second one." / "Green." / your own words
-- "Deny it." → it denies the request it just read; approving one is done in bb.
+- "Deny it." → "Deny what Fix the login test is asking for?" → "Yes." Approving one is done in bb.
 - "Mute." → it mutes your microphone; tap **Unmute** to talk again.
 - "Tell the login thread to also add a test for the error path."
 - "Start a thread in Acme Web to fix the CI timeout."
-- "Show me the release notes thread." · "Stop the payments thread." · "Goodbye."
+- "Stop the payments thread." → "Stop Retry failed payments in api?" → "Yes."
+- "Show me the release notes thread." · "Goodbye."
 
 ## Settings
 

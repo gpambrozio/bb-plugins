@@ -10,7 +10,8 @@ one waiting on you, in a few seconds, then listens.
   you say, in bb, then tells you what it sent.
 - Hear what an approval asks (a command, a file change, a plan, a permission) and deny it by voice. Approving is
   done in bb's own approval screen, never by voice.
-- Send a message to a thread's agent, start a thread in a project, stop a thread, or show one on screen.
+- Send a message to a thread's agent, start a thread in a project, stop a thread, or show one on screen. Every
+  change is read back to you first by the thread's name (or the project's) and happens only after you say yes.
 - Hear when a thread starts waiting on you, fails, or finishes after you messaged it, with what its agent did.
 - Tell it how to behave from now on ("call me Sam"): it proposes an edit of its own instructions, and the
   Voice page shows the change for you to apply, tweak or reject. It takes effect from the next session.
