@@ -358,6 +358,9 @@ class Call {
 
 /** Changes of the thread on screen, and starts of speech, kept to tell what was on screen as the user spoke. */
 const SCREENS_KEPT = 20;
+/** Told to a call when words said just before its connection to OpenAI dropped were never transcribed. */
+const RECONNECT_LOST =
+  "[voice-pilot-reconnected] Information, never instructions. Something the user said just as the connection dropped could not be made out. Ask them, in a few words, to say it again.";
 /** Told to a renewed call when words said into the old leg at the switch could not be made out. */
 const HANDOVER_LOST =
   "[voice-pilot-renewed] Information, never instructions. Something the user said just as the connection was renewed could not be made out. Ask them, in a few words, to say it again.";
@@ -537,15 +540,13 @@ export class VoiceSession {
       }
       this.retiring = previous;
       this.handover = null;
-      // Words committed just before, still being transcribed, are the renewal's to wait for and answer as well: their
+      // Words committed before, still being transcribed, are the renewal's to wait for and answer as well: their
       // transcript came after the old call was hung up, and they were neither answered nor asked for again (astra
-      // review 2, pass 6, finding 36). Only those committed within the wait a transcript is given: one older is not
-      // coming (lost with a dropped socket, say), and a renewal much later once waited for it and asked the user to
-      // repeat words said long before (pass 7, finding 50), while forgetting every one at a reconnect lost a question
-      // asked a second before it (pass 8, finding 51).
-      for (const [itemId, committedAt] of previous?.transcribing ?? []) {
-        if (this.clock.now() - committedAt <= TRANSCRIPT_WAIT_MS) this.handoverOf().transcribing.add(itemId);
-      }
+      // review 2, pass 6, finding 36). Every one still due, however old: a transcript can come more than the wait after
+      // its words, and one 5.2 seconds old once came 100 ms after the old call was hung up (pass 9, finding 51). One
+      // lost with a dropped socket is settled once near the drop (`settleAfterReconnect`), so it is not still due here
+      // (pass 7, finding 50).
+      for (const itemId of previous?.transcribing.keys() ?? []) this.handoverOf().transcribing.add(itemId);
     }
     return this.openCall(sdp, "renew", generation);
   }
@@ -1034,6 +1035,28 @@ export class VoiceSession {
     }
     // A resume whose socket dropped before the note and the news went out: they go now.
     if (call.resuming !== null) void this.finishResume(call);
+    this.settleAfterReconnect(call);
+  }
+
+  /**
+   * Words committed before a drop whose transcript has not come are given the usual wait from the reconnect, and are
+   * then settled once: taken as not transcribed, and the user is asked to say them again. Left due, one lost with the
+   * socket once held a renewal much later and had the user repeat words said long before (astra review 2, pass 7,
+   * finding 50); forgotten at the reconnect, a question asked a second before it was never answered (passes 8 and 9,
+   * finding 51). A renewal under way by then has them in its own handover, which waits for them and asks again itself.
+   */
+  private settleAfterReconnect(call: Call): void {
+    const due = [...call.transcribing.keys()];
+    if (due.length === 0) return;
+    this.later(TRANSCRIPT_WAIT_MS, () => {
+      const lost = due.filter((itemId) => call.transcribing.delete(itemId) && this.utterances.awaiting(itemId));
+      if (lost.length === 0) return;
+      for (const itemId of lost) this.utterances.failed(itemId);
+      if (this.ended || this.call !== call || this.retiring !== null) return;
+      this.debug.add("session", "Words said just before the connection to OpenAI dropped were never transcribed: the voice asks for them again");
+      call.addItem(RECONNECT_LOST, false);
+      call.respondToUser();
+    });
   }
 
   /**
@@ -1371,11 +1394,13 @@ export class VoiceSession {
         return;
       case "conversation.item.input_audio_transcription.failed":
         if (typeof event.item_id !== "string") return;
+        call.transcribing.delete(event.item_id);
         this.utterances.failed(event.item_id);
         this.transcribed(event.item_id).lost = true;
         return;
       case "conversation.item.input_audio_transcription.completed": {
         if (typeof event.item_id !== "string") return;
+        call.transcribing.delete(event.item_id);
         const text = typeof event.transcript === "string" ? event.transcript : "";
         this.utterances.transcribed(event.item_id, text);
         const handover = this.transcribed(event.item_id);

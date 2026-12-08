@@ -2172,6 +2172,57 @@ describe("the conversation, across a pause or a renewal", () => {
       expect(turns(next)).toHaveLength(1);
     });
 
+    // Astra review 2, pass 9, finding 51: a renewal 5.2 seconds after the words, with or without a reconnect before it,
+    // left them out as too old; their transcript came 100 ms after the old call was hung up, and nothing answered them.
+    it("committed more than the transcript wait before the renewal are still waited for and answered", async () => {
+      for (const reconnect of [false, true]) {
+        const { sessions, sessionId, sideband, clock, realtime } = await started();
+        await respond(sideband);
+        await clock.advance(1_000);
+        sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_slow" });
+        let live = sideband;
+        if (reconnect) {
+          sideband.drop();
+          await clock.advance(1_000);
+          live = realtime.last;
+          live.open();
+          await settle();
+          await clock.advance(4_200);
+        } else await clock.advance(5_200);
+        await sessions.renew(sessionId, "v=0 renewal");
+        const next = realtime.last;
+        next.open();
+        await settle();
+        const switched = sessions.renewed(sessionId);
+        await settle();
+        expect(realtime.hungUp, `reconnect: ${reconnect}`).toEqual([]);
+        await clock.advance(100);
+        live.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u_slow", transcript: "Which thread failed?" });
+        await switched;
+        expect(next.messages().some((message) => message.text === "Which thread failed?"), `reconnect: ${reconnect}`).toBe(true);
+        expect(turns(next), `reconnect: ${reconnect}`).toHaveLength(1);
+        expect(next.items().some((item) => item.includes("could not be made out"))).toBe(false);
+      }
+    });
+
+    it("lost with a dropped socket are settled once, near the drop: the user is asked to say them again", async () => {
+      const { sideband, clock, realtime } = await started();
+      await respond(sideband);
+      await clock.advance(1_000);
+      sideband.emit({ type: "input_audio_buffer.committed", item_id: "u_lost" });
+      sideband.drop();
+      await clock.advance(1_000);
+      const again = realtime.last;
+      again.open();
+      await settle();
+      expect(again.items().some((item) => item.startsWith("[voice-pilot-reconnected]"))).toBe(false);
+      await clock.advance(TRANSCRIPT_WAIT_MS);
+      expect(again.items().filter((item) => item.startsWith("[voice-pilot-reconnected]"))).toHaveLength(1);
+      expect(turns(again)).toHaveLength(1);
+      await clock.advance(60_000);
+      expect(turns(again)).toHaveLength(1);
+    });
+
     it("still being transcribed at the switch are waited for, and asked again when they never come", async () => {
       const { sessions, sessionId, sideband, next, clock } = await renewing();
       next.open();

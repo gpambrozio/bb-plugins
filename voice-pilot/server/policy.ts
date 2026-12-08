@@ -85,6 +85,11 @@ export class UtteranceLog {
     this.wake();
   }
 
+  /** Whether the utterance was committed and its transcript has not come yet. */
+  awaiting(itemId: string): boolean {
+    return this.items.some((entry) => entry.itemId === itemId && entry.text === null);
+  }
+
   /** A transcription that failed counts as empty, so nothing waits on it, and is marked: it is no silence. */
   failed(itemId: string): void {
     this.transcribed(itemId, "");
