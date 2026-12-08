@@ -31,11 +31,11 @@ import { displayFor, NEW_THREAD_ICON, type MenuItem, type RailButton as RailButt
 import { railPlacement, type RailPlacement, type RailSide } from "../shared/placement";
 import { CLEARANCE_SETTINGS, DEBUG_SETTING, DEFAULT_CLEARANCES, DEFAULT_SHOW_DEBUG } from "../shared/settings";
 import { runAction, type ActionDeps } from "./actions";
-import { useBbFeatures, useThreadRequests } from "./bb-features";
-import { isAvailable } from "./editor-model";
 import { cancelBbRuns, runBbCommand } from "./bb-command";
+import { useBbFeatures, useThreadRequests } from "./bb-features";
 import { useCovered } from "./covered";
 import { DebugReadout } from "./debug";
+import { isAvailable } from "./editor-model";
 import { PROBE_STYLE, useViewport } from "./insets";
 import { openThreadTarget, type ThreadTarget } from "./open-thread";
 import { recentThreads } from "./recent";
