@@ -28,6 +28,7 @@ import type { BbPort, ThreadInfo } from "./bb-port";
 import { linkLabel, linkTarget, type LinkTarget } from "./links";
 import { PromptChangeSchema, SUMMARY_MAX } from "../shared/prompt-edit";
 import type { DebugLog } from "./debug-log";
+import { namesThread } from "./announce";
 import { RateLimit, SendGate, askedToDeny, saidYes, type Answer } from "./policy";
 import type { StageRequest, StageResult } from "./prompt-edits";
 import { errorText, type Clock } from "./ports";
@@ -347,6 +348,7 @@ interface ReadEntry {
 /** Tools that change something in a thread, held while "this thread" is unclear. */
 const CHANGES_A_THREAD = new Set(["send_message", "stop_thread", "answer_question", "deny_request"]);
 const UNSURE = "It is not clear which thread the user means: the screen changed as they spoke. Nothing was done. Ask them which thread, by name, and wait for their answer.";
+const UNNAMED = "Since it was unclear which thread the user means, they have not named this one. Nothing was done. Ask them which thread, by name, and act only on the one they name.";
 const INCOMPLETE = "Part of what the user said since could not be transcribed, so their answer may be missing words (a \"no, wait\"). Nothing was done. Ask them again, and wait for a fresh answer.";
 /** An answer whose opening is no longer kept: too old, or too long. */
 const LOST = "The start of what the user said since is no longer kept (it was said too long ago, or the whole of it is too long), so their answer may be missing words. Nothing was done. Ask them for their whole answer again, in one go, and wait for it.";
@@ -359,7 +361,7 @@ function incomplete(answer: Answer): string {
 /** One session's tools: what was read, a link that waits for a yes, and the limits on sends. */
 export class VoiceTools {
   private readonly read = new Map<string, ReadEntry>();
-  /** When `current_thread` found "this thread" unclear: the user's words since say which one they mean. */
+  /** When "this thread" was found unclear: only the user's own words since, naming a thread, say which they mean. */
   private unsureSince: number | null = null;
   /** A URL the model wrote, read back and waiting for the user's yes. */
   private unseen: { url: string; at: number; mark: unknown; readback: string } | null = null;
@@ -398,10 +400,10 @@ export class VoiceTools {
 
   private async dispatch(name: string, args: Record<string, unknown>, askedAt: number): Promise<Result> {
     const { bb } = this.deps;
-    // "This thread" was unclear (`current_thread` found the screen moved as the user spoke): nothing is changed in a
-    // thread until they have said which one they mean. One of the threads it named, passed straight on, was once
-    // stopped with no word from the user (astra review 2, pass 7, finding 40).
-    if (this.unsureSince !== null && CHANGES_A_THREAD.has(name) && (await this.deps.words(this.unsureSince, askedAt)) === null) return fail(UNSURE);
+    if (CHANGES_A_THREAD.has(name)) {
+      const held = await this.held(args, askedAt);
+      if (held !== null) return fail(held);
+    }
     switch (name) {
       case "get_briefing":
         return { ok: true, briefing: await bb.briefing() };
@@ -614,6 +616,30 @@ export class VoiceTools {
     }
     this.deps.debug.add("link", `Opened ${logged}`);
     return said;
+  }
+
+  /**
+   * Whether a change to the thread `args` names must wait to know it is the one the user means: checked at the change
+   * itself, whatever the voice looked up first. When the screen changed during the words it answers and those words
+   * do not name the thread, it waits, and so does every change after it, until the user names a thread in words of
+   * their own; then only that thread can be changed. Checked in `current_thread` alone, one of the threads it named,
+   * passed straight on, was stopped, so was one the voice already knew, and an "um" taken as an answer let it through
+   * (astra review 2, passes 6 to 8, finding 40). Answers why it waits, or null.
+   */
+  private async held(args: Record<string, unknown>, askedAt: number): Promise<string | null> {
+    const thread = await this.knownThread(args);
+    if (this.unsureSince !== null) {
+      const said = await this.deps.words(this.unsureSince, askedAt);
+      if (said === null) return UNSURE;
+      if (thread === null || !namesThread(said, thread.title)) return UNNAMED;
+      this.unsureSince = null;
+      return null;
+    }
+    if (this.deps.focused(askedAt).onScreen.length <= 1) return null;
+    const words = await this.requestWords(askedAt);
+    if (thread !== null && words !== null && namesThread(words, thread.title)) return null;
+    this.unsureSince = askedAt;
+    return UNSURE;
   }
 
   private threadId(args: Record<string, unknown>): string | null {

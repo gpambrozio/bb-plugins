@@ -338,6 +338,35 @@ describe("tools on the sideband", () => {
     expect(sideband.outputs().at(-1)).toMatchObject({ title: "Docs" });
   });
 
+  // Astra review 2, pass 8, finding 40: with the screen moved during "Stop this thread", a stop with B's id, made
+  // without looking the screen up, went through, and so did one after an "um".
+  it("hold a stop made while the screen moved, through a noise, until the user names the thread", async () => {
+    const { sideband, sessions, sessionId, bb, clock } = await started();
+    bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
+    await respond(sideband);
+    const say = async (id: string, text: string, move?: () => void) => {
+      await clock.advance(1_000);
+      sideband.emit({ type: "input_audio_buffer.speech_started" });
+      await clock.advance(400);
+      move?.();
+      await clock.advance(400);
+      sideband.emit({ type: "input_audio_buffer.committed", item_id: id });
+      sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: id, transcript: text });
+      await clock.advance(100);
+    };
+    await say("u1", "Stop this thread.", () => sessions.focus(sessionId, "thr_b", 2));
+    await respond(sideband, { tool: { name: "stop_thread", args: { thread_id: "thr_b" } } });
+    expect(sideband.outputs().at(-1)).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
+    await say("u2", "Um.");
+    await respond(sideband, { tool: { name: "stop_thread", args: { thread_id: "thr_b" } } });
+    expect(sideband.outputs().at(-1)).toMatchObject({ ok: false });
+    expect(bb.stops).toEqual([]);
+    await say("u3", "Docs, please.");
+    await respond(sideband, { tool: { name: "stop_thread", args: { thread_id: "thr_b" } } });
+    expect(sideband.outputs().at(-1)).toMatchObject({ ok: true, stopped: "Docs" });
+    expect(bb.stops).toEqual(["thr_b"]);
+  });
+
   it("give the thread moved to when only a noise came before the move", async () => {
     const { sideband, sessions, sessionId, bb, clock } = await started();
     bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));

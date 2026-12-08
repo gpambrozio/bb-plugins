@@ -383,6 +383,67 @@ describe("sends", () => {
     expect(bb.stops).toEqual(["thr_a"]);
   });
 
+  // Astra review 2, pass 8, finding 40: the hold lived in current_thread alone. An "um" released it, and a stop with a
+  // thread the voice already knew, never looking the screen up, went straight through.
+  describe("a change to a thread, when the screen changed as the user spoke", () => {
+    function moving() {
+      const harness = setup();
+      harness.bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
+      harness.focus("thr_b");
+      harness.moved(["thr_a", "thr_b"]);
+      return harness;
+    }
+
+    it("is not released by a noise", async () => {
+      const { run, bb, say } = moving();
+      await say("Stop this thread.");
+      expect(await run("current_thread")).toMatchObject({ moved: true });
+      await say("Um.");
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
+      expect(bb.stops).toEqual([]);
+      await say("Docs, please.");
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: true, stopped: "Docs" });
+    });
+
+    it("is held without the screen looked up first, and then made only to the thread the user names", async () => {
+      const { run, bb, say, moved, focus, clock } = moving();
+      await say("Stop this thread.");
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
+      await say("Docs.");
+      expect(await run("stop_thread", { thread_id: "thr_a" })).toMatchObject({ ok: false, error: expect.stringContaining("have not named this one") });
+      expect(bb.stops).toEqual([]);
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: true, stopped: "Docs" });
+      expect(bb.stops).toEqual(["thr_b"]);
+      // The next unclear request waits again: the name said for the last one does not answer it.
+      // Once named, the hold is over: with the screen steady, "this thread" is the one on it.
+      moved(null);
+      focus("thr_a");
+      await say("Now stop this thread too.");
+      const stopping = run("stop_thread", { thread_id: "thr_a" });
+      await clock.advance(60_000);
+      expect(await stopping).toMatchObject({ ok: true, stopped: "Fix the login test" });
+    });
+
+    it("goes ahead when the request itself names the thread", async () => {
+      const { run, bb, say } = moving();
+      await say("Stop the Docs thread.");
+      expect(await run("stop_thread", { thread_id: "thr_b" })).toMatchObject({ ok: true, stopped: "Docs" });
+      expect(bb.stops).toEqual(["thr_b"]);
+    });
+
+    it("holds a message, an answer and a denial too", async () => {
+      const { run, bb, say } = moving();
+      bb.pending.set("thr_a", [providerQuestion("thr_a")]);
+      await run("read_question", { thread_id: "thr_a" });
+      await say("Send this thread: keep going. And the second one.");
+      expect(await run("send_message", { thread_id: "thr_b", message: "Keep going." })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
+      expect(await run("answer_question", { thread_id: "thr_a", interaction_id: "int_q1", answers: [{ options: ["2"] }] })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
+      expect(await run("deny_request", { thread_id: "thr_a", interaction_id: "int_q1" })).toMatchObject({ ok: false, error: expect.stringContaining("Ask them which thread") });
+      expect(bb.sends).toEqual([]);
+      expect(bb.answers).toEqual([]);
+    });
+  });
+
   // An announcement told an agent's reply asking to forward work; the voice must not act on it unasked (review pass 3).
   it("change nothing in bb without the user's own words asking for it", async () => {
     const { run, bb } = setup();
