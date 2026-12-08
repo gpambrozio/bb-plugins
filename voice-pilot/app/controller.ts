@@ -676,7 +676,8 @@ export class VoiceController {
    * Asks until the server has the newest thread on screen, for as long as the start or the resume that asks is
    * `current`: one ended meanwhile once kept asking for ever, as bb answers for a session it no longer has (astra
    * review 2, pass 6, finding 47). A failure ends it only when its report is still the newest one unconfirmed: an
-   * older report failing after a newer one was confirmed once ended a Talk on the right thread (finding 48).
+   * older report failing after a newer one was confirmed once ended a Talk on the right thread, and so did one whose
+   * number a move's own report had already got confirmed (passes 6 and 7, finding 48).
    */
   private async confirmFocus(rpc: Rpc, sessionId: string, current: () => boolean): Promise<void> {
     while (current() && this.focusAcked < this.focusSeq) {
@@ -684,7 +685,9 @@ export class VoiceController {
       try {
         await rpc.call("session.focus", { sessionId, threadId: this.focusedThread, focusSeq });
       } catch (error) {
-        if (!current() || focusSeq < this.focusSeq) continue;
+        // Not the newest, or already taken from another report of the same number (a move's own, sent beside this
+        // one): nothing is lost (astra review 2, passes 6 and 7, finding 48).
+        if (!current() || focusSeq < this.focusSeq || this.focusAcked >= focusSeq) continue;
         throw new Error(`bb could not be told which thread is on screen (${error instanceof Error ? error.message : String(error)}).`);
       }
       this.focusAcknowledged(sessionId, focusSeq);

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const legs: FakeLeg[] = [];
 /** The next legs made fail to connect, when set: SDP or ICE failing after the server made the call. */
-const nextLeg = { fail: null as Error | null };
+const nextLeg = { fail: null as Error | null, connecting: null as Promise<void> | null };
 const platform = { value: "desktop" };
 
 class FakeLeg {
@@ -46,7 +46,10 @@ class FakeLeg {
   async accept(): Promise<void> {
     if (this.fail !== null) throw this.fail;
   }
+  /** What `connected` waits for first, when a test holds it. */
+  connecting: Promise<void> | null = nextLeg.connecting;
   async connected(): Promise<void> {
+    await this.connecting;
     if (this.fail !== null) throw this.fail;
   }
   close(): void {
@@ -160,6 +163,7 @@ const page = {
 beforeEach(() => {
   legs.length = 0;
   nextLeg.fail = null;
+  nextLeg.connecting = null;
   platform.value = "desktop";
   page.visibilityState = "visible";
   page.listeners.clear();
@@ -2271,6 +2275,40 @@ describe("astra review 2, pass 6", () => {
     await flush();
     expect(voice.snapshot.phase).toBe("live");
     expect(voice.snapshot.note ?? "").not.toContain("which thread is on screen");
+    await voice.end("ended by you");
+  });
+
+  // Pass 7, finding 48: a move after the session was made and before its leg connected sent the same report twice,
+  // from the move and from the start; the move's was taken, and the start's failing ended the Talk all the same.
+  it("goes live when a report the server already took fails the second time it is sent", async () => {
+    let connect = () => undefined as void;
+    nextLeg.connecting = new Promise<void>((resolve) => (connect = resolve));
+    let reports = 0;
+    let takeFirst = () => undefined as void;
+    let failSecond = () => undefined as void;
+    const { voice, calls } = withRpc(async (method) => {
+      if (method !== "session.focus") return;
+      const report = ++reports;
+      if (report === 1) await new Promise<void>((resolve) => (takeFirst = resolve));
+      if (report === 2) {
+        await new Promise<void>((resolve) => (failSecond = resolve));
+        throw new Error("bb is unreachable");
+      }
+    });
+    voice.focus("thr_a");
+    voice.talk();
+    await flush();
+    voice.focus("thr_b");
+    await flush();
+    connect();
+    await flush();
+    expect(reports).toBe(2);
+    takeFirst();
+    await flush();
+    failSecond();
+    await flush();
+    expect(voice.snapshot.phase).toBe("live");
+    expect(calls.some((call) => call.method === "session.end")).toBe(false);
     await voice.end("ended by you");
   });
 });
