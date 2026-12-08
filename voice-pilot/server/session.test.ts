@@ -39,12 +39,15 @@ function toolAnswer(sideband: FakeSideband): unknown {
 }
 
 let responses = 0;
+/** The id of the last tool call a response made. */
+let lastToolCall: string | null = null;
 /** One whole response from the model, optionally calling a tool. */
 async function respond(sideband: FakeSideband, options: { tool?: { name: string; args?: Record<string, unknown> }; metadata?: Record<string, unknown> } = {}) {
   responses += 1;
   const id = `resp_${responses}`;
   sideband.emit({ type: "response.created", response: { id, metadata: options.metadata ?? null } });
   if (options.tool !== undefined) {
+    lastToolCall = `call_${responses}`;
     sideband.emit({ type: "response.function_call_arguments.done", response_id: id, call_id: `call_${responses}`, name: options.tool.name, arguments: JSON.stringify(options.tool.args ?? {}) });
   }
   sideband.emit({ type: "response.done", response: { id, status: "completed", metadata: options.metadata ?? null } });
@@ -52,13 +55,29 @@ async function respond(sideband: FakeSideband, options: { tool?: { name: string;
   return id;
 }
 
+/** The answer the server put in the conversation for one tool call, once it is there. */
+async function answerTo(sideband: FakeSideband, callId: string): Promise<Record<string, unknown>> {
+  for (let i = 0; i < 50; i += 1) {
+    const item = sideband
+      .ofType("conversation.item.create")
+      .map((event) => event.item as { type?: string; call_id?: string; output?: string })
+      .find((entry) => entry.type === "function_call_output" && entry.call_id === callId);
+    if (item !== undefined) return JSON.parse(item.output ?? "{}") as Record<string, unknown>;
+    await settle();
+  }
+  throw new Error(`No answer to ${callId}.`);
+}
+
 /**
- * A change read back and confirmed on the call: the voice says the read-back the last tool answer gave, heard to its
- * end, the user says `yes`, and the reply to it calls `tool` again.
+ * A change read back and confirmed on the call: the voice says the read-back the last tool call was answered with,
+ * heard to its end, the user says `yes`, and the reply to it calls `tool` again. The answer is looked up by its call,
+ * not taken as the last one put in: an earlier change's answer can land after it.
  */
 async function confirmOnCall(sideband: FakeSideband, clock: FakeClock, tool: { name: string; args?: Record<string, unknown> }, yes = "Yes.") {
-  const readback = (toolAnswer(sideband) as { read_back?: string } | null)?.read_back;
-  if (readback === undefined) throw new Error("The last tool answer has no read-back.");
+  if (lastToolCall === null) throw new Error("No tool was called to confirm.");
+  const answer = await answerTo(sideband, lastToolCall);
+  const readback = typeof answer.read_back === "string" ? answer.read_back : undefined;
+  if (readback === undefined) throw new Error(`The answer to ${lastToolCall} has no read-back: ${JSON.stringify(answer)}`);
   responses += 1;
   const id = `resp_${responses}`;
   sideband.emit({ type: "response.created", response: { id, metadata: null } });
@@ -480,13 +499,14 @@ describe("tools on the sideband", () => {
     const send = { name: "send_message", args: { thread_id: "thr_a", message: "Add tests." } };
     await respond(sideband, { tool: send });
     await confirmOnCall(sideband, clock, send);
+    expect(bb.sends).toHaveLength(1);
+    await clock.advance(300);
     sideband.emit({ type: "input_audio_buffer.committed", item_id: "item_2" });
     sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "item_2", transcript: "Now stop it." });
     const stop = { name: "stop_thread", args: { thread_id: "thr_a" } };
     await respond(sideband, { tool: stop });
     // Said and confirmed within the three seconds after the send, the stop waits out the gap.
-    void confirmOnCall(sideband, clock, stop);
-    await settle();
+    await confirmOnCall(sideband, clock, stop);
     await sessions.end(sessionId, "ended by the user");
     await clock.advance(5_000);
     expect(bb.sends).toHaveLength(1);
