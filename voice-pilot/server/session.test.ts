@@ -289,6 +289,55 @@ describe("tools on the sideband", () => {
     expect(sideband.outputs().at(-1)).toMatchObject({ moved: true, threads: [{ title: "Fix the login test" }, { title: "Docs" }] });
   });
 
+  // Astra review 2, pass 8, finding 40: the response to "Stop this thread" (in A) started, the user moved to B and cut it
+  // off with "Please"; its start had ended the request, so "Please" was the whole of the next one, and B was stopped.
+  it("keep a cut-off response's words the start of the request after it", async () => {
+    const { sideband, sessions, sessionId, bb, clock } = await started();
+    bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
+    await respond(sideband);
+    await clock.advance(1_000);
+    sideband.emit({ type: "input_audio_buffer.speech_started" });
+    await clock.advance(800);
+    sideband.emit({ type: "input_audio_buffer.committed", item_id: "u1" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u1", transcript: "Stop this thread." });
+    await clock.advance(100);
+    sideband.emit({ type: "response.created", response: { id: "resp_cut", metadata: null } });
+    sessions.focus(sessionId, "thr_b", 2);
+    await clock.advance(300);
+    sideband.emit({ type: "input_audio_buffer.speech_started" });
+    sideband.emit({ type: "response.done", response: { id: "resp_cut", status: "cancelled", metadata: null } });
+    await clock.advance(400);
+    sideband.emit({ type: "input_audio_buffer.committed", item_id: "u2" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u2", transcript: "Please." });
+    await clock.advance(100);
+    await respond(sideband, { tool: { name: "current_thread" } });
+    expect(sideband.outputs().at(-1)).toMatchObject({ moved: true, threads: [{ title: "Fix the login test" }, { title: "Docs" }] });
+  });
+
+  it("still end the request at a cut-off response that acted", async () => {
+    const { sideband, sessions, sessionId, bb, clock } = await started();
+    bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));
+    await respond(sideband);
+    await clock.advance(1_000);
+    sideband.emit({ type: "input_audio_buffer.speech_started" });
+    await clock.advance(800);
+    sideband.emit({ type: "input_audio_buffer.committed", item_id: "u1" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u1", transcript: "What's going on?" });
+    await clock.advance(100);
+    sideband.emit({ type: "response.created", response: { id: "resp_acted", metadata: null } });
+    sideband.emit({ type: "response.function_call_arguments.done", response_id: "resp_acted", call_id: "call_brief", name: "get_briefing", arguments: "{}" });
+    sessions.focus(sessionId, "thr_b", 2);
+    await clock.advance(300);
+    sideband.emit({ type: "input_audio_buffer.speech_started" });
+    sideband.emit({ type: "response.done", response: { id: "resp_acted", status: "cancelled", metadata: null } });
+    await clock.advance(400);
+    sideband.emit({ type: "input_audio_buffer.committed", item_id: "u2" });
+    sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "u2", transcript: "Stop this thread." });
+    await clock.advance(100);
+    await respond(sideband, { tool: { name: "current_thread" } });
+    expect(sideband.outputs().at(-1)).toMatchObject({ title: "Docs" });
+  });
+
   it("give the thread moved to when only a noise came before the move", async () => {
     const { sideband, sessions, sessionId, bb, clock } = await started();
     bb.threads.set("thr_b", thread("thr_b", { title: "Docs" }));

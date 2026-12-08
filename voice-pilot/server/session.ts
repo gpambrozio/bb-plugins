@@ -260,6 +260,8 @@ class Call {
   readonly announcer: Announcer;
   /** When each response started, by id: a tool counts only your words said before the response that called it. */
   readonly responses = new Map<string, number>();
+  /** Responses that called a tool: they acted, cancelled or not. */
+  readonly acted = new Set<string>();
   /** Responses this side made to announce something. */
   readonly announcements = new Map<string, string>();
   /** Every response, in the order it started. */
@@ -464,6 +466,18 @@ export class VoiceSession {
       focused: (askedAt) => this.onScreenSince(askedAt),
       end: () => this.later(GOODBYE_MS, () => void this.end("ended by voice")),
     });
+  }
+
+  /**
+   * A response cut off before it acted (no tool called) answered nothing: its start no longer ends a request, so the
+   * words it was for stay the start of the next one. "Stop this thread" in A, a move, and "Please" said over its
+   * response once made a request of "Please" alone, and B was stopped (astra review 2, pass 8, finding 40).
+   */
+  private unanswered(call: Call, responseId: string): void {
+    const startedAt = call.responses.get(responseId);
+    if (startedAt === undefined || call.acted.has(responseId)) return;
+    const at = this.responseStarts.lastIndexOf(startedAt);
+    if (at !== -1) this.responseStarts.splice(at, 1);
   }
 
   /** The start of the last response before you last spoke by `askedAt`: where the words of your request begin. */
@@ -1213,6 +1227,7 @@ export class VoiceSession {
         if (announcement !== null && typeof response?.id === "string") call.announcements.set(response.id, announcement);
         const status = typeof response?.status === "string" ? response.status : "completed";
         if (status !== "completed") this.spokenOf(call, typeof response?.id === "string" ? response.id : null).forEach((spoken) => this.cutOff(spoken));
+        if (status !== "completed" && typeof response?.id === "string") this.unanswered(call, response.id);
         // The wait starts when the question has been said: here, or later when its audio ends.
         if (this.checkIn !== null && announcement === this.checkIn.id && status === "completed") this.checkIn.askedAt ??= this.clock.now();
         if (call.pendingCreate && call.activeResponses === 0) {
@@ -1239,6 +1254,7 @@ export class VoiceSession {
         this.audioEnded(call, event);
         break;
       case "response.function_call_arguments.done":
+        if (typeof event.response_id === "string") call.acted.add(event.response_id);
         void this.runTool(call, event);
         break;
       case "error": {
