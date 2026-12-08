@@ -33,6 +33,31 @@ const id = z.string().min(1).max(64);
 const label = z.string().trim().min(1).max(MAX_LABEL);
 const icon = z.string().min(1).max(64);
 
+/**
+ * bb's settings sections, as `/settings/<section>` names them (the SDK's `ExperimentalSettingsSection`, bb
+ * 0.51; app/editor-model.test.ts checks the two agree). A settings button opens one, or Duo Rail's own page.
+ */
+export const SETTINGS_SECTIONS = [
+  "ai-services",
+  "appearance",
+  "archived",
+  "browser",
+  "community",
+  "environment-variables",
+  "experiments",
+  "files",
+  "general",
+  "keyboard",
+  "machines",
+  "marketplaces",
+  "mobile",
+  "plugins",
+  "projects",
+  "providers",
+  "updates",
+] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+
 /** A URL with a scheme: `https:` opens in bb's browser, an app link (`shortcuts:`) asks first. */
 const url = z
   .string()
@@ -62,6 +87,10 @@ const leafActions = [
    * bridge (app/sidebar-bridge.ts).
    */
   z.object({ kind: z.literal("openSidebarPage"), pageId: id.max(200) }),
+  /** bb's Settings at a section, or Duo Rail's own settings page when `section` is null (bb 0.51). */
+  z.object({ kind: z.literal("settings"), section: z.enum(SETTINGS_SECTIONS).nullable() }),
+  /** Archives the open thread through bb's own Archive flow: its confirmation, Undo and error toast (bb 0.51). */
+  z.object({ kind: z.literal("archiveThread") }),
 ] as const;
 
 export const leafActionSchema = z.discriminatedUnion("kind", [...leafActions]);

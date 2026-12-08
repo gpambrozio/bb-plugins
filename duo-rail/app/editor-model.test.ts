@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import type { ExperimentalSettingsSection } from "@get-bb/plugin-sdk/app";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
-import { layoutProblem, MAX_BUTTONS, NEW_THREAD_ICON, type MenuItem, type RailButton } from "../shared/layout";
+import { layoutProblem, MAX_BUTTONS, NEW_THREAD_ICON, SETTINGS_SECTIONS, type MenuItem, type RailButton, type SettingsSection } from "../shared/layout";
 import {
   ICON_CHOICES,
   iconLabel,
@@ -8,6 +9,9 @@ import {
   isKnownIcon,
   matchIcons,
   ACTION_CHOICES,
+  isAvailable,
+  offeredChoices,
+  SETTINGS_SECTION_LABELS,
   canAddButton,
   commandWords,
   describeAction,
@@ -44,7 +48,9 @@ describe("the action picker", () => {
       "openThread",
       "openProject",
       "openSidebarPage",
+      "settings",
       "threadAction",
+      "archiveThread",
       "bbCommand",
       "openUrl",
       "reload",
@@ -66,6 +72,56 @@ describe("the action picker", () => {
   it("starts the ones that name something empty when there is nothing to pick, and saving says so", () => {
     expect(newAction("openThread")).toEqual({ kind: "openThread", threadId: "" });
     expect(valid([newButton([], "openThread")])).not.toBeNull();
+  });
+});
+
+describe("what this bb can run", () => {
+  const before051 = { settings: false, threadRequests: false };
+  const on051 = { settings: true, threadRequests: true };
+
+  it("offers Settings and Archive thread only on a bb that has them (0.51)", () => {
+    expect(offeredChoices(ACTION_CHOICES, on051, "back")).toEqual(ACTION_CHOICES);
+    expect(offeredChoices(ACTION_CHOICES, before051, "back").map((choice) => choice.kind)).not.toContain("settings");
+    expect(offeredChoices(ACTION_CHOICES, before051, "back").map((choice) => choice.kind)).not.toContain("archiveThread");
+    expect(offeredChoices(MENU_ITEM_CHOICES, before051, "back").map((choice) => choice.kind)).not.toContain("archiveThread");
+  });
+
+  it("keeps offering an entry's own kind on a bb that lacks it, so the picker still says what it does", () => {
+    expect(offeredChoices(ACTION_CHOICES, before051, "settings").map((choice) => choice.kind)).toContain("settings");
+    expect(isAvailable("settings", before051)).toBe(false);
+    expect(isAvailable("archiveThread", { settings: true, threadRequests: false })).toBe(false);
+    expect(isAvailable("back", before051)).toBe(true);
+  });
+
+  it("names every one of bb's settings sections, and no other", () => {
+    expectTypeOf<SettingsSection>().toEqualTypeOf<ExperimentalSettingsSection>();
+    expect(Object.keys(SETTINGS_SECTION_LABELS).sort()).toEqual([...SETTINGS_SECTIONS].sort());
+  });
+});
+
+describe("the settings and archive actions", () => {
+  it("start as bb's General settings, and as Archive thread", () => {
+    expect(withKind(newButton([], "back"), "settings", {}, names).label).toBe("General settings");
+    expect(newButton([], "settings")).toEqual({ id: "settings", label: "Settings", icon: "Settings", action: { kind: "settings", section: "general" } });
+    expect(newButton([], "archiveThread")).toEqual({ id: "archiveThread", label: "Archive thread", icon: "Archive", action: { kind: "archiveThread" } });
+  });
+
+  it("name a settings button after its page, bb's section or Duo Rail's own", () => {
+    expect(suggestedLabel({ kind: "settings", section: "appearance" }, names)).toBe("Appearance settings");
+    expect(suggestedLabel({ kind: "settings", section: null }, names)).toBe("Duo Rail settings");
+    const button = newButton([], "settings");
+    expect(withAction(button, { kind: "settings", section: "machines" }, names).label).toBe("Machines settings");
+  });
+
+  it("say what they do", () => {
+    expect(describeAction({ kind: "settings", section: "keyboard" }, names)).toBe("Opens bb's Keyboard settings");
+    expect(describeAction({ kind: "settings", section: null }, names)).toBe("Opens Duo Rail's settings");
+    expect(describeAction({ kind: "archiveThread" }, names)).toBe("Archives the open thread, as bb's thread menu does");
+  });
+
+  it("are refused for a section bb does not have", () => {
+    expect(valid([{ id: "s", label: "S", icon: "Settings", action: { kind: "settings", section: "nowhere" as never } }])).not.toBeNull();
+    expect(valid([{ id: "s", label: "S", icon: "Settings", action: { kind: "settings", section: null } }])).toBeNull();
   });
 });
 

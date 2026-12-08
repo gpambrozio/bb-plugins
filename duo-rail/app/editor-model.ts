@@ -12,7 +12,9 @@ import {
   type MenuItem,
   type RailAction,
   type RailButton,
+  type SettingsSection,
 } from "../shared/layout";
+import type { BbFeatures } from "./bb-features";
 import { BB_ICON_NAMES } from "./icon-names";
 
 export interface ActionChoice {
@@ -22,6 +24,8 @@ export interface ActionChoice {
   /** What a new button of this kind is called and shows. */
   label: string;
   icon: string;
+  /** The bb feature it needs, where bb before 0.51 lacks it (bb-features.ts). */
+  needs?: keyof BbFeatures;
 }
 
 /** Every action a button can take, in the picker's order. Each one has an SDK route; see README.md for what bb does not expose. */
@@ -33,7 +37,9 @@ export const ACTION_CHOICES: readonly ActionChoice[] = [
   { kind: "openThread", title: "Open a thread", label: "Thread", icon: "MessageSquare" },
   { kind: "openProject", title: "Open a project", label: "Project", icon: "Folder" },
   { kind: "openSidebarPage", title: "Open a sidebar page (a plugin's or bb's)", label: "Sidebar page", icon: "PanelLeft" },
+  { kind: "settings", title: "Open bb's Settings", label: "Settings", icon: "Settings", needs: "settings" },
   { kind: "threadAction", title: "Thread menu action, on the open thread", label: "Thread action", icon: "Zap" },
+  { kind: "archiveThread", title: "Archive the open thread", label: "Archive thread", icon: "Archive", needs: "threadRequests" },
   { kind: "bbCommand", title: "Run a bb command (a plugin's or bb's)", label: "bb command", icon: "Terminal" },
   { kind: "openUrl", title: "Open a URL", label: "Link", icon: "Globe" },
   { kind: "reload", title: "Reload bb", label: "Reload bb", icon: "ArrowReloadHorizontal" },
@@ -42,6 +48,44 @@ export const ACTION_CHOICES: readonly ActionChoice[] = [
 
 /** What a menu item can do: anything but another menu. */
 export const MENU_ITEM_CHOICES = ACTION_CHOICES.filter((choice): choice is ActionChoice & { kind: LeafKind } => choice.kind !== "menu");
+
+/**
+ * The choices this bb can run, in their order. The entry's own kind stays offered even when this bb lacks
+ * it (a layout saved on a newer bb), so the picker still shows what the entry does.
+ */
+export function offeredChoices<T extends ActionChoice>(choices: readonly T[], features: BbFeatures, current: ActionKind): readonly T[] {
+  return choices.filter((choice) => choice.needs === undefined || features[choice.needs] || choice.kind === current);
+}
+
+/** Whether this bb can run an action of this kind. */
+export function isAvailable(kind: ActionKind, features: BbFeatures): boolean {
+  const needs = choiceFor(kind).needs;
+  return needs === undefined || features[needs];
+}
+
+/** What the settings picker calls each of bb's sections. */
+export const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
+  "ai-services": "AI services",
+  appearance: "Appearance",
+  archived: "Archived threads",
+  browser: "Browser",
+  community: "Community",
+  "environment-variables": "Environment variables",
+  experiments: "Experiments",
+  files: "Files",
+  general: "General",
+  keyboard: "Keyboard",
+  machines: "Machines",
+  marketplaces: "Marketplaces",
+  mobile: "Mobile",
+  plugins: "Plugins",
+  projects: "Projects",
+  providers: "Providers",
+  updates: "Updates",
+};
+
+/** A settings button's page, by name: a section of bb's, or Duo Rail's own (null). */
+const settingsPageName = (section: SettingsSection | null): string => (section === null ? "Duo Rail" : SETTINGS_SECTION_LABELS[section]);
 
 export function choiceFor(kind: ActionKind): ActionChoice {
   const choice = ACTION_CHOICES.find((candidate) => candidate.kind === kind);
@@ -105,6 +149,10 @@ export function newLeafAction(kind: LeafKind, offers: Offers = {}): LeafAction {
       return { kind, url: "https://" };
     case "openSidebarPage":
       return { kind, pageId: offers.firstSidebarPageId ?? "" };
+    case "settings":
+      return { kind, section: "general" };
+    case "archiveThread":
+      return { kind };
   }
 }
 
@@ -159,6 +207,8 @@ export function suggestedLabel(action: RailAction, names: Names): string | null 
       return names.threadAction(action.key) ?? null;
     case "openSidebarPage":
       return names.sidebarPage(action.pageId) ?? null;
+    case "settings":
+      return `${settingsPageName(action.section)} settings`;
     case "openUrl":
       try {
         return new URL(action.url).hostname || null;
@@ -263,6 +313,10 @@ export function describeAction(action: RailAction, names: Names): string {
       return `Opens ${action.url}`;
     case "openSidebarPage":
       return action.pageId === "" ? "Opens a sidebar page (pick one)" : `Opens ${names.sidebarPage(action.pageId) ?? "a page that is no longer in the sidebar"}`;
+    case "settings":
+      return action.section === null ? "Opens Duo Rail's settings" : `Opens bb's ${SETTINGS_SECTION_LABELS[action.section]} settings`;
+    case "archiveThread":
+      return "Archives the open thread, as bb's thread menu does";
     case "menu":
       return `A menu: ${action.items.map((item) => item.label).join(", ")}`;
   }

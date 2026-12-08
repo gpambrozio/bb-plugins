@@ -41,6 +41,13 @@ export const SummaryStateSchema = z.discriminatedUnion("status", [
 ]);
 export type SummaryState = z.infer<typeof SummaryStateSchema>;
 
+/**
+ * A message's link sequence in its thread (bb 0.51): what `navigate.toThread`
+ * takes as `messageSeq` to open the thread at that message. bb throws for
+ * anything but a non-negative integer.
+ */
+export const MessageSeqSchema = z.number().int().nonnegative();
+
 export const AttentionEntrySchema = z.object({
   threadId: z.string(),
   projectId: z.string(),
@@ -66,6 +73,13 @@ export const AttentionEntrySchema = z.object({
   /** The choices, the command, or the start of the final message. */
   detail: z.string().nullable(),
   summary: SummaryStateSchema,
+  /**
+   * The message its sentence sits at, from the thread's history, for the
+   * Herald page to open the thread there. Added as the list is read, never
+   * stored with the entry; absent until that place is known, and on a bb
+   * before 0.51.
+   */
+  messageSeq: MessageSeqSchema.optional(),
 });
 export type AttentionEntry = z.infer<typeof AttentionEntrySchema>;
 
@@ -87,6 +101,13 @@ export const HistoryItemSchema = z.object({
    * Herald gave up looking. Absent while not yet known (`server/placement.ts`).
    */
   messageId: z.string().nullable().optional(),
+  /**
+   * That message's link sequence, kept with `messageId` when its place is
+   * settled, so the Herald page opens the thread at it. Absent for a
+   * sentence placed before Herald kept it, and on a bb before 0.51, whose
+   * timeline has none: those open the thread as it is.
+   */
+  messageSeq: MessageSeqSchema.optional(),
 });
 export type HistoryItem = z.infer<typeof HistoryItemSchema>;
 

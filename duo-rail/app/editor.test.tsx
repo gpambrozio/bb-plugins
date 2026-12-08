@@ -10,9 +10,21 @@ import { ICON_CHOICES } from "./editor-model";
 import { EXIT_MARKER } from "./bb-command";
 import { resetCommandCatalogCache } from "./command-picker";
 
+// bb before 0.51 has no Settings route and no thread flows.
+const bb = vi.hoisted(() => ({ before051: false }));
+vi.mock("./bb-features", async (original) => {
+  const actual = await original<typeof import("./bb-features")>();
+  return {
+    ...actual,
+    useBbFeatures: () => (bb.before051 ? { settings: false, threadRequests: false } : actual.useBbFeatures()),
+    useThreadRequests: () => (bb.before051 ? null : actual.useThreadRequests()),
+  };
+});
+
 afterEach(() => {
   cleanup();
   resetCommandCatalogCache();
+  bb.before051 = false;
 });
 
 /** What the command listing prints on a bb with two plugins (see command-catalog.ts). */
@@ -177,6 +189,57 @@ describe("the button editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(layoutSet).toHaveBeenCalledOnce());
     expect(saved(layoutSet).folded.buttons.at(-1)).toEqual({ id: "newThread", label: "Acme", icon: "Star", action: { kind: "openProject", projectId: "p1" } });
+  });
+
+  it("offers bb's Settings, a section or Duo Rail's own, and names the button after the page", async () => {
+    const { layoutSet } = await renderEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Add button" }));
+    const row = screen.getAllByRole("listitem", { name: "New thread" }).at(-1) as HTMLElement;
+    fireEvent.change(within(row).getByLabelText("Action"), { target: { value: "settings" } });
+    const pick = within(row).getByLabelText("Settings page") as HTMLSelectElement;
+    expect(pick.value).toBe("general");
+    expect((within(row).getByLabelText("Name") as HTMLInputElement).value).toBe("General settings");
+    const options = Array.from(pick.options).map((option) => option.textContent);
+    expect(options[0]).toBe("Duo Rail's settings");
+    expect(options).toContain("Appearance");
+    expect(options).toHaveLength(18);
+    fireEvent.change(pick, { target: { value: "" } });
+    expect((within(row).getByLabelText("Name") as HTMLInputElement).value).toBe("Duo Rail settings");
+    fireEvent.change(pick, { target: { value: "machines" } });
+    expect((within(row).getByLabelText("Name") as HTMLInputElement).value).toBe("Machines settings");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(layoutSet).toHaveBeenCalledOnce());
+    expect(saved(layoutSet).folded.buttons.at(-1)).toEqual({ id: "newThread", label: "Machines settings", icon: "Settings", action: { kind: "settings", section: "machines" } });
+  });
+
+  it("offers Archive thread, for the thread in view", async () => {
+    const { layoutSet } = await renderEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Add button" }));
+    const row = screen.getAllByRole("listitem", { name: "New thread" }).at(-1) as HTMLElement;
+    fireEvent.change(within(row).getByLabelText("Action"), { target: { value: "archiveThread" } });
+    expect((within(row).getByLabelText("Name") as HTMLInputElement).value).toBe("Archive thread");
+    expect(within(row).getByText(/Archives the thread in view/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(layoutSet).toHaveBeenCalledOnce());
+    expect(saved(layoutSet).folded.buttons.at(-1)).toEqual({ id: "newThread", label: "Archive thread", icon: "Archive", action: { kind: "archiveThread" } });
+  });
+
+  it("on a bb before 0.51, offers neither, and says so of a button that already has one", async () => {
+    bb.before051 = true;
+    const layout = defaultLayout();
+    layout.folded.buttons = [{ id: "s", label: "Settings", icon: "Settings", action: { kind: "settings", section: "general" } }];
+    await renderEditor({ layout });
+    fireEvent.click(screen.getByRole("button", { name: "Edit Settings" }));
+    const row = screen.getByRole("listitem", { name: "Settings" });
+    const kinds = Array.from((within(row).getByLabelText("Action") as HTMLSelectElement).options).map((option) => option.value);
+    expect(kinds).toContain("settings");
+    expect(kinds).not.toContain("archiveThread");
+    expect(within(row).getByRole("option", { name: "Open bb's Settings (needs bb 0.51)" })).toBeTruthy();
+    expect(within(row).getByRole("alert").textContent).toMatch(/needs bb 0\.51 or newer/);
+    fireEvent.change(within(row).getByLabelText("Action"), { target: { value: "back" } });
+    const after = Array.from((within(row).getByLabelText("Action") as HTMLSelectElement).options).map((option) => option.value);
+    expect(after).not.toContain("settings");
+    expect(within(row).queryByRole("alert")).toBeNull();
   });
 
   it("offers bb's sidebar pages, asked through the footer, and names a new button after the page", async () => {

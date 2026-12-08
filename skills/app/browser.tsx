@@ -13,7 +13,7 @@
  * the composer's `<form>`, where a button with no type submits the form — it
  * would send the message.
  */
-import { Markdown } from "@get-bb/plugin-sdk/app";
+import { experimental_useProviders, Markdown } from "@get-bb/plugin-sdk/app";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -58,6 +58,57 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   "acp-hermes-agent": "Hermes",
 };
 
+/**
+ * The agents that read a shared skill, by the names bb gives them, sorted and
+ * joined as bb's own Skills page shows them ("Claude Code, Codex"). An agent
+ * bb does not list keeps a name of ours, or its id.
+ */
+export function readerNames(readers: readonly string[], displayNames: ReadonlyMap<string, string>): string {
+  return readers
+    .map((id) => displayNames.get(id) ?? PROVIDER_NAMES[id] ?? id)
+    .sort((a, b) => a.localeCompare(b))
+    .join(", ");
+}
+
+/** Whether several agents read the skill's file: bb 0.51's shared skills. */
+function isShared(skill: SkillEntry | undefined): skill is SkillEntry & { readers: string[] } {
+  return (skill?.readers?.length ?? 0) > 1;
+}
+
+/**
+ * Rendered only for a shared skill, which only bb 0.51 and newer list, so the
+ * provider directory (`experimental_useProviders`) is always there to read.
+ */
+function useReaderNames(readers: readonly string[]): string {
+  const { providers } = experimental_useProviders();
+  const displayNames = useMemo(() => new Map(providers.map((provider) => [provider.id, provider.displayName])), [providers]);
+  return readerNames(readers, displayNames);
+}
+
+/** The label bb's Skills page gives a skill several agents read, with its readers in the tooltip. */
+function SharedBadge({ readers }: { readers: readonly string[] }) {
+  const names = useReaderNames(readers);
+  return (
+    <span
+      title={`Read by ${names}`}
+      className="shrink-0 rounded border border-border px-1 text-[10px] font-normal leading-4 text-muted-foreground"
+    >
+      Shared
+    </span>
+  );
+}
+
+/** The same, spelled out under a skill's name in its detail. */
+function SharedNote({ readers }: { readers: readonly string[] }) {
+  const names = useReaderNames(readers);
+  return (
+    <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+      <SharedBadge readers={readers} />
+      <span>Read by {names}</span>
+    </p>
+  );
+}
+
 // Groups render in precedence order, not in whatever order the alphabetical
 // list happens to introduce them.
 export function groupBySource(skills: SkillEntry[]): Array<{ label: string; skills: SkillEntry[] }> {
@@ -83,16 +134,31 @@ function GroupLabel({ children }: { children: ReactNode }) {
   return <h3 className="mt-4 mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">{children}</h3>;
 }
 
-function Row({ name, hint, description, onSelect }: { name: string; hint?: string; description: string; onSelect: () => void }) {
+function Row({
+  name,
+  hint,
+  description,
+  badge,
+  onSelect,
+}: {
+  name: string;
+  hint?: string;
+  description: string;
+  badge?: ReactNode;
+  onSelect: () => void;
+}) {
   return (
     <button
       type="button"
       onClick={onSelect}
       className="block w-full cursor-pointer rounded-md px-2 py-2 text-left hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
-      <span className="block truncate text-sm font-medium text-foreground">
-        {name}
-        {hint ? <span className="ml-1 font-mono text-xs font-normal text-muted-foreground">{hint}</span> : null}
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className="truncate text-sm font-medium text-foreground">
+          {name}
+          {hint ? <span className="ml-1 font-mono text-xs font-normal text-muted-foreground">{hint}</span> : null}
+        </span>
+        {badge}
       </span>
       {description ? <span className="line-clamp-2 text-xs text-muted-foreground">{description}</span> : null}
     </button>
@@ -158,6 +224,7 @@ function SkillDetail({
       ) : (
         <>
           <h2 className="text-base font-semibold text-foreground">{state.data.name}</h2>
+          {isShared(entry) ? <SharedNote readers={entry.readers} /> : null}
           <p className="mt-1 text-sm text-muted-foreground">{state.data.description}</p>
           {frame === "panel" ? (
             <div className="mt-2 flex items-start gap-2">
@@ -394,6 +461,7 @@ export function SkillBrowser({
                   key={skill.id}
                   name={skill.name}
                   description={skill.description}
+                  badge={isShared(skill) ? <SharedBadge readers={skill.readers} /> : undefined}
                   onSelect={() => setSelected({ kind: "discovered", id: skill.id })}
                 />
               ))}

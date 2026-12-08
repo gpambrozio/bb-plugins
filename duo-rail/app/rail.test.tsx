@@ -13,6 +13,17 @@ import { toast } from "sonner";
 const viewport = vi.hoisted(() => ({ current: { insets: { top: 0, right: 0, bottom: 0, left: 0 }, height: 678 } as Viewport }));
 vi.mock("./insets", async (original) => ({ ...(await original<typeof import("./insets")>()), useViewport: () => viewport.current }));
 
+// bb before 0.51 has no Settings route, no thread flows, and evaluates a thread action's target field by field.
+const bb = vi.hoisted(() => ({ before051: false }));
+vi.mock("./bb-features", async (original) => {
+  const actual = await original<typeof import("./bb-features")>();
+  return {
+    ...actual,
+    useBbFeatures: () => (bb.before051 ? { settings: false, threadRequests: false } : actual.useBbFeatures()),
+    useThreadRequests: () => (bb.before051 ? null : actual.useThreadRequests()),
+  };
+});
+
 const DUO: Insets = { top: 0, right: 84, bottom: 34, left: 0 };
 /** The unfolded display: bb's wide layout, 951×669 pt, an 85 pt strip on the right. */
 const UNFOLDED: Insets = { top: 0, right: 85, bottom: 21, left: 0 };
@@ -89,6 +100,7 @@ async function drawFooterDisclosure(items = SIDEBAR_PAGES) {
 beforeEach(() => {
   viewport.current = { insets: DUO, height: 678 };
   setCompact(true);
+  bb.before051 = false;
 });
 
 afterEach(() => {
@@ -396,6 +408,116 @@ describe("the rail", () => {
     expect(screen.queryByText("On screen")).toBeNull();
     fireEvent.click(await screen.findByText("Fix the flaky upload test"));
     expect(slot.inspection.navigateCalls).toEqual([expect.objectContaining({ method: "toThread", threadId: "t1" })]);
+  });
+});
+
+describe("bb's Settings and Archive (bb 0.51)", () => {
+  const PIN = { id: "pin", label: "Pin", icon: "Pin", action: { kind: "threadAction", key: "bb--core/pin" } } as const;
+  const SETTINGS = { id: "s", label: "Appearance settings", icon: "Settings", action: { kind: "settings", section: "appearance" } } as const;
+  const OWN_SETTINGS = { id: "own", label: "Duo Rail settings", icon: "Settings", action: { kind: "settings", section: null } } as const;
+  const ARCHIVE = { id: "a", label: "Archive thread", icon: "Archive", action: { kind: "archiveThread" } } as const;
+  const pinAction = (run: () => Promise<void>) => [{ key: "bb--core/pin", pluginId: "bb--core", group: "1_state", action: { label: "Pin", icon: "Pin", run } }];
+
+  it("opens bb's Settings at a section, and Duo Rail's own settings, as a button and as a menu item", async () => {
+    const slot = await renderRail({
+      stored: layout([SETTINGS, { id: "m", label: "Menu", icon: "MoreHorizontal", action: { kind: "menu", items: [OWN_SETTINGS] } }]),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Appearance settings" }));
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Menu" }), { button: 0, ctrlKey: false });
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Duo Rail settings" }));
+    // toEqual reads a missing target as undefined: Duo Rail's own page is the call with none.
+    expect(slot.inspection.navigateCalls).toEqual([
+      { method: "experimental_toSettings", target: { section: "appearance" } },
+      { method: "experimental_toSettings", target: undefined },
+    ]);
+  });
+
+  it("archives the thread in view through bb's own Archive flow", async () => {
+    const slot = await renderRail({ context: { threadId: "current" }, stored: layout([ARCHIVE]) });
+    fireEvent.click(screen.getByRole("button", { name: "Archive thread" }));
+    expect(slot.inspection.experimental_threadRequestCalls).toEqual([{ method: "requestArchive", threadIds: ["current"] }]);
+  });
+
+  it("archives from a menu item too", async () => {
+    const slot = await renderRail({
+      context: { threadId: "current" },
+      stored: layout([{ id: "m", label: "Menu", icon: "MoreHorizontal", action: { kind: "menu", items: [ARCHIVE] } }]),
+    });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Menu" }), { button: 0, ctrlKey: false });
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Archive thread" }));
+    expect(slot.inspection.experimental_threadRequestCalls).toEqual([{ method: "requestArchive", threadIds: ["current"] }]);
+  });
+
+  it("greys Archive thread out where no thread is open", async () => {
+    const slot = await renderRail({ context: { threadId: null }, stored: layout([ARCHIVE]) });
+    const button = screen.getByRole("button", { name: "Archive thread" });
+    expect(button).toHaveProperty("disabled", true);
+    fireEvent.click(button);
+    expect(slot.inspection.experimental_threadRequestCalls).toEqual([]);
+  });
+
+  it("hands a thread action only the open thread's id, even for a thread bb's sidebar list lacks", async () => {
+    const run = vi.fn(async () => {});
+    const seen: unknown[] = [];
+    await renderRail({
+      context: { threadId: "side-chat" },
+      sidebarThreads: { threads: [] },
+      threadActions: (thread) => {
+        seen.push(thread);
+        return pinAction(run);
+      },
+      stored: layout([PIN]),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Pin" }));
+    expect(run).toHaveBeenCalledOnce();
+    expect(seen).toContainEqual({ id: "side-chat" });
+  });
+
+  describe("on a bb before 0.51", () => {
+    beforeEach(() => {
+      bb.before051 = true;
+    });
+
+    it("greys out Settings and Archive thread buttons, and their menu items, and runs nothing", async () => {
+      const slot = await renderRail({
+        context: { threadId: "current" },
+        stored: layout([SETTINGS, ARCHIVE, { id: "m", label: "Menu", icon: "MoreHorizontal", action: { kind: "menu", items: [OWN_SETTINGS, ARCHIVE] } }]),
+      });
+      for (const name of ["Appearance settings", "Archive thread"]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toHaveProperty("disabled", true);
+        fireEvent.click(button);
+      }
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Menu" }), { button: 0, ctrlKey: false });
+      fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+      for (const name of ["Duo Rail settings", "Archive thread"]) {
+        expect((await screen.findByRole("menuitem", { name })).getAttribute("aria-disabled")).toBe("true");
+      }
+      expect(slot.inspection.navigateCalls).toEqual([]);
+      expect(slot.inspection.experimental_threadRequestCalls).toEqual([]);
+    });
+
+    it("hands a thread action the open thread's sidebar row, and greys it out for a thread the list lacks", async () => {
+      const run = vi.fn(async () => {});
+      const seen: unknown[] = [];
+      await renderRail({
+        context: { threadId: "current" },
+        sidebarThreads: { threads: [PIN_TARGET_THREAD] },
+        threadActions: (thread) => {
+          seen.push(thread);
+          return pinAction(run);
+        },
+        stored: layout([PIN]),
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Pin" }));
+      expect(run).toHaveBeenCalledOnce();
+      expect(seen).toContainEqual(expect.objectContaining({ id: "current", projectId: "p1", pinnedAt: null, environment: { id: "env1", path: "/work/acme" } }));
+      cleanup();
+      await renderRail({ context: { threadId: "side-chat" }, sidebarThreads: { threads: [PIN_TARGET_THREAD] }, threadActions: () => pinAction(run), stored: layout([PIN]) });
+      expect(screen.getByRole("button", { name: "Pin" })).toHaveProperty("disabled", true);
+    });
   });
 });
 

@@ -2,10 +2,14 @@ import { type ExperimentalThreadActionTabProps, type PluginAppSlots, useBbNaviga
 
 import { SkillBrowser, selectionFrom } from "./browser";
 import { SKILLS_ICON } from "./icons";
+import { PANEL_ACTION_ID } from "./open-tab";
 import { useSkillList } from "./use-skills";
 
-/** The Skills tab's id; the composer button and the command open it by this. */
-export const PANEL_ACTION_ID = "skills";
+/**
+ * What the tab reads of its props. bb 0.48 adds the thread's `environment`,
+ * which the tab has no use for and bb 0.45–0.47 do not pass.
+ */
+type SkillsPanelProps = Pick<ExperimentalThreadActionTabProps, "threadId" | "params">;
 
 /**
  * The Skills tab in a thread's side panel. **Add to chat** puts the command in
@@ -13,7 +17,7 @@ export const PANEL_ACTION_ID = "skills";
  * thread — which on a narrow window is what brings the conversation, and its
  * composer, back over the panel.
  */
-export function SkillsPanel({ threadId, params }: ExperimentalThreadActionTabProps) {
+export function SkillsPanel({ threadId, params }: SkillsPanelProps) {
   const subject = { threadId };
   const { state } = useSkillList(subject);
   const navigate = useBbNavigate();

@@ -201,4 +201,32 @@ export async function shoot({ bb, shots, VARIANTS }) {
     },
     { formats: ["gif"] },
   );
+
+  // Opening at the message (bb 0.51): an older sentence under Recent sentences opens its thread at the
+  // answer it was about, scrolled to and highlighted, rather than at the newest one.
+  await shots.video(
+    "open-at-message",
+    { ...VARIANTS.desktopLight, viewport: { width: 1280, height: 560 } },
+    async (page) => {
+      await page.goto(new URL(PAGE, page.url()).href, { waitUntil: "networkidle" });
+      const older = page.locator('li[role="link"]').filter({ hasText: "found the cause" });
+      await older.waitFor();
+      await older.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(2200);
+      await older.click();
+      // bb scrolls to the answer; its first line below the thread's header is the proof. bb's reveal
+      // sometimes loses to the thread's first scroll to the bottom (bb 0.51.0, about one open in six),
+      // and then this fails the run rather than record the bottom of the thread.
+      const answer = page.getByText(/^Signing in lands on the home page/).first();
+      await answer.waitFor();
+      for (let tries = 0; ; tries += 1) {
+        const box = await answer.boundingBox();
+        if (box !== null && box.y > 60) break;
+        if (tries === 40) throw new Error("bb did not open the thread at the answer the sentence is about");
+        await page.waitForTimeout(100);
+      }
+      await page.waitForTimeout(3500);
+    },
+    { formats: ["gif"] },
+  );
 }

@@ -41,6 +41,12 @@ export const PLACEMENT_PAGES_MAX = 3;
 export interface Placement extends PlacedSentences {
   /** Places that will not change, by event id: a message id, or null for given up. For the history to keep. */
   settled: Map<string, string | null>;
+  /**
+   * The link sequence of each settled place's message, by event id, where bb
+   * gives one (0.51). Only settled ones: a reply still streaming reports the
+   * sequence of its latest update.
+   */
+  messageSeqs: Map<string, number>;
 }
 
 /**
@@ -55,6 +61,7 @@ export async function placeSentences(
   signal?: AbortSignal,
 ): Promise<Placement> {
   const settled = new Map<string, string | null>();
+  const messageSeqs = new Map<string, number>();
   const unsettled = new Map<string, string>();
   const open: HistoryItem[] = [];
   for (const item of items) {
@@ -65,7 +72,7 @@ export async function placeSentences(
   }
   if (open.length > 0) {
     try {
-      await place(threadId, open, port, settled, unsettled, signal);
+      await place(threadId, open, port, { settled, messageSeqs, unsettled }, signal);
     } catch (error) {
       if (signal?.aborted !== true) log.warn(`Could not read ${threadId}'s timeline to place Herald's sentences in it: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -76,17 +83,17 @@ export async function placeSentences(
     const messageId = known !== undefined ? known : (unsettled.get(item.eventId) ?? null);
     if (messageId !== null) sentences.push({ eventId: item.eventId, reason: item.reason, createdAt: item.createdAt, text: item.text, messageId });
   }
-  return { sentences, settled };
+  return { sentences, settled, messageSeqs };
 }
 
 async function place(
   threadId: string,
   open: readonly HistoryItem[],
   port: TimelinePort,
-  settled: Map<string, string | null>,
-  unsettled: Map<string, string>,
+  found: { settled: Map<string, string | null>; messageSeqs: Map<string, number>; unsettled: Map<string, string> },
   signal: AbortSignal | undefined,
 ): Promise<void> {
+  const { settled, messageSeqs, unsettled } = found;
   // Asked before the page is read, and again after: a page read while a turn
   // ran can hold an answer that turn folds away once it ends.
   const runningBefore = await port.running(threadId);
@@ -119,12 +126,16 @@ async function place(
       settled.set(item.eventId, null);
       continue;
     }
-    const found = messageOf(at, delivered, marks);
-    if (found === undefined) continue;
+    const own = messageOf(at, delivered, marks);
+    if (own === undefined) continue;
     // A turn that is over keeps its rows; the running one still folds and grows.
     idle ??= !runningBefore && !(await port.running(threadId));
-    if (idle || (found.turnId !== null && found.turnId !== latestTurn)) settled.set(item.eventId, found.message.id);
-    else unsettled.set(item.eventId, found.message.id);
+    if (idle || (own.turnId !== null && own.turnId !== latestTurn)) {
+      settled.set(item.eventId, own.message.id);
+      if (own.message.seq !== undefined) messageSeqs.set(item.eventId, own.message.seq);
+    } else {
+      unsettled.set(item.eventId, own.message.id);
+    }
   }
 }
 

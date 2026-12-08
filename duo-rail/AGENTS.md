@@ -49,9 +49,9 @@ scout report that proposed this plugin.
   schema refuses a layout the rail could not draw, and `layout.get` answers the default with a `problem`
   for a stored row that no longer parses. The contract is a plain object (`satisfies PluginRpcContract`)
   because the app passes it to `experimental_useRpcQuery` as a value. Adding an action kind means a schema
-  entry, `ACTION_CHOICES` / `newLeafAction` / `describeAction` / `suggestedLabel` in
-  `app/editor-model.ts`, its fields in `app/editor.tsx`, and how it runs (`app/actions.ts`, or a component
-  in `app/rail.tsx` when it needs hooks). Bump `version` in the layout only for a change an older app could
+  entry, `ACTION_CHOICES` (with `needs` when an older bb lacks its route) / `newLeafAction` / `describeAction`
+  / `suggestedLabel` in `app/editor-model.ts`, its fields in `app/editor.tsx`, and how it runs
+  (`app/actions.ts`, or a component in `app/rail.tsx` when it needs hooks). Bump `version` in the layout only for a change an older app could
   not read.
 - **The old `layout` setting is migrated on the first read** of each load: a valid saved layout moves into
   the store unless the store already has one, and the setting is unset either way
@@ -62,15 +62,29 @@ scout report that proposed this plugin.
   counts as the owner's when it is neither the kind's default nor what the current pick suggests. A new
   entry opens with its name field focused.
 - **Only SDK routes and web-platform calls.** New thread, a thread and a project are `useBbNavigate()`
-  (`toCompose`, `toThread`, `toProject`), a URL is `openUrl`, the recent threads are
-  `experimental_useSidebarThreads`, a thread-menu action is `experimental_useThreadActions` on the open
-  thread (its target built from the sidebar row, `app/open-thread.ts`; the editor lists
-  `experimental_useThreadActionRegistrations`), and Back, Forward and Reload are `history.back()`,
-  `history.forward()` and `location.reload()`. A sidebar page (another plugin's, or bb's own: Search,
-  Skills, Automations, …) goes through the sidebar-footer bridge below. bb's sidebar drawer itself, its
-  Settings and its command palette have no SDK route from an overlay (`toPluginPanel` reaches only this
-  plugin's own panels, and a plugin cannot run another's commands). Do not add them by clicking bb's
-  buttons or sending its keyboard shortcuts.
+  (`toCompose`, `toThread`, `toProject`), a URL is `openUrl`, bb's Settings are
+  `experimental_toSettings({ section })` (with no target, Duo Rail's own settings page), the recent threads
+  are `experimental_useSidebarThreads`, Archive thread is bb's own Archive flow
+  (`experimental_useThreadRequests().requestArchive([threadId])`: its confirmation, child counts, Undo and
+  error toast; Delete is deliberately not offered), a thread-menu action is `experimental_useThreadActions`
+  on the open thread (the editor lists `experimental_useThreadActionRegistrations`), and Back, Forward and
+  Reload are `history.back()`, `history.forward()` and `location.reload()`. A sidebar page (another
+  plugin's, or bb's own: Search, Skills, Automations, …) goes through the sidebar-footer bridge below. bb's
+  sidebar drawer itself and its command palette have no SDK route from an overlay (`toPluginPanel` reaches
+  only this plugin's own panels, and a plugin cannot run another's commands). Do not add them by clicking
+  bb's buttons or sending its keyboard shortcuts.
+- **bb 0.51's routes are feature-checked; Duo Rail still runs on bb 0.49** (`app/bb-features.ts`).
+  `experimental_toSettings` is a member of `useBbNavigate()`'s object, and `experimental_useThreadRequests` is
+  read through the SDK module's namespace, which bb's builder compiles to `undefined` on a bb without it (a
+  named import would fail the build there). An action that needs one names it in `needs` on its
+  `ACTION_CHOICES` entry: an older bb leaves it out of the picker (but keeps showing an entry's own kind,
+  marked "needs bb 0.51"), and the rail draws such a button, or menu item, greyed out. `runAction` refuses
+  Settings with a notice rather than throw. The thread-menu target follows the same check
+  (`app/open-thread.ts`): bb 0.51 resolves it from the id alone, as its own menus do, so it covers a thread
+  bb's sidebar list lacks (a hidden side chat); bb 0.49 and 0.50 evaluate the fields they are handed, so
+  there it is still built from the sidebar row, and a thread the list lacks has none. Drop the old branch
+  when `engines.bb` reaches 0.51. Tests stand in for an older bb by mocking `./bb-features`
+  (`app/rail.test.tsx`, `app/editor.test.tsx`).
 - **Sidebar pages go through a sidebar-footer disclosure** (`app/sidebar-bridge.ts`,
   `app/sidebar-pages-disclosure.tsx`, registered in `app.tsx`). `experimental_useSidebarNavigation()`
   lists the sidebar's pages and activates one, but only inside bb's sidebar; outside it, it returns no
@@ -196,7 +210,8 @@ comes back as a notice. It also checks the settings page shows no layout JSON, a
 (above the top button and under the owner's 235/195 gaps; off for every other still).
 
 The SDK's app harness fakes `useSdk()` (`sdk`), thread actions (`threadActions`,
-`threadActionRegistrations`), the plugin's RPCs (`rpc` with `experimental_rpcContract`) and settings, so
+`threadActionRegistrations`), bb's Archive flow (recorded in `experimental_threadRequestCalls`), navigation
+(`navigateCalls`, Settings included), the plugin's RPCs (`rpc` with `experimental_rpcContract`) and settings, so
 `app/rail.test.tsx` and `app/editor.test.tsx` render the real slots over a fake server store. `server.test.ts`
 runs the server on the SDK's fake host, migration included.
 

@@ -48,7 +48,8 @@ aside: [screenshot](docs/screenshots/cover-drawer-open.png). With a thread's sid
 
 ## What you need
 
-bb 0.49 or later, and an iPhone Duo with bb's iOS app. No account, service or API key. A button that
+bb 0.49 or later, and an iPhone Duo with bb's iOS app. The Settings and Archive thread buttons need bb
+0.51: on an older bb the editor does not offer them, and a button that has one shows greyed out. No account, service or API key. A button that
 runs a `bb` command also needs bb's command-line tool on the bb server's machine (bb's Settings → General
 → Command line).
 
@@ -94,12 +95,20 @@ A button can:
 | Recent threads | A menu of your most recent threads (1 to 10). |
 | Open a thread | One thread you pick. |
 | Open a project | One project you pick. |
+| Open bb's Settings | bb's Settings at the section you pick (General, Appearance, Machines, Plugins, …), or Duo Rail's own settings, where these buttons are set. Needs bb 0.51. |
+| Archive the open thread | Archives the thread you are looking at, the way bb's thread menu does: bb asks first when its settings say to, and offers Undo. Greyed out where no thread is open. Needs bb 0.51. |
 | Open a sidebar page | A page from bb's sidebar: another plugin's, such as Terminals, or bb's own, such as Search threads, Skills or Automations. The editor lists the pages your sidebar has, and a new button is named after the page. If the page is gone when you press the button (its plugin removed or turned off), the button says so in a notice and stays where you are. |
-| Thread menu action | An action from bb's thread menu, bb's own (Pin, Mark as read, Archive, Copy link, …) or another plugin's, on the thread you are looking at. Greyed out where no thread is open. An action with choices opens them as a menu. |
+| Thread menu action | An action from bb's thread menu, bb's own (Pin, Mark as read, Archive, Copy link, …) or another plugin's, on the thread you are looking at, even one bb's sidebar does not list, such as a side chat (on bb 0.51; earlier, only threads the sidebar lists). Greyed out where no thread is open. An action with choices opens them as a menu. |
 | Run a bb command | `bb <words…>` on the bb server's machine. The editor lists every command there is, each installed plugin's commands and subcommands and bb's own, and narrows the list as you type; add arguments after the one you pick. Its last lines come back as a notice. It is stopped after a minute, on the bb server's machine, even if the page closes first. |
 | Open a URL | A web address opens in bb's browser, as your bb settings say; an app link asks first. |
 | Reload bb | Reloads the page. |
 | Menu | A menu of its own items, each any of the above. More is one. |
+
+| A Settings button, named after its page | Archive thread, with bb's Undo |
+| --- | --- |
+| ![The editor with a button that opens bb's Appearance settings](docs/screenshots/editor-settings-light.png) | ![After Archive thread on the folded cover screen: bb's Thread archived notice with Undo](docs/screenshots/cover-archive-light.png) |
+
+![On the folded cover screen, a Settings button opens bb's Appearance settings, Back returns to the thread, Archive thread archives it, and Undo brings it back](docs/screenshots/duo-rail-settings-archive.gif)
 
 ### The Duo Rail item in the sidebar's footer
 
@@ -122,8 +131,10 @@ for the gap you set, or the keyboard up), the rail hides rather than draw a cut-
 
 bb's SDK gives a plugin no way to reach these from the rail, so the editor does not offer them:
 
-- **opening the sidebar** itself, and bb's Settings;
+- **opening the sidebar** itself;
 - **bb's command palette** and its commands, and keyboard shortcuts.
+
+Deleting a thread is left out on purpose: Archive can be undone, and Delete cannot.
 
 The rail would have to press bb's own buttons or send bb's shortcuts, and both break when bb changes. Until
 bb adds those routes, bb's sidebar button stays in its corner and **More** lists recent threads.

@@ -8,7 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import type { BbPluginApi, ExperimentalPluginRpcHandlerContext } from "@get-bb/plugin-sdk";
+import type { BbPluginApi, ExperimentalPluginRpcHandlerContext, PluginThreadEventPayloads } from "@get-bb/plugin-sdk";
 
 import { rpcContract } from "./shared/contract";
 import { hostContract, hostSignals } from "./shared/host-contract";
@@ -33,6 +33,7 @@ import { createHooks, type HeraldConfig } from "./server/hooks";
 import { kvBackend } from "./server/kv-backend";
 import { Liveness } from "./server/liveness";
 import { GlobalMute } from "./server/mute";
+import { BackgroundPlacement, placementRunOf, withMessageSeqs } from "./server/open-at";
 import { placeSentences } from "./server/placement";
 import type { EventsPort, LivenessPort, NamesPort, PushPort, TimelinePort } from "./server/ports";
 import { PushTakeover } from "./server/push";
@@ -66,6 +67,46 @@ function callerSignal(ctx: ExperimentalPluginRpcHandlerContext | undefined): Abo
 
 function reasonText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+type SettledEvent = PluginThreadEventPayloads["experimental_thread.settled"];
+
+/** What Herald does for each way a thread's work ends. */
+export type SettledHandlers = {
+  [Outcome in SettledEvent["outcome"]]: (event: Extract<SettledEvent, { outcome: Outcome }>) => void | Promise<void>;
+};
+
+/**
+ * Listens for every way a thread's work ends. bb 0.51 announces each as one
+ * `experimental_thread.settled` outcome, which adds `cancelled` (a queued
+ * message removed before it ran); it also fires the separate events, so only
+ * one of the two is listened to, or each end would land twice. The event is
+ * experimental, and a bb before 0.51 refuses it as unknown: there the four
+ * thread events stand in, and `cancelled` is never heard.
+ */
+export function listenForSettled(bb: Pick<BbPluginApi, "events" | "log">, handlers: SettledHandlers): void {
+  try {
+    bb.events.on("experimental_thread.settled", (event) => {
+      switch (event.outcome) {
+        case "completed":
+          return handlers.completed(event);
+        case "failed":
+          return handlers.failed(event);
+        case "cancelled":
+          return handlers.cancelled(event);
+        case "archived":
+          return handlers.archived(event);
+        case "deleted":
+          return handlers.deleted(event);
+      }
+    });
+  } catch (error) {
+    bb.log.info(`This bb has no experimental_thread.settled (bb 0.51); listening for a thread's idle, failure, archive and deletion separately: ${reasonText(error)}`);
+    bb.events.on("thread.idle", ({ thread, lastAssistantText }) => handlers.completed({ outcome: "completed", thread, lastAssistantText }));
+    bb.events.on("thread.failed", ({ thread, error: failure }) => handlers.failed({ outcome: "failed", thread, error: failure }));
+    bb.events.on("thread.archived", ({ thread }) => handlers.archived({ outcome: "archived", thread }));
+    bb.events.on("thread.deleted", ({ thread }) => handlers.deleted({ outcome: "deleted", thread }));
+  }
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -174,10 +215,40 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  /**
+   * Places a thread's sentences in its timeline from the server, keeping each
+   * settled place's link sequence, so the Herald page opens the thread at the
+   * message (`server/open-at.ts`). A new sequence kept nudges the page.
+   */
+  const placement = new BackgroundPlacement(
+    async (threadId, signal) => {
+      await history.flush();
+      const { settled, messageSeqs } = await placeSentences(threadId, await history.list(threadId), timelinePort(), bb.log, signal);
+      history.place(threadId, settled, messageSeqs);
+      await history.flush();
+      return placementRunOf(settled, messageSeqs);
+    },
+    publish,
+    bb.log,
+  );
+
   /** A sentence joins the thread's history, and once it is saved the thread's timeline places it. */
   function remember(threadId: string, item: HistoryItem): void {
     history.append(threadId, item);
-    void history.flush().then(() => nudgeTimeline(threadId));
+    void history.flush().then(() => {
+      nudgeTimeline(threadId);
+      placement.request(threadId);
+    });
+  }
+
+  /**
+   * A turn that ends folds its work, and with it any message a sentence was
+   * drawn above for now; so its sentences are placed again, whether or not
+   * the end itself brings a sentence (a quiet one does not).
+   */
+  function turnEnded(threadId: string): void {
+    nudgeTimeline(threadId);
+    placement.request(threadId);
   }
 
   /** The stored configuration, each part falling back to its default when unreadable. */
@@ -340,45 +411,51 @@ export default async function plugin(bb: BbPluginApi) {
     log: bb.log,
   });
 
+  const ended: SettledHandlers = {
+    completed: ({ thread, lastAssistantText }) => {
+      turnEnded(thread.id);
+      return hooks.idle(thread, lastAssistantText);
+    },
+    failed: ({ thread, error }) => {
+      turnEnded(thread.id);
+      return hooks.failed(thread, error);
+    },
+    archived: ({ thread }) => {
+      hooks.gone(thread);
+      // Given back, so an unarchived thread notifies as it did before Herald.
+      void push.forget(thread.id, true);
+    },
+    deleted: ({ thread }) => {
+      hooks.gone(thread);
+      void push.forget(thread.id, false);
+      // Archived threads keep their history; a deleted one is gone for good.
+      // An archived thread has no entry left for `gone` to publish about, so
+      // the Herald page hears of its sentences going from here.
+      void history.remove(thread.id).then(publish);
+    },
+    // A queued message the user removed before it ran: no turn ran and
+    // nothing waits on them, so there is nothing to say or to place.
+    cancelled: () => {},
+  };
+  listenForSettled(bb, ended);
+
   bb.events.on("thread.active", ({ thread }) => hooks.active(thread));
-  // A turn that ends folds its work, and with it any message a sentence was
-  // drawn above for now; so its timeline places again, whether or not the end
-  // itself brings a sentence (a quiet one does not).
-  bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
-    nudgeTimeline(thread.id);
-    return hooks.idle(thread, lastAssistantText);
-  });
-  bb.events.on("thread.failed", ({ thread, error }) => {
-    nudgeTimeline(thread.id);
-    return hooks.failed(thread, error);
-  });
   bb.events.on("interaction.pending", ({ thread, interaction }) => hooks.interactionPending(thread, interaction));
-  bb.events.on("thread.archived", ({ thread }) => {
-    hooks.gone(thread);
-    // Given back, so an unarchived thread notifies as it did before Herald.
-    void push.forget(thread.id, true);
-  });
   // Archiving gave its level back and kept Herald off it; unarchived, it may be taken over again.
   bb.events.on("thread.unarchived", ({ thread }) => push.unarchived(thread.id));
-  bb.events.on("thread.deleted", ({ thread }) => {
-    hooks.gone(thread);
-    void push.forget(thread.id, false);
-    // Archived threads keep their history; a deleted one is gone for good.
-    // An archived thread has no entry left for `gone` to publish about, so
-    // the Herald page hears of its sentences going from here.
-    void history.remove(thread.id).then(publish);
-  });
 
   bb.rpc.register(rpcContract, {
-    list: async () => ({ entries: await livenessOf().visible(store) }),
+    list: async () => ({ entries: await withMessageSeqs(await livenessOf().visible(store), (threadId) => history.list(threadId), bb.log) }),
     "history.list": ({ threadId }) => history.list(threadId).then((items) => ({ items })),
     // Each place found for good is kept, so a thread's timeline is read only
     // back to the sentences still to place — most often just the newest.
     "history.placed": async ({ threadId }, ctx) => {
       await history.flush();
       const items = await history.list(threadId);
-      const { settled, ...placed } = await placeSentences(threadId, items, timelinePort(), bb.log, callerSignal(ctx));
-      history.place(threadId, settled);
+      const { settled, messageSeqs, ...placed } = await placeSentences(threadId, items, timelinePort(), bb.log, callerSignal(ctx));
+      history.place(threadId, settled, messageSeqs);
+      // The Herald page can open these at their message now.
+      if (messageSeqs.size > 0) void history.flush().then(publish);
       return placed;
     },
     "history.recent": async () => {
@@ -461,6 +538,7 @@ export default async function plugin(bb: BbPluginApi) {
     await owedPushes;
     await push.close();
     await store.shutdown();
+    await placement.dispose();
     await history.flush();
     announceDrained(bb.pluginId, instance);
   });
