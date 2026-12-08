@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Announcer, announcementCue, namesThread, tellsNews } from "./announce";
+import { Announcer, announcementCue, namesThread, newsScript, tellsNews } from "./announce";
 
 describe("an announcement's words", () => {
   // What the voice said for the owner's announcements that answered the talk instead (2026-12-07), and what it said
@@ -79,6 +79,14 @@ describe("a scripted announcement's words", () => {
     expect(tellsNews("I sent your note to Retry failed jobs.", retry)).toBe(false);
     expect(tellsNews("Retry failed jobs in web failed.", retry)).toBe(true);
     expect(tellsNews("Retry failed jobs failed.", retry)).toBe(true);
+    // Pass 9: the news is the clause right after the name, and a name may hold punctuation.
+    expect(tellsNews("I sent Fix the login test your question.", waiting)).toBe(false);
+    expect(tellsNews("I sent Fix the login test the question it is waiting on.", waiting)).toBe(false);
+    const node = { title: "Update Node.js dependencies", project: "web", news: "waiting" as const };
+    expect(tellsNews(newsScript("waiting", node.title, node.project), node)).toBe(true);
+    expect(tellsNews("Update Node.js dependencies in web is waiting on you.", node)).toBe(true);
+    expect(tellsNews("I sent Update Node.js dependencies your question.", node)).toBe(false);
+    expect(tellsNews(newsScript("failed", "Retry v2.1 jobs", "web"), { title: "Retry v2.1 jobs", project: "web", news: "failed" })).toBe(true);
     // A finished turn is told in the model's words: its name is enough.
     expect(tellsNews("Fix the login test: the agent pushed the fix.", { title: "Fix the login test", project: "web", news: "finished", replied: true })).toBe(true);
   });

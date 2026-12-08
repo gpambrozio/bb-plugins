@@ -102,47 +102,53 @@ function nameWords(text: string): string[] {
 }
 
 /**
- * Words that say what happened to a thread, for a scripted announcement: "I sent your message to Fix the login test"
- * named the thread of a waiting announcement and said nothing of its waiting, and passed (astra review 2, pass 5,
- * finding 43). A finished turn is told from its reply, in the model's words: its name is enough.
+ * What a scripted announcement says happened to a thread, as the clause right after its name: "<thread> is waiting on
+ * you", "<thread> has a question", "<thread> failed". "I sent your message to Fix the login test" named the thread of a
+ * waiting announcement and said nothing of its waiting, and passed (astra review 2, pass 5, finding 43), and so did "I
+ * sent Fix the login test your question" (pass 9). A finished turn is told from its reply, in the model's words: its
+ * name is enough.
  */
-const NEWS_WORDS: Partial<Record<ThreadNews, RegExp>> = {
-  waiting: /\b(?:wait\w*|question\w*|asks?|asking|needs?\s+(?:you|your)|input|answer\w*|approv\w*|decision|decide)\b/iu,
-  failed: /\b(?:fail\w*|error\w*|crash\w*|broke\w*|stopped)\b/iu,
+const NEWS_CLAUSE: Partial<Record<ThreadNews, RegExp>> = {
+  waiting:
+    /^(?:(?:is|'s|has\s+been)\s+)?(?:(?:still|now|just|also)\s+)*(?:waiting|waits|asking|asks|blocked|needs\s+(?:you|your|an?\s+(?:answer|approval|decision|reply))|wants\s+(?:you|your)|has\s+(?:(?:a|an|one|another|some)\s+)?(?:new\s+)?(?:question|request|approval|decision))\b/u,
+  failed: /^(?:(?:has|just|also|now)\s+)*(?:failed|fails|crashed|errored|broke|stopped|is\s+(?:broken|failing|stopped)|hit\s+an?\s+error|ran\s+into\s+an?\s+error|has\s+an?\s+error)\b/u,
 };
 
 /**
- * Whether `said` tells subject's news: names its thread and, for a scripted one, says in one sentence the thread's
- * name and then what happened to it, as the script does ("<thread> is waiting on you", "<thread> failed"), in words
- * other than the project's. "I sent your message to Fix approval dialog" once passed on its title's "approval" (astra
- * review 2, pass 6, finding 43), "I sent your question to Fix approval dialog" on the "question" before it (pass 7),
- * and "I sent the question to Fix the login test" on taking its first "the" for the name (pass 8).
+ * Whether `said` tells subject's news: names its thread and, for a scripted one, says the thread's name and then, as
+ * the next clause, what happened to it (`NEWS_CLAUSE`), with the project named in between if at all ("<thread> in web
+ * is waiting on you"). The name may hold punctuation ("Update Node.js dependencies"): a script that said it once failed
+ * the check that split sentences at its dot (astra review 2, pass 9, finding 43). "I sent your message to Fix approval
+ * dialog" once passed on its title's "approval" (pass 6), "I sent your question to Fix approval dialog" on the
+ * "question" before it (pass 7), "I sent the question to Fix the login test" on its first "the" taken for the name (pass
+ * 8), and "I sent Fix the login test your question" on the "question" after it (pass 9).
  */
 export function tellsNews(said: string, subject: Subject): boolean {
-  const news = NEWS_WORDS[subject.news];
+  const clause = NEWS_CLAUSE[subject.news];
   if (!namesThread(said, subject.title)) return false;
-  if (news === undefined) return true;
-  const title = words(subject.title);
-  return said.split(/[.!?;]+/u).some((sentence) => {
-    const heard = words(sentence);
-    const end = nameEnd(heard, title);
-    if (end === null) return false;
-    const after = heard.slice(end);
-    // Each of the project's words is taken out once: a project named "errors" says nothing of a failure.
-    for (const word of words(subject.project ?? "")) {
-      const at = after.indexOf(word);
-      if (at !== -1) after.splice(at, 1);
-    }
-    return news.test(after.join(" "));
+  if (clause === undefined) return true;
+  const text = said.replace(/[\u2018\u2019]/gu, "'");
+  const tokens = [...text.matchAll(/[\p{L}\p{N}]+/gu)];
+  const heard = tokens.map((token) => token[0].toLowerCase());
+  const project = words(subject.project ?? "");
+  const inProject = project.length === 0 ? null : new RegExp(`^(?:(?:in|from|on|for)\\s+)?(?:the\\s+)?${project.join("[^\\p{L}\\p{N}]+")}(?:\\s+project)?\\b`, "u");
+  return nameEnds(heard, words(subject.title)).some((end) => {
+    const last = tokens[end - 1];
+    if (last === undefined) return false;
+    // What follows the name, to the end of its sentence: a sentence ends at a stop followed by a space or the end.
+    const after = text.slice((last.index ?? 0) + last[0].length).split(/[.!?;](?:\s|$)/u)[0] ?? "";
+    let rest = after.toLowerCase().replace(/^[^\p{L}\p{N}']+/u, "").replace(/\s+/gu, " ");
+    if (inProject !== null) rest = rest.replace(inProject, "").replace(/^[^\p{L}\p{N}']+/u, "");
+    return clause.test(rest);
   });
 }
 
 /**
- * Where the thread's name ends in `heard`: after the longest run of the title's words in their order (a word of it
- * left out now and then, as a transcript does), when that run holds at least half of them; null when none does.
+ * Where the thread's name ends in `heard`, for every run of the title's words in their order (a word of it left out
+ * now and then, as a transcript does) that holds at least half of them.
  */
-function nameEnd(heard: readonly string[], title: readonly string[]): number | null {
-  let best: { matched: number; end: number } | null = null;
+function nameEnds(heard: readonly string[], title: readonly string[]): number[] {
+  const ends: number[] = [];
   for (let start = 0; start < heard.length; start += 1) {
     let at = start;
     let next = 0;
@@ -155,9 +161,9 @@ function nameEnd(heard: readonly string[], title: readonly string[]): number | n
       } else if (title[next + 1] === heard[at]) next += 1;
       else break;
     }
-    if (matched > 0 && (best === null || matched > best.matched)) best = { matched, end: at };
+    if (matched > 0 && matched * 2 >= title.length) ends.push(at);
   }
-  return best !== null && best.matched * 2 >= title.length ? best.end : null;
+  return ends;
 }
 
 /** Every word of `text`, in lower case, punctuation aside. */
