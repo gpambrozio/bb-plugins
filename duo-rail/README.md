@@ -114,7 +114,8 @@ A button can:
 
 Duo Rail adds an item to bb's sidebar footer: a phone symbol named **Duo Rail**. bb lets a plugin open its
 sidebar pages only from inside the sidebar, so the rail and the editor go through this item. When a button
-opens a page, or the editor lists them, the item opens for an instant and closes again; you need not
+opens a page, or the editor lists them, the item opens for a moment (under half a second while plugins' pages
+are still loading) and closes again; you need not
 touch it, and it works with the sidebar drawer closed or the sidebar collapsed. You can hide it: right-click
 it (touch and hold on a phone) and choose **Hide from footer**. Sidebar-page buttons keep working
 when it is hidden. If bb's sidebar does not answer within two seconds, the button says so in a notice.

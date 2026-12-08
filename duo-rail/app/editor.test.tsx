@@ -262,6 +262,24 @@ describe("the button editor", () => {
     expect(saved(layoutSet).folded.buttons.at(-1)).toEqual({ id: "newThread", label: "Skills", icon: "PanelLeft", action: { kind: "openSidebarPage", pageId: "__bb__/skills" } });
   });
 
+  it("offers a plugin's page that joins the sidebar after bb's own, as on a page of bb 0.51 loaded cold", async () => {
+    await renderEditor();
+    // bb's own pages first: the plugins' apps have not loaded yet.
+    const early = await drawFooterDisclosure(SIDEBAR_PAGES.filter((page) => page.pluginId === null));
+    // Terminals' app loads and the sidebar lists its page (the SDK harness cannot change the items in place,
+    // so bb draws the disclosure again over them).
+    early.slot.unmount();
+    const { dismiss } = await drawFooterDisclosure();
+    await vi.waitFor(() => expect(dismiss).toHaveBeenCalled());
+    expect(early.dismiss).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Add button" }));
+    const row = screen.getAllByRole("listitem", { name: "New thread" }).at(-1) as HTMLElement;
+    fireEvent.change(within(row).getByLabelText("Action"), { target: { value: "openSidebarPage" } });
+    const pick = within(row).getByLabelText("Sidebar page") as HTMLSelectElement;
+    expect(Array.from(pick.options).map((option) => option.textContent)).toEqual(["New thread (bb)", "Skills (bb)", "Terminals"]);
+    expect(pick.value).toBe("terminals/terminals");
+  });
+
   it("says when a saved sidebar page is no longer in the sidebar", async () => {
     const gone = { id: "gone", label: "Old page", icon: "PanelLeft", action: { kind: "openSidebarPage" as const, pageId: "removed/page" } };
     await renderEditor({ layout: { ...defaultLayout(), folded: { buttons: [gone] } } });

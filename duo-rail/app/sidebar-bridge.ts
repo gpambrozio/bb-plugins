@@ -15,6 +15,12 @@
 // the settings page, and with the item hidden from the footer (checked live, bb 0.50.1). When no answer
 // comes in `BRIDGE_TIMEOUT_MS`, the request fails and the disclosure is closed again, so a footer bb draws
 // later does not open it for a request that has given up.
+//
+// The sidebar fills its list in steps: bb's own pages come first, and each plugin's page joins it when that
+// plugin's app has loaded (bb 0.51, a page loaded cold: Terminals came about 80 ms after bb's own). A page
+// bb remembers from an earlier visit is listed at once, loading, but on a first visit there is nothing to
+// remember. So the bridge treats the list as complete only once it has held still for `SETTLE_MS`: a list
+// waits for that, and so does saying a page is missing. Opening a page that is there needs no wait.
 import type {
   ExperimentalSidebarFooterDisclosureController,
   ExperimentalSidebarNavigationItem,
@@ -22,6 +28,8 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 
 export const BRIDGE_TIMEOUT_MS = 2000;
+/** How long the sidebar's pages must hold still before the bridge takes the list as complete. */
+export const SETTLE_MS = 400;
 
 /** A page as the editor offers it and the rail names it. */
 export interface SidebarPage {
@@ -53,8 +61,11 @@ export type SidebarNavigation = Pick<ExperimentalSidebarNavigationState, "items"
 interface Request {
   /** Opening a page (a later one replaces it) or listing them. */
   kind: "open" | "list";
-  /** Answers from the sidebar's navigation; false to keep waiting. */
-  answer(navigation: SidebarNavigation): boolean;
+  /**
+   * Answers from the sidebar's navigation; false to keep waiting. `settled`: the pages have held still for
+   * `SETTLE_MS`, so one that is not listed is not coming.
+   */
+  answer(navigation: SidebarNavigation, settled: boolean): boolean;
   supersede(): void;
   cancel(): void;
   /** A drawn disclosure has been handed this request. */
@@ -92,6 +103,10 @@ export interface SidebarBridge {
 
 export const toSidebarPage = (item: ExperimentalSidebarNavigationItem): SidebarPage => ({ id: item.id, label: item.label, pluginId: item.pluginId });
 
+/** What a change to the sidebar's pages changes: a badge or the active page does not. */
+const pagesKey = (items: readonly ExperimentalSidebarNavigationItem[]) =>
+  JSON.stringify(items.map((item) => [item.id, item.label, item.pluginId, item.isLoading, item.isDisabled]));
+
 export function createSidebarBridge({
   timeoutMs = BRIDGE_TIMEOUT_MS,
   setTimer = (fn: () => void, ms: number): unknown => setTimeout(fn, ms),
@@ -108,10 +123,44 @@ export function createSidebarBridge({
   let lastPages: readonly SidebarPage[] = [];
   /** A close waiting a tick to cancel what the disclosure was handed; a serve in between calls it off. */
   let closing: unknown = null;
+  /** The pages as the drawn disclosure last saw them, whether they have held still since, and its hand. */
+  let lastKey: string | null = null;
+  let settled = false;
+  let settling: unknown = null;
+  let drawn: { navigation: SidebarNavigation; dismiss: () => void } | null = null;
+
+  /** Answers what the waiting requests can take from the navigation the disclosure was last drawn with. */
+  function answerWaiting() {
+    if (drawn === null || pending.size === 0 || drawn.navigation.items.length === 0) return;
+    for (const request of [...pending]) request.answer(drawn.navigation, settled);
+    if (pending.size === 0) drawn.dismiss();
+  }
+
+  function stopSettling() {
+    if (settling === null) return;
+    clearTimer(settling);
+    settling = null;
+  }
+
+  /** Notes the pages the disclosure is drawn with; a change starts the wait for them to hold still again. */
+  function watch(navigation: SidebarNavigation) {
+    const key = pagesKey(navigation.items);
+    if (key !== lastKey) {
+      lastKey = key;
+      settled = false;
+      stopSettling();
+    }
+    if (settled || settling !== null || navigation.items.length === 0) return;
+    settling = setTimer(() => {
+      settling = null;
+      settled = true;
+      answerWaiting();
+    }, SETTLE_MS);
+  }
 
   function ask<T>(
     kind: Request["kind"],
-    answer: (navigation: SidebarNavigation) => T | undefined,
+    answer: (navigation: SidebarNavigation, settled: boolean) => T | undefined,
     { onTimeout, superseded, cancelled }: { onTimeout: () => T; superseded: T; cancelled: T },
   ): Promise<T> {
     if (kind === "open") for (const request of [...pending]) if (request.kind === "open") request.supersede();
@@ -125,8 +174,8 @@ export function createSidebarBridge({
       };
       const request: Request = {
         kind,
-        answer(navigation) {
-          const value = answer(navigation);
+        answer(navigation, isSettled) {
+          const value = answer(navigation, isSettled);
           if (value === undefined) return false;
           finish(value);
           return true;
@@ -153,11 +202,17 @@ export function createSidebarBridge({
     },
     open(pageId) {
       let seen: SidebarPage | null = null;
+      let listed: readonly SidebarPage[] | null = null;
       return ask<OpenOutcome>(
         "open",
-        (navigation) => {
+        (navigation, isSettled) => {
           const item = navigation.items.find((candidate) => candidate.id === pageId);
-          if (item === undefined) return { outcome: "missing", pages: navigation.items.map(toSidebarPage) };
+          if (item === undefined) {
+            seen = null;
+            listed = navigation.items.map(toSidebarPage);
+            // Its plugin's app may not have loaded yet: missing only once the pages have held still.
+            return isSettled ? { outcome: "missing", pages: listed } : undefined;
+          }
           seen = toSidebarPage(item);
           // A page bb remembers whose plugin has not loaded yet: activating it would do nothing, so wait.
           if (item.isLoading) return undefined;
@@ -166,18 +221,29 @@ export function createSidebarBridge({
           return { outcome: "opened", page: seen };
         },
         {
-          onTimeout: () => (seen === null ? { outcome: "unreachable" } : { outcome: "loading", page: seen }),
+          onTimeout: () =>
+            seen !== null ? { outcome: "loading", page: seen } : listed !== null ? { outcome: "missing", pages: listed } : { outcome: "unreachable" },
           superseded: { outcome: "superseded" },
           cancelled: { outcome: "cancelled" },
         },
       );
     },
     list() {
-      return ask<ListOutcome>("list", (navigation) => ({ outcome: "listed", pages: navigation.items.map(toSidebarPage) }), {
-        onTimeout: () => ({ outcome: "unreachable" }),
-        superseded: { outcome: "unreachable" },
-        cancelled: { outcome: "cancelled" },
-      });
+      let listed: readonly SidebarPage[] | null = null;
+      return ask<ListOutcome>(
+        "list",
+        (navigation, isSettled) => {
+          listed = navigation.items.map(toSidebarPage);
+          // Not before the pages have held still: plugins' pages join the list as their apps load.
+          return isSettled ? { outcome: "listed", pages: listed } : undefined;
+        },
+        {
+          // Still changing at the timeout: the pages seen last are better than none.
+          onTimeout: () => (listed === null ? { outcome: "unreachable" } : { outcome: "listed", pages: listed }),
+          superseded: { outcome: "unreachable" },
+          cancelled: { outcome: "cancelled" },
+        },
+      );
     },
     serve(navigation, dismiss) {
       if (navigation.items.length > 0) lastPages = navigation.items.map(toSidebarPage);
@@ -188,13 +254,16 @@ export function createSidebarBridge({
       }
       if (pending.size === 0) return false;
       for (const request of pending) request.seen = true;
-      // No items yet: the sidebar's model is still loading. Wait for its next state or the timeout.
-      if (navigation.items.length === 0) return true;
-      for (const request of [...pending]) request.answer(navigation);
-      if (pending.size === 0) dismiss();
+      drawn = { navigation, dismiss };
+      // No items yet (the sidebar's model is still loading): wait for its next state or the timeout.
+      watch(navigation);
+      answerWaiting();
       return true;
     },
     closed() {
+      // Its navigation's actions do nothing once it is gone; a remount draws it again with fresh ones.
+      drawn = null;
+      stopSettling();
       if (closing !== null) clearTimer(closing);
       closing = setTimer(() => {
         closing = null;

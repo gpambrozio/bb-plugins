@@ -5,6 +5,16 @@ Notable changes to `duo-rail`. The other plugins in this repository version sepa
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.1
+
+### Fixed
+
+- On bb 0.51, the Buttons editor lists other plugins' pages again, such as Terminals, when it picks a sidebar
+  page for a button. Opened straight on Duo Rail's settings, it listed only bb's own pages (New thread, Search
+  threads, Plugins and Skills), because it asked before the other plugins' pages had loaded. It now waits for
+  the sidebar's list to finish loading. For the same reason, a button pressed right after bb opens no longer
+  says its page is gone while that page is still loading.
+
 ## 0.3.0
 
 ### Added
