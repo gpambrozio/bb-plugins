@@ -5,6 +5,28 @@ Notable changes to `diff-review`. The other plugins in this repository version s
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.6.0
+
+### Added
+
+- **Review in the thread's context.** On bb 0.51, the card at the top right of a wide thread has a
+  **Review** row whenever the thread's workspace has review comments, with how many are still open;
+  click it to open the Review tab. Where no card fits (a narrow window, a phone, a thread shown inside a
+  panel), the line above the message box says how many comments are open, while any are, and opens the
+  Review tab too. On bb 0.50 the row is in the card only, for those who have the card; older bb keep
+  the count in the thread's Info tab, as before.
+- **Threads that work in more than one repository.** A thread whose project has extra folders, or
+  repositories inside its folder, now gets those repositories' changes in its Review tab too, under a
+  heading per repository, as bb's own Changes panel shows them, with a note for a repository whose
+  changes could not be read. You comment on them, apply suggestions and revert them like any other
+  file, and the ignore patterns apply in each repository. Needs bb 0.51.
+
+### Fixed
+
+- **Send to agent** marks the thread read again once the comments are in it, as it did before bb 0.50.
+- On bb 0.51, **Apply suggestion** and **Revert…** change the right file in a project that is a
+  folder inside its repository, rather than looking for it one folder off.
+
 ## 0.5.1
 
 ### Fixed

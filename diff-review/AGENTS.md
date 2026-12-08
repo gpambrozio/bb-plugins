@@ -54,6 +54,8 @@ specific to `diff-review`.
 | `app/open-file.ts`, `app/palette.ts` | Which version Open previews; the colour-blind colours. |
 | `app/pull-bar.tsx`, `app/pull-dialog.tsx`, `app/submit-dialog.tsx` | A pull request's bar (Sync, Open on GitHub, Submit), picking one by address, and the Submit dialog with the verdict. |
 | `app/reviews.ts`, `app/reviews-page.tsx`, `app/thread-info.tsx`, `app/open-overlay.tsx` | The Reviews page (sidebar, title, badge), the thread Info row, and the overlay that answers `bb diff-review open`. The badge counts exactly the reviews the page lists (`counts(null)` sums `listReviews`), so a review whose workspace is archived, which the page leaves out because it can no longer be loaded, is not counted; the store keeps it. The badge's every refresh costs what the page's does (a `threads.get` per listed review). `app/orphans.tsx`: the reviews the page leaves out *and* whose workspace bb says is destroyed (`orphanReviews`), counted under the list with Delete…, which confirms first. Deletion is only ever the user's: `deleteOrphanReviews` checks each id again and deletes only those still orphans that the page offered (`deleteSession`, which takes every table's rows; open runs close and their threads are archived). A workspace bb cannot be asked about is not taken for gone. A review keeps any run (not closed) that still has a worker, in any workspace: one still starting (running, no thread yet; a start that failed before it had a thread is no worker), or a thread not archived (a fixer in a worktree of its own), so the delete never cancels live work. The delete checks each review afresh right before its own delete (`orphanCheck`, workers asked last), never from one scan of them all, and skips it when its runs changed while it was checked (no await between that check and `deleteSession`). A start whose run row is gone when bb is asked, or when bb answers, refuses and archives the thread it got. |
+| `app/thread-context.tsx` | The Review item in the thread's context: bb 0.51's `experimental_threadContextItem` (a card row whenever the workspace has comment threads, a banner segment only while some are open), else bb 0.50's `experimental_threadContextCardRow`, else nothing; each slot is looked up before it is called. |
+| `shared/repos.ts` | A thread's repositories as bb 0.51's Git plugin lists them, `locateRepoPath` (its `locateGitDiffRepoPath`) and the file list's repository headings. No SDK import. |
 | `app/thread-card.tsx`, `app/comment-composer.tsx` | A thread and its comments; the box comments are written in. |
 | `app/view-memory.ts` | The view picked in a thread's Review tab, kept in `localStorage` per bb thread with the `params` target the tab was opened on: bb mounts the tab anew whenever its thread is opened, so without it the picker went back to the default. A tab opened on another view starts there; a kept view the server can no longer read (`unavailable`), or a pull request's that is no longer open (`keptViewGone`), is forgotten and the tab starts over on the default. The first load's own pick is not kept. |
 | `app/view-state.tsx`, `app/scroll-memory.ts` | What the tab keeps per thread and view (unsent comments, folds, scroll place as file + offset) and its saving; restoring the scroll place while patches load (`app/scroll-within.ts`'s hold). |
@@ -288,6 +290,39 @@ so the file's `revision` is not sent. A read that fails gives the view no boxes 
 `viewedError`, never a failed load; it is the one GitHub read `getReview`'s signal abandons, since it
 writes nothing. The fake `gh` checks these requests against `server/testing/github-schema.ts`;
 re-record that slice by introspection (`__type(name: …)`, read only) when a request changes.
+
+**A thread's other repositories are reviewed as bb's Changes panel shows them.** From bb 0.51 (get-bb/bb#8065,
+#8007, #8062) the Git plugin's `files` lists every repository of the thread — the workspace's own
+(label `""`), a project's extra folders and repositories found inside the workspace — in one list, and
+`repos` beside it; a path outside the workspace's own repository is `<label>/<path>`, the label being the
+repository's folder relative to the workspace (`../shared`) or its absolute path. `patches`,
+`fileSide` and the Viewed calls take those paths as they are, so the view, comments, anchors and
+Viewed need nothing of their own; the tab groups the files under a heading per repository when there
+are two or more (`repoHeaders`). What touches the disk resolves the path first (`repoPlace` in
+`server/diff.ts`, through the `repos` call): a suggestion is read and written with that repository's
+top level as `rootPath`, and Revert runs git in that repository on the path inside it. The workspace's
+own files go through it too, because bb 0.51 lists them relative to the repository's top level, which
+is not the workspace's folder when a project is a subfolder of its repository. A bb without `repos`
+(before 0.51) or a failed call leaves every path the workspace's own. A path with a `..` segment
+inside its repository is refused. The ignore patterns judge each file by its path inside its
+repository. The host entry's views (staged, unstaged, range, pull request) read the workspace's own
+repository only, and a workspace that is not a repository itself is still refused (`workspaceOf`),
+although bb 0.51's Changes panel shows the repositories inside such a folder. The AI runs' prompts
+(`server/run-prompts.ts`) still name one `git diff` in the workspace, so a reviewer reads only the
+workspace's own repository; the comments sent to an agent name every file by its listed path, which is
+relative to the workspace and so reaches the other repositories too.
+
+**Send to agent marks the thread read.** bb 0.50 (get-bb/bb#7456) stopped marking a thread read for
+a message a plugin sends, and asks a plugin that relays the person's own words to call
+`threads.markRead`. bb's open thread view marks a thread read only when it opens, when its attention
+changes (a turn ending, not a message sent) or when the user becomes active again, so a thread already
+unread when Send is clicked (a turn that ended while the window was in the background) stayed unread
+beside the Review tab. `send` marks it read after a `sent` delivery; a queued one is left for the turn
+it waits behind, and a failed mark is logged, never the send's failure.
+
+**bb 0.51 renamed the callback contexts' panel** (get-bb/bb#7853): `ctx.panel`, with `ctx.experimental_panel`
+still passed; bb 0.48–0.50 pass only the old name. `contextPanel` (`app/tab.ts`) reads both, the old
+one by key, because bb's build warns at any `.experimental_panel` in the source, a fallback included.
 
 **The tab is an `experimental_tab`, the button the old `experimental_threadHeaderAction` slot, both
 opened through the panel controller.** bb 0.48 retired `threadPanelAction`,

@@ -6,6 +6,7 @@ import type { ProviderInfo } from "@get-bb/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import plugin, { diffReviewPlugin } from "./server";
+import { repoPlace } from "./server/diff";
 import { REPORT_LINE } from "./server/run-prompts";
 import { placeThread } from "./shared/anchors";
 import { parsePatchLines } from "./shared/patch-lines";
@@ -44,6 +45,12 @@ function environment(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** The thread's repositories when it has a second one (`Setup.sharedRepo`), as bb 0.51's Git plugin lists them. */
+const REPOS = [
+  { label: "", rootPath: "/work/repo", source: "main" },
+  { label: "../shared", rootPath: "/work/shared", source: "folder" },
+];
+
 const PATCH = ["diff --git a/src/a.ts b/src/a.ts", "--- a/src/a.ts", "+++ b/src/a.ts", "@@ -1,2 +1,2 @@", " const a = 1;", "-const b = 2;", "+const b = 3;", ""].join("\n");
 
 interface Setup {
@@ -80,6 +87,14 @@ interface Setup {
   headFiles?: Record<string, string>;
   /** Views (`uncommitted`, `branch_committed`, …) whose diff has no files. */
   emptyTargets?: string[];
+  /** How bb delivers a send (`sent` unless given), and whether marking the thread read then fails. */
+  sendDelivery?: "sent" | "queued";
+  markReadFails?: boolean;
+  /**
+   * A second repository the thread works in (bb 0.51): an extra folder at `/work/shared`, labelled
+   * `../shared`, with one changed file. Without it, bb answers `repos` as bb before 0.51 does: no such call.
+   */
+  sharedRepo?: boolean;
   /** The permission modes each provider supports, as `providers.list` reports them; every mode when unlisted. */
   providerModes?: Record<string, ("auto" | "accept-edits" | "full")[]>;
 }
@@ -146,13 +161,24 @@ async function setup(options: Setup = {}) {
             entry("package-lock.json", "modified", 9, 9, "auto", "tracked"),
             entry("big.txt", "added", 9000, 0, "on_demand", "untracked"),
             ...(workspace.extraFile ? [entry("src/new.ts", "added", 3, 0, "auto", "untracked")] : []),
+            ...(options.sharedRepo === true && target !== "commit" ? [entry("../shared/src/b.ts", "modified", 1, 1, "auto", "tracked")] : []),
           ],
-          initialPatches: empty ? [] : [{ path: "src/a.ts", patch: PATCH, truncated: false }],
+          initialPatches: empty
+            ? []
+            : [
+                { path: "src/a.ts", patch: PATCH, truncated: false },
+                // bb prefixes the listed path, not the patch's text, which stays the repository's own.
+                ...(options.sharedRepo === true && target !== "commit" ? [{ path: "../shared/src/b.ts", patch: PATCH.replaceAll("src/a.ts", "src/b.ts"), truncated: false }] : []),
+              ],
           mergeBaseRef: null,
           shortstat: "",
           truncated: false,
+          ...(options.sharedRepo === true ? { repos: REPOS.map((repo) => ({ ...repo, error: null })) } : {}),
         };
       }
+      case "repos":
+        if (options.sharedRepo !== true) throw new Error("Unknown plugin RPC method: repos");
+        return { repos: REPOS };
       case "patches":
         return Object.fromEntries(
           (input.keys as string[]).map((key) => {
@@ -220,7 +246,11 @@ async function setup(options: Setup = {}) {
         getPluginMetadata: async ({ threadId }: { threadId: string }) => spawnedMetadata[threadId] ?? {},
         send: async () => {
           if (options.sendFails === true) throw new Error("thread is archived");
-          return { ok: true as const, delivery: "sent" as const };
+          return { ok: true as const, delivery: options.sendDelivery ?? ("sent" as const) };
+        },
+        markRead: async ({ threadId }: { threadId: string }) => {
+          if (options.markReadFails === true) throw new Error("bb is busy");
+          return { threadId, lastReadAt: 2, latestAttentionAt: 1 } as never;
         },
         spawn: async (input: { pluginMetadata?: Record<string, unknown> }) => {
           await options.holdSpawn?.();
@@ -562,6 +592,73 @@ describe("changing the workspace from the tab", () => {
     await rpc("revertChanges", { threadId: THREAD, path: "big.txt", revision: "rev-big-1", hunks: null });
     expect(hostCalls.at(-1)).toMatchObject({ method: "revert", input: { path: "big.txt", hunks: null, patch: null } });
     expect(writes).toEqual([]);
+  });
+
+  it("lists another of the thread's repositories' files under its label, with bb's list of repositories", async () => {
+    const { view } = await setup({ sharedRepo: true });
+    const result = await view();
+    expect(result.files.map((file) => [file.path, file.patch !== null])).toEqual([
+      ["src/a.ts", true],
+      ["package-lock.json", false],
+      ["big.txt", false],
+      ["../shared/src/b.ts", true],
+    ]);
+    expect(result.repos).toEqual([
+      { label: "", rootPath: "/work/repo", source: "main", error: null },
+      { label: "../shared", rootPath: "/work/shared", source: "folder", error: null },
+    ]);
+    // The ignore patterns judge another repository's file by its path inside that repository.
+    const ignoring = await setup({ sharedRepo: true, diffityignore: "src/b.ts\n" });
+    expect((await ignoring.view()).ignoredPaths).toEqual(["../shared/src/b.ts"]);
+    // Without bb 0.51's list, a view has none, as before.
+    expect((await (await setup()).view()).repos).toEqual([]);
+  });
+
+  it("applies a suggestion on another repository's file in that repository", async () => {
+    const { rpc, view, files, harness } = await setup({ sharedRepo: true, files: { "/work/shared/src/b.ts": "const a = 1;\nconst b = 3;\n" } });
+    const { sessionId } = await view();
+    const made = ((await rpc("createThread", { sessionId, filePath: "../shared/src/b.ts", side: "new", startLine: 2, endLine: 2, severity: null, anchorContent: "const b = 3;", body: suggestion("const b = 4;") })) as { thread: ReviewThread }).thread;
+    await rpc("applySuggestion", { threadId: THREAD, reviewThreadId: made.id, commentId: made.comments[0]!.id, startLine: 2, endLine: 2, expected: "const b = 3;", code: "const b = 4;\n" });
+    expect(files["/work/shared/src/b.ts"]).toBe("const a = 1;\nconst b = 4;\n");
+    const write = harness.inspection.sdk.callsTo("files.write").at(-1)![0] as { path: string; rootPath: string };
+    expect([write.path, write.rootPath]).toEqual(["/work/shared/src/b.ts", "/work/shared"]);
+  });
+
+  it("applies a suggestion in the workspace's own checkout on a bb with no list of repositories", async () => {
+    const { rpc, view, harness } = await setup({ files: { "/work/repo/src/a.ts": "const a = 1;\nconst b = 3;\n" } });
+    const { sessionId } = await view();
+    const made = ((await rpc("createThread", { sessionId, filePath: "src/a.ts", side: "new", startLine: 2, endLine: 2, severity: null, anchorContent: "const b = 3;", body: suggestion("const b = 4;") })) as { thread: ReviewThread }).thread;
+    await rpc("applySuggestion", { threadId: THREAD, reviewThreadId: made.id, commentId: made.comments[0]!.id, startLine: 2, endLine: 2, expected: "const b = 3;", code: "const b = 4;\n" });
+    const write = harness.inspection.sdk.callsTo("files.write").at(-1)![0] as { path: string; rootPath: string };
+    expect([write.path, write.rootPath]).toEqual(["/work/repo/src/a.ts", "/work/repo"]);
+  });
+
+  it("reverts another repository's file with git in that repository, on the path inside it", async () => {
+    const { rpc, hostCalls } = await setup({ sharedRepo: true });
+    await rpc("revertChanges", { threadId: THREAD, path: "../shared/src/b.ts", revision: "rev-../shared/src/b.ts", hunks: [0] });
+    expect(hostCalls.at(-1)).toEqual({
+      method: "revert",
+      hostId: "host_1",
+      input: { root: "/work/shared", path: "src/b.ts", revision: "rev-../shared/src/b.ts", hunks: [0], patch: PATCH.replaceAll("src/a.ts", "src/b.ts") },
+    });
+  });
+
+  it("places a listed path in its repository, and refuses one that would leave it", async () => {
+    const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const checkout = environment();
+    const git = (repos: unknown) => ({ repos: async () => (repos instanceof Error ? Promise.reject(repos) : repos) }) as never;
+    const listed = git([...REPOS, { label: "/Volumes/other", rootPath: "/Volumes/other", source: "folder" }]);
+    expect(await repoPlace(listed, log as never, checkout as never, "src/a.ts")).toEqual({ root: "/work/repo", path: "src/a.ts", absolute: "/work/repo/src/a.ts" });
+    expect(await repoPlace(listed, log as never, checkout as never, "../shared/src/b.ts")).toEqual({ root: "/work/shared", path: "src/b.ts", absolute: "/work/shared/src/b.ts" });
+    expect(await repoPlace(listed, log as never, checkout as never, "/Volumes/other/x.ts")).toEqual({ root: "/Volumes/other", path: "x.ts", absolute: "/Volumes/other/x.ts" });
+    for (const escape of ["../shared/../../etc/passwd", "../elsewhere/x.ts", "src/../../x", "/etc/passwd", ""]) {
+      expect(await repoPlace(listed, log as never, checkout as never, escape)).toBeNull();
+    }
+    // A bb that cannot list them (before 0.51): the workspace's own checkout, and a debug line.
+    const old = git(new Error("Unknown plugin RPC method: repos"));
+    expect(await repoPlace(old, log as never, checkout as never, "src/a.ts")).toEqual({ root: "/work/repo", path: "src/a.ts", absolute: "/work/repo/src/a.ts" });
+    expect(await repoPlace(old, log as never, checkout as never, "../shared/src/b.ts")).toBeNull();
+    expect(log.debug).toHaveBeenCalled();
   });
 
   it("passes the host's refusal on as a conflict", async () => {
@@ -1868,6 +1965,25 @@ describe("sending to the agent and its answers", () => {
     expect(text).toContain("> Why 3?");
     expect(text).toContain("## Review summary\n\nKeep it small.");
     expect(text).toContain("bb diff-review reply <thread-id> --text-base64-stdin");
+  });
+
+  it("marks the thread read once the message is in, as bb 0.50 no longer does for a plugin's send", async () => {
+    const { harness } = await sent();
+    expect(harness.inspection.sdk.callsTo("threads.markRead").map((call) => call[0])).toEqual([{ threadId: THREAD }]);
+  });
+
+  it("leaves the read state alone while the message waits in the queue", async () => {
+    const { harness, result } = await sent({ sendDelivery: "queued" });
+    expect(result).toEqual({ delivery: "queued", count: 1 });
+    expect(harness.inspection.sdk.callsTo("threads.markRead")).toEqual([]);
+  });
+
+  it("keeps a send that bb could not mark read, and logs why", async () => {
+    const { rpc, sessionId, result, harness } = await sent({ markReadFails: true });
+    expect(result).toEqual({ delivery: "sent", count: 1 });
+    const [thread] = ((await rpc("listThreads", { sessionId })) as { threads: ReviewThread[] }).threads;
+    expect(thread!.delivery).toMatchObject({ state: "sent", threadId: THREAD });
+    expect(harness.inspection.logEntries.some((entry) => entry.level === "warn" && entry.message === `Could not mark ${THREAD} read after a send: bb is busy`)).toBe(true);
   });
 
   it("marks the threads as sent to that thread", async () => {

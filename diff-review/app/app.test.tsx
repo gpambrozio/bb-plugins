@@ -130,6 +130,7 @@ const VIEW: Extract<ReviewView, { ok: true }> = {
   viewable: true,
   pullRequest: null,
   branchPullRequest: null,
+  repos: [],
   files: [
     {
       path: "src/a.ts",
@@ -212,6 +213,10 @@ describe("the app", () => {
     expect(action.label).toBe("Review");
     await action.run({ requestRename: () => undefined });
     expect(calls).toEqual([{ tab: { id: "review", context: { kind: "thread" }, availability: "action" } }]);
+    // bb 0.51 hands the thread action's item `panel`.
+    const renamed = actions[0]!.item({ thread: { id: "thr_1" }, data: undefined, panel })!;
+    await renamed.run({ requestRename: () => undefined });
+    expect(calls).toHaveLength(2);
   });
 });
 
@@ -227,6 +232,23 @@ describe("the palette's commands, find and Go to", () => {
     const calls: unknown[] = [];
     registered.find((command) => command.id === "go-to")!.run({ threadId: "thr_1", projectId: null, experimental_panel: { openTab: (options: unknown) => (calls.push(options), true) } });
     expect(calls).toEqual([{ tab: { id: "review", context: { kind: "thread" }, availability: "action" } }]);
+  });
+
+  it("opens the tab through bb 0.51's `panel`, and the older `experimental_panel` on bb 0.48–0.50", async () => {
+    const registered: { id: string; run(context: unknown): void }[] = [];
+    const definition = (await import("../app")).default as unknown as { setup(builder: unknown): void };
+    const slots = new Proxy({}, { get: () => () => undefined });
+    definition.setup({ slots, commands: { register: (command: (typeof registered)[number]) => registered.push(command) }, composer: { customize: () => undefined } });
+    const open = registered.find((command) => command.id === "open")!;
+    const calls: string[] = [];
+    const panel = (name: string) => ({ openTab: () => (calls.push(name), true) });
+    open.run({ threadId: "thr_1", projectId: null, panel: panel("panel") });
+    open.run({ threadId: "thr_1", projectId: null, experimental_panel: panel("experimental_panel") });
+    // bb 0.51 passes both names; the new one wins.
+    open.run({ threadId: "thr_1", projectId: null, panel: panel("both: panel"), experimental_panel: panel("both: experimental_panel") });
+    expect(calls).toEqual(["panel", "experimental_panel", "both: panel"]);
+    // A context with neither opens nothing and does not throw.
+    expect(() => open.run({ threadId: "thr_1", projectId: null })).not.toThrow();
   });
 
   it("takes a command left for it before the tab showed, and opens what it names", async () => {
@@ -590,6 +612,41 @@ describe("explanations", () => {
     await waitFor(() =>
       expect(slot.inspection.rpcCalls.find((call) => call.method === "startExplain")?.input).toMatchObject({ filePath: "src/a.ts", side: "new", startLine: 1, endLine: 2, code: "const a = 1;\nconst b = 3;" }),
     );
+  });
+});
+
+describe("a thread with more than one repository", () => {
+  const MAIN = { label: "", rootPath: "/work/repo", source: "main", error: null };
+  const SHARED = { label: "../shared", rootPath: "/work/shared", source: "folder", error: null };
+  const sharedFile = (name: string) => ({ ...VIEW.files[0]!, path: `../shared/${name}`, revision: `rev-${name}`, patch: PATCH.replaceAll("src/a.ts", name) });
+
+  it("groups the files under a heading per repository, as bb's Changes panel does", async () => {
+    render({ getReview: () => ({ ...VIEW, threads: [], repos: [MAIN, SHARED], files: [VIEW.files[0]!, sharedFile("lib.ts"), sharedFile("util.ts")] }) });
+    const headings = await waitFor(() => {
+      const found = Array.from(document.querySelectorAll("[data-repo-header]"));
+      expect(found).toHaveLength(2);
+      return found;
+    });
+    expect(headings.map((heading) => [heading.getAttribute("data-repo-header"), heading.textContent])).toEqual([
+      ["/work/repo", "repo1 file"],
+      ["/work/shared", "../shared2 files"],
+    ]);
+  });
+
+  it("draws no heading for a thread with one repository, or a view read before repositories were listed", async () => {
+    render({ getReview: () => ({ ...VIEW, repos: [MAIN] }) });
+    expect(await screen.findByText(/1 file ·/)).toBeTruthy();
+    expect(document.querySelectorAll("[data-repo-header]")).toHaveLength(0);
+    cleanup();
+    const { repos: _repos, ...older } = VIEW;
+    render({ getReview: () => older });
+    expect(await screen.findByText(/1 file ·/)).toBeTruthy();
+    expect(document.querySelectorAll("[data-repo-header]")).toHaveLength(0);
+  });
+
+  it("says which repository's changes could not be read", async () => {
+    render({ getReview: () => ({ ...VIEW, repos: [MAIN, { ...SHARED, error: "not a git repository" }] }) });
+    expect(await screen.findByText("Couldn't read the changes in ../shared: not a git repository")).toBeTruthy();
   });
 });
 

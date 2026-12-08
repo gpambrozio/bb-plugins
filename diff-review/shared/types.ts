@@ -11,6 +11,7 @@ import { z } from "zod";
 
 import { rangeText, revisionSchema } from "./git-spec";
 import { pullDetailsSchema, pullRefSchema, pullText } from "./github";
+import { diffRepoSchema } from "./repos";
 
 /** The file path of a thread about the whole diff rather than one file. */
 export const GENERAL_PATH = "__general__";
@@ -317,6 +318,8 @@ export const reviewViewSchema = z.discriminatedUnion("ok", [
       files: z.array(diffFileSchema),
       /** Changed files left out by the ignore patterns. */
       ignoredPaths: z.array(z.string()),
+      /** The thread's repositories the files come from (bb 0.51); empty when only the workspace's own is read. */
+      repos: z.array(diffRepoSchema),
       truncated: z.boolean(),
       threads: z.array(reviewThreadSchema),
       /** The session's AI runs not yet closed, newest first. */

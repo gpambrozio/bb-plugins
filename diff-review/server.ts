@@ -91,7 +91,7 @@ async function plugin(bb: BbPluginApi, deps: { gh?: GhRunner }) {
   const runs = new RunService(bb, store, service, () => settings.get());
   service.onUserComment = (thread, body, viewerThreadId) => runs.onUserComment(thread, body, viewerThreadId);
   bb.onDispose(() => service.dispose());
-  const edits = new WorkspaceEdits(bb.sdk, store, service.git, createHostRevert(bb), (environmentId, sessionId) => service.workspaceEdited(environmentId, sessionId));
+  const edits = new WorkspaceEdits(bb.sdk, bb.log, store, service.git, createHostRevert(bb), (environmentId, sessionId) => service.workspaceEdited(environmentId, sessionId));
 
   bb.rpc.register(rpcContract, refusing<typeof rpcContract>({
     getReview: ({ threadId, target, autoTarget, reason, tab, ignoreWhitespace }, ctx) =>
