@@ -3,11 +3,12 @@
  *
  * bb 0.48 opens a tab through the panel controller of the surface asking
  * (`experimental_useAppPanel()` in a component; a command's context carries it
- * as `experimental_panel`, renamed `panel` in bb 0.51). bb 0.45–0.47 have no
- * controller, and open a thread panel action by its id instead
- * (`useBbNavigate().openThreadPanel`, a command's `openPanel`), names gone from
- * the SDK's types since then. Each caller hands over the controller when bb has
- * one, and the old opener otherwise.
+ * as `experimental_panel`, renamed `panel` in bb 0.51). bb 0.45–0.47 have the
+ * hook too, but their controller has no `openTab` (`{ openFixedTab }`, plus
+ * `experimental_openTab` in 0.47), and open a thread panel action by its id
+ * instead (`useBbNavigate().openThreadPanel`, a command's `openPanel`), names
+ * gone from the SDK's types since then. Each caller hands over the controller
+ * when it can open a tab, and the old opener otherwise.
  */
 import {
   experimental_useAppPanel,
@@ -52,23 +53,24 @@ type AnyCommandContext = Partial<Pick<PluginCommandContext, "panel">> & {
   openPanel?: LegacyPanelOpener;
 };
 
+/**
+ * A controller that can open a tab (bb 0.48 and newer), or null: bb 0.45–0.47's
+ * controller has no `openTab`.
+ */
+export function tabOpener(candidate: unknown): ExperimentalPanelController | null {
+  const panel = candidate as Partial<ExperimentalPanelController> | null | undefined;
+  return typeof panel?.openTab === "function" ? (panel as ExperimentalPanelController) : null;
+}
+
 /** Opens the tab from a palette command, on the surface that ran it. */
 export function openSkillsTabFrom(context: PluginCommandContext): boolean {
   const any = context as AnyCommandContext;
-  return openSkillsTab(any.panel ?? any.experimental_panel ?? null, any.openPanel ?? null);
+  return openSkillsTab(tabOpener(any.panel ?? any.experimental_panel), any.openPanel ?? null);
 }
 
-/**
- * The surface's panel controller, or null on bb 0.45–0.47: the SDK's shim
- * throws for a member the app runtime lacks, before it calls any hook, so the
- * hooks a component calls stay the same from render to render.
- */
+/** The surface's panel controller when it can open a tab, or null on bb 0.45–0.47. */
 export function usePanelController(
-  useAppPanel: () => ExperimentalPanelController = experimental_useAppPanel,
+  useAppPanel: () => unknown = experimental_useAppPanel,
 ): ExperimentalPanelController | null {
-  try {
-    return useAppPanel();
-  } catch {
-    return null;
-  }
+  return tabOpener(useAppPanel());
 }

@@ -1,7 +1,18 @@
 import type { ExperimentalPanelController, PluginCommandContext } from "@get-bb/plugin-sdk/app";
 import { describe, expect, it, vi } from "vitest";
 
-import { openSkillsTab, openSkillsTabFrom, SKILLS_TAB, usePanelController } from "./open-tab";
+import { openSkillsTab, openSkillsTabFrom, SKILLS_TAB, tabOpener, usePanelController } from "./open-tab";
+
+/**
+ * `experimental_useAppPanel()`'s answer on older bb: `{ openFixedTab }` in 0.45
+ * and 0.46 (apps/app/src/lib/plugin-sdk-hooks.ts at desktop-v0.45.0), plus
+ * `experimental_openTab` in 0.47 (packages/plugin-sdk/src/app-contract.ts at
+ * desktop-v0.47.0). Neither has `openTab`.
+ */
+const OLD_CONTROLLERS = {
+  "0.45–0.46": { openFixedTab: vi.fn(() => true) },
+  "0.47": { openFixedTab: vi.fn(() => true), experimental_openTab: vi.fn(() => true) },
+};
 
 function panelAnswering(accepted: boolean) {
   return { openTab: vi.fn(() => accepted) } as unknown as ExperimentalPanelController & {
@@ -70,11 +81,37 @@ describe("usePanelController", () => {
     expect(usePanelController(() => panel)).toBe(panel);
   });
 
-  // The SDK's shim throws for a member the app runtime lacks.
-  it("is null on bb 0.45–0.47", () => {
-    const missing = () => {
-      throw new Error("@get-bb/plugin-sdk/app: experimental_useAppPanel needs the bb app's plugin runtime.");
-    };
-    expect(usePanelController(missing)).toBeNull();
+  // bb 0.45–0.47 have the hook, but its controller cannot open an action tab.
+  it("is null for bb 0.45–0.47's controllers, which have no openTab", () => {
+    expect(usePanelController(() => OLD_CONTROLLERS["0.45–0.46"])).toBeNull();
+    expect(usePanelController(() => OLD_CONTROLLERS["0.47"])).toBeNull();
+  });
+
+  it("hands the old opener the title and params where the controller cannot open a tab", () => {
+    for (const old of Object.values(OLD_CONTROLLERS)) {
+      const legacy = vi.fn(() => true);
+      const request = { title: "Skills: deploy", params: { skill: { kind: "discovered", id: "personal:/skills:deploy" } } };
+      // What the composer popup does with the hook's answer and navigation's opener.
+      expect(openSkillsTab(usePanelController(() => old), legacy, request)).toBe(true);
+      expect(legacy).toHaveBeenCalledWith({ actionId: "skills", ...request });
+      expect(old.openFixedTab).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe("tabOpener", () => {
+  it("passes a controller that can open a tab, and nothing else", () => {
+    const panel = panelAnswering(true);
+    expect(tabOpener(panel)).toBe(panel);
+    expect(tabOpener(OLD_CONTROLLERS["0.47"])).toBeNull();
+    expect(tabOpener(undefined)).toBeNull();
+    expect(tabOpener(null)).toBeNull();
+  });
+
+  it("falls back to openPanel when a command's context carries an old controller", () => {
+    const openPanel = vi.fn(() => true);
+    const context = { threadId: "thr_example", projectId: null, experimental_panel: OLD_CONTROLLERS["0.47"], openPanel };
+    expect(openSkillsTabFrom(context as unknown as PluginCommandContext)).toBe(true);
+    expect(openPanel).toHaveBeenCalledWith({ actionId: "skills" });
   });
 });

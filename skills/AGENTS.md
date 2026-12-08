@@ -72,11 +72,12 @@ else.
 **The tab opens through bb's panel controller, with the older openers as a fallback.** bb 0.48 (SDK
 0.6.88) opens a tab through the panel controller of the surface asking: `experimental_useAppPanel()` in
 the composer popup, and a palette command's context (`experimental_panel`, renamed `panel` in bb
-0.51). bb 0.45–0.47 have no controller and open a thread panel action by its id
+0.51). bb 0.45–0.47 have `experimental_useAppPanel()` too, but its controller has no `openTab` (`{
+openFixedTab }`, plus `experimental_openTab` in 0.47), so they open a thread panel action by its id
 (`useBbNavigate().openThreadPanel`, the command's `openPanel`), names the SDK's types dropped and bb 0.51
-runs only through adapters. `app/open-tab.ts` takes the controller when there is one and the old opener
-otherwise; `usePanelController` reads the shim's throw on bb 0.45–0.47 as "none", which happens before
-any hook runs, so a component's hooks stay the same. Reading `experimental_panel` and registering
+runs only through adapters. `app/open-tab.ts` takes a controller only when it has `openTab`
+(`tabOpener`), and the old opener otherwise. A controller that merely exists is not enough: on bb
+0.45–0.47 calling its `openTab` throws. Reading `experimental_panel` and registering
 `threadPanelAction` make `bb plugin build` warn on bb 0.51; both warnings are the price of
 `engines.bb >=0.45`. Drop the fallbacks, and the warnings with them, when the plugin needs bb 0.51.
 
