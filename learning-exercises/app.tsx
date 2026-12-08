@@ -1,13 +1,14 @@
 // learning-exercises — the app entry.
 //
 // The offer banner above a thread's composer, the exercise card and its settled row in the transcript,
-// the agent's feedback as a card above its turn's last message, the Learning tab on the tab bar of every listed thread's side panel, "Learning offers" in the thread menu, and the list of projects with no offers under the
+// the agent's feedback as a card above its turn's last message, the Learning tab on the tab bar of every listed thread's side panel, "Learning offers" in the thread menu, the thread's session or offer in bb's thread context card, and the list of projects with no offers under the
 // plugin's settings. See AGENTS.md.
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 
 import { CARD_RENDERER_ID } from "./shared/types";
 import { OfferBanner } from "./app/banner";
 import { ExerciseCard } from "./app/card";
+import { registerContextItem } from "./app/context-item";
 import { FEEDBACK_METADATA_ID, FeedbackAboveMessage } from "./app/feedback";
 import { ORIENTATION_TAB_ID } from "./app/orientation-ids";
 import { OrientationTab } from "./app/orientation-tab";
@@ -58,4 +59,6 @@ export default definePluginApp((app) => {
     item: offersItem,
   });
   app.slots.settingsSection({ id: "never-projects", component: NeverProjectsSection });
+  // The thread's session or offer in bb's thread context card (bb 0.51; feature-checked).
+  registerContextItem(app.slots);
 });

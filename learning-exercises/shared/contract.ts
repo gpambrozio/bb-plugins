@@ -44,6 +44,14 @@ export const rpcContract = {
   sessionDetail: { input: SessionRef, output: z.object({ session: SessionSchema, exercises: z.array(ExerciseSchema), workspace: WorkspaceSchema.nullable() }), tags },
   /** The feedback cards of the sessions run in a thread, for its chat (`app/feedback.tsx`). */
   feedbackCards: { input: ThreadRef, output: z.object({ cards: z.array(FeedbackCardSchema) }), tags },
+  /**
+   * Records the message a feedback card is drawn above (bb's `messageSeq`), so the Learning tab can open the
+   * thread there; `placed` is false when it changed nothing.
+   */
+  placeFeedback: {
+    input: ThreadRef.extend({ sessionId: z.string().min(1), ordinal: z.number().int().min(1), messageSeq: z.number().int().min(0) }),
+    output: z.object({ placed: z.boolean() }),
+  },
   /** Topics the tab offers for a manual start, from the thread's own data. */
   topicChoices: { input: ThreadRef, output: z.object({ choices: z.array(TopicChoiceSchema) }), tags },
   /** Claims an offer for display; an unseen offer is drawn only once this answers `visible: true`. */

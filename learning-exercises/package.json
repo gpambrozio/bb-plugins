@@ -1,6 +1,6 @@
 {
   "name": "@gpambrozio/bb-plugin-learning-exercises",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "keywords": [
     "learning",
     "exercises",
@@ -75,7 +75,7 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.104",
+    "@get-bb/plugin-sdk": "0.6.216",
     "@pierre/diffs": "1.5.1",
     "@radix-ui/react-alert-dialog": "^1.1.19",
     "@radix-ui/react-context-menu": "^2.3.3",

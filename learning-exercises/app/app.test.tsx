@@ -16,6 +16,9 @@ import { FileRef, looksLikeFileRef, markdownDocument, parseFileRef, workspacePat
 import { SettledRow } from "./settled-row";
 import { LEARNING_FIXED_TAB, LEARNING_ON_DEMAND_TAB, LearningOnDemandTab, LearningTab, useLearningOnDemandVisible, useLearningTabVisible, useOneLearningTab } from "./tab";
 import { offersItem } from "./thread-action";
+import { contextSummary, LearningContextRow, registerContextItem } from "./context-item";
+import { lastSeq, linkSeq, openThreadAt } from "./message-link";
+import type { PluginAppSlots } from "@get-bb/plugin-sdk/app";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
 // The harness's Markdown drops `experimental_document`; this one shows what bb would resolve links against.
@@ -139,7 +142,7 @@ describe("the banner", () => {
     renderSlot<object, RpcContract>({ component: OfferBanner }, {}, {
       rpc: rpc as never,
       experimental_rpcContract: rpcContract,
-      composer: { scope: { kind: "thread", threadId: WORK } },
+      composer: { scope: { kind: "thread", threadId: WORK, projectId: "proj_1", environmentId: "env_1" } },
       sidebarThreads: { status: "ready", threads: [thread] },
     });
 
@@ -164,7 +167,7 @@ describe("the banner", () => {
           offerSeen: ({ offerId: claimed }: { offerId: string }) => new Promise((resolve) => claims.set(claimed, (visible) => resolve({ visible }))),
         } as never),
         experimental_rpcContract: rpcContract,
-        composer: { scope: { kind: "thread", threadId } },
+        composer: { scope: { kind: "thread", threadId, projectId: "proj_1", environmentId: "env_1" } },
         sidebarThreads: { status: "ready", threads: [sidebarThread({ id: threadId })] },
       });
     pane("thr_a", "off_a");
@@ -417,7 +420,7 @@ describe("one Learning tab per thread", () => {
     const slot = renderSlot<object, RpcContract>({ component: OfferBanner }, {}, {
       rpc: handlers(() => view({ offer: null })),
       experimental_rpcContract: rpcContract,
-      composer: { scope: { kind: "thread", threadId: WORK } },
+      composer: { scope: { kind: "thread", threadId: WORK, projectId: "proj_1", environmentId: "env_1" } },
       sidebarThreads: { status: "ready", threads: [sidebarThread()] },
       experimental_panel: accept,
       experimental_panelTabs: onDemandOpen(false),
@@ -577,7 +580,7 @@ describe("file references", () => {
     const slot = renderSlot<object, RpcContract>({ component: OfferBanner }, {}, {
       rpc: handlers(() => view({ offer: newFiles })),
       experimental_rpcContract: rpcContract,
-      composer: { scope: { kind: "thread", threadId: WORK } },
+      composer: { scope: { kind: "thread", threadId: WORK, projectId: "proj_1", environmentId: "env_1" } },
       sidebarThreads: { status: "ready", threads: [sidebarThread()] },
     });
     fireEvent.click(await screen.findByRole("link", { name: "stats/median.py" }));
@@ -657,8 +660,138 @@ describe("the agent's reply between questions (thread thr_f6iewpgi7a)", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggle);
     const label = await screen.findByText("Feedback");
-    expect(label.parentElement!.textContent).toContain(feedback);
+    expect(label.closest("div")!.textContent).toContain(feedback);
     expect(screen.getAllByText("Feedback")).toHaveLength(1);
     expect(screen.getByText("Not answered.")).toBeTruthy();
+  });
+});
+
+describe("a child (sub-agent) thread's Start (issue #123)", () => {
+  const renderTab = (current: ThreadView) =>
+    renderSlot({ component: LearningTab }, { threadId: WORK, environment: null }, {
+      rpc: handlers(() => current),
+      experimental_rpcContract: rpcContract,
+      sidebarThreads: { status: "ready", threads: [sidebarThread({ parentThreadId: "thr_mate" })] },
+    });
+
+  it("starts only in a side thread: no Run it in this thread", async () => {
+    renderTab(view({ eligible: false, offer: null, forkOnly: true, startNote: null }));
+    await screen.findByRole("button", { name: "Start in a side thread" });
+    expect(screen.queryByRole("button", { name: "Run it in this thread" })).toBeNull();
+  });
+
+  it("says why there is no Start when the provider cannot fork", async () => {
+    const note = "In a sub-agent thread a session runs only in a side thread, and this thread's provider cannot fork one.";
+    renderTab(view({ eligible: false, offer: null, canStart: false, sessionWhere: "here", forkOnly: true, startNote: note }));
+    await screen.findByText(note);
+    expect(screen.queryByRole("button", { name: /^Start/ })).toBeNull();
+  });
+
+  it("a top-level thread keeps Run it in this thread, also with a view from before 0.4.0", async () => {
+    renderTab(view({ offer: null }));
+    await screen.findByRole("button", { name: "Run it in this thread" });
+  });
+});
+
+describe("message links (bb 0.51's messageSeq)", () => {
+  const feedbackExercise = (ordinal: number, messageSeq: number | null | undefined) => ({
+    ordinal, type: "trace", question: `Question ${ordinal}`, files: [], askedAt: 1, answer: "x", confidence: 3, skipped: false, stuck: 0, answeredAt: 2, verdict: "correct", gap: null, form: null, fields: null, reply: `Feedback ${ordinal}`,
+    ...(messageSeq === undefined ? {} : { messageSeq }),
+  });
+
+  it("linkSeq takes a non-negative integer only, and lastSeq the newest of them", () => {
+    expect([0, 7, -1, 1.5, Number.NaN, "3", null, undefined].map(linkSeq)).toEqual([0, 7, null, null, null, null, null, null]);
+    expect(lastSeq([3, null, 9, undefined, 4])).toBe(9);
+    expect(lastSeq([null, undefined])).toBeNull();
+  });
+
+  it("openThreadAt opens the message, or the thread when there is no seq", () => {
+    const toThread = vi.fn();
+    openThreadAt({ toThread }, "thr_fork", 42);
+    openThreadAt({ toThread }, "thr_fork", null);
+    openThreadAt({ toThread }, "thr_fork", undefined);
+    expect(toThread.mock.calls).toEqual([["thr_fork", { messageSeq: 42 }], ["thr_fork"], ["thr_fork"]]);
+  });
+
+  it("the history's Show in thread opens the session thread at the feedback card's message", async () => {
+    const hosted: Session = { ...session, state: "active", pauseReason: null, asked: 2, answered: 2 };
+    const slot = renderSlot({ component: LearningTab }, { threadId: "thr_fork", environment: null }, {
+      rpc: handlers(() => view({ offer: null, hosted, canStart: false }), { sessionDetail: () => ({ session: hosted, exercises: [feedbackExercise(1, 52), feedbackExercise(2, null)], workspace: null }) }),
+      experimental_rpcContract: rpcContract,
+      sidebarThreads: { status: "ready", threads: [sidebarThread({ id: "thr_fork" })] },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /Questions and feedback so far/ }));
+    await screen.findByText("Feedback 2");
+    // Only a feedback card whose message is known gets a link.
+    const links = screen.getAllByRole("button", { name: "Show in thread" });
+    expect(links).toHaveLength(1);
+    fireEvent.click(links[0]!);
+    expect(slot.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_fork", options: { messageSeq: 52 } }]);
+  });
+
+  it("a previous session's Open thread goes back to its last feedback card, or to the thread when none is known", async () => {
+    for (const [exercises, expected] of [
+      [[feedbackExercise(1, 52), feedbackExercise(2, 61)], { method: "toThread", threadId: "thr_fork", options: { messageSeq: 61 } }],
+      [[feedbackExercise(1, undefined)], { method: "toThread", threadId: "thr_fork" }],
+    ] as const) {
+      const finished: Session = { ...session, state: "finished", pauseReason: null, finishedAt: 3 };
+      const slot = renderSlot({ component: LearningTab }, { threadId: WORK, environment: null }, {
+        rpc: handlers(() => view({ offer: null }), {
+          projectSessions: () => ({ paused: [], previous: [finished], hasMore: false }),
+          sessionDetail: () => ({ session: finished, exercises, workspace: null }),
+        }),
+        experimental_rpcContract: rpcContract,
+        sidebarThreads: { status: "ready", threads: [sidebarThread()] },
+      });
+      fireEvent.click(await screen.findByRole("button", { name: /Add median/ }));
+      await screen.findByText("Feedback 1");
+      fireEvent.click(screen.getByRole("button", { name: "Open thread" }));
+      expect(slot.navigateCalls.at(-1)).toEqual(expected);
+      cleanup();
+    }
+  });
+});
+
+describe("the thread context card (bb 0.51)", () => {
+  it("registers a card row only, and nothing on a bb without thread context items", async () => {
+    const app = await loadPluginApp(() => import("../app"));
+    expect(app.threadContextItems).toEqual([{ id: "learning", group: "learning-exercises", banner: null, card: { kind: "row", component: LearningContextRow } }]);
+    const slots = { experimental_tab: vi.fn() } as unknown as PluginAppSlots;
+    expect(() => registerContextItem(slots)).not.toThrow();
+  });
+
+  it("names the open session, or an offer already shown, and nothing otherwise", () => {
+    const open: Session = { ...session, state: "active", pauseReason: null, asked: 2, answered: 1 };
+    expect(contextSummary(view({ offer: null, hosted: open }))).toEqual({ label: "Learning: In progress", trailing: "1/2", title: "Add median · 1 of 2 answered" });
+    expect(contextSummary(view({ offer: null, started: { ...open, state: "awaiting-answer" } }))).toEqual({
+      label: "Learning: Waiting for your answer",
+      trailing: "1/2",
+      title: "Add median · 1 of 2 answered · in a side thread",
+    });
+    expect(contextSummary(view({ offer: { ...offer, seenAt: 5 } }))).toEqual({ label: "Learning: exercise offered", title: "Add median" });
+    // An offer not shown yet is the composer banner's to claim; a thread with nothing shows no row.
+    expect(contextSummary(view())).toBeNull();
+    expect(contextSummary(view({ offer: null }))).toBeNull();
+    expect(contextSummary(undefined)).toBeNull();
+  });
+
+  it("opens the Learning tab through the panel controller", async () => {
+    const openTab = vi.fn(() => true);
+    renderSlot({ component: LearningContextRow }, { threadId: WORK, projectId: "proj_1", environment: null }, {
+      rpc: handlers(() => view({ offer: null, hosted: { ...session, state: "active", pauseReason: null } })),
+      experimental_rpcContract: rpcContract,
+      experimental_panel: { openTab },
+    });
+    fireEvent.click(await screen.findByText(/Learning: In progress/));
+    expect(openTab).toHaveBeenCalledWith({ tab: LEARNING_FIXED_TAB });
+  });
+
+  it("draws nothing for a thread with no session and no shown offer", async () => {
+    const slot = renderSlot({ component: LearningContextRow }, { threadId: WORK, projectId: "proj_1", environment: null }, {
+      rpc: handlers(() => view({ offer: null })),
+      experimental_rpcContract: rpcContract,
+    });
+    await waitFor(() => expect(slot.rpcCalls.some((call) => call.method === "threadView")).toBe(true));
+    expect(slot.container.textContent).toBe("");
   });
 });
