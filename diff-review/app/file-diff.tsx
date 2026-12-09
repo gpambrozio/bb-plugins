@@ -24,6 +24,7 @@ import { revealIn, type Reveal } from "./reveal";
 import { RevertDialog } from "./revert-dialog";
 import { useNearScreen, type PatchState } from "./patch-loader";
 import { CommentComposer } from "./comment-composer";
+import { PatchBoundary } from "./patch-boundary";
 import { ThreadCard } from "./thread-card";
 import { draftKeys, useDraft, useViewState } from "./view-state";
 
@@ -274,18 +275,21 @@ export function FileDiff({ file, threads, showThreadCount, diffStyle, stalePatch
         </Button>
       </div>
     );
-  else if (file.patch === null && patchState === "missing") body = <p className="px-3 py-2 text-xs text-muted-foreground">No diff for this file now; it changed meanwhile. Reload the review.</p>;
+  // An empty patch: the file went back to unchanged between the file list and its patch (Pierre throws on one).
+  else if ((file.patch === null && patchState === "missing") || file.patch === "") body = <p className="px-3 py-2 text-xs text-muted-foreground">No diff for this file now; it changed meanwhile. Reload the review.</p>;
   else if (file.patch === null) body = <p className="min-h-16 px-3 py-2 text-xs text-muted-foreground">Loading the diff…</p>;
   else
     body = (
       <div style={palette} data-diff-palette={palette === undefined ? undefined : "colorblind"}>
-        <PatchDiff<Annotation, undefined>
-          patch={file.patch}
-          options={options}
-          lineAnnotations={annotations}
-          selectedLines={selected}
-          renderAnnotation={renderAnnotation}
-        />
+        <PatchBoundary patch={file.patch} onRetry={() => requestPatch(file.path)}>
+          <PatchDiff<Annotation, undefined>
+            patch={file.patch}
+            options={options}
+            lineAnnotations={annotations}
+            selectedLines={selected}
+            renderAnnotation={renderAnnotation}
+          />
+        </PatchBoundary>
       </div>
     );
 

@@ -1595,6 +1595,24 @@ describe("the Review tab", () => {
     expect(screen.getByTestId("patch").getAttribute("data-patch")).toBe(PATCH);
   });
 
+  it("says a file changed meanwhile when its patch comes back empty, rather than drawing it", async () => {
+    // Pierre throws on an empty patch, which took the whole tab down: a file that went back to
+    // unchanged between the file list and its patch (an agent's sandbox adds and removes files).
+    const unloaded = { ...VIEW.files[0]!, patch: null, loadMode: "on_demand" as const };
+    renderSlot(
+      { component: ReviewPanel },
+      { threadId: "thr_1", environment: ENVIRONMENT, params: null },
+      {
+        rpc: {
+          getReview: () => ({ ...VIEW, threads: [], files: [unloaded] }),
+          loadPatches: () => ({ patches: [{ path: "src/a.ts", patch: "", truncated: false }] }),
+        },
+      },
+    );
+    await screen.findByText("No diff for this file now; it changed meanwhile. Reload the review.");
+    expect(screen.queryByTestId("patch")).toBeNull();
+  });
+
   it("offers to try again when a patch fails to load, and says why a file has no diff", async () => {
     const view = {
       ...VIEW,

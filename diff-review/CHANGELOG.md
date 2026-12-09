@@ -5,6 +5,15 @@ Notable changes to `diff-review`. The other plugins in this repository version s
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.6.1
+
+### Fixed
+
+- The Review tab no longer stops with "plugin diff-review crashed" until bb restarts when a file goes
+  back to unchanged while its diff loads. That happens often when an agent's sandboxed commands add
+  and remove files in the workspace. The file now says it changed meanwhile, and any other diff the
+  tab cannot draw shows an error and Try again in that file only.
+
 ## 0.6.0
 
 ### Added
