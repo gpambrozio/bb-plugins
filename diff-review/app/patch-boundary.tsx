@@ -8,7 +8,7 @@ import { Component, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 
 interface Props {
-  /** The patch drawn: a new one (a reload) clears the error and tries again. */
+  /** The patch drawn: a new one (a reload) clears the error and draws again. */
   patch: string;
   onRetry: () => void;
   children: ReactNode;
@@ -25,6 +25,13 @@ export class PatchBoundary extends Component<Props, { error: Error | null; patch
     return props.patch === state.patch ? null : { error: null, patch: props.patch };
   }
 
+  // Draws the same patch again at once (what threw may have passed), and asks for a fresh one. One that
+  // still throws settles back on the error: nothing clears it again until a new patch or another click.
+  private retry = () => {
+    this.setState({ error: null });
+    this.props.onRetry();
+  };
+
   componentDidCatch(error: unknown) {
     console.warn("[diff-review] could not draw a file's diff", error);
   }
@@ -34,7 +41,7 @@ export class PatchBoundary extends Component<Props, { error: Error | null; patch
     return (
       <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
         Could not show this file's diff ({this.state.error.message}).
-        <Button type="button" variant="outline" size="sm" onClick={this.props.onRetry}>
+        <Button type="button" variant="outline" size="sm" onClick={this.retry}>
           Try again
         </Button>
       </div>

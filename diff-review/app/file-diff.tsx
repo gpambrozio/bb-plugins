@@ -92,6 +92,8 @@ export interface FileDiffProps {
   patchState: PatchState | undefined;
   /** Asks for the patch; called on its own when the file comes near the screen. */
   requestPatch(path: string): void;
+  /** Reloads the whole view: how a diff that could not be drawn is tried again, as every view can do it. */
+  onReload(): void;
   /** The tab's scroll container, to tell when the file comes near the screen. */
   scrollRoot: Element | null;
   /** A place in this file to bring into view (find, "Go to", next comment): it unfolds and selects the line. */
@@ -123,7 +125,7 @@ export function threadCount(threads: readonly ReviewThread[]): { open: number; c
   return { open, closed, label: `${threads.length} comment thread${threads.length === 1 ? "" : "s"}: ${parts.join(", ")}` };
 }
 
-export function FileDiff({ file, threads, showThreadCount, diffStyle, stalePatch = false, patchState, requestPatch, scrollRoot, reveal = null }: FileDiffProps) {
+export function FileDiff({ file, threads, showThreadCount, diffStyle, stalePatch = false, patchState, requestPatch, onReload, scrollRoot, reveal = null }: FileDiffProps) {
   const actions = useActions();
   const codeTheme = experimental_useCodeTheme();
   const settings = useSettings();
@@ -281,7 +283,7 @@ export function FileDiff({ file, threads, showThreadCount, diffStyle, stalePatch
   else
     body = (
       <div style={palette} data-diff-palette={palette === undefined ? undefined : "colorblind"}>
-        <PatchBoundary patch={file.patch} onRetry={() => requestPatch(file.path)}>
+        <PatchBoundary patch={file.patch} onRetry={onReload}>
           <PatchDiff<Annotation, undefined>
             patch={file.patch}
             options={options}
