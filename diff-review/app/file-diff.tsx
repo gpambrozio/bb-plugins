@@ -24,6 +24,7 @@ import { revealIn, type Reveal } from "./reveal";
 import { RevertDialog } from "./revert-dialog";
 import { useNearScreen, type PatchState } from "./patch-loader";
 import { CommentComposer } from "./comment-composer";
+import { PatchBoundary } from "./patch-boundary";
 import { ThreadCard } from "./thread-card";
 import { draftKeys, useDraft, useViewState } from "./view-state";
 
@@ -91,6 +92,8 @@ export interface FileDiffProps {
   patchState: PatchState | undefined;
   /** Asks for the patch; called on its own when the file comes near the screen. */
   requestPatch(path: string): void;
+  /** Reloads the whole view: how a diff that could not be drawn is tried again, as every view can do it. */
+  onReload(): void;
   /** The tab's scroll container, to tell when the file comes near the screen. */
   scrollRoot: Element | null;
   /** A place in this file to bring into view (find, "Go to", next comment): it unfolds and selects the line. */
@@ -122,7 +125,7 @@ export function threadCount(threads: readonly ReviewThread[]): { open: number; c
   return { open, closed, label: `${threads.length} comment thread${threads.length === 1 ? "" : "s"}: ${parts.join(", ")}` };
 }
 
-export function FileDiff({ file, threads, showThreadCount, diffStyle, stalePatch = false, patchState, requestPatch, scrollRoot, reveal = null }: FileDiffProps) {
+export function FileDiff({ file, threads, showThreadCount, diffStyle, stalePatch = false, patchState, requestPatch, onReload, scrollRoot, reveal = null }: FileDiffProps) {
   const actions = useActions();
   const codeTheme = experimental_useCodeTheme();
   const settings = useSettings();
@@ -274,18 +277,21 @@ export function FileDiff({ file, threads, showThreadCount, diffStyle, stalePatch
         </Button>
       </div>
     );
-  else if (file.patch === null && patchState === "missing") body = <p className="px-3 py-2 text-xs text-muted-foreground">No diff for this file now; it changed meanwhile. Reload the review.</p>;
+  // An empty patch: the file went back to unchanged between the file list and its patch (Pierre throws on one).
+  else if ((file.patch === null && patchState === "missing") || file.patch === "") body = <p className="px-3 py-2 text-xs text-muted-foreground">No diff for this file now; it changed meanwhile. Reload the review.</p>;
   else if (file.patch === null) body = <p className="min-h-16 px-3 py-2 text-xs text-muted-foreground">Loading the diff…</p>;
   else
     body = (
       <div style={palette} data-diff-palette={palette === undefined ? undefined : "colorblind"}>
-        <PatchDiff<Annotation, undefined>
-          patch={file.patch}
-          options={options}
-          lineAnnotations={annotations}
-          selectedLines={selected}
-          renderAnnotation={renderAnnotation}
-        />
+        <PatchBoundary patch={file.patch} onRetry={onReload}>
+          <PatchDiff<Annotation, undefined>
+            patch={file.patch}
+            options={options}
+            lineAnnotations={annotations}
+            selectedLines={selected}
+            renderAnnotation={renderAnnotation}
+          />
+        </PatchBoundary>
       </div>
     );
 

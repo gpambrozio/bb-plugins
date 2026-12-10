@@ -20,7 +20,7 @@ import { forgetViewStates } from "./view-state";
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 
 /** What the stand-in saw: each render's patch and annotations array, and how many times one mounted. */
-const pierre = vi.hoisted(() => ({ renders: [] as { patch: string; annotations: unknown }[], mounts: 0 }));
+const pierre = vi.hoisted(() => ({ renders: [] as { patch: string; annotations: unknown }[], mounts: 0, throwOn: null as string | null }));
 
 vi.mock("@pierre/diffs/react", async () => {
   const { useEffect } = await import("react");
@@ -50,6 +50,7 @@ vi.mock("@pierre/diffs/react", async () => {
     selectedLines?: { start: number; side?: string } | null;
   }) => {
     pierre.renders.push({ patch: props.patch, annotations: props.lineAnnotations });
+    if (props.patch === pierre.throwOn) throw new Error("Pierre could not draw this");
     useEffect(() => {
       pierre.mounts += 1;
     }, []);
@@ -85,6 +86,7 @@ afterEach(() => {
   cleanup();
   scrolls.length = 0;
   pierre.renders.length = 0;
+  pierre.throwOn = null;
   pierre.mounts = 0;
   vi.clearAllMocks();
   window.localStorage.clear();
@@ -1595,6 +1597,24 @@ describe("the Review tab", () => {
     expect(screen.getByTestId("patch").getAttribute("data-patch")).toBe(PATCH);
   });
 
+  it("says a file changed meanwhile when its patch comes back empty, rather than drawing it", async () => {
+    // Pierre throws on an empty patch, which took the whole tab down: a file that went back to
+    // unchanged between the file list and its patch (an agent's sandbox adds and removes files).
+    const unloaded = { ...VIEW.files[0]!, patch: null, loadMode: "on_demand" as const };
+    renderSlot(
+      { component: ReviewPanel },
+      { threadId: "thr_1", environment: ENVIRONMENT, params: null },
+      {
+        rpc: {
+          getReview: () => ({ ...VIEW, threads: [], files: [unloaded] }),
+          loadPatches: () => ({ patches: [{ path: "src/a.ts", patch: "", truncated: false }] }),
+        },
+      },
+    );
+    await screen.findByText("No diff for this file now; it changed meanwhile. Reload the review.");
+    expect(screen.queryByTestId("patch")).toBeNull();
+  });
+
   it("offers to try again when a patch fails to load, and says why a file has no diff", async () => {
     const view = {
       ...VIEW,
@@ -2328,5 +2348,34 @@ describe("the Review tab", () => {
   it("says why there is nothing to review", async () => {
     renderSlot({ component: ReviewPanel }, { threadId: "thr_1", environment: ENVIRONMENT, params: null }, { rpc: { getReview: () => ({ ok: false, message: "No workspace." }) } });
     await screen.findByText("No workspace.");
+  });
+});
+
+describe("a diff that could not be drawn", () => {
+  const views = {
+    staged: { ...VIEW, target: { kind: "staged" as const }, viewable: false, threads: [] },
+    "pull request": {
+      ...VIEW,
+      target: { kind: "pr" as const, owner: "o", repo: "r", number: 7 },
+      viewable: false,
+      threads: [],
+      pullRequest: { number: 7, title: "Add b", url: "https://github.com/o/r/pull/7", state: "OPEN", baseRefName: "main", headRefName: "feature", headSha: "a".repeat(40), baseSha: "b".repeat(40), syncedAt: Date.now(), syncError: null, viewedError: null },
+    },
+  };
+
+  // Their patches come with the file list, so asking for one file's patch again cannot get a new one.
+  it.each(Object.entries(views))("in the %s view, tries again by reloading the view", async (_name, view) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let loads = 0;
+    const loadPatches = vi.fn(() => ({ patches: [] }));
+    pierre.throwOn = PATCH;
+    render({ getReview: () => (++loads, view), loadPatches });
+    await screen.findByText(/Could not show this file's diff/);
+    pierre.throwOn = null;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(loads).toBe(2));
+    expect(screen.getByTestId("patch").getAttribute("data-patch")).toBe(PATCH);
+    expect(loadPatches).not.toHaveBeenCalled();
   });
 });

@@ -882,6 +882,7 @@ function ReadyPanel({
             diffStyle={diffStyle}
             patchState={patchLoader.states.get(file.path)}
             requestPatch={patchLoader.request}
+            onReload={onReload}
             scrollRoot={scrollRoot}
             reveal={reveal?.path === file.path ? reveal : null}
           />
