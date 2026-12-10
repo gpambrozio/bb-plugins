@@ -28,8 +28,8 @@ import { useIsCompactViewport } from "../components/ui/hooks/use-compact-viewpor
 import { Icon } from "../components/ui/icon";
 import { cn } from "../lib/utils";
 import { displayFor, NEW_THREAD_ICON, type MenuItem, type RailButton as RailButtonConfig } from "../shared/layout";
-import { railPlacement, type RailPlacement, type RailSide } from "../shared/placement";
-import { CLEARANCE_SETTINGS, DEBUG_SETTING, DEFAULT_CLEARANCES, DEFAULT_SHOW_DEBUG } from "../shared/settings";
+import { laneGeometry, railPlacement, type RailPlacement, type RailSide } from "../shared/placement";
+import { CLEARANCE_SETTINGS, DEBUG_SETTING, DEFAULT_CLEARANCES, DEFAULT_SCROLL_LANE, DEFAULT_SHOW_DEBUG, SCROLL_LANE_SETTING } from "../shared/settings";
 import { runAction, type ActionDeps } from "./actions";
 import { cancelBbRuns, runBbCommand } from "./bb-command";
 import { useBbFeatures, useThreadRequests } from "./bb-features";
@@ -39,6 +39,7 @@ import { isAvailable } from "./editor-model";
 import { PROBE_STYLE, useViewport } from "./insets";
 import { openThreadTarget, type ThreadTarget } from "./open-thread";
 import { recentThreads } from "./recent";
+import { ScrollLane } from "./scroll-lane";
 import { sidebarBridge } from "./sidebar-bridge";
 import { useStoredLayout } from "./stored-layout";
 
@@ -335,6 +336,8 @@ export function DuoRail() {
     };
   }, []);
   const showDebug = (settings.values?.[DEBUG_SETTING] ?? DEFAULT_SHOW_DEBUG) === true;
+  const laneOn = (settings.values?.[SCROLL_LANE_SETTING] ?? DEFAULT_SCROLL_LANE) === true;
+  const lane = laneOn ? laneGeometry(placement, buttons.length, viewport.height) : null;
   return (
     <>
       <div ref={probe} aria-hidden style={PROBE_STYLE} data-testid="duo-rail-probe" />
@@ -356,6 +359,7 @@ export function DuoRail() {
           {showDebug && <DebugReadout probe={probe} display={display} gap={placement.cameraGap} />}
         </nav>
       )}
+      {placement !== null && lane !== null && <ScrollLane side={placement.side} width={placement.width} geometry={lane} covered={covered} />}
     </>
   );
 }

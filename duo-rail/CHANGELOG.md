@@ -5,6 +5,17 @@ Notable changes to `duo-rail`. The other plugins in this repository version sepa
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.4.0
+
+### Added
+
+- **Scroll from the strip** (off unless you turn it on in the settings): drag a finger anywhere in the
+  strip above the buttons, from the top of the screen down, to scroll the thread, with momentum when you
+  let go, so your thumb can rest on the strip rather than on the messages. A faint line marks the lane,
+  and a marker on it shows where you are while the thread moves. A double tap there jumps to the newest
+  message. It scrolls the thread even when a side pane sits between the thread and the strip, and steps
+  aside with the buttons.
+
 ## 0.3.1
 
 ### Fixed

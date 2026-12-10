@@ -20,3 +20,7 @@ export const DEFAULT_CLEARANCES: Record<Display, number> = {
 /** Whether the rail shows the debug numbers above its top button (app/debug.tsx). Off unless turned on. */
 export const DEBUG_SETTING = "showDebugNumbers";
 export const DEFAULT_SHOW_DEBUG = false;
+
+/** Whether the strip above the buttons scrolls the thread (app/scroll-lane.tsx). Off unless turned on. */
+export const SCROLL_LANE_SETTING = "scrollLane";
+export const DEFAULT_SCROLL_LANE = false;

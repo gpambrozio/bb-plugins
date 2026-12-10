@@ -30,11 +30,12 @@ async function start(values: Record<string, unknown> = {}) {
 }
 
 describe("duo-rail server", () => {
-  it("gives bb's settings form the two camera gaps and the debug switch: the layout is not a setting", async () => {
+  it("gives bb's settings form the two camera gaps, the scroll-lane switch and the debug switch: the layout is not a setting", async () => {
     const { harness } = await start();
     const descriptors = harness.registrations.settingsDescriptors;
-    expect(Object.keys(descriptors)).toEqual(["cameraClearance", "cameraClearanceUnfolded", "showDebugNumbers"]);
+    expect(Object.keys(descriptors)).toEqual(["cameraClearance", "cameraClearanceUnfolded", "scrollLane", "showDebugNumbers"]);
     expect(descriptors.showDebugNumbers).toMatchObject({ type: "boolean", label: "Show debug numbers", default: false });
+    expect(descriptors.scrollLane).toMatchObject({ type: "boolean", default: false });
   });
 
   it("answers the default layout, saves one, and invalidates every read", async () => {

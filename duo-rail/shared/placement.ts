@@ -97,3 +97,31 @@ export function railPlacement(input: PlacementInput): RailPlacement | null {
   if (input.viewportHeight - bottom - column < cameraGap) return null;
   return { side, width, bottom, cameraGap, buttonSize, gap: BUTTON_GAP };
 }
+
+/** Clear space between the scroll lane's bottom edge and the top button. */
+export const LANE_GAP = 12;
+/** A lane shorter than this is not worth a finger: none is drawn. */
+export const MIN_LANE_HEIGHT = 64;
+
+export interface LaneGeometry {
+  /** Distance of the lane's top edge from the top of the page: 0, the lane starts at the top of the screen. */
+  top: number;
+  /** Distance of the lane's bottom edge from the bottom of the page: above the column of buttons. */
+  bottom: number;
+}
+
+/**
+ * The scroll lane: the strip from the top of the screen down to just above the column of buttons, where a
+ * finger drags the thread up and down. It runs behind the clock and the status icons too, as a bigger
+ * target is easier to find without looking; the camera gap limits only the buttons. A touch on the
+ * Dynamic Island itself goes to the system, not the page. Null when the rail is not drawn or the lane is
+ * too short.
+ */
+export function laneGeometry(placement: RailPlacement | null, buttonCount: number, viewportHeight: number): LaneGeometry | null {
+  if (placement === null) return null;
+  const column = buttonCount * placement.buttonSize + Math.max(0, buttonCount - 1) * placement.gap;
+  const top = 0;
+  const bottom = placement.bottom + column + LANE_GAP;
+  if (viewportHeight - top - bottom < MIN_LANE_HEIGHT) return null;
+  return { top, bottom };
+}
