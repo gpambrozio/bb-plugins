@@ -41,6 +41,26 @@ scout report that proposed this plugin.
   hides the rail when the drawer puts the page or its layer in the strip, not whenever the drawer is open:
   on a mirrored left strip, the drawer itself is padded out of the strip and the page slides away from
   it, so the rail stays showing in that empty padding over the open drawer (no bb control is there).
+- **The scroll lane (`app/scroll-lane.tsx`) is off by default** (`SCROLL_LANE_SETTING`), so an update
+  changes nothing for existing owners. It runs from the top of the screen (behind the status icons) to
+  `LANE_GAP` above the column (`laneGeometry` in `shared/placement.ts`, pure and tested; none under
+  `MIN_LANE_HEIGHT`); the camera gap limits only the buttons. It shares the rail's z-index and its
+  `covered` flag, so it steps aside with the buttons and is `pointer-events: none` while covered. A faint
+  track line marks it; a thumb shows the position while the thread moves.
+  - **Target, and the coupling to bb it rests on** (`scrollTarget`, tested for its order): the largest
+    on-screen `[data-page-scroll-viewport]` that scrolls (bb's thread timeline), not what is beside the
+    strip, since on the wide layout a thread's right pane (Files) sits between them. The attribute is bb
+    markup, not SDK: without it the lane falls back to the nearest scroller beside the strip at the
+    finger's height. bb pins a running thread to its newest message and pulls a bare `scrollTop` change
+    back (bb 0.51.0: 300 px up was back within 500 ms); a `wheel` event on the viewport first marks the
+    change as the owner's, so every step goes through `scrollStep`. An untrusted wheel event scrolls
+    nothing by itself.
+  - **Gestures are pure and tested.** `releaseSpeed` measures only the last `VELOCITY_WINDOW` ms before
+    release and is 0 when the finger last moved more than `STALE_MS` before lifting, so a drag, a hold and
+    a lift do not fling. `nextTap` pairs only two lifted, unmoved contacts within `DOUBLE_TAP_MS`; a
+    `pointercancel` is handled before any tap bookkeeping, and a cancel, a drag or the lane being covered
+    clears the pending tap. Touch input is pointer events with `touch-action: none` and pointer capture;
+    momentum is a `requestAnimationFrame` loop with friction that stops at either end.
 - **The layout lives in the plugin's key-value store, not in a setting** (`server/layout-store.ts`, key
   `layout`), behind two RPCs (`shared/contract.ts`): `layout.get` (tagged `layout`) and `layout.set`, which
   invalidates the tag, so every open rail and editor on every device reads it again. bb's settings form

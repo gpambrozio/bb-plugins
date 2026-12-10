@@ -6,6 +6,7 @@ The iPhone Duo keeps a strip down one side of each display for the camera, the c
 
 - **Back, New thread and More** out of the box, on both displays. More lists your five most recent threads (a dot marks one waiting for you), Forward and Reload bb.
 - **Your own buttons**: in the plugin's settings, choose each display's buttons, their order, their symbols (any of the 181 bb draws, picked from a small searchable popover beside the name) and what they do. A button can go back or forward, open a new thread in a project you pick, a thread, a project, a page from bb's sidebar (another plugin's, such as Terminals, or bb's own), bb's Settings at a section you pick, your recent threads or a web address, archive the thread in view with bb's own confirmation and Undo, run an action from bb's thread menu (Pin, Archive, another plugin's) on the thread in view, run a `bb` command picked from every plugin's commands and bb's own and show its result, reload bb, or open a menu of its own. Export and Import copy them between bbs.
+- **Scroll from the strip** (off by default): drag a finger in the strip above the buttons to scroll the thread, with momentum; a double tap there jumps to the newest message.
 - **One layout everywhere**: it is kept on your bb server, so every device follows it.
 - **The right side or the left**: a mirrored device puts the strip, and the buttons, on the left.
 - **Out of bb's way**: the buttons sit only in the strip bb leaves empty, take only their own taps, stay over a thread's side pane, and step aside when bb's sidebar drawer, a sheet or a menu opens over them.
@@ -16,7 +17,7 @@ Only on the Duo: a side inset on exactly one side and no top inset. The folded c
 
 ## Settings
 
-Space for the camera, folded (default 175 points) and unfolded (default 110): how far down from the top the buttons may reach; the rail hides when they would reach higher. Raise one to keep the buttons clear of a taller island. The buttons themselves are edited in the Buttons section. Show debug numbers (off) puts small text above the top button with the screen's insets and sizes, updated live.
+Space for the camera, folded (default 175 points) and unfolded (default 110): how far down from the top the buttons may reach; the rail hides when they would reach higher. Raise one to keep the buttons clear of a taller island. The buttons themselves are edited in the Buttons section. Scroll from the strip (off) turns the scroll lane above the buttons on. Show debug numbers (off) puts small text above the top button with the screen's insets and sizes, updated live.
 
 ## Not included
 

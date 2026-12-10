@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { LAYOUT_TAG, rpcContract } from "./shared/contract";
 import { DEFAULT_CAMERA_CLEARANCE, DEFAULT_UNFOLDED_CAMERA_CLEARANCE, MAX_CAMERA_CLEARANCE } from "./shared/placement";
-import { CAMERA_CLEARANCE_SETTING, DEBUG_SETTING, DEFAULT_SHOW_DEBUG, UNFOLDED_CAMERA_CLEARANCE_SETTING } from "./shared/settings";
+import { CAMERA_CLEARANCE_SETTING, DEBUG_SETTING, DEFAULT_SCROLL_LANE, DEFAULT_SHOW_DEBUG, SCROLL_LANE_SETTING, UNFOLDED_CAMERA_CLEARANCE_SETTING } from "./shared/settings";
 import { createLayoutStore, LEGACY_LAYOUT_SETTING } from "./server/layout-store";
 
 const clearance = z.number().int().min(0).max(MAX_CAMERA_CLEARANCE);
@@ -27,6 +27,13 @@ export default async function plugin(bb: BbPluginApi) {
       description: "The same on the unfolded display, where the clock and the status icons take less room.",
       default: DEFAULT_UNFOLDED_CAMERA_CLEARANCE,
       experimental_schema: clearance,
+    },
+    [SCROLL_LANE_SETTING]: {
+      type: "boolean",
+      label: "Scroll from the strip",
+      description:
+        "Off unless turned on. Drag a finger in the strip above the buttons, from the top of the screen down, to scroll the thread, with momentum. A faint line marks the lane; a double tap there jumps to the newest message.",
+      default: DEFAULT_SCROLL_LANE,
     },
     [DEBUG_SETTING]: {
       type: "boolean",

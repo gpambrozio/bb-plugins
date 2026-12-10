@@ -140,6 +140,25 @@ Deleting a thread is left out on purpose: Archive can be undone, and Delete cann
 The rail would have to press bb's own buttons or send bb's shortcuts, and both break when bb changes. Until
 bb adds those routes, bb's sidebar button stays in its corner and **More** lists recent threads.
 
+## Scroll from the strip
+
+Off unless you turn on **Scroll from the strip** in the settings. Then the strip, from the top of the screen
+down to just above the top button, is a scroll lane: drag a finger there and the thread moves with it, as
+it does under your finger, and keeps going for a moment after a flick. Stop and hold before lifting and it
+stays where you stopped. A double tap in the lane jumps to the newest message. A faint line down the
+middle marks the lane, and while the thread moves a marker on it shows where you are.
+
+The lane runs behind the clock and the status icons too, since a bigger target is easier to find without
+looking; the camera gap limits only the buttons. A touch on the Dynamic Island itself goes to the system.
+Each button you add shortens the lane, and it is not drawn when less than 64 points are left above the
+buttons.
+
+It scrolls the thread even when a thread's side pane, such as Files, sits between the thread and the
+strip. For that it relies on two things bb does today but does not promise plugins: it finds the thread by
+the `data-page-scroll-viewport` attribute bb puts on it, and it announces each step to bb as a wheel event,
+because bb otherwise pulls a running thread back to its newest message. If bb drops the attribute, the lane
+falls back to whatever scrolls beside the strip at the finger's height, which may be that side pane.
+
 ## Space for the camera
 
 Two settings, one per display, in the same place: **Space for the camera, folded** (default 175 points)
