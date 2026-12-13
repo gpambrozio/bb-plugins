@@ -63,9 +63,11 @@ export function folderFiles(dir: string): MemoryFiles {
 
 /**
  * The folder entry `file` reaches, spelled as the folder lists it (`straße.md` for `strasse.md` on
- * macOS), or `file` itself when it reaches none.
+ * macOS), or `file` itself when it reaches none. An entry spelled as asked, or the same by `key`, wins
+ * over another name of the same file (a hard link); when several names share the file and none is
+ * spelled so, it does not guess and answers `file`.
  */
-function entryOf(dir: string, file: string): string {
+function entryOf(dir: string, file: string, key: (name: string) => string): string {
   let folder = dir;
   const parts: string[] = [];
   for (const part of file.split("/")) {
@@ -75,7 +77,9 @@ function entryOf(dir: string, file: string): string {
     } catch {
       return file;
     }
-    const name = names.includes(part) ? part : names.find((other) => sameEntry(path.join(folder, other), path.join(folder, part)));
+    const sameFile = names.includes(part) ? [part] : names.filter((other) => sameEntry(path.join(folder, other), path.join(folder, part)));
+    const spelled = sameFile.filter((other) => key(other) === key(part));
+    const name = sameFile.length === 1 ? sameFile[0] : spelled.length === 1 ? spelled[0] : undefined;
     if (name === undefined) return file;
     parts.push(name);
     folder = path.join(folder, name);
@@ -96,9 +100,11 @@ export function overlayFiles(dir: string, overlay: Readonly<Record<string, strin
   // `Notes.md`) leaves the new spelling's text, not the old one's removal.
   const files = Object.keys(overlay).sort((a, b) => Number(overlay[a] !== null) - Number(overlay[b] !== null));
   const byKey = new Map(files.map((file) => [key(file), file]));
-  // A spelling the comparison misses (`strasse.md` for `straße.md`) is matched by the entry it reaches.
-  const overlaid = (file: string) => byKey.get(key(file)) ?? byKey.get(key(entryOf(dir, file)));
-  const has = (file: string) => overlaid(file) !== undefined;
+  const overlaid = (file: string) => byKey.get(key(file));
+  // A link target spelled in a way the comparison misses (`strasse.md` for `straße.md`) is matched by
+  // the entry it reaches. Only for a target that exists and is no overlaid name: listed files are read
+  // by their own spelling, so a scan does not list the folder once per note.
+  const target = (file: string) => overlaid(file) ?? (folder.exists(file) ? overlaid(entryOf(dir, file, key)) : undefined);
   return {
     list: () => {
       const files = new Set(folder.list());
@@ -108,8 +114,14 @@ export function overlayFiles(dir: string, overlay: Readonly<Record<string, strin
       }
       return [...files].sort();
     },
-    read: (file) => (has(file) ? overlay[overlaid(file) as string] : folder.read(file)),
-    exists: (file) => (has(file) ? overlay[overlaid(file) as string] !== null : folder.exists(file)),
+    read: (file) => {
+      const name = overlaid(file);
+      return name !== undefined ? overlay[name] : folder.read(file);
+    },
+    exists: (file) => {
+      const name = target(file);
+      return name !== undefined ? overlay[name] !== null : folder.exists(file);
+    },
   };
 }
 

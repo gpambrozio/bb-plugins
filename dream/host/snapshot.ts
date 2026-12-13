@@ -328,11 +328,13 @@ export function respelledFolders(root: string, files: readonly string[]): string
   return [...found].sort();
 }
 
+/** `next`: what the owner can do about it, which depends on what was refused. */
 export class FolderCaseError extends Error {
-  constructor(readonly folders: string[]) {
-    super(
-      `These folders exist in the memory under another letter case, and Dream does not rename folders: ${folders.join(", ")}. Nothing was changed; rename the folder in the memory yourself first.`,
-    );
+  constructor(
+    readonly folders: string[],
+    next = "Nothing was changed.",
+  ) {
+    super(`These folders exist in the memory under another letter case, and Dream does not rename folders: ${folders.join(", ")}. ${next}`);
   }
 }
 

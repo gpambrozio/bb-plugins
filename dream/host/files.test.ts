@@ -459,6 +459,9 @@ describe("the owner's edits to a dry run", () => {
     expect(describeProposal(ready, memory).files.find((file) => file.path === "Work/notes.md")).toMatchObject({ baseChanged: false });
     expect(() => planApply(ready, memory)).toThrow(FolderCaseError);
     expect(manifest(memory)).toEqual(before);
+    // What it says to do works: following "rename the folder" would leave Apply refused.
+    expect(() => planApply(ready, memory)).toThrow(/discard it and make a fresh dry run/);
+    expect(() => planApply(ready, memory)).not.toThrow(/rename the folder/i);
   });
 
   it.runIf(caseInsensitive())("refuses to restore files into a folder now spelled with other letter case", async () => {

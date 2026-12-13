@@ -187,7 +187,9 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
   kept, and the error names it. Memory scans, backups and the dry-run copy skip `.dream-stage-*`.
 - **Dream never renames a folder.** A file planned into a folder that exists under another spelling
   (`Work/notes.md` over `work/`) would land in the old folder, so Apply (`planApply`, and again in
-  `changeMemory`) and Restore refuse it before any change (`FolderCaseError`). Spellings are compared
+  `changeMemory`) and Restore refuse it before any change (`FolderCaseError`). Apply's refusal asks for a
+  fresh dry run: renaming the live folder by hand does not help, since the plan is measured against the
+  old spelling. Spellings are compared
   part by part along the path (`listedExactly`), so such a rename is no false conflict either.
 - **`base.json` is the finished copy's manifest**, never the live folder's: a session can save while the
   copy is made, and a file the dream never received would otherwise read as one it deleted.
@@ -206,7 +208,10 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
   overlay compares names by `nameKeyAt`, which asks the disk (`caseInsensitiveAt`: an entry of the
   folder looked up with its case swapped; a mount point's own name answers for the disk above it), with
   removals laid down first so a rename's new spelling wins its key, and a spelling the comparison misses
-  (`strasse.md` for `straße.md`) matched through the entry it reaches on disk (`entryOf`). `applyProposal` runs the conflict
+  (`strasse.md` for `straße.md`) matched through the entry it reaches on disk (`entryOf`: the entry
+  spelled as asked wins over another hard link to the file, and it never guesses between several). That
+  lookup lists a folder, so it runs only for link targets the overlay does not name, never for the notes
+  a scan reads: over 800 notes it would cost about half a second. `applyProposal` runs the conflict
   check again after staging: the lock's settling wait and the backup take long enough for a session to save.
 - **A dry run applies only to the folder it copied**: `proposal.json` records it (`target`), and Apply,
   the view and an edit refuse when the project's memory now resolves elsewhere (a branch switch can bring

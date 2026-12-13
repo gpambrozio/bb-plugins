@@ -391,7 +391,10 @@ export function planApply(proposal: Proposal, memoryDir: string, revision?: numb
   const dream = diffManifests(base, manifest(proposal.memoryDir));
   const changes = editedChanges(dream, base, edits);
   const folders = respelledFolders(memoryDir, [...changes.added, ...changes.changed]);
-  if (folders.length > 0) throw new FolderCaseError(folders);
+  if (folders.length > 0) {
+    // Renaming the folder by hand does not help: the dream's files are measured against the old spelling.
+    throw new FolderCaseError(folders, "Nothing was changed. This dry run cannot be applied: discard it and make a fresh dry run.");
+  }
   const conflicts = destinationConflicts(memoryDir, base, changes);
   if (conflicts.length > 0) throw new ProposalConflictError(conflicts);
   return { changes, edits, base, ...editedFiles(dream, edits) };
