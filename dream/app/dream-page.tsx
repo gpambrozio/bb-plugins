@@ -200,7 +200,10 @@ function ProjectCard({ status, alwaysDryRun, busy, onChanged, onView }: { status
             disabled={working || busy}
             onClick={() =>
               void act("Discard", async () => {
-                await rpc.call("discard", { projectId: status.projectId });
+                const shown = status.pendingProposal;
+                if (shown === null) throw new Error("No dry run waits.");
+                // The dry run this card shows: one that finished since is refused, never another discarded.
+                await rpc.call("discard", { projectId: status.projectId, stamp: shown.stamp });
                 return `Discarded the dry run for ${status.name}.`;
               })
             }

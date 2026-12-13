@@ -12,7 +12,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-import { markdownFiles } from "./snapshot";
+import { markdownFiles, nameKeyAt } from "./snapshot";
 
 export interface DanglingLink {
   /** The memory file holding the link, relative to the memory folder. */
@@ -67,7 +67,12 @@ export function folderFiles(dir: string): MemoryFiles {
  */
 export function overlayFiles(dir: string, overlay: Readonly<Record<string, string | null>>): MemoryFiles {
   const folder = folderFiles(dir);
-  const has = (file: string) => Object.prototype.hasOwnProperty.call(overlay, file);
+  // A link names a file as the disk resolves it: on macOS `PRIVATE.md` is `private.md`, so an
+  // overlaid file answers under every spelling the disk would take for it.
+  const key = nameKeyAt(dir);
+  const byKey = new Map(Object.keys(overlay).map((file) => [key(file), file]));
+  const overlaid = (file: string) => byKey.get(key(file));
+  const has = (file: string) => overlaid(file) !== undefined;
   return {
     list: () => {
       const files = new Set(folder.list());
@@ -77,8 +82,8 @@ export function overlayFiles(dir: string, overlay: Readonly<Record<string, strin
       }
       return [...files].sort();
     },
-    read: (file) => (has(file) ? overlay[file] : folder.read(file)),
-    exists: (file) => (has(file) ? overlay[file] !== null : folder.exists(file)),
+    read: (file) => (has(file) ? overlay[overlaid(file) as string] : folder.read(file)),
+    exists: (file) => (has(file) ? overlay[overlaid(file) as string] !== null : folder.exists(file)),
   };
 }
 

@@ -120,6 +120,22 @@ describe("the Dream page", () => {
     expect(screen.getByText("+ ci.md")).toBeTruthy();
   });
 
+  it("discards the dry run the card shows, not whichever waits by then", async () => {
+    const discarded: unknown[] = [];
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, {
+      rpc: stubs({
+        overview: () => overview,
+        history: () => [],
+        discard: (input) => {
+          discarded.push(input);
+          return { stamp: input.stamp as string };
+        },
+      }),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(discarded).toEqual([{ projectId: "proj_app", stamp: "20261117T010500000Z" }]));
+  });
+
   it("shows the project as it now is when the card's Apply is refused", async () => {
     let overviews = 0;
     renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, {

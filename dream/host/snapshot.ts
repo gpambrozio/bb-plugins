@@ -12,7 +12,7 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -191,31 +191,118 @@ export function containedPath(root: string, relative: string): string {
   return path.join(root, ...parts);
 }
 
-/** Copies `source` to `relative` in the memory folder through a temporary file beside it, contained. */
-export function writeMemoryFile(root: string, relative: string, source: string): void {
-  writeContained(root, relative, (temporary) => copyFileSync(source, temporary, constants.COPYFILE_EXCL));
+/**
+ * Copies `source` to `relative` in the memory folder through a temporary file beside it, contained.
+ * A new file takes `mode` when given (the permissions of a file it replaces under another spelling),
+ * else the source's (see `fileMode`).
+ */
+export function writeMemoryFile(root: string, relative: string, source: string, mode?: number): void {
+  writeContained(root, relative, readFileSync(source), mode ?? statSync(source).mode);
 }
 
 /** Writes `text` to `relative` in the memory folder through a temporary file beside it, contained. */
-export function writeMemoryText(root: string, relative: string, text: string): void {
-  writeContained(root, relative, (temporary) => writeFileSync(temporary, text, { flag: "wx" }));
+export function writeMemoryText(root: string, relative: string, text: string, mode?: number): void {
+  writeContained(root, relative, text, mode);
+}
+
+/** The bits the process's umask takes away from a new file; the strictest when it cannot be read. */
+function umask(): number {
+  try {
+    return process.umask();
+  } catch {
+    return 0o077;
+  }
 }
 
 /**
  * The permissions a written memory file gets: the replaced file's own, so a private memory stays
- * private, or for a new file at most `rw-r--r--` and no wider than its folder lets others in
- * (a `rwx------` folder gives `rw-------`).
+ * private. A new file takes `preferred` (the file it stands for: the dream's copy, the backup's, or a
+ * file of another spelling it replaces), else `rw-rw-rw-`, less the umask, and never more than
+ * `rw-r--r--` or than its folder lets others in (a `rwx------` folder gives `rw-------`).
  */
-function fileMode(target: string, folder: string): number {
+function fileMode(target: string, folder: string, preferred: number | undefined): number {
   try {
     return statSync(target).mode & 0o7777;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return statSync(folder).mode & 0o644;
+    return (preferred ?? 0o666) & 0o777 & ~umask() & statSync(folder).mode & 0o644;
   }
 }
 
-function writeContained(root: string, relative: string, fill: (temporary: string) => void): void {
+/** The permissions of the file `relative` reaches in the folder now, under any spelling the disk accepts. */
+export function modeAt(root: string, relative: string): number | undefined {
+  try {
+    const stats = lstatSync(path.join(root, ...relative.split("/")));
+    return stats.isFile() ? stats.mode & 0o7777 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether two paths are one directory entry's names on their disk (`Build.md` and `build.md` on macOS). */
+export function sameEntry(a: string, b: string): boolean {
+  try {
+    const first = lstatSync(a);
+    const second = lstatSync(b);
+    return first.dev === second.dev && first.ino === second.ino;
+  } catch {
+    return false;
+  }
+}
+
+function swapCase(name: string): string {
+  return [...name].map((char) => (char === char.toLowerCase() ? char.toUpperCase() : char.toLowerCase())).join("");
+}
+
+/** Whether `entry` is found under its name with the case swapped; null for a name with no letter. */
+function foundSwapped(entry: string): boolean | null {
+  const name = path.basename(entry);
+  const swapped = swapCase(name);
+  return swapped === name ? null : sameEntry(entry, path.join(path.dirname(entry), swapped));
+}
+
+function sameDevice(a: string, b: string): boolean {
+  try {
+    return lstatSync(a).dev === lstatSync(b).dev;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the disk holding `dir` takes names that differ only in letter case for one file, found by
+ * asking it: an entry of `dir` is looked up with the case of its name swapped, or, in a folder with no
+ * such entry, `dir` itself and the folders above it, as long as they are on the same disk (a mount
+ * point's name belongs to the disk above it). With nothing to ask, the cautious answer: it does.
+ */
+export function caseInsensitiveAt(dir: string): boolean {
+  try {
+    for (const name of readdirSync(dir)) {
+      const found = foundSwapped(path.join(dir, name));
+      if (found !== null) return found;
+    }
+  } catch {
+    // An unreadable folder: ask the folders above it.
+  }
+  let current = path.resolve(dir);
+  for (;;) {
+    const parent = path.dirname(current);
+    if (parent === current || !sameDevice(current, parent)) return true;
+    const found = foundSwapped(current);
+    if (found !== null) return found;
+    current = parent;
+  }
+}
+
+/**
+ * How the disk holding `dir` compares names: as written on a case-sensitive disk, and on one that is
+ * not (macOS's by default), ignoring case and Unicode normalization, as APFS does.
+ */
+export function nameKeyAt(dir: string): (name: string) => string {
+  return caseInsensitiveAt(dir) ? (name) => name.normalize("NFC").toLowerCase() : (name) => name;
+}
+
+function writeContained(root: string, relative: string, content: string | Buffer, preferred: number | undefined): void {
   const target = containedPath(root, relative);
   // Make the missing folders one at a time, re-checking, so none of them can be a link.
   const parts = relative.split("/").slice(0, -1);
@@ -229,9 +316,10 @@ function writeContained(root: string, relative: string, fill: (temporary: string
     }
   }
   containedPath(root, relative);
-  const mode = fileMode(target, path.dirname(target));
+  const mode = fileMode(target, path.dirname(target), preferred);
   const temporary = `${target}.dream-${process.pid}-${Date.now()}`;
-  fill(temporary);
+  // Readable by its owner only until it has its final permissions.
+  writeFileSync(temporary, content, { flag: "wx", mode: 0o600 });
   chmodSync(temporary, mode);
   renameSync(temporary, target);
 }
@@ -242,13 +330,18 @@ export function removeMemoryFile(root: string, relative: string): void {
 
 /**
  * Makes the memory folder's `.md` files those of `fromDir`, leaving every other file alone. Every
- * target is checked before anything changes, and again as it changes. Answers what changed.
+ * target is checked before anything changes, and again as it changes. Deletions run first: on a disk
+ * that ignores case, `Notes.md` to delete and `notes.md` to write are one file, which writing first
+ * and deleting after would lose. A file written under a new spelling keeps the old one's permissions.
+ * Answers what changed.
  */
 export function syncMarkdown(fromDir: string, memoryDir: string): Changes {
   const changes = diffManifests(manifest(memoryDir), manifest(fromDir));
-  for (const file of [...changes.added, ...changes.changed, ...changes.deleted]) containedPath(memoryDir, file);
-  for (const file of [...changes.added, ...changes.changed]) writeMemoryFile(memoryDir, file, path.join(fromDir, ...file.split("/")));
+  const writes = [...changes.added, ...changes.changed];
+  for (const file of [...writes, ...changes.deleted]) containedPath(memoryDir, file);
+  const modes = new Map(writes.map((file) => [file, modeAt(memoryDir, file)]));
   for (const file of changes.deleted) removeMemoryFile(memoryDir, file);
+  for (const file of writes) writeMemoryFile(memoryDir, file, path.join(fromDir, ...file.split("/")), modes.get(file));
   return changes;
 }
 

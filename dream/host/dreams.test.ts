@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -550,7 +550,7 @@ describe("a project's dreams", () => {
     // A branch switch brings a project setting that moves the memory.
     write(path.join(checkout, ".claude", "settings.json"), JSON.stringify({ autoMemoryDirectory: elsewhere }));
     await expect(host.apply(project(), stamp, 20)).rejects.toThrow(/was made from the memory in .* but app's memory is now/);
-    expect(() => host.proposalDiff(project(), stamp)).toThrow(/Discard it and dream again/);
+    expect(() => host.proposalDiff(project(), stamp)).toThrow(/Discard it and make a fresh dry run/);
     expect(readdirSync(elsewhere)).toEqual([]);
     expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("builds with make\n");
     // Back where it was made from, it applies.
@@ -586,6 +586,64 @@ describe("a project's dreams", () => {
     // The card's Apply sends that revision: a change made since is refused.
     await host.editProposal(project(), stamp, "fresh.md", { kind: "deleted" });
     await expect(host.apply(project(), stamp, 20, 1)).rejects.toThrow(/changed since you reviewed/);
+  });
+
+  /** Makes the waiting dry run look like one from before 0.2.0, which recorded no memory folder. */
+  function legacy(stamp: string): void {
+    const record = path.join(root, "bbdata", "plugins", "dream", "host-data", "proposals", "proj_app", stamp, "proposal.json");
+    const { target, ...older } = JSON.parse(readFileSync(record, "utf8"));
+    expect(target).toBe(memory);
+    writeFileSync(record, JSON.stringify(older));
+  }
+
+  it("applies a dry run from before 0.2.0 while the memory folder still has the files it started from", async () => {
+    const host = dreams();
+    const stamp = await waitingDryRun(host);
+    legacy(stamp);
+    // A session changed a file meanwhile; the folder is still the same one.
+    write(path.join(memory, "notes.md"), "a session's note\n");
+    expect(host.proposalDiff(project(), stamp).changes.added).toEqual(["fresh.md"]);
+    expect((await host.apply(project(), stamp, 20)).changes.added).toEqual(["fresh.md"]);
+    expect(readFileSync(path.join(memory, "fresh.md"), "utf8")).toContain("a fresh note");
+  });
+
+  it("refuses a dry run from before 0.2.0 when the project's memory now resolves to a folder without its files", async () => {
+    const host = dreams();
+    const stamp = await waitingDryRun(host);
+    legacy(stamp);
+    const elsewhere = path.join(root, "elsewhere");
+    write(path.join(elsewhere, "MEMORY.md"), "- another index\n");
+    write(path.join(checkout, ".claude", "settings.json"), JSON.stringify({ autoMemoryDirectory: elsewhere }));
+    await expect(host.apply(project(), stamp, 20)).rejects.toThrow(/lacks files it started from \(build\.md\).*make a fresh dry run/);
+    expect(() => host.proposalDiff(project(), stamp)).toThrow(/make a fresh dry run/);
+    expect(readdirSync(elsewhere)).toEqual(["MEMORY.md"]);
+  });
+
+  it("restores the backup of an Apply that renamed a file, with its old name, text and permissions", async () => {
+    write(path.join(memory, "notes.md"), "a private note\n", clock - 10 * DAY);
+    chmodSync(path.join(memory, "notes.md"), 0o600);
+    const host = dreams();
+    const run = await prepare(host, "run1", true, "dry-run");
+    if (!run.ok || run.proposal === null) throw new Error("no dry run");
+    renameSync(path.join(run.targetDir, "notes.md"), path.join(run.targetDir, "Notes.md"));
+    await host.finish({ runId: "run1", ok: true, summary: null, threadId: null });
+    await host.editProposal(project(), run.proposal, "Notes.md", { kind: "edited", text: "a private note, renamed\n" });
+    const applied = await host.apply(project(), run.proposal, 20);
+    expect(readdirSync(memory).filter((name) => name.toLowerCase() === "notes.md")).toEqual(["Notes.md"]);
+
+    const restored = await host.restore(project(), applied.backup, 20);
+    expect(restored.changes).toEqual({ added: ["notes.md"], changed: [], deleted: ["Notes.md"] });
+    expect(readdirSync(memory).filter((name) => name.toLowerCase() === "notes.md")).toEqual(["notes.md"]);
+    expect(readFileSync(path.join(memory, "notes.md"), "utf8")).toBe("a private note\n");
+    expect(statSync(path.join(memory, "notes.md")).mode & 0o777).toBe(0o600);
+  });
+
+  it("discards only the dry run asked for", async () => {
+    const host = dreams();
+    const stamp = await waitingDryRun(host);
+    await expect(host.discard(project(), "20991231T000000000Z")).rejects.toThrow(/No dry run 20991231T000000000Z waits/);
+    expect(host.waiting()).toMatchObject([{ stamp }]);
+    expect(await host.discard(project(), stamp)).toEqual({ stamp, warnings: [] });
   });
 
   it("removes the owner's texts once the dry run is discarded", async () => {

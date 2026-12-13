@@ -22,7 +22,21 @@ import path from "node:path";
 import { editorStart } from "../shared/edit-start";
 import { MAX_EDIT_TEXT, type FileEdit } from "../shared/types";
 import { LOCK_FILE } from "./lock";
-import { containedPath, diffManifests, manifest, removeMemoryFile, stampTime, writeMemoryFile, writeMemoryText, type Changes, type Manifest } from "./snapshot";
+import {
+  containedPath,
+  diffManifests,
+  manifest,
+  markdownFiles,
+  modeAt,
+  nameKeyAt,
+  removeMemoryFile,
+  sameEntry,
+  stampTime,
+  writeMemoryFile,
+  writeMemoryText,
+  type Changes,
+  type Manifest,
+} from "./snapshot";
 
 export interface ProposalRecord {
   stamp: string;
@@ -76,16 +90,20 @@ export function copyRegularFiles(from: string, to: string): void {
   }
 }
 
-/** Copies the memory folder (regular files only, without `.git/` and the lock) into a new proposal. */
-export function createProposal(memoryDir: string, proposalsDir: string, stamp: string, now = Date.now()): Proposal {
+/**
+ * Copies the memory folder (regular files only, without `.git/` and the lock) into a new proposal.
+ * `base.json` is taken from the finished copy, not the memory: a session can save while the copy is
+ * made, and a file the dream never received must not read as one it deleted. `copy` is for tests.
+ */
+export function createProposal(memoryDir: string, proposalsDir: string, stamp: string, now = Date.now(), copy = copyRegularFiles): Proposal {
   const dir = path.join(proposalsDir, stamp);
-  const copy = path.join(dir, "memory");
+  const copyDir = path.join(dir, "memory");
   mkdirSync(dir, { recursive: true });
-  copyRegularFiles(memoryDir, copy);
-  writeJson(path.join(dir, "base.json"), manifest(memoryDir));
+  copy(memoryDir, copyDir);
+  writeJson(path.join(dir, "base.json"), manifest(copyDir));
   const record: ProposalRecord = { stamp, createdAt: now, status: "running", changes: null, summary: null, appliedAt: null, target: memoryDir };
   writeJson(path.join(dir, "proposal.json"), record);
-  return { ...record, dir, memoryDir: copy };
+  return { ...record, dir, memoryDir: copyDir };
 }
 
 /** Records how the dream on the copy ended, and what it changed. */
@@ -240,23 +258,29 @@ export function setEdit(proposal: Proposal, file: string, edit: FileEdit | null,
 }
 
 /**
- * Removes the edits files of proposals that are no longer waiting. Apply and Discard remove their own
- * once the new status is written; this finishes one that failed then, so the owner's texts are kept
- * only while they can still be applied.
+ * Removes the edits file of a proposal no longer waiting. Never throws: the status is written already,
+ * and what it records must not read as failed, so a removal that fails answers why, for the caller to
+ * report, and `sweepEdits` tries again later.
  */
-export function sweepEdits(proposalsDir: string): void {
-  for (const proposal of listProposals(proposalsDir)) {
-    if (proposal.status !== "ready" && proposal.status !== "running") rmSync(path.join(proposal.dir, EDITS_FILE), { force: true });
+function clearEdits(proposal: Proposal): string | null {
+  try {
+    rmSync(path.join(proposal.dir, EDITS_FILE), { force: true });
+    return null;
+  } catch (error) {
+    return `Could not remove your edits to the ${proposal.status} dry run from ${proposal.stamp} (${error instanceof Error ? error.message : String(error)}); Dream tries again on the next apply or discard.`;
   }
 }
 
-function clearEdits(proposal: Proposal): void {
-  try {
-    rmSync(path.join(proposal.dir, EDITS_FILE), { force: true });
-  } catch {
-    // The status is written already, and the change it records must not read as failed:
-    // `sweepEdits` removes the file on the next look at the project's proposals.
-  }
+/**
+ * Removes the edits files of proposals that are no longer waiting, finishing a removal that failed
+ * when they were applied or discarded, so the owner's texts are kept only while they can still be
+ * applied. Never throws; answers a line for each it could not remove.
+ */
+export function sweepEdits(proposalsDir: string): string[] {
+  return listProposals(proposalsDir)
+    .filter((proposal) => proposal.status !== "ready" && proposal.status !== "running" && existsSync(path.join(proposal.dir, EDITS_FILE)))
+    .map(clearEdits)
+    .filter((warning): warning is string => warning !== null);
 }
 
 /**
@@ -293,13 +317,23 @@ export class ProposalRevisionError extends Error {
 
 export class ProposalAliasError extends Error {
   constructor(readonly files: string[]) {
-    super(`These files differ only in letter case, which macOS stores as one file: ${files.join(", ")}. Delete all but one of them before applying.`);
+    super(`These files would be one file on the memory's disk, which ignores letter case: ${files.join(", ")}. Delete all but one of them before applying.`);
   }
 }
 
-/** How a case- and normalization-insensitive disk (macOS's) compares two names. */
-function aliasKey(file: string): string {
-  return file.normalize("NFC").toLowerCase();
+/**
+ * Whether deleting `deleted` frees the place `added` lands: the disk resolves both names to one
+ * directory entry (`Notes.md` and `notes.md` on macOS), and `added` is not an entry of its own (a
+ * hard link, or a second file on a case-sensitive disk).
+ */
+function freedBy(memoryDir: string, added: string, deleted: string): boolean {
+  const target = path.join(memoryDir, ...added.split("/"));
+  if (!sameEntry(target, path.join(memoryDir, ...deleted.split("/")))) return false;
+  try {
+    return !readdirSync(path.dirname(target)).includes(path.basename(target));
+  } catch {
+    return false;
+  }
 }
 
 /** The hash of the regular file `file` reaches in the folder; null when nothing is there; "other" for anything else. */
@@ -317,28 +351,43 @@ function hashAt(root: string, file: string): string | null {
 /**
  * The files Apply would change whose memory file is not what the dry run started from, read where each
  * one lands on disk: a file to change or delete must still hold its starting text, and a file to add
- * must not exist, under any spelling the disk takes for it (`Build.md` for `build.md` on macOS).
- * An addition is allowed to land on a file this plan deletes first, unchanged: a dream that renamed
- * `notes.md` to `Notes.md`.
+ * must not exist, under any spelling the disk takes for it (`Build.md` for `build.md` on macOS), as
+ * the disk itself resolves the name. An addition may land on a file this plan deletes first, unchanged,
+ * when the disk resolves both names to that one entry: a dream that renamed `notes.md` to `Notes.md`.
  */
 export function destinationConflicts(memoryDir: string, base: Manifest, changes: Changes): string[] {
-  const deleted = new Map(changes.deleted.map((file) => [aliasKey(file), file]));
   return changedFiles(changes)
     .filter((file) => {
       const now = hashAt(memoryDir, file);
       if (base[file] !== undefined) return now !== base[file];
       if (now === null) return false;
-      const renamed = deleted.get(aliasKey(file));
-      return !(renamed !== undefined && renamed !== file && now === base[renamed]);
+      const renamed = changes.deleted.find((deleted) => deleted !== file && freedBy(memoryDir, file, deleted));
+      return !(renamed !== undefined && now === base[renamed]);
     })
     .sort();
 }
 
-/** Files Apply would write whose names macOS takes for the same file; writing both keeps only one. */
-function writeAliases(changes: Changes): string[] {
+/**
+ * Files Apply would write that the memory's disk takes for one file (writing both keeps only one),
+ * by how that disk compares names (`nameKeyAt`): none on a case-sensitive disk.
+ */
+function writeAliases(memoryDir: string, changes: Changes): string[] {
+  const key = nameKeyAt(memoryDir);
   const byKey = new Map<string, string[]>();
-  for (const file of [...changes.added, ...changes.changed]) byKey.set(aliasKey(file), [...(byKey.get(aliasKey(file)) ?? []), file]);
+  for (const file of [...changes.added, ...changes.changed]) byKey.set(key(file), [...(byKey.get(key(file)) ?? []), file]);
   return [...byKey.values()].filter((files) => files.length > 1).flat().sort();
+}
+
+/**
+ * The files the dry run started from that the memory folder no longer has, by exact name. For a
+ * proposal from before 0.2.0, which did not record its folder, this is the check that the folder is
+ * still the one it copied: a folder a project setting now points at lacks them.
+ */
+export function missingBaseFiles(proposal: Proposal, memoryDir: string): string[] {
+  const present = new Set(markdownFiles(memoryDir));
+  return Object.keys(readBase(proposal))
+    .filter((file) => !present.has(file))
+    .sort();
 }
 
 /** What applying writes: the changes, the owner's edits they include, which files those were, and the starting hashes. */
@@ -361,7 +410,7 @@ export function planApply(proposal: Proposal, memoryDir: string, revision?: numb
   if (revision !== undefined && revision !== edits.revision) throw new ProposalRevisionError(proposal.stamp);
   const dream = diffManifests(base, manifest(proposal.memoryDir));
   const changes = editedChanges(dream, base, edits);
-  const aliases = writeAliases(changes);
+  const aliases = writeAliases(memoryDir, changes);
   if (aliases.length > 0) throw new ProposalAliasError(aliases);
   const conflicts = destinationConflicts(memoryDir, base, changes);
   if (conflicts.length > 0) throw new ProposalConflictError(conflicts);
@@ -448,22 +497,29 @@ export function describeProposal(proposal: Proposal, memoryDir: string, edits: P
  * folder), and that it still holds what the plan expects, so a session's save during the lock's wait or
  * the backup is refused rather than overwritten. Each change re-checks containment as it happens.
  */
-export function applyProposal(proposal: Proposal, memoryDir: string, plan: ApplyPlan, now = Date.now()): void {
+export function applyProposal(proposal: Proposal, memoryDir: string, plan: ApplyPlan, now = Date.now()): string | null {
   const { changes, edits } = plan;
+  const writes = [...changes.added, ...changes.changed];
   for (const file of changedFiles(changes)) containedPath(memoryDir, file);
   const conflicts = destinationConflicts(memoryDir, plan.base, changes);
   if (conflicts.length > 0) throw new ProposalConflictError(conflicts);
+  // A file written under a new spelling keeps the permissions of the one it replaces (a rename).
+  const modes = new Map(writes.map((file) => [file, modeAt(memoryDir, file)]));
   for (const file of changes.deleted) removeMemoryFile(memoryDir, file);
-  for (const file of [...changes.added, ...changes.changed]) {
+  for (const file of writes) {
     const edit = edits.files[file];
-    if (edit?.kind === "edited") writeMemoryText(memoryDir, file, edit.text);
-    else writeMemoryFile(memoryDir, file, path.join(proposal.memoryDir, ...file.split("/")));
+    const copy = path.join(proposal.memoryDir, ...file.split("/"));
+    if (edit?.kind === "edited") writeMemoryText(memoryDir, file, edit.text, modes.get(file) ?? modeAt(proposal.memoryDir, file));
+    else writeMemoryFile(memoryDir, file, copy, modes.get(file));
   }
-  writeJson(path.join(proposal.dir, "proposal.json"), toRecord({ ...proposal, status: "applied", appliedAt: now }));
-  clearEdits(proposal);
+  const applied = { ...proposal, status: "applied" as const, appliedAt: now };
+  writeJson(path.join(proposal.dir, "proposal.json"), toRecord(applied));
+  return clearEdits(applied);
 }
 
-export function discardProposal(proposal: Proposal): void {
-  writeJson(path.join(proposal.dir, "proposal.json"), toRecord({ ...proposal, status: "discarded" }));
-  clearEdits(proposal);
+/** Marks the proposal discarded; answers why its edits could not be removed, if they could not. */
+export function discardProposal(proposal: Proposal): string | null {
+  const discarded = { ...proposal, status: "discarded" as const };
+  writeJson(path.join(proposal.dir, "proposal.json"), toRecord(discarded));
+  return clearEdits(discarded);
 }

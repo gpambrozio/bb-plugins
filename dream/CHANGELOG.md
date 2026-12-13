@@ -34,9 +34,18 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   file name's letter case no longer loses the file.
 - A dry run is applied only to the memory folder it was made from: if the project's memory now lives
   elsewhere (a branch changed its setting), applying is refused.
-- Applying keeps each memory file's permissions, and a new memory file is no more readable than its folder.
+- Applying and restoring keep each memory file's permissions, including a file renamed or brought back
+  from a backup, and a new memory file is no more readable than its folder.
+- Restoring the backup taken before a dry run that only changed a file name's letter case no longer
+  loses that file on macOS.
+- A note a session saves while a dry run is copying the memory is no longer taken for one the dry run
+  deleted.
+- A dry run made before this version is applied only while the memory folder still has the files it
+  started from; otherwise you are asked to make a fresh one.
+- Discarding from the project card discards the dry run the card shows, never a newer one.
 - The warning about links left pointing at memory files that are gone now covers notes a session added
-  while the dry run waited, and links to a file the dream added that you deleted.
+  while the dry run waited, links to a file the dream added that you deleted, and links that spell a
+  file's name with other letter case.
 
 ## 0.1.0
 

@@ -205,6 +205,8 @@ export const ApplyResultSchema = z.object({
   removed: z.array(z.string()).optional(),
   /** Links the applied memory is left with pointing at a memory file that is gone (missing before 0.2.0). */
   danglingLinks: z.array(DanglingLinkSchema).optional(),
+  /** What went wrong after the memory was written, for the log: an edits file left behind (missing before 0.2.0). */
+  warnings: z.array(z.string()).optional(),
 });
 export const RestoreResultSchema = z.object({ stamp: z.string(), changes: ChangesSchema, backup: z.string() });
 

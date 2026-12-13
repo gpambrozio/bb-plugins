@@ -177,17 +177,29 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
   it was in `base.json` (an added file deleted, a file edited back) is not touched, and so not
   conflict-checked; the view shows such a file (`untouched`) as the memory has it now. Edited texts are
   written through the same containment as copied files (`writeMemoryText`).
-- **The conflict check reads each destination by its path** (`destinationConflicts`), not by name in a
-  manifest: on macOS's case- and normalization-insensitive disk `Build.md` is `build.md`, so an addition
-  must find nothing there. Deletions run before writes, and an addition may land on a file the same plan
-  deletes, unchanged (a dream that renamed `notes.md` to `Notes.md`); two writes that differ only in
-  case are refused (`ProposalAliasError`). `applyProposal` runs the check again right before the first
-  write: the lock's settling wait and the backup take long enough for a session to save in between.
+- **`base.json` is the finished copy's manifest**, never the live folder's: a session can save while the
+  copy is made, and a file the dream never received would otherwise read as one it deleted.
+- **Names are decided by the destination disk, never by lowercasing alone.** The conflict check reads each
+  destination by its path (`destinationConflicts`), so on macOS's case- and normalization-insensitive disk
+  an addition of `build.md` finds a session's `Build.md`. Deletions run before writes, in Apply and in
+  restore (`syncMarkdown`): writing `notes.md` and then deleting `Notes.md` loses both there. An
+  addition may land on a file the same plan deletes, unchanged, only when the disk resolves both names to
+  one directory entry and the new name is not an entry of its own (`freedBy`: same inode, not listed),
+  so a session's separate `Notes.md` on a case-sensitive disk is a conflict. Whether two planned writes
+  collide (`ProposalAliasError`) follows `nameKeyAt`, which asks the disk (`caseInsensitiveAt`: an entry
+  of the folder looked up with its case swapped; a mount point's own name answers for the disk above it).
+  The dangling-links overlay compares names the same way. `applyProposal` runs the check again right
+  before the first write: the lock's settling wait and the backup take long enough for a session to save.
 - **A dry run applies only to the folder it copied**: `proposal.json` records it (`target`), and Apply,
   the view and an edit refuse when the project's memory now resolves elsewhere (a branch switch can bring
-  an `autoMemoryDirectory`). A proposal from before 0.2.0 has none and goes where the memory resolves.
-- **Written files keep the replaced file's permissions**; a new one gets at most `rw-r--r--`, cut to what
-  its folder lets others in (`fileMode` in `host/snapshot.ts`). This covers restores too.
+  an `autoMemoryDirectory`). A proposal from before 0.2.0 has none: it is taken for the folder the memory
+  resolves to only while that folder has every file in its `base.json`, by exact name
+  (`missingBaseFiles`), and refused with a request for a fresh dry run otherwise. Sessions change memory
+  files far more often than they delete them, so a waiting dry run stays appliable in its own folder.
+- **Written files keep their permissions** (`fileMode` in `host/snapshot.ts`): a replaced file keeps its
+  own; a new one takes those of the file it stands for (the one of another spelling it replaces, the
+  dream's copy, the backup's), less the umask, never more than `rw-r--r--` or than its folder lets others
+  in. The temporary file is `rw-------` until then. This covers restores too.
 - **Nothing is applied or overwritten unseen.** Apply from the view and from the project card sends the
   `revision` they showed (the card has it from the status's `pendingProposal`), and the host refuses
   another; `bb dream apply` sends none and applies the edits as they are, and `bb dream status` says
@@ -199,15 +211,19 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
 - An `edits.json` that cannot be read fails the view and Apply; it never reads as no edits. The status
   line falls back to the dream's own counts for it, so one bad file cannot break the page.
 - **Applied or discarded, the edits file is removed** once the new status is written; `sweepEdits`
-  (before each apply and discard, and in `waiting()`) finishes a removal that failed then.
+  (before each apply and discard) finishes a removal that failed then. Neither throws: the failure comes
+  back as a warning the server logs, and the apply or discard goes on. `waiting()` stays read-only.
 - The dangling-links check of the view runs over the memory as it is now with Apply's writes and removals
   laid over it in memory (`applyOverlay`, `overlayFiles` in `host/links.ts`), with the names of both the
   memory and the dream's copy as the ones that existed, so a note a session added and a link to a file
   only the dream added both count. Apply runs the same check over the memory it left and answers it.
 - Apply notes the result on the dry run's entry in the server's run log (`applied`: when, the changes,
   the files edited and deleted, the links it left), found by its proposal stamp; the history and
-  `runText` show those, not the dream's own. The memory has changed by then, so a log write that fails
-  is logged as a warning, never reported as a failed Apply.
+  `runText` show those, not the dream's own. A dry run can wait past the log's `KEEP_RUNS`: then the
+  apply gets an entry of its own. The memory has changed by then, so a log write that fails is logged as
+  a warning, never reported as a failed Apply.
+- The project card's Apply and Discard name the dry run they show (and Apply its revision), so a card
+  out of date never acts on a dry run that finished since.
 - The SDK's `renderSlot` rpc stubs refuse an input with a key whose value is `undefined` (strict JSON),
   so the app leaves `revision` and `version` out rather than sending them undefined.
 

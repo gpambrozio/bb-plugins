@@ -22,6 +22,7 @@ import {
   discardProposal,
   findProposal,
   finishProposal,
+  missingBaseFiles,
   listProposals,
   pendingProposal,
   planApply,
@@ -255,15 +256,26 @@ export function createDreams(options: DreamsOptions) {
   /**
    * The memory folder a dry run was made from, which is the only one Apply may write. Refuses when the
    * project's memory now resolves elsewhere (a branch switch changed `autoMemoryDirectory`, say). A
-   * proposal from before 0.2.0 recorded none, and goes where the memory resolves now, as it did then.
+   * proposal from before 0.2.0 recorded no folder; it is taken for the one the memory resolves to now
+   * only while that folder still has every file the dry run started from, by name (sessions change
+   * files, they seldom delete them), and refused otherwise.
    */
   function targetOf(project: ProjectInput, proposal: Proposal): string {
     const memoryDir = realOrSelf(memoryOf(project).dir);
     if (proposal.target !== undefined && proposal.target !== memoryDir) {
       throw new DreamRefusal(
         "no-memory",
-        `The dry run from ${proposal.stamp} was made from the memory in ${proposal.target}, but ${project.name}'s memory is now ${memoryDir}. Discard it and dream again.`,
+        `The dry run from ${proposal.stamp} was made from the memory in ${proposal.target}, but ${project.name}'s memory is now ${memoryDir}. Discard it and make a fresh dry run.`,
       );
+    }
+    if (proposal.target === undefined) {
+      const missing = missingBaseFiles(proposal, memoryDir);
+      if (missing.length > 0) {
+        throw new DreamRefusal(
+          "no-memory",
+          `The dry run from ${proposal.stamp} was made before Dream recorded which memory folder a dry run copies, and ${memoryDir} lacks files it started from (${missing.join(", ")}), so it may be another folder. Discard it and make a fresh dry run.`,
+        );
+      }
     }
     return memoryDir;
   }
@@ -624,7 +636,7 @@ export function createDreams(options: DreamsOptions) {
      */
     apply(project: ProjectInput, stamp: string | undefined, backupsToKeep: number, revision?: number) {
       return exclusive(async () => {
-        sweepEdits(paths.proposals(project.projectId));
+        const warnings = sweepEdits(paths.proposals(project.projectId));
         const proposal = findProposal(paths.proposals(project.projectId), stamp);
         if (proposal === null) throw new DreamRefusal("proposal-pending", stamp ? `No dry run ${stamp} for ${project.name}.` : `${project.name} has no dry run waiting.`);
         const memoryDir = targetOf(project, proposal);
@@ -637,7 +649,8 @@ export function createDreams(options: DreamsOptions) {
           await backup(memoryDir, paths.backups(project.projectId), backupStamp);
           pruneBackups(paths.backups(project.projectId), backupsToKeep);
           const names = namesBefore(memoryDir, proposal);
-          applyProposal(proposal, memoryDir, plan, now());
+          const cleanup = applyProposal(proposal, memoryDir, plan, now());
+          if (cleanup !== null) warnings.push(cleanup);
           const links = danglingLinks(memoryDir, names);
           markConsolidated(memoryDir, proposal.createdAt, options.pid);
           const state = load();
@@ -645,7 +658,7 @@ export function createDreams(options: DreamsOptions) {
           own.inPlace = true;
           own.lastDreamAt = Math.max(own.lastDreamAt ?? 0, proposal.createdAt);
           save(state);
-          return { stamp: proposal.stamp, changes, backup: backupStamp, edited: plan.edited, removed: plan.removed, danglingLinks: links };
+          return { stamp: proposal.stamp, changes, backup: backupStamp, edited: plan.edited, removed: plan.removed, danglingLinks: links, warnings };
         } catch (error) {
           rollbackLock(memoryDir, priorMtime, options.pid);
           throw error;
@@ -655,15 +668,16 @@ export function createDreams(options: DreamsOptions) {
 
     discard(project: ProjectInput, stamp: string | undefined) {
       return exclusive(async () => {
-        sweepEdits(paths.proposals(project.projectId));
+        const warnings = sweepEdits(paths.proposals(project.projectId));
         const proposal = findProposal(paths.proposals(project.projectId), stamp);
         if (proposal === null || proposal.status !== "ready") {
           throw new DreamRefusal("proposal-pending", stamp ? `No dry run ${stamp} waits for ${project.name}.` : `${project.name} has no dry run waiting.`);
         }
         // A discarded dry run never counts as a dream: the memory and its lock are left exactly as
         // they are, so the next dream is given every session since the last real one.
-        discardProposal(proposal);
-        return { stamp: proposal.stamp };
+        const cleanup = discardProposal(proposal);
+        if (cleanup !== null) warnings.push(cleanup);
+        return { stamp: proposal.stamp, warnings };
       });
     },
 
@@ -728,8 +742,6 @@ export function createDreams(options: DreamsOptions) {
         return [];
       }
       return folders.flatMap((folder) => {
-        // Finishes removing the edits of a dry run applied or discarded since, if that failed then.
-        sweepEdits(path.join(root, folder));
         const proposal = pendingProposal(path.join(root, folder));
         if (proposal === null) return [];
         return [{ projectId: folder, projectName: state.projects[folder]?.name ?? folder, stamp: proposal.stamp, createdAt: proposal.createdAt }];

@@ -14,7 +14,7 @@ import {
   pendingProposal,
   planApply,
   proposalOutline,
-  ProposalAliasError,
+  copyRegularFiles,
   ProposalConflictError,
   ProposalEditConflictError,
   ProposalRevisionError,
@@ -409,14 +409,26 @@ describe("the owner's edits to a dry run", () => {
     expect(readFileSync(path.join(memory, "CI.md"), "utf8")).toBe("a session's note\n");
   });
 
-  it.runIf(!caseInsensitive())("refuses to write two files whose names differ only in letter case", () => {
+  it.runIf(!caseInsensitive())("writes two files whose names differ only in letter case on a disk that tells them apart", () => {
     const proposal = createProposal(memory, proposals(), "20261117T010500000Z");
     write(path.join(proposal.memoryDir, "notes.md"), "one\n");
     write(path.join(proposal.memoryDir, "Notes.md"), "two\n");
     const ready = finishProposal(proposal, true, null);
-    expect(() => planApply(ready, memory)).toThrow(ProposalAliasError);
-    setEdit(ready, "Notes.md", { kind: "deleted" });
-    expect(planApply(ready, memory).changes.added).toEqual(["notes.md"]);
+    applyProposal(ready, memory, planApply(ready, memory));
+    expect(readFileSync(path.join(memory, "notes.md"), "utf8")).toBe("one\n");
+    expect(readFileSync(path.join(memory, "Notes.md"), "utf8")).toBe("two\n");
+  });
+
+  it.runIf(!caseInsensitive())("refuses a rename's new spelling when a session made a file of its own there", () => {
+    write(path.join(memory, "notes.md"), "a note\n");
+    const proposal = createProposal(memory, proposals(), "20261117T010500000Z");
+    renameSync(path.join(proposal.memoryDir, "notes.md"), path.join(proposal.memoryDir, "Notes.md"));
+    const ready = finishProposal(proposal, true, null);
+    setEdit(ready, "Notes.md", { kind: "edited", text: "a note, renamed\n" });
+    // A second file with the old text: on this disk deleting notes.md does not free Notes.md.
+    write(path.join(memory, "Notes.md"), "a note\n");
+    expect(() => planApply(ready, memory)).toThrow(ProposalConflictError);
+    expect(readFileSync(path.join(memory, "Notes.md"), "utf8")).toBe("a note\n");
   });
 
   it("applies a rename that changes only the letter case without losing the file", () => {
@@ -429,6 +441,56 @@ describe("the owner's edits to a dry run", () => {
     applyProposal(ready, memory, plan);
     expect(readdirSync(memory).filter((name) => name.toLowerCase() === "notes.md")).toEqual(["Notes.md"]);
     expect(readFileSync(path.join(memory, "Notes.md"), "utf8")).toBe("a note\n");
+  });
+
+  it("keeps a renamed file's permissions, edited or not", () => {
+    write(path.join(memory, "notes.md"), "a private note\n");
+    chmodSync(path.join(memory, "notes.md"), 0o600);
+    const proposal = createProposal(memory, proposals(), "20261117T010500000Z");
+    renameSync(path.join(proposal.memoryDir, "notes.md"), path.join(proposal.memoryDir, "Notes.md"));
+    const ready = finishProposal(proposal, true, null);
+    setEdit(ready, "Notes.md", { kind: "edited", text: "a private note, renamed\n" });
+    applyProposal(ready, memory, planApply(ready, memory));
+    expect(statSync(path.join(memory, "Notes.md")).mode & 0o777).toBe(0o600);
+  });
+
+  it("restores a file the owner deleted with the permissions it had", async () => {
+    chmodSync(path.join(memory, "build.md"), 0o600);
+    await backup(memory, path.join(root, "backups"), "20261117T010000000Z");
+    rmSync(path.join(memory, "build.md"));
+    await restoreBackup(path.join(root, "backups", "20261117T010000000Z.tar.gz"), memory);
+    expect(statSync(path.join(memory, "build.md")).mode & 0o777).toBe(0o600);
+  });
+
+  it("starts the dry run from the copy it made, so a note saved while copying is never taken for deleted", () => {
+    const proposal = createProposal(memory, proposals(), "20261117T010500000Z", Date.now(), (from, to) => {
+      copyRegularFiles(from, to);
+      // A session saves a new note after the copy has listed the folder.
+      write(path.join(memory, "late.md"), "saved while copying\n");
+    });
+    const ready = finishProposal(proposal, true, null);
+    expect(ready.changes).toEqual({ added: [], changed: [], deleted: [] });
+    expect(() => planApply(ready, memory)).not.toThrow();
+    applyProposal(ready, memory, planApply(ready, memory));
+    expect(readFileSync(path.join(memory, "late.md"), "utf8")).toBe("saved while copying\n");
+  });
+
+  it("goes on when the edits of a finished dry run cannot be removed, and says so", () => {
+    const first = waiting();
+    setEdit(first, "build.md", { kind: "edited", text: "mine\n" });
+    discardProposal(first);
+    write(path.join(first.dir, "edits.json"), JSON.stringify({ revision: 1, files: {} }));
+    chmodSync(first.dir, 0o500);
+    try {
+      expect(sweepEdits(proposals())).toEqual([expect.stringMatching(/Could not remove your edits to the discarded dry run from 20261117T010500000Z/)]);
+      const second = createProposal(memory, proposals(), "20261118T010500000Z");
+      write(path.join(second.memoryDir, "build.md"), "builds with bazel\n");
+      const ready = finishProposal(second, true, null);
+      expect(applyProposal(ready, memory, planApply(ready, memory))).toBeNull();
+      expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("builds with bazel\n");
+    } finally {
+      chmodSync(first.dir, 0o700);
+    }
   });
 
   it("keeps a memory file's permissions, and gives a new one no more than its folder allows", () => {

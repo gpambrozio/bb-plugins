@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { danglingLinks, memoryNames, overlayFiles } from "./links";
+import { caseInsensitiveAt } from "./snapshot";
 
 let dir: string;
 
@@ -100,5 +101,33 @@ describe("dangling links", () => {
     write("topics/b.md", "b");
     write("MEMORY.md", "[a](topics/a.md) [gone](topics/c.md)");
     expect(danglingLinks(dir, [])).toEqual([{ file: "MEMORY.md", link: "topics/c.md" }]);
+  });
+});
+
+/** Whether the temporary folder's disk takes `A.md` and `a.md` for one file, by trying it. */
+function diskIgnoresCase(): boolean {
+  const probe = mkdtempSync(path.join(tmpdir(), "dream-case-"));
+  try {
+    writeFileSync(path.join(probe, "a.md"), "");
+    return existsSync(path.join(probe, "A.md"));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
+}
+
+describe("how the disk spells names", () => {
+  it("is found by asking the disk, in an empty folder too", () => {
+    expect(caseInsensitiveAt(dir)).toBe(diskIgnoresCase());
+    write("probe.md", "");
+    expect(caseInsensitiveAt(dir)).toBe(diskIgnoresCase());
+  });
+
+  it.runIf(diskIgnoresCase())("counts a removed file as gone under any spelling the disk takes for it", () => {
+    write("private.md", memory("private", "a private note"));
+    write("index.md", "- [private](PRIVATE.md)\n");
+    const before = memoryNames(dir);
+    expect(danglingLinks(dir, before)).toEqual([]);
+    // The owner removes private.md: the link spelled PRIVATE.md breaks, as it will on the disk.
+    expect(danglingLinks(overlayFiles(dir, { "private.md": null }), before)).toEqual([{ file: "index.md", link: "PRIVATE.md" }]);
   });
 });

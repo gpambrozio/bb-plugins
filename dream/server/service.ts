@@ -100,8 +100,8 @@ export interface HostPort {
   apply(
     hostId: string,
     input: { project: ProjectInput; stamp?: string; backupsToKeep: number; revision?: number },
-  ): Promise<{ stamp: string; changes: Changes; backup: string; edited?: string[]; removed?: string[]; danglingLinks?: DanglingLinkInfo[] }>;
-  discard(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<{ stamp: string }>;
+  ): Promise<{ stamp: string; changes: Changes; backup: string; edited?: string[]; removed?: string[]; danglingLinks?: DanglingLinkInfo[]; warnings?: string[] }>;
+  discard(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<{ stamp: string; warnings?: string[] }>;
   restore(hostId: string, input: { project: ProjectInput; stamp?: string; backupsToKeep: number }): Promise<{ stamp: string; changes: Changes; backup: string }>;
   backups(hostId: string, input: { project: ProjectInput }): Promise<{ backups: Array<{ stamp: string; size: number }>; proposals: ProjectStatus["pendingProposal"][] }>;
   proposalDiff(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<ProposalDiff>;
@@ -857,12 +857,35 @@ export function createDreamService(ports: DreamPorts) {
     async apply(projectId: string, stamp?: string, revision?: number) {
       const { hostId, project } = await checkoutOf(projectId);
       const result = await ports.host.apply(hostId, { project, stamp, backupsToKeep: (await ports.config()).backupsToKeep, revision });
+      for (const warning of result.warnings ?? []) ports.log.warn(warning);
       try {
+        const links = result.danglingLinks === undefined ? {} : { danglingLinks: result.danglingLinks };
+        const applied = { at: ports.now(), changes: result.changes, edited: result.edited ?? [], removed: result.removed ?? [], ...links };
         const run = await history.findByProposal(projectId, result.stamp);
-        if (run === null) ports.log.warn(`Applied the dry run ${result.stamp} of ${project.name}, which the run log no longer has; nothing noted.`);
+        if (run !== null) await history.put({ ...run, applied });
         else {
-          const links = result.danglingLinks === undefined ? {} : { danglingLinks: result.danglingLinks };
-          await history.put({ ...run, applied: { at: ports.now(), changes: result.changes, edited: result.edited ?? [], removed: result.removed ?? [], ...links } });
+          // A dry run can wait longer than the log keeps its entry: the apply gets one of its own, so
+          // the owner's edits are still on record.
+          ports.log.warn(`Applied the dry run ${result.stamp} of ${project.name}, which the run log no longer has; noted it as a new entry.`);
+          await history.put({
+            runId: `applied-${result.stamp}`,
+            projectId,
+            projectName: project.name,
+            hostId,
+            mode: "dry-run",
+            trigger: "manual",
+            startedAt: applied.at,
+            endedAt: applied.at,
+            outcome: "proposed",
+            threadId: null,
+            changes: result.changes,
+            summary: null,
+            backup: result.backup,
+            proposal: result.stamp,
+            error: null,
+            ...links,
+            applied,
+          });
         }
       } catch (error) {
         // The memory changed already: a log that cannot be written must not read as a failed apply.
@@ -874,7 +897,8 @@ export function createDreamService(ports: DreamPorts) {
 
     async discard(projectId: string, stamp?: string) {
       const { hostId, project } = await checkoutOf(projectId);
-      const result = await ports.host.discard(hostId, { project, stamp });
+      const { warnings, ...result } = await ports.host.discard(hostId, { project, stamp });
+      for (const warning of warnings ?? []) ports.log.warn(warning);
       ports.publish();
       return result;
     },

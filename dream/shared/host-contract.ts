@@ -59,7 +59,7 @@ export const hostContract = defineRpcContract({
   checkCanary: { input: z.object({ runId: z.string().min(1) }), output: z.object({ ok: z.boolean(), reason: z.string() }) },
   /** Applies a dry run, the owner's edits included; with `revision`, refuses when the edits changed since. */
   apply: { input: ByProject.extend({ backupsToKeep: z.number().int().min(1), revision: z.number().int().optional() }), output: ApplyResultSchema },
-  discard: { input: ByProject, output: z.object({ stamp: z.string() }) },
+  discard: { input: ByProject, output: z.object({ stamp: z.string(), warnings: z.array(z.string()).optional() }) },
   restore: { input: ByProject.extend({ backupsToKeep: z.number().int().min(1) }), output: RestoreResultSchema },
   backups: { input: z.object({ project: ProjectInputSchema }), output: BackupListSchema },
   /** A waiting dry run's changes, file by file, for the proposal view. Reads only. */

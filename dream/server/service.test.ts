@@ -107,6 +107,7 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
   let waiting: Array<{ projectId: string; projectName: string; stamp: string; createdAt: number }> | Error = [];
   const published: number[] = [];
   const applies: Array<{ projectId: string; stamp?: string; revision?: number }> = [];
+  const discardWarnings: string[] = [];
   const edits: Array<{ projectId: string; stamp: string; path: string; edit: unknown; version?: string }> = [];
 
   const status = (project: FakeProject): ProjectStatus => ({
@@ -205,7 +206,7 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
         applies.push({ projectId: input.project.projectId, stamp: input.stamp, revision: input.revision });
         return { stamp: input.stamp ?? "", changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, backup: "20261117T090000000Z", edited: ["b.md"], removed: ["c.md"], danglingLinks: [{ file: "MEMORY.md", link: "c.md" }] };
       },
-      discard: async () => ({ stamp: "" }),
+      discard: async (_hostId, input) => ({ stamp: input.stamp ?? "", warnings: [...discardWarnings] }),
       restore: async () => ({ stamp: "", changes: NO_CHANGES, backup: "" }),
       backups: async () => ({ backups: [], proposals: [] }),
       activeRuns: async () => ({ runs: faults.hostRuns }),
@@ -288,6 +289,7 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
     published,
     applies,
     edits,
+    discardWarnings,
   };
 }
 
@@ -531,11 +533,25 @@ describe("a reviewed dry run", () => {
     expect((await context.service.history.list(10, "b"))[0].applied).toBeUndefined();
   });
 
-  it("still answers an apply whose dry run the log no longer has, and says so in the log", async () => {
+  it("notes an apply whose dry run the log no longer has as an entry of its own, and says so in the log", async () => {
     const context = setup({ start: at(12), projects: [project("a", null)] });
     const result = await context.service.apply("a", "20261117T010000000Z");
     expect(result.stamp).toBe("20261117T010000000Z");
     expect(context.log.some((line) => line.includes("the run log no longer has"))).toBe(true);
+    const [entry] = await context.service.history.list(10, "a");
+    expect(entry).toMatchObject({
+      mode: "dry-run",
+      proposal: "20261117T010000000Z",
+      backup: "20261117T090000000Z",
+      applied: { at: context.now(), changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, edited: ["b.md"], removed: ["c.md"], danglingLinks: [{ file: "MEMORY.md", link: "c.md" }] },
+    });
+  });
+
+  it("logs the dream machine's warnings about an apply or discard, and keeps them from the answer", async () => {
+    const context = setup({ start: at(12), projects: [project("a", null)] });
+    context.discardWarnings.push("Could not remove your edits to the applied dry run from 20261116T010000000Z.");
+    expect(await context.service.discard("a", "20261117T010000000Z")).toEqual({ stamp: "20261117T010000000Z" });
+    expect(context.log.some((line) => line.includes("Could not remove your edits"))).toBe(true);
   });
 });
 
