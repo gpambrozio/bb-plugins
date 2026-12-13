@@ -43,16 +43,21 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A dry run made before this version is tied to the memory folder it is first viewed, edited or applied
   in, provided that folder still has the files it started from; it is never applied anywhere else, and
   the dry run's page shows which folder it applies to.
-- Applying a dry run either changes everything or nothing: if a file cannot be written part-way, the
-  memory is put back as it was and you can apply again.
+- Applying a dry run either changes everything or nothing: if a file cannot be written part-way, or
+  the dry run cannot be marked applied, the memory is put back as it was and you can apply again.
+- A dry run that renames a folder by letter case only (`work` to `Work`) is refused before anything
+  changes, with no false warning that the memory changed; so is restoring files into a folder whose
+  letter case changed since the backup. Dream never renames folders.
 - On macOS, a dry run with two files whose names the disk takes for one (`strasse.md` and `straße.md`,
   `Notes.md` and `notes.md`) is refused before anything changes, instead of one overwriting the other.
 - Restoring a backup that holds two such files is refused before anything changes, instead of deleting
   one of your notes.
+- Restoring a private note over a file of its name that others can read puts it back private.
 - Discarding from the project card discards the dry run the card shows, never a newer one.
 - The warning about links left pointing at memory files that are gone now covers notes a session added
   while the dry run waited, links to a file the dream added that you deleted, links that spell a
-  file's name with other letter case, and links in a file the dream renamed only in letter case.
+  file's name with other letter case or spelling (`strasse.md` for `straße.md`), and links in a file the
+  dream renamed only in letter case.
 - A dry run applied after the history dropped its entry is listed with when it ran and what the dream
   itself proposed, instead of as a run started by hand that proposed what was applied.
 

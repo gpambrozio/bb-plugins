@@ -9,10 +9,10 @@
  * is missing counts whenever it is found. Links inside code (fenced blocks, inline spans) are examples,
  * not links, and are left out.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-import { markdownFiles, nameKeyAt } from "./snapshot";
+import { markdownFiles, nameKeyAt, sameEntry } from "./snapshot";
 
 export interface DanglingLink {
   /** The memory file holding the link, relative to the memory folder. */
@@ -62,6 +62,28 @@ export function folderFiles(dir: string): MemoryFiles {
 }
 
 /**
+ * The folder entry `file` reaches, spelled as the folder lists it (`straße.md` for `strasse.md` on
+ * macOS), or `file` itself when it reaches none.
+ */
+function entryOf(dir: string, file: string): string {
+  let folder = dir;
+  const parts: string[] = [];
+  for (const part of file.split("/")) {
+    let names: string[];
+    try {
+      names = readdirSync(folder);
+    } catch {
+      return file;
+    }
+    const name = names.includes(part) ? part : names.find((other) => sameEntry(path.join(folder, other), path.join(folder, part)));
+    if (name === undefined) return file;
+    parts.push(name);
+    folder = path.join(folder, name);
+  }
+  return parts.join("/");
+}
+
+/**
  * `dir`'s files with `overlay` over them: a text replaces the file (or adds it), null removes it. What
  * a dry run's proposal leaves once the owner's edits are applied, without writing it anywhere.
  */
@@ -74,7 +96,8 @@ export function overlayFiles(dir: string, overlay: Readonly<Record<string, strin
   // `Notes.md`) leaves the new spelling's text, not the old one's removal.
   const files = Object.keys(overlay).sort((a, b) => Number(overlay[a] !== null) - Number(overlay[b] !== null));
   const byKey = new Map(files.map((file) => [key(file), file]));
-  const overlaid = (file: string) => byKey.get(key(file));
+  // A spelling the comparison misses (`strasse.md` for `straße.md`) is matched by the entry it reaches.
+  const overlaid = (file: string) => byKey.get(key(file)) ?? byKey.get(key(entryOf(dir, file)));
   const has = (file: string) => overlaid(file) !== undefined;
   return {
     list: () => {

@@ -28,6 +28,9 @@ import {
   manifest,
   markdownFiles,
   changeMemory,
+  FolderCaseError,
+  listedExactly,
+  respelledFolders,
   modeAt,
   sameEntry,
   STAGE_PREFIX,
@@ -315,17 +318,13 @@ export class ProposalRevisionError extends Error {
 
 /**
  * Whether deleting `deleted` frees the place `added` lands: the disk resolves both names to one
- * directory entry (`Notes.md` and `notes.md` on macOS), and `added` is not an entry of its own (a
- * hard link, or a second file on a case-sensitive disk).
+ * directory entry (`Notes.md` and `notes.md` on macOS, `Work/notes.md` and `work/notes.md`), and
+ * `added` is not an entry of its own, by the spelling of every part of its path (a hard link, or a
+ * second file on a case-sensitive disk is).
  */
 function freedBy(memoryDir: string, added: string, deleted: string): boolean {
   const target = path.join(memoryDir, ...added.split("/"));
-  if (!sameEntry(target, path.join(memoryDir, ...deleted.split("/")))) return false;
-  try {
-    return !readdirSync(path.dirname(target)).includes(path.basename(target));
-  } catch {
-    return false;
-  }
+  return sameEntry(target, path.join(memoryDir, ...deleted.split("/"))) && !listedExactly(memoryDir, added);
 }
 
 /** The hash of the regular file `file` reaches in the folder; null when nothing is there; "other" for anything else. */
@@ -391,6 +390,8 @@ export function planApply(proposal: Proposal, memoryDir: string, revision?: numb
   if (revision !== undefined && revision !== edits.revision) throw new ProposalRevisionError(proposal.stamp);
   const dream = diffManifests(base, manifest(proposal.memoryDir));
   const changes = editedChanges(dream, base, edits);
+  const folders = respelledFolders(memoryDir, [...changes.added, ...changes.changed]);
+  if (folders.length > 0) throw new FolderCaseError(folders);
   const conflicts = destinationConflicts(memoryDir, base, changes);
   if (conflicts.length > 0) throw new ProposalConflictError(conflicts);
   return { changes, edits, base, ...editedFiles(dream, edits) };
@@ -474,8 +475,8 @@ export function describeProposal(proposal: Proposal, memoryDir: string, edits: P
  * an edited file's text or the dream's copy of it, is staged on the memory's disk first, so two names
  * that disk takes for one file are refused before anything changes; then every target is checked again
  * for containment and that it still holds what the plan expects, so a session's save during the lock's
- * wait or the backup is refused rather than overwritten; then deletions and writes land, and are put
- * back if one fails. The caller takes a backup first. Answers warnings for the log.
+ * wait or the backup is refused rather than overwritten; then deletions and writes land, and the dry run
+ * is marked applied. All of it is put back if any step fails, marking included. The caller takes a backup first. Answers warnings for the log.
  */
 export function applyProposal(proposal: Proposal, memoryDir: string, plan: ApplyPlan, now = Date.now()): string[] {
   const { changes, edits } = plan;
@@ -484,12 +485,15 @@ export function applyProposal(proposal: Proposal, memoryDir: string, plan: Apply
     const content = edit?.kind === "edited" ? edit.text : readFileSync(path.join(proposal.memoryDir, ...file.split("/")));
     return { file, content, mode: modeAt(proposal.memoryDir, file) };
   });
-  const warnings = changeMemory(memoryDir, writes, changes.deleted, () => {
-    const conflicts = destinationConflicts(memoryDir, plan.base, changes);
-    if (conflicts.length > 0) throw new ProposalConflictError(conflicts);
-  });
   const applied = { ...proposal, status: "applied" as const, appliedAt: now };
-  writeJson(path.join(proposal.dir, "proposal.json"), toRecord(applied));
+  const warnings = changeMemory(memoryDir, writes, changes.deleted, {
+    verify: () => {
+      const conflicts = destinationConflicts(memoryDir, plan.base, changes);
+      if (conflicts.length > 0) throw new ProposalConflictError(conflicts);
+    },
+    // The memory is put back if the dry run cannot be marked applied, so it can be applied again.
+    finish: () => writeJson(path.join(proposal.dir, "proposal.json"), toRecord(applied)),
+  });
   const cleanup = clearEdits(applied);
   return cleanup === null ? warnings : [...warnings, cleanup];
 }

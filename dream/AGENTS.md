@@ -180,9 +180,15 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
   to write is first created exclusively, with its final text and permissions, in a private staging folder
   (`.dream-stage-*`, `rwx------`) inside the memory folder, so on its disk; then the last check runs;
   then each file to delete or replace is moved aside into that folder (never removed) and the staged files
-  are moved in, every step undone in reverse if a later one fails (a read-only subfolder, say). A failed
-  Apply leaves the memory as it was and can be retried. Only when undoing fails too is the staging folder
+  are moved in, every step undone in reverse if a later one fails (a read-only subfolder, say). Apply's
+  `applied` status is written inside that transaction (`finish`): if it cannot be written, the memory
+  is put back too, so the dry run still waits and the same revision applies again. A failed Apply leaves
+  the memory as it was and can be retried. Only when undoing fails too is the staging folder
   kept, and the error names it. Memory scans, backups and the dry-run copy skip `.dream-stage-*`.
+- **Dream never renames a folder.** A file planned into a folder that exists under another spelling
+  (`Work/notes.md` over `work/`) would land in the old folder, so Apply (`planApply`, and again in
+  `changeMemory`) and Restore refuse it before any change (`FolderCaseError`). Spellings are compared
+  part by part along the path (`listedExactly`), so such a rename is no false conflict either.
 - **`base.json` is the finished copy's manifest**, never the live folder's: a session can save while the
   copy is made, and a file the dream never received would otherwise read as one it deleted.
 - **Names are decided by the destination disk, never by lowercasing alone.** The conflict check reads each
@@ -199,7 +205,8 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
   (a backup taken on a case-sensitive disk holding `Notes.md` and `notes.md`). The dangling-links
   overlay compares names by `nameKeyAt`, which asks the disk (`caseInsensitiveAt`: an entry of the
   folder looked up with its case swapped; a mount point's own name answers for the disk above it), with
-  removals laid down first so a rename's new spelling wins its key. `applyProposal` runs the conflict
+  removals laid down first so a rename's new spelling wins its key, and a spelling the comparison misses
+  (`strasse.md` for `straße.md`) matched through the entry it reaches on disk (`entryOf`). `applyProposal` runs the conflict
   check again after staging: the lock's settling wait and the backup take long enough for a session to save.
 - **A dry run applies only to the folder it copied**: `proposal.json` records it (`target`), and Apply,
   the view and an edit refuse when the project's memory now resolves elsewhere (a branch switch can bring
@@ -212,7 +219,8 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
 - **Written files keep their permissions** (`fileMode` in `host/snapshot.ts`): a replaced file keeps its
   own; a new one takes those of the file it stands for (the one of another spelling it replaces, the
   dream's copy, the backup's), less the umask, never more than `rw-r--r--` or than its folder lets others
-  in. The staged file is `rw-------` until then. This covers restores too.
+  in. The staged file is `rw-------` until then. A restore gives no more than the backup's file had,
+  even over an existing file of its name (`atMost`).
 - **Nothing is applied or overwritten unseen.** Apply from the view and from the project card sends the
   `revision` they showed (the card has it from the status's `pendingProposal`), and the host refuses
   another; `bb dream apply` sends none and applies the edits as they are, and `bb dream status` says

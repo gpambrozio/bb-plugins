@@ -376,6 +376,13 @@ export async function shoot({ shots, VARIANTS }) {
     await proposal.getByRole("button", { name: "View changes" }).click();
     await proposal.getByRole("table", { name: "Changes to build.md" }).waitFor();
     await proposal.getByText("Edited by you").first().waitFor();
+    // The folder it applies to is the dev bb's long temporary one: shown as a user's would read.
+    await proposal.getByText("Applies to the memory in").waitFor();
+    await proposal.evaluate(() => {
+      for (const code of document.querySelectorAll("code")) {
+        if (code.textContent?.includes("/.claude/projects/")) code.textContent = "~/.claude/projects/-Users-you-code-acme-web/memory";
+      }
+    });
     await shots.still(proposal, `proposal-${theme}.png`);
     await shots.closePage(proposal);
 

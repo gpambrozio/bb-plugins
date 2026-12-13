@@ -28,6 +28,7 @@ import {
   backup,
   changeMemory,
   containedPath,
+  FolderCaseError,
   diffManifests,
   listBackups,
   manifest,
@@ -448,6 +449,28 @@ describe("the owner's edits to a dry run", () => {
     expect(readFileSync(path.join(memory, "Notes.md"), "utf8")).toBe("a note\n");
   });
 
+  it.runIf(caseInsensitive())("refuses a dream's rename of a folder's letter case before changing memory, with no conflict shown", () => {
+    write(path.join(memory, "work", "notes.md"), "a note\n");
+    const proposal = createProposal(memory, proposals(), "20261117T010500000Z");
+    renameSync(path.join(proposal.memoryDir, "work"), path.join(proposal.memoryDir, "Work"));
+    const ready = finishProposal(proposal, true, null);
+    setEdit(ready, "Work/notes.md", { kind: "edited", text: "a note, edited\n" });
+    const before = manifest(memory);
+    expect(describeProposal(ready, memory).files.find((file) => file.path === "Work/notes.md")).toMatchObject({ baseChanged: false });
+    expect(() => planApply(ready, memory)).toThrow(FolderCaseError);
+    expect(manifest(memory)).toEqual(before);
+  });
+
+  it.runIf(caseInsensitive())("refuses to restore files into a folder now spelled with other letter case", async () => {
+    write(path.join(memory, "Work", "notes.md"), "a note\n");
+    await backup(memory, path.join(root, "backups"), "20261117T010000000Z");
+    renameSync(path.join(memory, "Work"), path.join(memory, "work"));
+    write(path.join(memory, "work", "notes.md"), "a note, changed\n");
+    const before = manifest(memory);
+    await expect(restoreBackup(path.join(root, "backups", "20261117T010000000Z.tar.gz"), memory)).rejects.toThrow(FolderCaseError);
+    expect(manifest(memory)).toEqual(before);
+  });
+
   it("applies a rename that changes only the letter case without losing the file", () => {
     write(path.join(memory, "notes.md"), "a note\n");
     const proposal = createProposal(memory, proposals(), "20261117T010500000Z");
@@ -489,6 +512,35 @@ describe("the owner's edits to a dry run", () => {
     applyProposal(ready, memory, planApply(ready, memory));
     expect(existsSync(path.join(memory, "stale.md"))).toBe(false);
     expect(readFileSync(path.join(memory, "synced", "keep.md"), "utf8")).toBe("kept in sync, nightly\n");
+  });
+
+  it("puts a dry run's memory back when it cannot be marked applied, so the same revision applies again", () => {
+    const ready = waiting();
+    setEdit(ready, "build.md", { kind: "edited", text: "builds with ninja, my way\n" });
+    const before = manifest(memory);
+    chmodSync(ready.dir, 0o500);
+    try {
+      expect(() => applyProposal(ready, memory, planApply(ready, memory, 1))).toThrow(/EACCES|permission denied/i);
+      expect(manifest(memory)).toEqual(before);
+      expect(pendingProposal(proposals())?.stamp).toBe(ready.stamp);
+      expect(readEdits(ready).revision).toBe(1);
+    } finally {
+      chmodSync(ready.dir, 0o700);
+    }
+    applyProposal(ready, memory, planApply(ready, memory, 1));
+    expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("builds with ninja, my way\n");
+    expect(pendingProposal(proposals())).toBeNull();
+  });
+
+  it("restores a private file over a more open one of its name with no more access than the backup's", async () => {
+    chmodSync(path.join(memory, "build.md"), 0o600);
+    await backup(memory, path.join(root, "backups"), "20261117T010000000Z");
+    rmSync(path.join(memory, "build.md"));
+    write(path.join(memory, "build.md"), "a placeholder\n");
+    chmodSync(path.join(memory, "build.md"), 0o644);
+    await restoreBackup(path.join(root, "backups", "20261117T010000000Z.tar.gz"), memory);
+    expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("builds with make\n");
+    expect(statSync(path.join(memory, "build.md")).mode & 0o777).toBe(0o600);
   });
 
   it("restores a file the owner deleted with the permissions it had", async () => {

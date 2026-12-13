@@ -202,13 +202,15 @@ function umask(): number {
 
 /**
  * The permissions a written memory file gets: the replaced file's own, so a private memory stays
- * private. A new file takes `preferred` (the file it stands for: the dream's copy, the backup's, or a
+ * private, and with `atMost` (a restore) no more than `preferred` either, so a backed-up private note
+ * stays private over a more open file of its name. A new file takes `preferred` (the file it stands for: the dream's copy, the backup's, or a
  * file of another spelling it replaces), else `rw-rw-rw-`, less the umask, and never more than
  * `rw-r--r--` or than its folder lets others in (a `rwx------` folder gives `rw-------`).
  */
-function fileMode(target: string, folder: string, preferred: number | undefined): number {
+function fileMode(target: string, folder: string, preferred: number | undefined, atMost: boolean): number {
   try {
-    return statSync(target).mode & 0o7777;
+    const own = statSync(target).mode & 0o7777;
+    return atMost && preferred !== undefined ? own & (preferred | ~0o777) : own;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return (preferred ?? 0o666) & 0o777 & ~umask() & statSync(folder).mode & 0o644;
@@ -290,6 +292,51 @@ export function nameKeyAt(dir: string): (name: string) => string {
 
 
 /**
+ * Whether every part of `relative` is listed in its folder under exactly that spelling: on a disk that
+ * ignores case, `Work/notes.md` reaches `work/notes.md` but is not listed so.
+ */
+export function listedExactly(root: string, relative: string): boolean {
+  let folder = root;
+  for (const part of relative.split("/")) {
+    try {
+      if (!readdirSync(folder).includes(part)) return false;
+    } catch {
+      return false;
+    }
+    folder = path.join(folder, part);
+  }
+  return true;
+}
+
+/**
+ * The folders of planned writes that exist under another spelling (`work/` for `Work/notes.md`): a
+ * file written there would land in the old folder, and Dream does not rename folders.
+ */
+export function respelledFolders(root: string, files: readonly string[]): string[] {
+  const found = new Set<string>();
+  for (const file of files) {
+    const parts = file.split("/").slice(0, -1);
+    for (let index = 1; index <= parts.length; index++) {
+      const folder = parts.slice(0, index).join("/");
+      if (!exists(path.join(root, ...parts.slice(0, index)))) break;
+      if (!listedExactly(root, folder)) {
+        found.add(folder);
+        break;
+      }
+    }
+  }
+  return [...found].sort();
+}
+
+export class FolderCaseError extends Error {
+  constructor(readonly folders: string[]) {
+    super(
+      `These folders exist in the memory under another letter case, and Dream does not rename folders: ${folders.join(", ")}. Nothing was changed; rename the folder in the memory yourself first.`,
+    );
+  }
+}
+
+/**
  * Folders Dream stages changes in. They are made inside the memory folder, so on its disk, where names
  * are compared as that disk compares them; a memory scan never reads them.
  */
@@ -301,11 +348,15 @@ export class NameCollisionError extends Error {
   }
 }
 
-/** One file to write: its final content, and the permissions it takes if it is new (see `fileMode`). */
+/**
+ * One file to write: its final content, and the permissions it takes if it is new, or with `atMost` the
+ * most it may have even over an existing file (see `fileMode`).
+ */
 export interface PlannedWrite {
   file: string;
   content: string | Buffer;
   mode?: number;
+  atMost?: boolean;
 }
 
 function exists(target: string): boolean {
@@ -360,20 +411,41 @@ function stageWrites(root: string, stage: string, writes: readonly PlannedWrite[
       throw new NameCollisionError([other?.file, planned.file].filter((file): file is string => file !== undefined).sort());
     }
     const live = path.join(root, ...planned.file.split("/"));
-    chmodSync(target, fileMode(live, nearestFolder(root, live), planned.mode));
+    chmodSync(target, fileMode(live, nearestFolder(root, live), planned.mode, planned.atMost === true));
     staged.push(target);
   }
   return staged;
+}
+
+/** Runs undo steps newest first; answers the messages of those that failed. */
+function undoAll(undo: ReadonlyArray<() => void>): string[] {
+  const failures: string[] = [];
+  for (const step of [...undo].reverse()) {
+    try {
+      step();
+    } catch (undoError) {
+      failures.push(undoError instanceof Error ? undoError.message : String(undoError));
+    }
+  }
+  return failures;
+}
+
+/** `error`, or, when putting the memory back failed too, an error that says so and keeps the stage. */
+function afterUndo(error: unknown, failures: readonly string[], stage: string): unknown {
+  if (failures.length === 0) return error;
+  return new KeptStageError(
+    `${error instanceof Error ? error.message : String(error)}; putting the memory back failed too (${failures.join("; ")}), and the files set aside are kept in ${stage}.`,
+  );
 }
 
 /**
  * Moves staged files into the memory folder and `deletes` out of it so that a failure part-way leaves it
  * as it was: a live file is never removed but set aside in the stage, and every step is undone in
  * reverse when a later one fails. Deletions come first, so a rename that only changes case lands.
- * Containment is checked as each change happens. When undoing fails too, the stage is kept, since it
- * holds what was set aside, and the error says where.
+ * Containment is checked as each change happens. Answers the undo steps, for a caller that must still
+ * record the change; the files set aside stay in the stage until it is removed.
  */
-function commitStaged(root: string, stage: string, writes: readonly PlannedWrite[], staged: readonly string[], deletes: readonly string[]): void {
+function commitStaged(root: string, stage: string, writes: readonly PlannedWrite[], staged: readonly string[], deletes: readonly string[]): Array<() => void> {
   const aside = path.join(stage, "aside");
   mkdirSync(aside, { mode: 0o700 });
   const undo: Array<() => void> = [];
@@ -403,21 +475,9 @@ function commitStaged(root: string, stage: string, writes: readonly PlannedWrite
       undo.push(() => renameSync(target, staged[index]));
     });
   } catch (error) {
-    const failures: string[] = [];
-    for (const step of undo.reverse()) {
-      try {
-        step();
-      } catch (undoError) {
-        failures.push(undoError instanceof Error ? undoError.message : String(undoError));
-      }
-    }
-    if (failures.length > 0) {
-      throw new KeptStageError(
-        `${error instanceof Error ? error.message : String(error)}; putting the memory back failed too (${failures.join("; ")}), and the files set aside are kept in ${stage}.`,
-      );
-    }
-    throw error;
+    throw afterUndo(error, undoAll(undo), stage);
   }
+  return undo;
 }
 
 class KeptStageError extends Error {}
@@ -425,18 +485,31 @@ class KeptStageError extends Error {}
 /**
  * Writes and deletes memory files all or nothing: `writes` are staged first (`stageWrites`, which
  * refuses names the disk takes for one file), `verify` runs (a last conflict check), then the change is
- * committed (`commitStaged`, undone on failure). Throws before anything changes, or after putting
- * everything back; answers warnings for the log.
+ * committed (`commitStaged`), and `finish` records it (Apply's status). A failure anywhere, `finish`
+ * included, puts everything back, so what records the change never disagrees with the memory. Answers
+ * warnings for the log.
  */
-export function changeMemory(root: string, writes: readonly PlannedWrite[], deletes: readonly string[], verify?: () => void): string[] {
+export function changeMemory(
+  root: string,
+  writes: readonly PlannedWrite[],
+  deletes: readonly string[],
+  steps: { verify?: () => void; finish?: () => void } = {},
+): string[] {
   for (const file of [...writes.map((planned) => planned.file), ...deletes]) containedPath(root, file);
   const stage = makeStage(root);
   const warnings: string[] = [];
   let keep = false;
   try {
+    const folders = respelledFolders(root, writes.map((planned) => planned.file));
+    if (folders.length > 0) throw new FolderCaseError(folders);
     const staged = stageWrites(root, stage, writes);
-    verify?.();
-    commitStaged(root, stage, writes, staged, deletes);
+    steps.verify?.();
+    const undo = commitStaged(root, stage, writes, staged, deletes);
+    try {
+      steps.finish?.();
+    } catch (error) {
+      throw afterUndo(error, undoAll(undo), stage);
+    }
   } catch (error) {
     keep = error instanceof KeptStageError;
     throw error;
@@ -456,7 +529,8 @@ export function syncMarkdown(fromDir: string, memoryDir: string): { changes: Cha
   const changes = diffManifests(manifest(memoryDir), manifest(fromDir));
   const writes = [...changes.added, ...changes.changed].map((file) => {
     const source = path.join(fromDir, ...file.split("/"));
-    return { file, content: readFileSync(source), mode: statSync(source).mode };
+    // A restore puts back no more access than the backup's file had.
+    return { file, content: readFileSync(source), mode: statSync(source).mode, atMost: true };
   });
   return { changes, warnings: changeMemory(memoryDir, writes, changes.deleted) };
 }
