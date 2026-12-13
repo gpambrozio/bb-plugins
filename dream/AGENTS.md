@@ -170,25 +170,46 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
   per save) and one edit per file, `edited` with its text or `deleted`. The copy stays exactly as the
   dream left it, so *Use the dream's version* only forgets the edit. Text edited back to the dream's is
   no edit, and so is deleting a file the dream deletes. Only a file the dream changed can be edited
-  (editing one the dream deletes keeps it). Edits are capped at `MAX_EDIT_TEXT`, what the view shows; a file shown
-  only in part cannot be edited, only deleted.
+  (editing one the dream deletes keeps it). Edits are capped at `MAX_EDIT_TEXT`, what the view shows. A
+  file whose editor would start from a cut text (`editTruncated`, by `shared/edit-start.ts`'s choice,
+  which the app makes too) cannot be edited, only deleted.
 - **Apply is the dream's changes with the edits over them** (`editedChanges`): a file an edit leaves as
   it was in `base.json` (an added file deleted, a file edited back) is not touched, and so not
-  conflict-checked. Edited texts are written through the same containment as copied files
-  (`writeMemoryText`). Everything else about Apply (the lock, the backup, the conflict refusal, marking
-  the project in place) is unchanged, and so is Discard.
-- **Apply from the proposal view sends the revision it showed**, and the host refuses another, so edits
-  made in another window are never applied unseen. The project card and `bb dream apply` send none and
-  apply the edits as they are; `bb dream status` says when a dry run has some.
+  conflict-checked; the view shows such a file (`untouched`) as the memory has it now. Edited texts are
+  written through the same containment as copied files (`writeMemoryText`).
+- **The conflict check reads each destination by its path** (`destinationConflicts`), not by name in a
+  manifest: on macOS's case- and normalization-insensitive disk `Build.md` is `build.md`, so an addition
+  must find nothing there. Deletions run before writes, and an addition may land on a file the same plan
+  deletes, unchanged (a dream that renamed `notes.md` to `Notes.md`); two writes that differ only in
+  case are refused (`ProposalAliasError`). `applyProposal` runs the check again right before the first
+  write: the lock's settling wait and the backup take long enough for a session to save in between.
+- **A dry run applies only to the folder it copied**: `proposal.json` records it (`target`), and Apply,
+  the view and an edit refuse when the project's memory now resolves elsewhere (a branch switch can bring
+  an `autoMemoryDirectory`). A proposal from before 0.2.0 has none and goes where the memory resolves.
+- **Written files keep the replaced file's permissions**; a new one gets at most `rw-r--r--`, cut to what
+  its folder lets others in (`fileMode` in `host/snapshot.ts`). This covers restores too.
+- **Nothing is applied or overwritten unseen.** Apply from the view and from the project card sends the
+  `revision` they showed (the card has it from the status's `pendingProposal`), and the host refuses
+  another; `bb dream apply` sends none and applies the edits as they are, and `bb dream status` says
+  when a dry run has some. A save sends the `version` of the file's edit the editor opened from
+  (`editVersion`), and `setEdit` refuses another: the view keeps the draft, shows the other edit, and
+  saves over it with the version now shown. Apply is off while an editor is open. The view asks for the
+  dry run it opened by stamp after its first load and keys each file by stamp and path, so a draft never
+  reaches a dry run that finished since.
 - An `edits.json` that cannot be read fails the view and Apply; it never reads as no edits. The status
   line falls back to the dream's own counts for it, so one bad file cannot break the page.
-- The dangling-links check of the view runs over the copy with the edits laid over it in memory
-  (`overlayFiles` in `host/links.ts`), so it writes nothing.
-- Apply notes the edits on the dry run's entry in the server's run log (`applied`: when, the changes,
-  the files edited and deleted), found by its proposal stamp. The memory has changed by then, so a log
-  write that fails is logged as a warning, never reported as a failed Apply.
+- **Applied or discarded, the edits file is removed** once the new status is written; `sweepEdits`
+  (before each apply and discard, and in `waiting()`) finishes a removal that failed then.
+- The dangling-links check of the view runs over the memory as it is now with Apply's writes and removals
+  laid over it in memory (`applyOverlay`, `overlayFiles` in `host/links.ts`), with the names of both the
+  memory and the dream's copy as the ones that existed, so a note a session added and a link to a file
+  only the dream added both count. Apply runs the same check over the memory it left and answers it.
+- Apply notes the result on the dry run's entry in the server's run log (`applied`: when, the changes,
+  the files edited and deleted, the links it left), found by its proposal stamp; the history and
+  `runText` show those, not the dream's own. The memory has changed by then, so a log write that fails
+  is logged as a warning, never reported as a failed Apply.
 - The SDK's `renderSlot` rpc stubs refuse an input with a key whose value is `undefined` (strict JSON),
-  so the view leaves `revision` out rather than sending it undefined.
+  so the app leaves `revision` and `version` out rather than sending them undefined.
 
 ## Dreams are sessions too
 

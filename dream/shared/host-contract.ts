@@ -66,7 +66,7 @@ export const hostContract = defineRpcContract({
   proposalDiff: { input: ByProject, output: ProposalDiffSchema },
   /** Sets, or with `edit` null forgets, the owner's edit to one file of a waiting dry run. Writes only the proposal's edits. */
   editProposal: {
-    input: z.object({ project: ProjectInputSchema, stamp: z.string().min(1), path: z.string().min(1), edit: FileEditSchema.nullable() }),
+    input: z.object({ project: ProjectInputSchema, stamp: z.string().min(1), path: z.string().min(1), edit: FileEditSchema.nullable(), version: z.string().optional() }),
     output: ProposalDiffSchema,
   },
   /** Every project's dry run that waits to be applied or discarded. Reads one small file per proposal. */

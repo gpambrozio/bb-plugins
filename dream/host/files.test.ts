@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -14,10 +14,13 @@ import {
   pendingProposal,
   planApply,
   proposalOutline,
+  ProposalAliasError,
   ProposalConflictError,
+  ProposalEditConflictError,
   ProposalRevisionError,
   readEdits,
   setEdit,
+  sweepEdits,
 } from "./proposals";
 import { decide } from "../guard/guard.mjs";
 import { backup, containedPath, diffManifests, listBackups, manifest, markdownFiles, newestChange, pruneBackups, restoreBackup, stampOf, stampTime, UnsafePathError } from "./snapshot";
@@ -29,6 +32,17 @@ let memory: string;
 function write(file: string, content: string): void {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, content);
+}
+
+/** Whether the temporary folder's disk takes `A.md` and `a.md` for one file, as macOS's does by default. */
+function caseInsensitive(): boolean {
+  const probe = mkdtempSync(path.join(tmpdir(), "dream-case-"));
+  try {
+    writeFileSync(path.join(probe, "a.md"), "");
+    return existsSync(path.join(probe, "A.md"));
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+  }
 }
 
 function setMtime(file: string, ms: number): void {
@@ -232,12 +246,13 @@ describe("the proposal view", () => {
     const before = manifest(memory);
 
     const view = describeProposal(ready, memory);
+    const plain = { version: "none", untouched: false, baseChanged: false, truncated: false, editTruncated: false };
     expect(view).toMatchObject({ stamp: "20261117T010500000Z", summary: "Consolidated.", changes: { added: ["ci.md"], changed: ["MEMORY.md", "build.md"], deleted: ["stale.md"] } });
     expect(view.files).toEqual([
-      { path: "MEMORY.md", kind: "changed", current: "- [Build](build.md) — make\n", proposed: "- [Build](build.md) — ninja\n", edit: null, result: "- [Build](build.md) — ninja\n", baseChanged: false, truncated: false },
-      { path: "build.md", kind: "changed", current: "builds with make\n", proposed: "builds with ninja\n", edit: null, result: "builds with ninja\n", baseChanged: false, truncated: false },
-      { path: "ci.md", kind: "added", current: null, proposed: "ci nightly\n", edit: null, result: "ci nightly\n", baseChanged: false, truncated: false },
-      { path: "stale.md", kind: "deleted", current: "old note\n", proposed: null, edit: null, result: null, baseChanged: false, truncated: false },
+      { path: "MEMORY.md", kind: "changed", current: "- [Build](build.md) — make\n", proposed: "- [Build](build.md) — ninja\n", edit: null, result: "- [Build](build.md) — ninja\n", ...plain },
+      { path: "build.md", kind: "changed", current: "builds with make\n", proposed: "builds with ninja\n", edit: null, result: "builds with ninja\n", ...plain },
+      { path: "ci.md", kind: "added", current: null, proposed: "ci nightly\n", edit: null, result: "ci nightly\n", ...plain },
+      { path: "stale.md", kind: "deleted", current: "old note\n", proposed: null, edit: null, result: null, ...plain },
     ]);
     expect(view.revision).toBe(0);
     expect(manifest(memory)).toEqual(before);
@@ -316,8 +331,9 @@ describe("the owner's edits to a dry run", () => {
     expect(() => planApply(ready, memory)).toThrow(ProposalConflictError);
     setEdit(ready, "build.md", { kind: "edited", text: "builds with make\n" });
     expect(planApply(ready, memory).changes).toEqual({ added: ["ci.md"], changed: [], deleted: ["stale.md"] });
+    // Apply skips the file, so the view shows it as it is now, the session's text, and says so.
     const view = describeProposal(ready, memory);
-    expect(view.files.find((file) => file.path === "build.md")).toMatchObject({ edit: "edited", result: "builds with make\n", baseChanged: false });
+    expect(view.files.find((file) => file.path === "build.md")).toMatchObject({ edit: "edited", untouched: true, result: "a session edited this\n", baseChanged: false });
   });
 
   it("shows each file's edit and what Apply will leave, and counts what Apply would change", () => {
@@ -332,7 +348,7 @@ describe("the owner's edits to a dry run", () => {
       ["ci.md", "deleted", null],
       ["stale.md", null, null],
     ]);
-    expect(proposalOutline(ready)).toEqual({ changes: { added: [], changed: ["build.md"], deleted: ["stale.md"] }, edits: 2 });
+    expect(proposalOutline(ready)).toEqual({ changes: { added: [], changed: ["build.md"], deleted: ["stale.md"] }, edits: 2, revision: 2 });
   });
 
   it("refuses to apply edits other than the ones reviewed", () => {
@@ -364,11 +380,118 @@ describe("the owner's edits to a dry run", () => {
     setEdit(ready, "ci.md", { kind: "edited", text: "mine\n" });
     const outside = path.join(root, "outside.md");
     write(outside, "secret\n");
-    // A link is no memory file, so the plan does not see it; the write checks the path itself.
-    symlinkSync(outside, path.join(memory, "ci.md"));
     const plan = planApply(ready, memory);
+    // A link where the file would land: the plan refuses it, and Apply checks the path itself.
+    symlinkSync(outside, path.join(memory, "ci.md"));
+    expect(() => planApply(ready, memory)).toThrow(ProposalConflictError);
     expect(() => applyProposal(ready, memory, plan)).toThrow(UnsafePathError);
     expect(readFileSync(outside, "utf8")).toBe("secret\n");
+  });
+
+  it("checks again right before writing, so a session's save after the plan is refused, not overwritten", () => {
+    const ready = waiting();
+    const plan = planApply(ready, memory);
+    // A session saves while Apply waits for the lock or takes the backup.
+    write(path.join(memory, "build.md"), "a session saved this meanwhile\n");
+    expect(() => applyProposal(ready, memory, plan)).toThrow(ProposalConflictError);
+    expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("a session saved this meanwhile\n");
+    expect(existsSync(path.join(memory, "ci.md"))).toBe(false);
+    expect(existsSync(path.join(memory, "stale.md"))).toBe(true);
+    expect(pendingProposal(proposals())?.stamp).toBe(ready.stamp);
+  });
+
+  it.runIf(caseInsensitive())("refuses to add a file the disk already has under another letter case", () => {
+    const ready = waiting();
+    setEdit(ready, "ci.md", { kind: "edited", text: "ci runs hourly\n" });
+    write(path.join(memory, "CI.md"), "a session's note\n");
+    expect(() => planApply(ready, memory)).toThrow(ProposalConflictError);
+    expect(describeProposal(ready, memory).files.find((file) => file.path === "ci.md")).toMatchObject({ baseChanged: true });
+    expect(readFileSync(path.join(memory, "CI.md"), "utf8")).toBe("a session's note\n");
+  });
+
+  it.runIf(!caseInsensitive())("refuses to write two files whose names differ only in letter case", () => {
+    const proposal = createProposal(memory, proposals(), "20261117T010500000Z");
+    write(path.join(proposal.memoryDir, "notes.md"), "one\n");
+    write(path.join(proposal.memoryDir, "Notes.md"), "two\n");
+    const ready = finishProposal(proposal, true, null);
+    expect(() => planApply(ready, memory)).toThrow(ProposalAliasError);
+    setEdit(ready, "Notes.md", { kind: "deleted" });
+    expect(planApply(ready, memory).changes.added).toEqual(["notes.md"]);
+  });
+
+  it("applies a rename that changes only the letter case without losing the file", () => {
+    write(path.join(memory, "notes.md"), "a note\n");
+    const proposal = createProposal(memory, proposals(), "20261117T010500000Z");
+    renameSync(path.join(proposal.memoryDir, "notes.md"), path.join(proposal.memoryDir, "Notes.md"));
+    const ready = finishProposal(proposal, true, null);
+    const plan = planApply(ready, memory);
+    expect(plan.changes).toEqual({ added: ["Notes.md"], changed: [], deleted: ["notes.md"] });
+    applyProposal(ready, memory, plan);
+    expect(readdirSync(memory).filter((name) => name.toLowerCase() === "notes.md")).toEqual(["Notes.md"]);
+    expect(readFileSync(path.join(memory, "Notes.md"), "utf8")).toBe("a note\n");
+  });
+
+  it("keeps a memory file's permissions, and gives a new one no more than its folder allows", () => {
+    const ready = waiting();
+    chmodSync(path.join(memory, "build.md"), 0o600);
+    chmodSync(memory, 0o700);
+    setEdit(ready, "build.md", { kind: "edited", text: "private note\n" });
+    applyProposal(ready, memory, planApply(ready, memory));
+    expect(statSync(path.join(memory, "build.md")).mode & 0o777).toBe(0o600);
+    expect(statSync(path.join(memory, "ci.md")).mode & 0o777).toBe(0o600);
+  });
+
+  it("refuses an edit made from an older version of the file's edit", () => {
+    const ready = waiting();
+    const opened = describeProposal(ready, memory).files.find((file) => file.path === "build.md")?.version;
+    expect(opened).toBe("none");
+    setEdit(ready, "build.md", { kind: "edited", text: "saved in one window\n" }, opened);
+    // A second window opened the file before that save: its save, and its undo, are refused.
+    expect(() => setEdit(ready, "build.md", { kind: "edited", text: "an older draft\n" }, opened)).toThrow(ProposalEditConflictError);
+    expect(() => setEdit(ready, "build.md", null, opened)).toThrow(ProposalEditConflictError);
+    expect(readEdits(ready).files["build.md"]).toEqual({ kind: "edited", text: "saved in one window\n" });
+    const now = describeProposal(ready, memory).files.find((file) => file.path === "build.md")?.version;
+    expect(setEdit(ready, "build.md", { kind: "edited", text: "the newer draft\n" }, now).files["build.md"]).toEqual({ kind: "edited", text: "the newer draft\n" });
+  });
+
+  it("says when the text an edit would start from is cut, as after removing a long added file", () => {
+    const ready = waiting();
+    write(path.join(ready.memoryDir, "long.md"), "x".repeat(MAX_EDIT_TEXT + 10));
+    const long = finishProposal(ready, true, null);
+    expect(describeProposal(long, memory).files.find((file) => file.path === "long.md")).toMatchObject({ truncated: true, editTruncated: true });
+    setEdit(long, "long.md", { kind: "deleted" });
+    // Nothing is shown cut (the file will not exist), but the editor would start from the cut text.
+    expect(describeProposal(long, memory).files.find((file) => file.path === "long.md")).toMatchObject({ result: null, truncated: false, editTruncated: true });
+  });
+
+  it("removes the owner's texts once the dry run is applied or discarded, and finishes a removal that failed", () => {
+    const ready = waiting();
+    setEdit(ready, "build.md", { kind: "edited", text: "mine\n" });
+    applyProposal(ready, memory, planApply(ready, memory));
+    expect(existsSync(path.join(ready.dir, "edits.json"))).toBe(false);
+
+    const second = createProposal(memory, proposals(), "20261118T010500000Z");
+    write(path.join(second.memoryDir, "build.md"), "builds with bazel\n");
+    const waitingSecond = finishProposal(second, true, null);
+    setEdit(waitingSecond, "build.md", { kind: "edited", text: "a draft never applied\n" });
+    discardProposal(waitingSecond);
+    expect(existsSync(path.join(waitingSecond.dir, "edits.json"))).toBe(false);
+
+    // A removal that did not happen then is finished by the next sweep; a waiting dry run's edits stay.
+    write(path.join(waitingSecond.dir, "edits.json"), JSON.stringify({ revision: 1, files: {} }));
+    const third = createProposal(memory, proposals(), "20261119T010500000Z");
+    write(path.join(third.memoryDir, "build.md"), "builds with cmake\n");
+    const waitingThird = finishProposal(third, true, null);
+    setEdit(waitingThird, "build.md", { kind: "deleted" });
+    sweepEdits(proposals());
+    expect(existsSync(path.join(waitingSecond.dir, "edits.json"))).toBe(false);
+    expect(existsSync(path.join(waitingThird.dir, "edits.json"))).toBe(true);
+  });
+
+  it("records the memory folder it was made from", () => {
+    const ready = waiting();
+    expect(ready.target).toBe(memory);
+    expect(pendingProposal(proposals())?.target).toBe(memory);
   });
 });
 

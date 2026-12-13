@@ -21,7 +21,7 @@ import { BB_ICON_NAMES } from "./testing/bb-icon-names";
 afterEach(() => cleanup());
 
 const root = join(import.meta.dirname, "..");
-const appFiles = ["app.tsx", "shared/contract-types.ts", "shared/types.ts", "shared/gate.ts", "shared/format.ts", "shared/window.ts", "shared/filters.ts", "shared/line-diff.ts", ...readdirSync(join(root, "app")).filter((name) => /\.tsx?$/.test(name) && !name.includes(".test.")).map((name) => join("app", name))];
+const appFiles = ["app.tsx", "shared/contract-types.ts", "shared/types.ts", "shared/gate.ts", "shared/format.ts", "shared/window.ts", "shared/filters.ts", "shared/line-diff.ts", "shared/edit-start.ts", ...readdirSync(join(root, "app")).filter((name) => /\.tsx?$/.test(name) && !name.includes(".test.")).map((name) => join("app", name))];
 
 const overview: Overview = {
   host: { id: "host_1", name: "Studio", connected: true },
@@ -52,7 +52,15 @@ const overview: Overview = {
       folders: 4,
       sessions: 20,
       inPlace: false,
-      pendingProposal: { stamp: "20261117T010500000Z", createdAt: Date.UTC(2026, 10, 17, 1, 5), status: "ready", changes: { added: ["ci.md"], changed: ["build.md", "MEMORY.md"], deleted: [] }, dir: "/data/proposals/proj_app/20261117T010500000Z" },
+      pendingProposal: {
+        stamp: "20261117T010500000Z",
+        createdAt: Date.UTC(2026, 10, 17, 1, 5),
+        status: "ready",
+        changes: { added: ["ci.md"], changed: ["build.md", "MEMORY.md"], deleted: [] },
+        dir: "/data/proposals/proj_app/20261117T010500000Z",
+        edits: 0,
+        revision: 3,
+      },
       lastBackup: null,
     },
   ],
@@ -82,13 +90,13 @@ function stubs(handlers: Partial<PluginRpcTestHandlers<RpcContract>>): PluginRpc
 
 describe("the Dream page", () => {
   it("shows a project's memory, why it is waiting, its warnings and dry run, and the history", async () => {
-    const applied: string[] = [];
+    const applied: unknown[] = [];
     renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, {
       rpc: stubs({
         overview: () => overview,
         history: () => [run],
-        apply: ({ projectId }) => {
-          applied.push(projectId);
+        apply: (input) => {
+          applied.push(input);
           return { stamp: run.proposal as string, changes: run.changes as NonNullable<RunRecord["changes"]>, backup: "20261117T090000000Z" };
         },
       }),
@@ -102,13 +110,33 @@ describe("the Dream page", () => {
     expect(screen.getByText(/would update 2, add 1 memory files/)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Dream now/ }).hasAttribute("disabled")).toBe(true);
 
+    // The card applies the dry run and the edits it shows, so one changed elsewhere since is refused.
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    await waitFor(() => expect(applied).toEqual(["proj_app"]));
+    await waitFor(() => expect(applied).toEqual([{ projectId: "proj_app", stamp: "20261117T010500000Z", revision: 3 }]));
 
     fireEvent.click(screen.getByRole("tab", { name: /History/ }));
     fireEvent.click(await screen.findByRole("button", { expanded: false }));
     expect(await screen.findByText(/Merged the build notes/)).toBeTruthy();
     expect(screen.getByText("+ ci.md")).toBeTruthy();
+  });
+
+  it("shows the project as it now is when the card's Apply is refused", async () => {
+    let overviews = 0;
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, {
+      rpc: stubs({
+        overview: () => {
+          overviews++;
+          return overview;
+        },
+        history: () => [],
+        apply: () => {
+          throw new Error("The edits to the dry run from 20261117T010500000Z changed since you reviewed it.");
+        },
+      }),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
+    const before = overviews;
+    await waitFor(() => expect(overviews).toBeGreaterThan(before));
   });
 });
 
@@ -159,6 +187,20 @@ describe("the proposal view", () => {
     expect(warning.textContent).toContain("ci.md → [[old-build]]");
   });
 
+  it("says when an edit leaves a file as it is, and keeps Edit off when the editor's text would be cut", async () => {
+    const files = [
+      { path: "MEMORY.md", kind: "changed" as const, current: "a session's index\n", proposed: "- index\n", edit: "edited" as const, result: "a session's index\n", untouched: true, version: "v1", baseChanged: false, truncated: false, editTruncated: false },
+      { path: "ci.md", kind: "added" as const, current: null, proposed: "x".repeat(50), edit: "deleted" as const, result: null, untouched: true, version: "v2", baseChanged: false, truncated: false, editTruncated: true },
+    ];
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, {
+      rpc: stubs({ overview: () => overview, history: () => [], proposal: () => ({ ...diff(false), files }) }),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "View changes" }));
+    expect(await screen.findByText(/so Apply leaves it as it is in the memory now/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Edit MEMORY.md" }).hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("button", { name: "Edit ci.md" }).hasAttribute("disabled")).toBe(true);
+  });
+
   it("says plainly when the memory changed since the dry run, and turns Apply off", async () => {
     renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, {
       rpc: stubs({ overview: () => overview, history: () => [], proposal: () => diff(true) }),
@@ -183,20 +225,35 @@ describe("editing a dry run before applying it", () => {
     ],
   };
 
-  /** A server that keeps the owner's edits as the dream machine does, and answers the proposal with them. */
+  /**
+   * A server that keeps the owner's edits as the dream machine does, and answers the proposal with
+   * them: it refuses an edit made from an older version of the file's edit, and one to a dry run that
+   * no longer waits. `edit` changes a file as another window would; `replace` discards the dry run
+   * and finishes another, which changes the same files.
+   */
   function server() {
     const edits = new Map<string, Edit>();
     let revision = 0;
+    let stamp = base.stamp;
     const calls: Array<{ path: string; edit: Edit | null }> = [];
+    const sent: Array<{ stamp: string; version: string | undefined }> = [];
+    const loads: Array<string | undefined> = [];
     const applied: Array<number | undefined> = [];
+    const versionOf = (path: string) => (edits.has(path) ? JSON.stringify(edits.get(path)) : "none");
+    const change = (path: string, edit: Edit | null) => {
+      if (edit === null) edits.delete(path);
+      else edits.set(path, edit);
+      revision++;
+    };
     const diff = () => {
       const files = base.files.map((file) => {
         const edit = edits.get(file.path) ?? null;
-        return { ...file, edit: edit?.kind ?? null, result: edit === null ? file.proposed : edit.kind === "edited" ? edit.text : null };
+        return { ...file, edit: edit?.kind ?? null, version: versionOf(file.path), result: edit === null ? file.proposed : edit.kind === "edited" ? edit.text : null };
       });
       const ciGone = edits.get("ci.md")?.kind === "deleted";
       return {
         ...base,
+        stamp,
         files,
         revision,
         changes: { added: ciGone ? [] : ["ci.md"], changed: ["MEMORY.md", "huge.md"], deleted: [] },
@@ -206,12 +263,17 @@ describe("editing a dry run before applying it", () => {
     const rpc = stubs({
       overview: () => overview,
       history: () => [],
-      proposal: () => diff(),
-      editProposal: ({ path, edit }) => {
-        calls.push({ path, edit });
-        if (edit === null) edits.delete(path);
-        else edits.set(path, edit);
-        revision++;
+      proposal: (input) => {
+        loads.push(input.stamp);
+        if (input.stamp !== undefined && input.stamp !== stamp) throw new Error(`No dry run ${input.stamp} waits for app.`);
+        return diff();
+      },
+      editProposal: (input) => {
+        sent.push({ stamp: input.stamp, version: input.version });
+        if (input.stamp !== stamp) throw new Error(`No dry run ${input.stamp} waits for app.`);
+        if (input.version !== undefined && input.version !== versionOf(input.path)) throw new Error(`${input.path} was changed in another window since you opened it.`);
+        calls.push({ path: input.path, edit: input.edit });
+        change(input.path, input.edit);
         return diff();
       },
       apply: ({ stamp, revision: reviewed }) => {
@@ -219,7 +281,12 @@ describe("editing a dry run before applying it", () => {
         return { stamp: stamp as string, changes: diff().changes, backup: "b", edited: [], removed: ["ci.md"] };
       },
     });
-    return { rpc, calls, applied };
+    const replace = () => {
+      stamp = "20261118T010500000Z";
+      edits.clear();
+      revision = 0;
+    };
+    return { rpc, calls, sent, loads, applied, edit: change, replace };
   }
 
   async function open(rpc: ReturnType<typeof server>["rpc"]) {
@@ -277,6 +344,68 @@ describe("editing a dry run before applying it", () => {
     await open(server().rpc);
     expect(screen.getByRole("button", { name: "Edit huge.md" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "Delete huge.md" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("keeps a draft another window's save got ahead of, shows that version, and saves over it only when asked again", async () => {
+    const fake = server();
+    await open(fake.rpc);
+    fireEvent.click(screen.getByRole("button", { name: "Edit MEMORY.md" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Text of MEMORY.md after Apply" }), { target: { value: "my draft\n" } });
+    // Another window saves the same file first.
+    fake.edit("MEMORY.md", { kind: "edited", text: "the other window's text\n" });
+    fireEvent.click(screen.getByRole("button", { name: "Save edit" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("changed in another window since you opened it");
+    expect((screen.getByRole("textbox", { name: "Text of MEMORY.md after Apply" }) as HTMLTextAreaElement).value).toBe("my draft\n");
+    expect(screen.getByRole("table", { name: "Changes to MEMORY.md" }).textContent).toContain("the other window's text");
+    expect(fake.calls).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save edit" }));
+    await waitFor(() => expect(fake.calls).toEqual([{ path: "MEMORY.md", edit: { kind: "edited", text: "my draft\n" } }]));
+    expect(fake.sent.map((entry) => entry.version)).toEqual(["none", JSON.stringify({ kind: "edited", text: "the other window's text\n" })]);
+  });
+
+  it("keeps Apply off while an editor is open, and says why", async () => {
+    const fake = server();
+    await open(fake.rpc);
+    fireEvent.click(screen.getByRole("button", { name: "Edit MEMORY.md" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Text of MEMORY.md after Apply" }), { target: { value: "unsaved\n" } });
+    expect(screen.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText("Save or cancel your edit to MEMORY.md before applying.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(false);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("never carries a draft into a dry run that finished after the view opened", async () => {
+    const fake = server();
+    await open(fake.rpc);
+    fireEvent.click(screen.getByRole("button", { name: "Edit MEMORY.md" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Text of MEMORY.md after Apply" }), { target: { value: "for the first dry run\n" } });
+    // Elsewhere: this dry run is discarded and another one, changing the same files, finishes.
+    fake.replace();
+    fireEvent.click(screen.getByRole("button", { name: "Save edit" }));
+    expect(await screen.findByText(/No dry run 20261117T010500000Z waits/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save edit" }));
+    await waitFor(() => expect(fake.sent).toHaveLength(2));
+    expect(fake.sent.map((entry) => entry.stamp)).toEqual(["20261117T010500000Z", "20261117T010500000Z"]);
+    expect(fake.loads).toEqual([undefined, "20261117T010500000Z", "20261117T010500000Z"]);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("shows in the history what Apply did, not what the dream proposed, with the links it left", async () => {
+    const applied: RunRecord = {
+      ...run,
+      danglingLinks: [{ file: "MEMORY.md", link: "ci.md" }],
+      applied: { at: Date.UTC(2026, 10, 17, 9, 0), changes: { added: [], changed: ["build.md"], deleted: [] }, edited: [], removed: ["ci.md"], danglingLinks: [] },
+    };
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, { rpc: stubs({ overview: () => overview, history: () => [applied] }) });
+    fireEvent.click(await screen.findByRole("tab", { name: /History/ }));
+    expect(await screen.findByText("· Updated 1 memory file")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { expanded: false }));
+    expect(await screen.findByText("~ build.md")).toBeTruthy();
+    expect(screen.queryByText("+ ci.md")).toBeNull();
+    expect(screen.getByText("The dream's own proposal: updated 1, added 1 memory files.")).toBeTruthy();
+    expect(screen.queryByText(/link points at memory files that are gone/)).toBeNull();
   });
 
   it("says in the history which files the owner edited or deleted before applying", async () => {

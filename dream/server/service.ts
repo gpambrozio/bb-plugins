@@ -32,7 +32,7 @@ import type { Choices, Outcome, Overview, RunRecord, Waiting, WaitingProposal } 
 import { dreamEligible } from "../shared/filters";
 import { changeText, linksText, totalChanges } from "../shared/format";
 import { mostOverdue, type Thresholds } from "../shared/gate";
-import type { Changes, FileEdit, Finished, Mode, Prepared, ProjectInput, ProjectStatus, ProposalDiff } from "../shared/types";
+import type { Changes, DanglingLinkInfo, FileEdit, Finished, Mode, Prepared, ProjectInput, ProjectStatus, ProposalDiff } from "../shared/types";
 import { inWindow, windowClosesAt, windowOpensAt } from "../shared/window";
 import { createHistory, type KvLike } from "./history";
 import { checkoutsOn, findCheckout, mapWorktreeFolders, type BbProjectRow, type Checkout, type ThreadProjectLookup } from "./projects";
@@ -100,12 +100,12 @@ export interface HostPort {
   apply(
     hostId: string,
     input: { project: ProjectInput; stamp?: string; backupsToKeep: number; revision?: number },
-  ): Promise<{ stamp: string; changes: Changes; backup: string; edited?: string[]; removed?: string[] }>;
+  ): Promise<{ stamp: string; changes: Changes; backup: string; edited?: string[]; removed?: string[]; danglingLinks?: DanglingLinkInfo[] }>;
   discard(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<{ stamp: string }>;
   restore(hostId: string, input: { project: ProjectInput; stamp?: string; backupsToKeep: number }): Promise<{ stamp: string; changes: Changes; backup: string }>;
   backups(hostId: string, input: { project: ProjectInput }): Promise<{ backups: Array<{ stamp: string; size: number }>; proposals: ProjectStatus["pendingProposal"][] }>;
   proposalDiff(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<ProposalDiff>;
-  editProposal(hostId: string, input: { project: ProjectInput; stamp: string; path: string; edit: FileEdit | null }): Promise<ProposalDiff>;
+  editProposal(hostId: string, input: { project: ProjectInput; stamp: string; path: string; edit: FileEdit | null; version?: string }): Promise<ProposalDiff>;
   activeRuns(hostId: string): Promise<{ runs: Array<{ runId: string; projectId: string; startedAt: number }> }>;
   waiting(hostId: string): Promise<{ proposals: WaitingProposal[] }>;
 }
@@ -860,7 +860,10 @@ export function createDreamService(ports: DreamPorts) {
       try {
         const run = await history.findByProposal(projectId, result.stamp);
         if (run === null) ports.log.warn(`Applied the dry run ${result.stamp} of ${project.name}, which the run log no longer has; nothing noted.`);
-        else await history.put({ ...run, applied: { at: ports.now(), changes: result.changes, edited: result.edited ?? [], removed: result.removed ?? [] } });
+        else {
+          const links = result.danglingLinks === undefined ? {} : { danglingLinks: result.danglingLinks };
+          await history.put({ ...run, applied: { at: ports.now(), changes: result.changes, edited: result.edited ?? [], removed: result.removed ?? [], ...links } });
+        }
       } catch (error) {
         // The memory changed already: a log that cannot be written must not read as a failed apply.
         ports.log.warn(`Applied the dry run ${result.stamp} of ${project.name}, but could not note it in the run log: ${error instanceof Error ? error.message : String(error)}`);
@@ -889,10 +892,13 @@ export function createDreamService(ports: DreamPorts) {
       return ports.host.proposalDiff(hostId, { project, stamp });
     },
 
-    /** Sets, or with `edit` null forgets, the owner's edit to one file of a waiting dry run. */
-    async editProposal(projectId: string, stamp: string, file: string, edit: FileEdit | null): Promise<ProposalDiff> {
+    /**
+     * Sets, or with `edit` null forgets, the owner's edit to one file of a waiting dry run. With
+     * `version`, the host refuses when the file's edit changed since the editor opened.
+     */
+    async editProposal(projectId: string, stamp: string, file: string, edit: FileEdit | null, version?: string): Promise<ProposalDiff> {
       const { hostId, project } = await checkoutOf(projectId);
-      const result = await ports.host.editProposal(hostId, { project, stamp, path: file, edit });
+      const result = await ports.host.editProposal(hostId, { project, stamp, path: file, edit, ...(version === undefined ? {} : { version }) });
       ports.publish();
       return result;
     },

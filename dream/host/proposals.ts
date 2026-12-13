@@ -10,12 +10,16 @@
  *
  * Applying copies over only what that changes, and refuses when one of those files has changed in the
  * real folder since (a session wrote to it), so a proposal never undoes newer memory. Files that
- * appeared in the real folder meanwhile stay.
+ * appeared in the real folder meanwhile stay. The check reads each file where it lands on disk, so a
+ * name macOS treats as the same file (`Build.md` for `build.md`) counts, and it runs again right
+ * before the first write. `proposal.json` records the folder the dry run copied (`target`), so
+ * Apply never lands in another one. Once applied or discarded, the edits file is removed.
  */
 import { createHash } from "node:crypto";
-import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { editorStart } from "../shared/edit-start";
 import { MAX_EDIT_TEXT, type FileEdit } from "../shared/types";
 import { LOCK_FILE } from "./lock";
 import { containedPath, diffManifests, manifest, removeMemoryFile, stampTime, writeMemoryFile, writeMemoryText, type Changes, type Manifest } from "./snapshot";
@@ -27,6 +31,8 @@ export interface ProposalRecord {
   changes: Changes | null;
   summary: string | null;
   appliedAt: number | null;
+  /** The real memory folder the dry run copied, the only one Apply may write; missing before 0.2.0. */
+  target?: string;
 }
 
 export interface Proposal extends ProposalRecord {
@@ -77,7 +83,7 @@ export function createProposal(memoryDir: string, proposalsDir: string, stamp: s
   mkdirSync(dir, { recursive: true });
   copyRegularFiles(memoryDir, copy);
   writeJson(path.join(dir, "base.json"), manifest(memoryDir));
-  const record: ProposalRecord = { stamp, createdAt: now, status: "running", changes: null, summary: null, appliedAt: null };
+  const record: ProposalRecord = { stamp, createdAt: now, status: "running", changes: null, summary: null, appliedAt: null, target: memoryDir };
   writeJson(path.join(dir, "proposal.json"), record);
   return { ...record, dir, memoryDir: copy };
 }
@@ -92,8 +98,8 @@ export function finishProposal(proposal: Proposal, ok: boolean, summary: string 
 }
 
 function toRecord(proposal: ProposalRecord): ProposalRecord {
-  const { stamp, createdAt, status, changes, summary, appliedAt } = proposal;
-  return { stamp, createdAt, status, changes, summary, appliedAt };
+  const { stamp, createdAt, status, changes, summary, appliedAt, target } = proposal;
+  return { stamp, createdAt, status, changes, summary, appliedAt, ...(target === undefined ? {} : { target }) };
 }
 
 export function listProposals(proposalsDir: string): Proposal[] {
@@ -146,8 +152,8 @@ export function readEdits(proposal: Proposal): ProposalEdits {
   return { revision: raw.revision, files };
 }
 
-function sha256(text: string): string {
-  return createHash("sha256").update(text, "utf8").digest("hex");
+function sha256(text: string | Buffer): string {
+  return createHash("sha256").update(text).digest("hex");
 }
 
 function changedFiles(changes: Changes): string[] {
@@ -184,9 +190,12 @@ export function editedFiles(dream: Changes, edits: ProposalEdits): { edited: str
   };
 }
 
-/** The owner's edits as texts over the dream's copy, for scanning what Apply would leave. */
-export function editOverlay(edits: ProposalEdits): Record<string, string | null> {
-  return Object.fromEntries(Object.entries(edits.files).map(([file, edit]) => [file, edit.kind === "edited" ? edit.text : null]));
+/**
+ * One file's edit as a short token, for an editor to say which edit it started from: `setEdit`
+ * refuses a change made from another, so two windows cannot overwrite each other unseen.
+ */
+export function editVersion(edit: FileEdit | undefined): string {
+  return edit === undefined ? "none" : sha256(JSON.stringify(edit)).slice(0, 16);
 }
 
 function readBase(proposal: Proposal): Manifest {
@@ -199,19 +208,27 @@ function requireReady(proposal: Proposal, doing: string): void {
   if (proposal.status !== "ready") throw new Error(`The proposal from ${proposal.stamp} is ${proposal.status}, not ready to ${doing}.`);
 }
 
+export class ProposalEditConflictError extends Error {
+  constructor(readonly file: string) {
+    super(`${file} was changed in another window since you opened it. Its current version is shown now; save again to replace it.`);
+  }
+}
+
 /**
  * Sets, or with `edit` null forgets, the owner's edit to one file of a waiting dry run. Only a file the
- * dream changed can be edited, and an edited text is at most `MAX_EDIT_TEXT` characters. An edit that
- * does what the dream does (its text, or deleting a file it deletes) is stored as none. Writes only the
- * proposal's `edits.json`.
+ * dream changed can be edited, and an edited text is at most `MAX_EDIT_TEXT` characters. With
+ * `version` (the `editVersion` the editor started from), refuses when the file's edit has changed
+ * since. An edit that does what the dream does (its text, or deleting a file it deletes) is stored as
+ * none. Writes only the proposal's `edits.json`.
  */
-export function setEdit(proposal: Proposal, file: string, edit: FileEdit | null): ProposalEdits {
+export function setEdit(proposal: Proposal, file: string, edit: FileEdit | null, version?: string): ProposalEdits {
   requireReady(proposal, "edit");
   const dreamHashes = manifest(proposal.memoryDir);
   const dream = diffManifests(readBase(proposal), dreamHashes);
   if (!changedFiles(dream).includes(file)) throw new Error(`${file} is not one of the files the dry run from ${proposal.stamp} changes.`);
   if (edit?.kind === "edited" && edit.text.length > MAX_EDIT_TEXT) throw new Error(`An edited memory file may hold at most ${MAX_EDIT_TEXT} characters.`);
   const edits = readEdits(proposal);
+  if (version !== undefined && version !== editVersion(edits.files[file])) throw new ProposalEditConflictError(file);
   const files = { ...edits.files };
   // What the dream already does is no edit: its own text, or deleting a file it deletes.
   const asDreamed = edit === null || (edit.kind === "edited" ? dreamHashes[file] === sha256(edit.text) : dream.deleted.includes(file));
@@ -223,11 +240,32 @@ export function setEdit(proposal: Proposal, file: string, edit: FileEdit | null)
 }
 
 /**
- * A proposal's changes with the owner's edits over them, and how many files the edits touch, for the
- * project's status. Reads two small files, never the copy. An edits file that cannot be read shows
- * the dream's own changes here; the proposal view and Apply refuse it with the reason.
+ * Removes the edits files of proposals that are no longer waiting. Apply and Discard remove their own
+ * once the new status is written; this finishes one that failed then, so the owner's texts are kept
+ * only while they can still be applied.
  */
-export function proposalOutline(proposal: Proposal): { changes: Changes | null; edits: number } {
+export function sweepEdits(proposalsDir: string): void {
+  for (const proposal of listProposals(proposalsDir)) {
+    if (proposal.status !== "ready" && proposal.status !== "running") rmSync(path.join(proposal.dir, EDITS_FILE), { force: true });
+  }
+}
+
+function clearEdits(proposal: Proposal): void {
+  try {
+    rmSync(path.join(proposal.dir, EDITS_FILE), { force: true });
+  } catch {
+    // The status is written already, and the change it records must not read as failed:
+    // `sweepEdits` removes the file on the next look at the project's proposals.
+  }
+}
+
+/**
+ * A proposal's changes with the owner's edits over them, how many files the edits touch, and their
+ * revision, for the project's status. Reads two small files, never the copy. An edits file that cannot
+ * be read shows the dream's own changes here, with no revision; the proposal view and Apply refuse it
+ * with the reason.
+ */
+export function proposalOutline(proposal: Proposal): { changes: Changes | null; edits: number; revision?: number } {
   if (proposal.changes === null) return { changes: null, edits: 0 };
   let edits: ProposalEdits;
   try {
@@ -236,9 +274,9 @@ export function proposalOutline(proposal: Proposal): { changes: Changes | null; 
     return { changes: proposal.changes, edits: 0 };
   }
   const { edited, removed } = editedFiles(proposal.changes, edits);
-  if (edited.length + removed.length === 0) return { changes: proposal.changes, edits: 0 };
+  if (edited.length + removed.length === 0) return { changes: proposal.changes, edits: 0, revision: edits.revision };
   const base = readJson<Manifest>(path.join(proposal.dir, "base.json")) ?? {};
-  return { changes: editedChanges(proposal.changes, base, edits), edits: edited.length + removed.length };
+  return { changes: editedChanges(proposal.changes, base, edits), edits: edited.length + removed.length, revision: edits.revision };
 }
 
 export class ProposalConflictError extends Error {
@@ -253,12 +291,63 @@ export class ProposalRevisionError extends Error {
   }
 }
 
-/** What applying writes: the changes, the owner's edits they include, and which files those were. */
+export class ProposalAliasError extends Error {
+  constructor(readonly files: string[]) {
+    super(`These files differ only in letter case, which macOS stores as one file: ${files.join(", ")}. Delete all but one of them before applying.`);
+  }
+}
+
+/** How a case- and normalization-insensitive disk (macOS's) compares two names. */
+function aliasKey(file: string): string {
+  return file.normalize("NFC").toLowerCase();
+}
+
+/** The hash of the regular file `file` reaches in the folder; null when nothing is there; "other" for anything else. */
+function hashAt(root: string, file: string): string | null {
+  const target = path.join(root, ...file.split("/"));
+  try {
+    if (!lstatSync(target).isFile()) return "other";
+    return sha256(readFileSync(target));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? null : "other";
+  }
+}
+
+/**
+ * The files Apply would change whose memory file is not what the dry run started from, read where each
+ * one lands on disk: a file to change or delete must still hold its starting text, and a file to add
+ * must not exist, under any spelling the disk takes for it (`Build.md` for `build.md` on macOS).
+ * An addition is allowed to land on a file this plan deletes first, unchanged: a dream that renamed
+ * `notes.md` to `Notes.md`.
+ */
+export function destinationConflicts(memoryDir: string, base: Manifest, changes: Changes): string[] {
+  const deleted = new Map(changes.deleted.map((file) => [aliasKey(file), file]));
+  return changedFiles(changes)
+    .filter((file) => {
+      const now = hashAt(memoryDir, file);
+      if (base[file] !== undefined) return now !== base[file];
+      if (now === null) return false;
+      const renamed = deleted.get(aliasKey(file));
+      return !(renamed !== undefined && renamed !== file && now === base[renamed]);
+    })
+    .sort();
+}
+
+/** Files Apply would write whose names macOS takes for the same file; writing both keeps only one. */
+function writeAliases(changes: Changes): string[] {
+  const byKey = new Map<string, string[]>();
+  for (const file of [...changes.added, ...changes.changed]) byKey.set(aliasKey(file), [...(byKey.get(aliasKey(file)) ?? []), file]);
+  return [...byKey.values()].filter((files) => files.length > 1).flat().sort();
+}
+
+/** What applying writes: the changes, the owner's edits they include, which files those were, and the starting hashes. */
 export interface ApplyPlan {
   changes: Changes;
   edits: ProposalEdits;
   edited: string[];
   removed: string[];
+  base: Manifest;
 }
 
 /**
@@ -272,16 +361,36 @@ export function planApply(proposal: Proposal, memoryDir: string, revision?: numb
   if (revision !== undefined && revision !== edits.revision) throw new ProposalRevisionError(proposal.stamp);
   const dream = diffManifests(base, manifest(proposal.memoryDir));
   const changes = editedChanges(dream, base, edits);
-  const current = manifest(memoryDir);
-  const conflicts = changedFiles(changes).filter((file) => current[file] !== base[file]);
+  const aliases = writeAliases(changes);
+  if (aliases.length > 0) throw new ProposalAliasError(aliases);
+  const conflicts = destinationConflicts(memoryDir, base, changes);
   if (conflicts.length > 0) throw new ProposalConflictError(conflicts);
-  return { changes, edits, ...editedFiles(dream, edits) };
+  return { changes, edits, base, ...editedFiles(dream, edits) };
+}
+
+/**
+ * What Apply leaves in the memory, as an overlay over the folder: each file it writes with its text
+ * (read from the dream's copy when the owner did not edit it), and null for each file it removes.
+ */
+export function applyOverlay(proposal: Proposal, changes: Changes, edits: ProposalEdits): Record<string, string | null> {
+  const overlay: Record<string, string | null> = {};
+  for (const file of [...changes.added, ...changes.changed]) {
+    const edit = edits.files[file];
+    overlay[file] = edit?.kind === "edited" ? edit.text : readFileSync(path.join(proposal.memoryDir, ...file.split("/")), "utf8");
+  }
+  for (const file of changes.deleted) overlay[file] = null;
+  return overlay;
 }
 
 /** Texts longer than this are cut for the proposal view; memory files are far smaller. */
 export const MAX_DIFF_TEXT = 200_000;
 
-function readForView(root: string, relative: string): { text: string | null; truncated: boolean } {
+interface ViewText {
+  text: string | null;
+  truncated: boolean;
+}
+
+function readForView(root: string, relative: string): ViewText {
   try {
     // The same containment as apply: no symlink on the way, nothing read from outside the folder.
     const text = readFileSync(containedPath(root, relative), "utf8");
@@ -295,30 +404,37 @@ function readForView(root: string, relative: string): { text: string | null; tru
  * What a waiting dry run would do, file by file, for the proposal view: the memory's file now, the
  * dream's version, the owner's edit and what Apply will leave, and whether the memory's file changed
  * since the dry run began where Apply would change it (which makes `planApply` refuse). Every file
- * the dream changed is listed, even one an edit leaves as it is, so the edit can be undone. Reads
- * only; writes nothing anywhere.
+ * the dream changed is listed, even one an edit leaves as it is, so the edit can be undone; for such a
+ * file (`untouched`) what Apply leaves is the memory's file as it is now. Reads only; writes nothing
+ * anywhere.
  */
 export function describeProposal(proposal: Proposal, memoryDir: string, edits: ProposalEdits = readEdits(proposal)) {
   const base = readJson<Manifest>(path.join(proposal.dir, "base.json")) ?? {};
   const dream = diffManifests(base, manifest(proposal.memoryDir));
   const changes = editedChanges(dream, base, edits);
   const touched = new Set(changedFiles(changes));
-  const current = manifest(memoryDir);
+  const conflicts = new Set(destinationConflicts(memoryDir, base, changes));
   const files = (["changed", "added", "deleted"] as const).flatMap((kind) =>
     dream[kind].map((file) => {
       const now = readForView(memoryDir, file);
-      const next = kind === "deleted" ? { text: null, truncated: false } : readForView(proposal.memoryDir, file);
-      const edit = edits.files[file] ?? null;
-      const result = edit === null ? next.text : edit.kind === "edited" ? edit.text : null;
+      const next: ViewText = kind === "deleted" ? { text: null, truncated: false } : readForView(proposal.memoryDir, file);
+      const edit = edits.files[file];
+      const untouched = !touched.has(file);
+      // What Apply leaves: the memory as it is for a file it skips, else the owner's text or the dream's.
+      const result: ViewText = untouched ? now : edit === undefined ? next : { text: edit.kind === "edited" ? edit.text : null, truncated: false };
       return {
         path: file,
         kind,
         current: now.text,
         proposed: next.text,
         edit: edit?.kind ?? null,
-        result,
-        baseChanged: touched.has(file) && current[file] !== base[file],
-        truncated: now.truncated || (edit === null && next.truncated),
+        version: editVersion(edit),
+        result: result.text,
+        untouched,
+        baseChanged: conflicts.has(file),
+        truncated: now.truncated || result.truncated,
+        // The editor starts from the first text there is of these (`editorStart`); a cut one cannot be edited.
+        editTruncated: editorStart(result, next, now).truncated,
       };
     }),
   );
@@ -326,22 +442,28 @@ export function describeProposal(proposal: Proposal, memoryDir: string, edits: P
 }
 
 /**
- * Applies a planned proposal to the real folder: an edited file's text, or the dream's copy of it. The
- * caller takes a backup first. Every target is checked for containment (no symlink on the way,
- * nothing outside the folder) before anything changes, and again as it changes.
+ * Applies a planned proposal to the real folder: deletions first, then each written file, an edited
+ * file's text or the dream's copy of it. The caller takes a backup first. Right before the first
+ * change, every target is checked again: for containment (no symlink on the way, nothing outside the
+ * folder), and that it still holds what the plan expects, so a session's save during the lock's wait or
+ * the backup is refused rather than overwritten. Each change re-checks containment as it happens.
  */
 export function applyProposal(proposal: Proposal, memoryDir: string, plan: ApplyPlan, now = Date.now()): void {
   const { changes, edits } = plan;
   for (const file of changedFiles(changes)) containedPath(memoryDir, file);
+  const conflicts = destinationConflicts(memoryDir, plan.base, changes);
+  if (conflicts.length > 0) throw new ProposalConflictError(conflicts);
+  for (const file of changes.deleted) removeMemoryFile(memoryDir, file);
   for (const file of [...changes.added, ...changes.changed]) {
     const edit = edits.files[file];
     if (edit?.kind === "edited") writeMemoryText(memoryDir, file, edit.text);
     else writeMemoryFile(memoryDir, file, path.join(proposal.memoryDir, ...file.split("/")));
   }
-  for (const file of changes.deleted) removeMemoryFile(memoryDir, file);
   writeJson(path.join(proposal.dir, "proposal.json"), toRecord({ ...proposal, status: "applied", appliedAt: now }));
+  clearEdits(proposal);
 }
 
 export function discardProposal(proposal: Proposal): void {
   writeJson(path.join(proposal.dir, "proposal.json"), toRecord({ ...proposal, status: "discarded" }));
+  clearEdits(proposal);
 }

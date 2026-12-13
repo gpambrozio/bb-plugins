@@ -88,9 +88,11 @@ export function runText(run: RunRecord): string {
   const head = `${when(run.startedAt)}  ${run.projectName}  ${run.mode}  ${run.outcome}${run.changes ? ` — ${changesText(run.changes)}` : ""}`;
   const lines = [head];
   if (run.error) lines.push(`  ${run.error}`);
-  const links = linksText(run.danglingLinks);
-  if (links) lines.push(`  ! ${links}: ${(run.danglingLinks ?? []).map((entry) => `${entry.file} → ${entry.link}`).join(", ")}`);
+  // Once applied, the links the memory was left with, which the owner's edits may have fixed or broken.
+  const checked = run.applied?.danglingLinks ?? run.danglingLinks;
+  const links = linksText(checked);
   if (run.applied) lines.push(`  ${appliedText(run.applied)}`);
+  if (links) lines.push(`  ! ${links}${run.applied?.danglingLinks ? " after applying" : ""}: ${(checked ?? []).map((entry) => `${entry.file} → ${entry.link}`).join(", ")}`);
   if (run.backup) lines.push(`  backup ${run.backup}`);
   if (run.proposal) lines.push(`  proposal ${run.proposal}`);
   if (run.threadId) lines.push(`  thread ${run.threadId}`);

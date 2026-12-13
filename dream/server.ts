@@ -251,7 +251,7 @@ export default async function plugin(bb: BbPluginApi) {
     discard: ({ projectId, stamp }) => service.discard(projectId, stamp),
     restore: ({ projectId, stamp }) => service.restore(projectId, stamp),
     proposal: ({ projectId, stamp }) => service.proposal(projectId, stamp),
-    editProposal: ({ projectId, stamp, path, edit }) => service.editProposal(projectId, stamp, path, edit),
+    editProposal: ({ projectId, stamp, path, edit, version }) => service.editProposal(projectId, stamp, path, edit, version),
     waiting: () => service.waiting(),
     backups: async ({ projectId }) => {
       const result = await service.backups(projectId);

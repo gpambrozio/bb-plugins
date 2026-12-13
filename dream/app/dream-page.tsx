@@ -103,6 +103,8 @@ function ProjectCard({ status, alwaysDryRun, busy, onChanged, onView }: { status
       onChanged();
     } catch (error) {
       toast.error(`${label}: ${errorText(error)}`);
+      // A refusal often means the card is out of date (the dry run was edited elsewhere): show it as it is.
+      onChanged();
     } finally {
       setWorking(false);
     }
@@ -180,7 +182,12 @@ function ProjectCard({ status, alwaysDryRun, busy, onChanged, onView }: { status
             disabled={working || busy}
             onClick={() =>
               void act("Apply", async () => {
-                const result = await rpc.call("apply", { projectId: status.projectId });
+                const shown = status.pendingProposal;
+                if (shown === null) throw new Error("No dry run waits.");
+                // The dry run and edits this card shows, so one changed elsewhere since is refused. A
+                // server before 0.2.0 sends no revision; a key holding undefined is not plain JSON.
+                const reviewed = shown.revision === undefined ? {} : { revision: shown.revision };
+                const result = await rpc.call("apply", { projectId: status.projectId, stamp: shown.stamp, ...reviewed });
                 return `Applied to ${status.name}: ${changeText(result.changes)}.`;
               })
             }
@@ -218,6 +225,10 @@ function ProjectCard({ status, alwaysDryRun, busy, onChanged, onView }: { status
 function RunRow({ run }: { run: RunRecord }) {
   const [open, setOpen] = useState(false);
   const navigate = useBbNavigate();
+  // An applied dry run shows what Apply did, the owner's edits included, and the links it left.
+  const changes = run.applied?.changes ?? run.changes;
+  const links = run.applied?.danglingLinks ?? run.danglingLinks;
+  const ownerChanged = run.applied !== undefined && run.applied.edited.length + run.applied.removed.length > 0;
   return (
     <li className="border-b border-border px-4 py-3">
       <button type="button" className="flex w-full flex-wrap items-center gap-2 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -228,23 +239,24 @@ function RunRow({ run }: { run: RunRecord }) {
         <span className="text-xs text-muted-foreground">
           {when(run.startedAt)} · {run.mode === "dry-run" ? "dry run" : "dream"} · {run.trigger === "schedule" ? "scheduled" : "by hand"}
         </span>
-        {run.changes ? <span className="text-xs text-muted-foreground">· {changeText(run.changes)}</span> : null}
+        {changes ? <span className="text-xs text-muted-foreground">· {changeText(changes)}</span> : null}
       </button>
       {open ? (
         <div className="mt-3 space-y-3 pl-6">
           {run.error ? <p className="text-sm text-destructive">{run.error}</p> : null}
           {run.applied ? <p className="text-sm">{appliedText(run.applied)}.</p> : null}
-          <DanglingLinks links={run.danglingLinks} />
+          {ownerChanged && run.changes ? <p className="text-xs text-muted-foreground">The dream's own proposal: {changeText(run.changes).toLowerCase()}.</p> : null}
+          <DanglingLinks links={links} />
           {run.summary ? <Markdown content={run.summary} className="text-sm" /> : <p className="text-sm text-muted-foreground">No summary.</p>}
-          {run.changes ? (
+          {changes ? (
             <ul className="space-y-0.5 font-mono text-xs text-muted-foreground">
-              {run.changes.changed.map((file) => (
+              {changes.changed.map((file) => (
                 <li key={`c-${file}`}>~ {file}</li>
               ))}
-              {run.changes.added.map((file) => (
+              {changes.added.map((file) => (
                 <li key={`a-${file}`}>+ {file}</li>
               ))}
-              {run.changes.deleted.map((file) => (
+              {changes.deleted.map((file) => (
                 <li key={`d-${file}`}>− {file}</li>
               ))}
             </ul>

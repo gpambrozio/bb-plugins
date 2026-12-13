@@ -18,7 +18,7 @@ export const rpcContract = defineRpcContract({
   setChoices: { input: ChoicesSchema.partial(), output: ChoicesSchema },
   run: { input: ByProject.extend({ dryRun: z.boolean() }), output: Started },
   stop: { input: z.object({}), output: z.object({ stopped: z.boolean() }) },
-  /** Applies a dry run, the owner's edits included; with `revision` (the proposal view's), refuses when the edits changed since. */
+  /** Applies a dry run, the owner's edits included; with `revision` (the proposal view's or the card's), refuses when the edits changed since. */
   apply: { input: ByProject.extend({ stamp: z.string().optional(), revision: z.number().int().optional() }), output: ApplyResultSchema },
   discard: { input: ByProject.extend({ stamp: z.string().optional() }), output: z.object({ stamp: z.string() }) },
   restore: { input: ByProject.extend({ stamp: z.string().optional() }), output: RestoreResultSchema },
@@ -27,8 +27,15 @@ export const rpcContract = defineRpcContract({
   waiting: { input: z.object({}), output: WaitingSchema },
   /** A waiting dry run's changes, file by file, against the memory now. Reads only. */
   proposal: { input: ByProject.extend({ stamp: z.string().optional() }), output: ProposalDiffSchema },
-  /** Sets, or with `edit` null forgets, the owner's edit to one file of a waiting dry run; answers the proposal as it now stands. */
-  editProposal: { input: ByProject.extend({ stamp: z.string().min(1), path: z.string().min(1), edit: FileEditSchema.nullable() }), output: ProposalDiffSchema },
+  /**
+   * Sets, or with `edit` null forgets, the owner's edit to one file of a waiting dry run; answers the
+   * proposal as it now stands. With `version` (the file's edit the editor started from), refuses when
+   * that edit changed since.
+   */
+  editProposal: {
+    input: ByProject.extend({ stamp: z.string().min(1), path: z.string().min(1), edit: FileEditSchema.nullable(), version: z.string().optional() }),
+    output: ProposalDiffSchema,
+  },
 });
 
 export type RpcContract = typeof rpcContract;

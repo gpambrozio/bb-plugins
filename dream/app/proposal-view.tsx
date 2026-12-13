@@ -9,10 +9,13 @@
  * not exist after Apply), and either undone by going back to the dream's version. Each change is
  * saved with the proposal on the dream machine at once, so it survives a reload; the diff, the counts
  * and the dangling-links check then show what Apply will write, and Apply sends the revision it shows
- * so a change made elsewhere since is refused rather than applied unseen.
+ * so a change made elsewhere since is refused rather than applied unseen. A save sends the version of
+ * the file's edit the editor opened from, so two windows cannot overwrite each other unseen; a refused
+ * one keeps the draft. Apply is off while an editor is open. The view stays on the dry run it opened,
+ * so a draft never lands in a later one.
  */
 import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -21,6 +24,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
 import type { RpcContract } from "../shared/contract";
+import { editorStart } from "../shared/edit-start";
 import { changeText, when } from "../shared/format";
 import { lineDiff } from "../shared/line-diff";
 import type { FileEdit, ProposalDiff, ProposalFile } from "../shared/types";
@@ -36,22 +40,49 @@ function resultOf(file: ProposalFile): string | null {
 
 /** What the owner's edit does to the file, said plainly; null when there is none. */
 function editText(file: ProposalFile): string | null {
+  if (file.untouched && file.edit === "edited") return "Your edit takes this file back to where the dry run began, so Apply leaves it as it is in the memory now.";
   if (file.edit === "deleted") return file.kind === "added" ? "You deleted this file: Apply will not add it." : "You deleted this file: Apply removes it from the memory.";
   if (file.edit === "edited") return "Your edit: the diff shows the memory now against the text Apply will write.";
   return null;
 }
 
-function FileDiff({ file, disabled, onEdit }: { file: ProposalFile; disabled: boolean; onEdit(edit: FileEdit | null): Promise<boolean> }) {
-  const [draft, setDraft] = useState<string | null>(null);
+interface Draft {
+  text: string;
+  /** The version of the file's edit the editor opened from. */
+  version: string | undefined;
+}
+
+function FileDiff({
+  file,
+  disabled,
+  onEdit,
+  onEditing,
+}: {
+  file: ProposalFile;
+  disabled: boolean;
+  onEdit(edit: FileEdit | null, version: string | undefined): Promise<boolean>;
+  onEditing(open: boolean): void;
+}) {
+  const [draft, setDraft] = useState<Draft | null>(null);
   const result = resultOf(file);
   const edit = file.edit ?? null;
   const rows = lineDiff(file.current, result);
-  // The editor starts from what Apply would write, or, for a file that would not exist, the dream's
-  // text, or for one the dream deletes, the memory's.
-  const startText = result ?? file.proposed ?? file.current ?? "";
+  // The same choice the host makes for `editTruncated`.
+  const startText = editorStart({ text: result }, { text: file.proposed }, { text: file.current }).text ?? "";
+  // A server before 0.2.0 does not say which text the editor starts from; any cut text then keeps Edit off.
+  const cut = file.editTruncated ?? file.truncated;
+  // Someone changed the file's edit since this editor opened: the diff shows theirs now.
+  const changedElsewhere = draft !== null && draft.version !== file.version;
+  const open = draft !== null;
+
+  useEffect(() => {
+    onEditing(open);
+  }, [open, onEditing]);
+  useEffect(() => () => onEditing(false), [onEditing]);
 
   async function save(next: FileEdit | null) {
-    if (await onEdit(next)) setDraft(null);
+    // Sent with the version shown: after a refusal, that is the other window's edit, now on screen.
+    if (await onEdit(next, file.version)) setDraft(null);
   }
 
   return (
@@ -69,7 +100,7 @@ function FileDiff({ file, disabled, onEdit }: { file: ProposalFile; disabled: bo
         {file.baseChanged ? <span className="text-xs text-warning-text">changed in the memory since the dry run</span> : null}
         {draft === null ? (
           <div className="flex flex-wrap gap-1">
-            <Button size="sm" variant="ghost" aria-label={`Edit ${file.path}`} disabled={disabled || file.truncated} onClick={() => setDraft(startText)}>
+            <Button size="sm" variant="ghost" aria-label={`Edit ${file.path}`} disabled={disabled || cut} onClick={() => setDraft({ text: startText, version: file.version })}>
               <Icon name="Edit" />
               Edit
             </Button>
@@ -91,16 +122,21 @@ function FileDiff({ file, disabled, onEdit }: { file: ProposalFile; disabled: bo
       {editText(file) ? <p className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground">{editText(file)}</p> : null}
       {draft !== null ? (
         <div className="flex flex-col gap-2 px-3 py-2">
+          {changedElsewhere ? (
+            <p className="text-xs text-warning-text" role="alert">
+              This file was changed in another window since you opened it; the diff below shows that version. Save replaces it with your text.
+            </p>
+          ) : null}
           <Textarea
             aria-label={`Text of ${file.path} after Apply`}
             className="font-mono text-xs"
-            rows={Math.min(30, Math.max(6, draft.split("\n").length + 1))}
-            value={draft}
+            rows={Math.min(30, Math.max(6, draft.text.split("\n").length + 1))}
+            value={draft.text}
             disabled={disabled}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => setDraft({ ...draft, text: event.target.value })}
           />
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled={disabled} onClick={() => void save({ kind: "edited", text: draft })}>
+            <Button size="sm" disabled={disabled} onClick={() => void save({ kind: "edited", text: draft.text })}>
               Save edit
             </Button>
             <Button size="sm" variant="outline" disabled={disabled} onClick={() => setDraft(null)}>
@@ -110,7 +146,11 @@ function FileDiff({ file, disabled, onEdit }: { file: ProposalFile; disabled: bo
         </div>
       ) : null}
       <div className="overflow-x-auto py-1 font-mono text-xs" role="table" aria-label={`Changes to ${file.path}`}>
-        {rows.length === 0 ? <p className="px-3 py-1 text-muted-foreground">{file.current === null && result === null ? "This file will not be added." : "No line changes."}</p> : null}
+        {rows.length === 0 ? (
+          <p className="px-3 py-1 text-muted-foreground">
+            {file.current === null && result === null ? "This file will not be added." : "No line changes."}
+          </p>
+        ) : null}
         {rows.map((row, index) =>
           row.kind === "skip" ? (
             <div key={index} className="bg-state-hover px-3 py-0.5 text-muted-foreground" role="row">
@@ -139,25 +179,53 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
   const [proposal, setProposal] = useState<ProposalDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
+  // The files whose editor is open, by `<stamp>:<path>`.
+  const [editing, setEditing] = useState<ReadonlySet<string>>(new Set());
+  // The dry run this view opened: later loads ask for it by name, so a draft is never carried into
+  // another dry run that finished since (the load then fails, and says why).
+  const stamp = useRef<string | null>(null);
 
   const load = useCallback(() => {
     rpc
-      .call("proposal", { projectId })
+      .call("proposal", stamp.current === null ? { projectId } : { projectId, stamp: stamp.current })
       .then((next) => {
+        stamp.current = next.stamp;
         setProposal(next);
         setError(null);
       })
       .catch((caught: unknown) => setError(errorText(caught)));
   }, [rpc, projectId]);
 
+  const editingChanged = useCallback((key: string, open: boolean) => {
+    setEditing((before) => {
+      if (before.has(key) === open) return before;
+      const next = new Set(before);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  // One callback per file, so an editor's effects run when it opens or closes, not on every render.
+  const editingCallbacks = useRef(new Map<string, (open: boolean) => void>());
+  function editingFor(key: string): (open: boolean) => void {
+    let callback = editingCallbacks.current.get(key);
+    if (callback === undefined) {
+      callback = (open) => editingChanged(key, open);
+      editingCallbacks.current.set(key, callback);
+    }
+    return callback;
+  }
+
   useEffect(load, [load]);
 
   /** Saves one file's edit, and shows the proposal as it now stands; answers whether it was saved. */
-  async function editFile(file: string, edit: FileEdit | null): Promise<boolean> {
+  async function editFile(file: string, edit: FileEdit | null, version: string | undefined): Promise<boolean> {
     if (proposal === null) return false;
     setWorking(true);
     try {
-      setProposal(await rpc.call("editProposal", { projectId, stamp: proposal.stamp, path: file, edit }));
+      // A server before 0.2.0 sends no version; a key holding undefined is not plain JSON.
+      const opened = version === undefined ? {} : { version };
+      setProposal(await rpc.call("editProposal", { projectId, stamp: proposal.stamp, path: file, edit, ...opened }));
       return true;
     } catch (caught) {
       toast.error(`${edit === null ? "Undo" : edit.kind === "deleted" ? "Delete" : "Edit"}: ${errorText(caught)}`);
@@ -183,6 +251,7 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
   }
 
   const stale = proposal?.files.filter((file) => file.baseChanged).map((file) => file.path) ?? [];
+  const drafts = proposal?.files.filter((file) => editing.has(`${proposal.stamp}:${file.path}`)).map((file) => file.path) ?? [];
   const edited = proposal?.files.filter((file) => file.edit === "edited").length ?? 0;
   const deleted = proposal?.files.filter((file) => file.edit === "deleted").length ?? 0;
 
@@ -221,10 +290,15 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
             </div>
           ) : null}
           <DanglingLinks links={proposal.danglingLinks} />
+          {drafts.length > 0 ? (
+            <p className="text-sm text-muted-foreground" role="status">
+              Save or cancel your edit to {drafts.join(", ")} before applying.
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
-              disabled={working || busy || stale.length > 0}
+              disabled={working || busy || stale.length > 0 || drafts.length > 0}
               onClick={() =>
                 void act("Apply", async () => {
                   // A server before 0.2.0 sends no revision; a key holding undefined is not plain JSON.
@@ -258,7 +332,13 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
             </details>
           ) : null}
           {proposal.files.map((file) => (
-            <FileDiff key={file.path} file={file} disabled={working || busy} onEdit={(edit) => editFile(file.path, edit)} />
+            <FileDiff
+              key={`${proposal.stamp}:${file.path}`}
+              file={file}
+              disabled={working || busy}
+              onEdit={(edit, version) => editFile(file.path, edit, version)}
+              onEditing={editingFor(`${proposal.stamp}:${file.path}`)}
+            />
           ))}
         </>
       ) : null}

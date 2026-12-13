@@ -12,7 +12,7 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -201,6 +201,20 @@ export function writeMemoryText(root: string, relative: string, text: string): v
   writeContained(root, relative, (temporary) => writeFileSync(temporary, text, { flag: "wx" }));
 }
 
+/**
+ * The permissions a written memory file gets: the replaced file's own, so a private memory stays
+ * private, or for a new file at most `rw-r--r--` and no wider than its folder lets others in
+ * (a `rwx------` folder gives `rw-------`).
+ */
+function fileMode(target: string, folder: string): number {
+  try {
+    return statSync(target).mode & 0o7777;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return statSync(folder).mode & 0o644;
+  }
+}
+
 function writeContained(root: string, relative: string, fill: (temporary: string) => void): void {
   const target = containedPath(root, relative);
   // Make the missing folders one at a time, re-checking, so none of them can be a link.
@@ -215,8 +229,10 @@ function writeContained(root: string, relative: string, fill: (temporary: string
     }
   }
   containedPath(root, relative);
+  const mode = fileMode(target, path.dirname(target));
   const temporary = `${target}.dream-${process.pid}-${Date.now()}`;
   fill(temporary);
+  chmodSync(temporary, mode);
   renameSync(temporary, target);
 }
 

@@ -83,7 +83,8 @@ summary goes into the Dream page's history.
   applying it you can edit any file in it, or delete one so it does not exist after Apply, on the page;
   your changes are kept with the proposal until you apply or discard it, and the history notes them.
   Apply it from the page or with `bb dream apply <project>` (both write the proposal with your
-  changes; refused if a session changed one of those files since), or discard it. Once one is applied, the project's dreams edit its memory in place, unless
+  changes; refused if a session changed one of those files since, or if the project's memory folder is
+  no longer the one the dry run copied), or discard it. Once one is applied, the project's dreams edit its memory in place, unless
   **Always dry run** is on: then every dream, scheduled or by hand, is a dry run that waits for you. A
   dry run you do not apply never counts as a dream, so the next one covers the same sessions again, and
   a project with a dry run waiting gets no other dream until you apply or discard it.

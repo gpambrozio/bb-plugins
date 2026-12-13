@@ -107,7 +107,7 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
   let waiting: Array<{ projectId: string; projectName: string; stamp: string; createdAt: number }> | Error = [];
   const published: number[] = [];
   const applies: Array<{ projectId: string; stamp?: string; revision?: number }> = [];
-  const edits: Array<{ projectId: string; stamp: string; path: string; edit: unknown }> = [];
+  const edits: Array<{ projectId: string; stamp: string; path: string; edit: unknown; version?: string }> = [];
 
   const status = (project: FakeProject): ProjectStatus => ({
     projectId: project.id,
@@ -203,7 +203,7 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
       },
       apply: async (_hostId, input) => {
         applies.push({ projectId: input.project.projectId, stamp: input.stamp, revision: input.revision });
-        return { stamp: input.stamp ?? "", changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, backup: "20261117T090000000Z", edited: ["b.md"], removed: ["c.md"] };
+        return { stamp: input.stamp ?? "", changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, backup: "20261117T090000000Z", edited: ["b.md"], removed: ["c.md"], danglingLinks: [{ file: "MEMORY.md", link: "c.md" }] };
       },
       discard: async () => ({ stamp: "" }),
       restore: async () => ({ stamp: "", changes: NO_CHANGES, backup: "" }),
@@ -215,7 +215,7 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
       },
       proposalDiff: async () => ({ stamp: "", createdAt: 0, summary: null, changes: NO_CHANGES, files: [], danglingLinks: [] }),
       editProposal: async (_hostId, input) => {
-        edits.push({ projectId: input.project.projectId, stamp: input.stamp, path: input.path, edit: input.edit });
+        edits.push({ projectId: input.project.projectId, stamp: input.stamp, path: input.path, edit: input.edit, ...(input.version === undefined ? {} : { version: input.version }) });
         return { stamp: input.stamp, createdAt: 0, summary: null, changes: NO_CHANGES, files: [], danglingLinks: [], revision: edits.length };
       },
     },
@@ -396,6 +396,11 @@ describe("a dream", () => {
     expect(runText(run)).toContain("! 1 link points at memory files that are gone: notes.md → [[old-build]]");
     const applied = { ...run, applied: { at: run.startedAt, changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, edited: ["b.md"], removed: ["c.md"] } };
     expect(runText(applied)).toContain("; you edited b.md and removed c.md first");
+    // Applied with the owner's fix: the links are the ones the applied memory was left with.
+    const fixed = { ...run, applied: { ...applied.applied, danglingLinks: [] } };
+    expect(runText(fixed)).not.toContain("[[old-build]]");
+    const broken = { ...run, applied: { ...applied.applied, danglingLinks: [{ file: "MEMORY.md", link: "c.md" }] } };
+    expect(runText(broken)).toContain("! 1 link points at memory files that are gone after applying: MEMORY.md → c.md");
   });
 
   it("stops and fails a dream that asks for anything, and one that overruns", async () => {
@@ -501,9 +506,9 @@ describe("a reviewed dry run", () => {
   it("passes the owner's edit to the dream machine, and tells open pages", async () => {
     const context = setup({ start: at(12), projects: [project("a", null)] });
     const before = context.published.length;
-    const result = await context.service.editProposal("a", "20261117T010000000Z", "b.md", { kind: "edited", text: "mine\n" });
+    const result = await context.service.editProposal("a", "20261117T010000000Z", "b.md", { kind: "edited", text: "mine\n" }, "none");
     expect(result.revision).toBe(1);
-    expect(context.edits).toEqual([{ projectId: "a", stamp: "20261117T010000000Z", path: "b.md", edit: { kind: "edited", text: "mine\n" } }]);
+    expect(context.edits).toEqual([{ projectId: "a", stamp: "20261117T010000000Z", path: "b.md", edit: { kind: "edited", text: "mine\n" }, version: "none" }]);
     expect(context.published.length).toBeGreaterThan(before);
   });
 
@@ -515,7 +520,14 @@ describe("a reviewed dry run", () => {
     expect(context.applies).toEqual([{ projectId: "a", stamp: "20261117T010000000Z", revision: 4 }]);
     expect(result).toMatchObject({ edited: ["b.md"], removed: ["c.md"] });
     const [entry] = await context.service.history.list(10, "a");
-    expect(entry.applied).toEqual({ at: context.now(), changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, edited: ["b.md"], removed: ["c.md"] });
+    // With the link check over the memory as applied, not the dream's own.
+    expect(entry.applied).toEqual({
+      at: context.now(),
+      changes: { added: [], changed: ["b.md"], deleted: ["c.md"] },
+      edited: ["b.md"],
+      removed: ["c.md"],
+      danglingLinks: [{ file: "MEMORY.md", link: "c.md" }],
+    });
     expect((await context.service.history.list(10, "b"))[0].applied).toBeUndefined();
   });
 

@@ -16,10 +16,27 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   follow your changes, so a deletion that breaks a link shows before you apply.
 - **Your changes are kept until you apply or discard the dry run**, through a page or plugin reload, and
   applying from the page, the project card or `bb dream apply` writes the proposal with them, after the
-  same backup and checks as before. If they changed in another window since you looked, applying from
-  the page asks you to look again.
-- **The history says what you changed**: a dry run you applied is marked *Applied*, with when, what it
-  changed and which files you edited or deleted first.
+  same backup and checks as before. They are deleted once the dry run is applied or discarded.
+- **Nothing is applied unseen.** If your changes were changed in another window since the page or the
+  project card showed them, applying from there asks you to look again. Saving a file someone changed
+  in another window since you opened it keeps your text and shows you theirs first; saving again
+  replaces it. *Apply* waits until you save or cancel the file you are editing.
+- **The history says what you changed**: a dry run you applied is marked *Applied*, with when, what
+  applying it changed, which files you edited or deleted first, and the links it left pointing at
+  memory files that are gone.
+
+### Fixed
+
+- Applying a dry run checks your memory again right before writing, so a note a session saves while the
+  backup is being taken is no longer overwritten.
+- On macOS, a dry run that would add a file a session has meanwhile created under another letter case
+  (`Build.md` for `build.md`) is refused instead of overwriting it, and a dry run that only changes a
+  file name's letter case no longer loses the file.
+- A dry run is applied only to the memory folder it was made from: if the project's memory now lives
+  elsewhere (a branch changed its setting), applying is refused.
+- Applying keeps each memory file's permissions, and a new memory file is no more readable than its folder.
+- The warning about links left pointing at memory files that are gone now covers notes a session added
+  while the dry run waited, and links to a file the dream added that you deleted.
 
 ## 0.1.0
 

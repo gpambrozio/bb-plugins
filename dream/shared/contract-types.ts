@@ -42,7 +42,14 @@ export const DEFAULT_CHOICES: Choices = { hostId: null, model: DEFAULT_MODEL, re
 export const OutcomeSchema = z.enum(["running", "changed", "unchanged", "proposed", "failed"]);
 export type Outcome = z.infer<typeof OutcomeSchema>;
 
-export const AppliedSchema = z.object({ at: z.number(), changes: ChangesSchema, edited: z.array(z.string()), removed: z.array(z.string()) });
+export const AppliedSchema = z.object({
+  at: z.number(),
+  changes: ChangesSchema,
+  edited: z.array(z.string()),
+  removed: z.array(z.string()),
+  /** Links the applied memory was left with pointing at nothing; missing when the host did not say. */
+  danglingLinks: z.array(DanglingLinkSchema).optional(),
+});
 export type Applied = z.infer<typeof AppliedSchema>;
 
 export const RunRecordSchema = z.object({
