@@ -44,6 +44,15 @@ export function createHistory(kv: KvLike) {
       return key ? ((await kv.get<RunRecord>(key)) ?? null) : null;
     },
 
+    /** The dry run that left the proposal `stamp` for the project, if the log still has it. */
+    async findByProposal(projectId: string, stamp: string): Promise<RunRecord | null> {
+      for (const key of (await kv.list(PREFIX)).sort().reverse()) {
+        const record = await kv.get<RunRecord>(key);
+        if (record && record.projectId === projectId && record.proposal === stamp) return record;
+      }
+      return null;
+    },
+
     async prune(): Promise<void> {
       const keys = (await kv.list(PREFIX)).sort();
       for (const key of keys.slice(0, Math.max(0, keys.length - KEEP_RUNS))) await kv.delete(key);

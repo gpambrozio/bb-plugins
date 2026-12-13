@@ -5,6 +5,62 @@ Notable changes to `dream`. The other plugins in this repository version separat
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.0
+
+### Added
+
+- **Edit or delete a dry run's files before applying it.** On a waiting dry run's changes, each file
+  now has *Edit*, to change the text it will have after you apply, and *Delete*, so it will not exist
+  after you apply (a file the dream would add is simply not added). *Use the dream's version* undoes
+  either. The diff, the counts and the warning about links left pointing at memory files that are gone
+  follow your changes, so a deletion that breaks a link shows before you apply.
+- **Your changes are kept until you apply or discard the dry run**, through a page or plugin reload, and
+  applying from the page, the project card or `bb dream apply` writes the proposal with them, after the
+  same backup and checks as before. They are deleted once the dry run is applied or discarded.
+- **Nothing is applied unseen.** If your changes were changed in another window since the page or the
+  project card showed them, applying from there asks you to look again. Saving a file someone changed
+  in another window since you opened it keeps your text and shows you theirs first; saving again
+  replaces it. *Apply* waits until you save or cancel the file you are editing.
+- **The history says what you changed**: a dry run you applied is marked *Applied*, with when, what
+  applying it changed, which files you edited or deleted first, and the links it left pointing at
+  memory files that are gone.
+
+### Fixed
+
+- Applying a dry run checks your memory again right before writing, so a note a session saves while the
+  backup is being taken is no longer overwritten.
+- On macOS, a dry run that would add a file a session has meanwhile created under another letter case
+  (`Build.md` for `build.md`) is refused instead of overwriting it, and a dry run that only changes a
+  file name's letter case no longer loses the file.
+- A dry run is applied only to the memory folder it was made from: if the project's memory now lives
+  elsewhere (a branch changed its setting), applying is refused.
+- Applying and restoring keep each memory file's permissions, including a file renamed or brought back
+  from a backup, and a new memory file is no more readable than its folder.
+- Restoring the backup taken before a dry run that only changed a file name's letter case no longer
+  loses that file on macOS.
+- A note a session saves while a dry run is copying the memory is no longer taken for one the dry run
+  deleted.
+- A dry run made before this version is tied to the memory folder it is first viewed, edited or applied
+  in, provided that folder still has the files it started from; it is never applied anywhere else, and
+  the dry run's page shows which folder it applies to.
+- Applying a dry run either changes everything or nothing: if a file cannot be written part-way, or
+  the dry run cannot be marked applied, the memory is put back as it was and you can apply again.
+- A dry run that renames a folder by letter case only (`work` to `Work`) is refused before anything
+  changes, with no false warning that the memory changed; so is restoring files into a folder whose
+  letter case changed since the backup. Dream never renames folders.
+- On macOS, a dry run with two files whose names the disk takes for one (`strasse.md` and `straße.md`,
+  `Notes.md` and `notes.md`) is refused before anything changes, instead of one overwriting the other.
+- Restoring a backup that holds two such files is refused before anything changes, instead of deleting
+  one of your notes.
+- Restoring a private note over a file of its name that others can read puts it back private.
+- Discarding from the project card discards the dry run the card shows, never a newer one.
+- The warning about links left pointing at memory files that are gone now covers notes a session added
+  while the dry run waited, links to a file the dream added that you deleted, links that spell a
+  file's name with other letter case or spelling (`strasse.md` for `straße.md`), and links in a file the
+  dream renamed only in letter case.
+- A dry run applied after the history dropped its entry is listed with when it ran and what the dream
+  itself proposed, instead of as a run started by hand that proposed what was applied.
+
 ## 0.1.0
 
 ### Added

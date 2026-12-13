@@ -10,6 +10,7 @@ import { WaitingProposalSchema } from "./contract-types";
 import {
   ApplyResultSchema,
   BackupListSchema,
+  FileEditSchema,
   FinishedSchema,
   ModeSchema,
   PreparedSchema,
@@ -56,12 +57,18 @@ export const hostContract = defineRpcContract({
   },
   /** The startup check: did the guard run, and does this Claude Code honour onFailure "block"? */
   checkCanary: { input: z.object({ runId: z.string().min(1) }), output: z.object({ ok: z.boolean(), reason: z.string() }) },
-  apply: { input: ByProject.extend({ backupsToKeep: z.number().int().min(1) }), output: ApplyResultSchema },
-  discard: { input: ByProject, output: z.object({ stamp: z.string() }) },
+  /** Applies a dry run, the owner's edits included; with `revision`, refuses when the edits changed since. */
+  apply: { input: ByProject.extend({ backupsToKeep: z.number().int().min(1), revision: z.number().int().optional() }), output: ApplyResultSchema },
+  discard: { input: ByProject, output: z.object({ stamp: z.string(), warnings: z.array(z.string()).optional() }) },
   restore: { input: ByProject.extend({ backupsToKeep: z.number().int().min(1) }), output: RestoreResultSchema },
   backups: { input: z.object({ project: ProjectInputSchema }), output: BackupListSchema },
   /** A waiting dry run's changes, file by file, for the proposal view. Reads only. */
   proposalDiff: { input: ByProject, output: ProposalDiffSchema },
+  /** Sets, or with `edit` null forgets, the owner's edit to one file of a waiting dry run. Writes only the proposal's edits. */
+  editProposal: {
+    input: z.object({ project: ProjectInputSchema, stamp: z.string().min(1), path: z.string().min(1), edit: FileEditSchema.nullable(), version: z.string().optional() }),
+    output: ProposalDiffSchema,
+  },
   /** Every project's dry run that waits to be applied or discarded. Reads one small file per proposal. */
   waiting: { input: z.object({}), output: z.object({ proposals: z.array(WaitingProposalSchema) }) },
   /** The runs this host still holds a lock for, so a reloaded server can finish them. */

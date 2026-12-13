@@ -16,8 +16,9 @@ that one memory folder. It runs on one machine, chosen in the plugin's settings.
 - `bb dream run <project> [--dry-run]` — dream one project now, skipping the time, session and busy
   checks (never the lock). Answers once the thread has started; the dream takes minutes.
 - `bb dream stop` — stop the running dream; its lock is rolled back, so it does not count.
-- `bb dream apply <project> [time]` — apply a dry run's proposal, after a backup. Refused when a file
-  the dream changed has changed since.
+- `bb dream apply <project> [time]` — apply a dry run's proposal, after a backup, with any edits and
+  deletions the user made to its files on the Dream page (`bb dream status` says when there are some).
+  Refused when a file it would change has changed since.
 - `bb dream discard <project> [time]` — drop a dry run's proposal.
 - `bb dream restore <project> [time]` — put a backup's `.md` files back; the current ones are backed up
   first, so restoring the newest backup again undoes it.

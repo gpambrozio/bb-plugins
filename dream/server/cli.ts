@@ -9,7 +9,7 @@ import { PluginCliError, cliCommand, defineCli, type PluginCliRegistration } fro
 import type { Overview, RunRecord } from "../shared/contract-types";
 import type { Changes, ProjectStatus } from "../shared/types";
 import { stampTime } from "../host/snapshot";
-import { changeText, linksText, sinceText, when } from "../shared/format";
+import { appliedText, changeText, linksText, sinceText, when } from "../shared/format";
 import { DreamError, type DreamService } from "./service";
 
 function reason(error: unknown): string {
@@ -57,7 +57,11 @@ export function projectText(status: ProjectStatus, alwaysDryRun = false): string
     `  last dream  ${when(gate.lastDreamAt)} · ${gate.sessionsSince} sessions on ${gate.daysSince} days, ${sinceText(gate.lastDreamAt)}`,
     `  sessions    ${status.sessions} in ${status.folders} transcript folders · switch ${status.enabled ? "on" : "off"} · ${status.inPlace && !alwaysDryRun ? "edits in place" : "next dream is a dry run"}`,
   ];
-  if (status.pendingProposal) lines.push(`  proposal    ${stampText(status.pendingProposal.stamp)} waits: bb dream apply ${status.name}, or bb dream discard ${status.name}`);
+  if (status.pendingProposal) {
+    const edits = status.pendingProposal.edits ?? 0;
+    const edited = edits > 0 ? ` (you edited or removed ${edits} ${edits === 1 ? "file" : "files"} on the Dream page; apply writes them as edited)` : "";
+    lines.push(`  proposal    ${stampText(status.pendingProposal.stamp)} waits${edited}: bb dream apply ${status.name}, or bb dream discard ${status.name}`);
+  }
   if (status.lastBackup) lines.push(`  backup      ${stampText(status.lastBackup)}`);
   for (const warning of memory.warnings) lines.push(`  ! ${warning}`);
   return lines.join("\n");
@@ -84,8 +88,11 @@ export function runText(run: RunRecord): string {
   const head = `${when(run.startedAt)}  ${run.projectName}  ${run.mode}  ${run.outcome}${run.changes ? ` — ${changesText(run.changes)}` : ""}`;
   const lines = [head];
   if (run.error) lines.push(`  ${run.error}`);
-  const links = linksText(run.danglingLinks);
-  if (links) lines.push(`  ! ${links}: ${(run.danglingLinks ?? []).map((entry) => `${entry.file} → ${entry.link}`).join(", ")}`);
+  // Once applied, the links the memory was left with, which the owner's edits may have fixed or broken.
+  const checked = run.applied?.danglingLinks ?? run.danglingLinks;
+  const links = linksText(checked);
+  if (run.applied) lines.push(`  ${appliedText(run.applied)}`);
+  if (links) lines.push(`  ! ${links}${run.applied?.danglingLinks ? " after applying" : ""}: ${(checked ?? []).map((entry) => `${entry.file} → ${entry.link}`).join(", ")}`);
   if (run.backup) lines.push(`  backup ${run.backup}`);
   if (run.proposal) lines.push(`  proposal ${run.proposal}`);
   if (run.threadId) lines.push(`  thread ${run.threadId}`);
@@ -140,14 +147,17 @@ export function dreamCli(service: DreamService): PluginCliRegistration {
       }),
       apply: cliCommand({
         summary: "Apply a dry run's proposal to the project's memory, after a backup",
-        description: "Refused when a file the dream changed has changed in the memory since. Afterwards the project's dreams edit in place.",
+        description:
+          "Applies the proposal as reviewed on the Dream page: files edited there are written as edited, and files removed there are not written. Refused when a file it would change has changed in the memory since. Afterwards the project's dreams edit in place.",
         options: JSON_OPTION,
         positionals: [PROJECT, TIME],
         run: (input) =>
           guarded(async () => {
             const project = await service.findProject(input.positionals.project);
             const result = await service.apply(project.projectId, input.positionals.time);
-            return output(input.options.json, result, `Applied the dry run from ${stampText(result.stamp)} to ${project.name}: ${changeText(result.changes)}. Backup ${result.backup}.`);
+            const edits = [...(result.edited ?? []).map((file) => `edited ${file}`), ...(result.removed ?? []).map((file) => `removed ${file}`)];
+            const reviewed = edits.length > 0 ? ` With your edits: ${edits.join(", ")}.` : "";
+            return output(input.options.json, result, `Applied the dry run from ${stampText(result.stamp)} to ${project.name}: ${changeText(result.changes)}.${reviewed} Backup ${result.backup}.`);
           }),
       }),
       discard: cliCommand({

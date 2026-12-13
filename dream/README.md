@@ -20,10 +20,10 @@ _The Dream page. The sidebar badge counts the dry runs waiting for you; each pro
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/proposal-dark.png">
-  <img alt="A waiting dry run for Acme Web: would update 3, add 1 and remove 1 memory files, with Apply and Discard, and each file's changes as a line diff" src="docs/screenshots/proposal-light.png">
+  <img alt="A waiting dry run for Acme Web: would update 3, add 1 and remove 1 memory files, with Apply and Discard, and each file's changes as a line diff with Edit and Delete buttons" src="docs/screenshots/proposal-light.png">
 </picture>
 
-_A dry run's proposal, file by file, before you apply or discard it._
+_A dry run's proposal, file by file, before you apply or discard it. Each file can be edited or deleted first._
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/history-dark.png">
@@ -79,9 +79,12 @@ summary goes into the Dream page's history.
   shows the guard is running and that a failing guard blocks the call. If it does not pass (hooks
   switched off in your Claude Code settings, say), the dream never sees your memory or transcripts and
   ends as failed. Dream also refuses to start when your settings visibly turn hooks off.
-- **The first dream is a dry run.** It works on a copy of the memory and leaves a proposal. Apply it
-  from the page or with `bb dream apply <project>` (refused if a session changed one of those files
-  since), or discard it. Once one is applied, the project's dreams edit its memory in place, unless
+- **The first dream is a dry run.** It works on a copy of the memory and leaves a proposal. Before
+  applying it you can edit any file in it, or delete one so it does not exist after Apply, on the page;
+  your changes are kept with the proposal until you apply or discard it, and the history notes them.
+  Apply it from the page or with `bb dream apply <project>` (both write the proposal with your
+  changes; refused if a session changed one of those files since, or if the project's memory folder is
+  no longer the one the dry run copied), or discard it. Once one is applied, the project's dreams edit its memory in place, unless
   **Always dry run** is on: then every dream, scheduled or by hand, is a dry run that waits for you. A
   dry run you do not apply never counts as a dream, so the next one covers the same sessions again, and
   a project with a dry run waiting gets no other dream until you apply or discard it.
@@ -146,7 +149,9 @@ as bb does.
   those the schedule would dream (*Dream eligible*), or those with a dry run waiting to be applied or
   discarded (*Dry run pending*, the same list the badge counts); *View changes* on a waiting dry run shows each
   memory file it would add, change or delete as a diff against the memory now, with *Apply* and
-  *Discard*; and the history of dreams with their summaries.
+  *Discard*, and *Edit*, *Delete* and *Use the dream's version* on each file: the diff, the counts and the
+  list of links left pointing at nothing then show what *Apply* will write; and the history of dreams
+  with their summaries, and which files you edited or deleted before applying.
 - **Settings → Plugins → Dream**: the schedule, its window, the thresholds, backups, the
   notification and *Always dry run* (off: only a project's first dream is a dry run); and below them the dream machine and the model (bb's own model picker; Opus 5.5 at
   high reasoning to start with). The saved model and reasoning level are always shown as they are, and a

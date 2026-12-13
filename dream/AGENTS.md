@@ -18,10 +18,10 @@ every plugin shares; this file covers what is specific to `dream`.
 | `host/links.ts` | The links a dream left pointing at a memory that is gone. |
 | `host/memory.ts`, `host/slug.ts` | Claude Code 2.1.326's memory-folder resolution and project-folder naming. |
 | `host/transcripts.ts` | Transcript folders and session files; titles from `ai-title` / `custom-title` lines. |
-| `host/lock.ts`, `host/snapshot.ts`, `host/proposals.ts`, `host/state.ts` | The `.consolidate-lock`, backups, dry runs and `state.json`. |
+| `host/lock.ts`, `host/snapshot.ts`, `host/proposals.ts`, `host/state.ts` | The `.consolidate-lock`, backups, dry runs (and the owner's edits to them) and `state.json`. |
 | `host/workspace.ts`, `guard/guard.mjs` | The dream thread's working directory, and the PreToolUse hook that limits its tools. |
 | `shared/gate.ts`, `shared/window.ts` | When a project is due, and the nightly window. Pure. |
-| `app/dream-page.tsx`, `app/settings-section.tsx` | The page, and the machine and model choices. |
+| `app/dream-page.tsx`, `app/proposal-view.tsx`, `app/settings-section.tsx` | The page, a dry run's proposal with its per-file Edit and Delete, and the machine and model choices. |
 
 `npm test` runs everything. Generated files: `host/guard-source.ts` and `server/dream-skill.ts`; run
 `npm run embed` after changing `guard/guard.mjs` or `skills/dream/SKILL.md` (a test fails until you do).
@@ -161,6 +161,99 @@ them with the run (`danglingLinks`, host history, kv run log, notification, the 
 (`namesBefore`, kept with the run, since an in-place dream overwrites the evidence): Claude Code's memory
 format allows a `[[name]]` with no memory yet. A Markdown link to a missing `.md` file always counts.
 Links in code are examples and are skipped. The check reports; it never edits memory.
+
+## The owner's edits to a dry run
+
+A waiting dry run's files can be edited or deleted on the proposal view before Apply (`host/proposals.ts`):
+
+- **The edits live beside the copy, never in it**: `<proposal>/edits.json` holds a `revision` (one more
+  per save) and one edit per file, `edited` with its text or `deleted`. The copy stays exactly as the
+  dream left it, so *Use the dream's version* only forgets the edit. Text edited back to the dream's is
+  no edit, and so is deleting a file the dream deletes. Only a file the dream changed can be edited
+  (editing one the dream deletes keeps it). Edits are capped at `MAX_EDIT_TEXT`, what the view shows. A
+  file whose editor would start from a cut text (`editTruncated`, by `shared/edit-start.ts`'s choice,
+  which the app makes too) cannot be edited, only deleted.
+- **Apply is the dream's changes with the edits over them** (`editedChanges`): a file an edit leaves as
+  it was in `base.json` (an added file deleted, a file edited back) is not touched, and so not
+  conflict-checked; the view shows such a file (`untouched`) as the memory has it now.
+- **Apply and restore change memory all or nothing** (`changeMemory` in `host/snapshot.ts`): every file
+  to write is first created exclusively, with its final text and permissions, in a private staging folder
+  (`.dream-stage-*`, `rwx------`) inside the memory folder, so on its disk; then the last check runs;
+  then each file to delete or replace is moved aside into that folder (never removed) and the staged files
+  are moved in, every step undone in reverse if a later one fails (a read-only subfolder, say). Apply's
+  `applied` status is written inside that transaction (`finish`): if it cannot be written, the memory
+  is put back too, so the dry run still waits and the same revision applies again. A failed Apply leaves
+  the memory as it was and can be retried. Only when undoing fails too is the staging folder
+  kept, and the error names it. Memory scans, backups and the dry-run copy skip `.dream-stage-*`.
+- **Dream never renames a folder.** A file planned into a folder that exists under another spelling
+  (`Work/notes.md` over `work/`) would land in the old folder, so Apply (`planApply`, and again in
+  `changeMemory`) and Restore refuse it before any change (`FolderCaseError`). Apply's refusal asks for a
+  fresh dry run: renaming the live folder by hand does not help, since the plan is measured against the
+  old spelling. Spellings are compared
+  part by part along the path (`listedExactly`), so such a rename is no false conflict either.
+- **`base.json` is the finished copy's manifest**, never the live folder's: a session can save while the
+  copy is made, and a file the dream never received would otherwise read as one it deleted.
+- **Names are decided by the destination disk, never by lowercasing alone.** The conflict check reads each
+  destination by its path (`destinationConflicts`), so on macOS's case- and normalization-insensitive disk
+  an addition of `build.md` finds a session's `Build.md`. Deletions run before writes, in Apply and in
+  restore (`syncMarkdown`): writing `notes.md` and then deleting `Notes.md` loses both there. An
+  addition may land on a file the same plan deletes, unchanged, only when the disk resolves both names to
+  one directory entry and the new name is not an entry of its own (`freedBy`: same inode, not listed),
+  so a session's separate `Notes.md` on a case-sensitive disk is a conflict. Whether two planned writes
+  collide is the staging folder's answer: the second exclusive create of a name the disk takes for the
+  first fails (`NameCollisionError`), `strasse.md` and `straße.md` included, which JavaScript's
+  lowercasing tells apart and APFS does not. A restore unpacks the backup into a staging folder in the
+  memory folder too, and refuses before any change when fewer regular files arrive than `tar -tv` lists
+  (a backup taken on a case-sensitive disk holding `Notes.md` and `notes.md`). The dangling-links
+  overlay compares names by `nameKeyAt`, which asks the disk (`caseInsensitiveAt`: an entry of the
+  folder looked up with its case swapped; a mount point's own name answers for the disk above it), with
+  removals laid down first so a rename's new spelling wins its key, and a spelling the comparison misses
+  (`strasse.md` for `straße.md`) matched through the entry it reaches on disk (`entryOf`: the entry
+  spelled as asked wins over another hard link to the file; between several others, the one `realpath`
+  names, which is the one the lookup went through). That
+  lookup lists a folder, so it runs only for link targets the overlay does not name, never for the notes
+  a scan reads: over 800 notes it would cost about half a second. `applyProposal` runs the conflict
+  check again after staging: the lock's settling wait and the backup take long enough for a session to save.
+- **A dry run applies only to the folder it copied**: `proposal.json` records it (`target`), and Apply,
+  the view and an edit refuse when the project's memory now resolves elsewhere (a branch switch can bring
+  an `autoMemoryDirectory`). The view shows that folder. A proposal from before 0.2.0 has none: the
+  first time it is shown, edited or applied (`targetOf`, inside `exclusive`, so the view is serialized
+  too), it is bound to the folder the memory resolves to then, provided that folder has every file in its
+  `base.json` by exact name (`missingBaseFiles`), and from then on held to it like a newer one; otherwise
+  it is refused with a request for a fresh dry run. Sessions change memory files far more often than they
+  delete them, so a waiting dry run stays appliable in its own folder.
+- **Written files keep their permissions** (`fileMode` in `host/snapshot.ts`): a replaced file keeps its
+  own; a new one takes those of the file it stands for (the one of another spelling it replaces, the
+  dream's copy, the backup's), less the umask, never more than `rw-r--r--` or than its folder lets others
+  in. The staged file is `rw-------` until then. A restore gives no more than the backup's file had,
+  even over an existing file of its name (`atMost`).
+- **Nothing is applied or overwritten unseen.** Apply from the view and from the project card sends the
+  `revision` they showed (the card has it from the status's `pendingProposal`), and the host refuses
+  another; `bb dream apply` sends none and applies the edits as they are, and `bb dream status` says
+  when a dry run has some. A save sends the `version` of the file's edit the editor opened from
+  (`editVersion`), and `setEdit` refuses another: the view keeps the draft, shows the other edit, and
+  saves over it with the version now shown. Apply is off while an editor is open. The view asks for the
+  dry run it opened by stamp after its first load and keys each file by stamp and path, so a draft never
+  reaches a dry run that finished since.
+- An `edits.json` that cannot be read fails the view and Apply; it never reads as no edits. The status
+  line falls back to the dream's own counts for it, so one bad file cannot break the page.
+- **Applied or discarded, the edits file is removed** once the new status is written; `sweepEdits`
+  (before each apply and discard) finishes a removal that failed then. Neither throws: the failure comes
+  back as a warning the server logs, and the apply or discard goes on. `waiting()` stays read-only.
+- The dangling-links check of the view runs over the memory as it is now with Apply's writes and removals
+  laid over it in memory (`applyOverlay`, `overlayFiles` in `host/links.ts`), with the names of both the
+  memory and the dream's copy as the ones that existed, so a note a session added and a link to a file
+  only the dream added both count. Apply runs the same check over the memory it left and answers it.
+- Apply notes the result on the dry run's entry in the server's run log (`applied`: when, the changes,
+  the files edited and deleted, the links it left), found by its proposal stamp; the history and
+  `runText` show those, not the dream's own. A dry run can wait past the log's `KEEP_RUNS`: then the
+  apply gets an entry of its own, rebuilt from the dry run itself (the host's `dryRun`: when it ran, its
+  summary and the dream's own changes), with `trigger: "unknown"`, which the history leaves unsaid. The memory has changed by then, so a log write that fails is logged as
+  a warning, never reported as a failed Apply.
+- The project card's Apply and Discard name the dry run they show (and Apply its revision), so a card
+  out of date never acts on a dry run that finished since.
+- The SDK's `renderSlot` rpc stubs refuse an input with a key whose value is `undefined` (strict JSON),
+  so the app leaves `revision` and `version` out rather than sending them undefined.
 
 ## Dreams are sessions too
 

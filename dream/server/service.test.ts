@@ -106,6 +106,9 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
   /** What the dream machine says waits, or an error it fails with. */
   let waiting: Array<{ projectId: string; projectName: string; stamp: string; createdAt: number }> | Error = [];
   const published: number[] = [];
+  const applies: Array<{ projectId: string; stamp?: string; revision?: number }> = [];
+  const discardWarnings: string[] = [];
+  const edits: Array<{ projectId: string; stamp: string; path: string; edit: unknown; version?: string }> = [];
 
   const status = (project: FakeProject): ProjectStatus => ({
     projectId: project.id,
@@ -199,9 +202,20 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
           danglingLinks: input.ok ? faults.danglingLinks : [],
         };
       },
-      apply: async () => ({ stamp: "", changes: NO_CHANGES, backup: "" }),
-      discard: async () => ({ stamp: "" }),
-      restore: async () => ({ stamp: "", changes: NO_CHANGES, backup: "" }),
+      apply: async (_hostId, input) => {
+        applies.push({ projectId: input.project.projectId, stamp: input.stamp, revision: input.revision });
+        return {
+          stamp: input.stamp ?? "",
+          changes: { added: [], changed: ["b.md"], deleted: ["c.md"] },
+          backup: "20261117T090000000Z",
+          edited: ["b.md"],
+          removed: ["c.md"],
+          danglingLinks: [{ file: "MEMORY.md", link: "c.md" }],
+          dryRun: { createdAt: at(1).getTime(), summary: "Moved the build notes.", changes: { added: ["d.md"], changed: ["b.md"], deleted: ["c.md"] } },
+        };
+      },
+      discard: async (_hostId, input) => ({ stamp: input.stamp ?? "", warnings: [...discardWarnings] }),
+      restore: async () => ({ stamp: "", changes: NO_CHANGES, backup: "", warnings: ["Could not remove the staging folder /m/.dream-stage-1-2."] }),
       backups: async () => ({ backups: [], proposals: [] }),
       activeRuns: async () => ({ runs: faults.hostRuns }),
       waiting: async () => {
@@ -209,6 +223,10 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
         return { proposals: waiting };
       },
       proposalDiff: async () => ({ stamp: "", createdAt: 0, summary: null, changes: NO_CHANGES, files: [], danglingLinks: [] }),
+      editProposal: async (_hostId, input) => {
+        edits.push({ projectId: input.project.projectId, stamp: input.stamp, path: input.path, edit: input.edit, ...(input.version === undefined ? {} : { version: input.version }) });
+        return { stamp: input.stamp, createdAt: 0, summary: null, changes: NO_CHANGES, files: [], danglingLinks: [], revision: edits.length };
+      },
     },
     threads: {
       spawn: async (request) => {
@@ -277,6 +295,9 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
     preparedModes,
     setWaiting: (value: typeof waiting) => (waiting = value),
     published,
+    applies,
+    edits,
+    discardWarnings,
   };
 }
 
@@ -383,6 +404,13 @@ describe("a dream", () => {
       { title: "Dream: links", body: "Updated 1, added 1 memory files. 1 link points at memory files that are gone: see the Dream page." },
     ]);
     expect(runText(run)).toContain("! 1 link points at memory files that are gone: notes.md → [[old-build]]");
+    const applied = { ...run, applied: { at: run.startedAt, changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, edited: ["b.md"], removed: ["c.md"] } };
+    expect(runText(applied)).toContain("; you edited b.md and removed c.md first");
+    // Applied with the owner's fix: the links are the ones the applied memory was left with.
+    const fixed = { ...run, applied: { ...applied.applied, danglingLinks: [] } };
+    expect(runText(fixed)).not.toContain("[[old-build]]");
+    const broken = { ...run, applied: { ...applied.applied, danglingLinks: [{ file: "MEMORY.md", link: "c.md" }] } };
+    expect(runText(broken)).toContain("! 1 link points at memory files that are gone after applying: MEMORY.md → c.md");
   });
 
   it("stops and fails a dream that asks for anything, and one that overruns", async () => {
@@ -462,6 +490,85 @@ describe("Always dry run", () => {
     await tick(scheduled, scheduled.service, 60);
     expect(scheduled.preparedModes).toEqual(["dry-run"]);
     expect(context.preparedModes).toEqual(["dry-run"]);
+  });
+});
+
+describe("a reviewed dry run", () => {
+  const dryRun = (overrides: Partial<RunRecord> = {}): RunRecord => ({
+    runId: "dry1",
+    projectId: "a",
+    projectName: "a",
+    hostId: "host_1",
+    mode: "dry-run",
+    trigger: "manual",
+    startedAt: at(1).getTime(),
+    endedAt: at(1, 20).getTime(),
+    outcome: "proposed",
+    threadId: "thr_a1",
+    changes: { added: ["a.md"], changed: ["b.md"], deleted: [] },
+    summary: "Proposed.",
+    backup: null,
+    proposal: "20261117T010000000Z",
+    error: null,
+    ...overrides,
+  });
+
+  it("passes the owner's edit to the dream machine, and tells open pages", async () => {
+    const context = setup({ start: at(12), projects: [project("a", null)] });
+    const before = context.published.length;
+    const result = await context.service.editProposal("a", "20261117T010000000Z", "b.md", { kind: "edited", text: "mine\n" }, "none");
+    expect(result.revision).toBe(1);
+    expect(context.edits).toEqual([{ projectId: "a", stamp: "20261117T010000000Z", path: "b.md", edit: { kind: "edited", text: "mine\n" }, version: "none" }]);
+    expect(context.published.length).toBeGreaterThan(before);
+  });
+
+  it("applies the revision the owner reviewed, and notes the edited and removed files on the dry run's log entry", async () => {
+    const context = setup({ start: at(12), projects: [project("a", null)] });
+    await context.service.history.put(dryRun());
+    await context.service.history.put(dryRun({ runId: "other", projectId: "b", projectName: "b", proposal: "20261117T010000000Z" }));
+    const result = await context.service.apply("a", "20261117T010000000Z", 4);
+    expect(context.applies).toEqual([{ projectId: "a", stamp: "20261117T010000000Z", revision: 4 }]);
+    expect(result).toMatchObject({ edited: ["b.md"], removed: ["c.md"] });
+    const [entry] = await context.service.history.list(10, "a");
+    // With the link check over the memory as applied, not the dream's own.
+    expect(entry.applied).toEqual({
+      at: context.now(),
+      changes: { added: [], changed: ["b.md"], deleted: ["c.md"] },
+      edited: ["b.md"],
+      removed: ["c.md"],
+      danglingLinks: [{ file: "MEMORY.md", link: "c.md" }],
+    });
+    expect((await context.service.history.list(10, "b"))[0].applied).toBeUndefined();
+  });
+
+  it("notes an apply whose dry run the log no longer has as an entry of its own, and says so in the log", async () => {
+    const context = setup({ start: at(12), projects: [project("a", null)] });
+    const result = await context.service.apply("a", "20261117T010000000Z");
+    expect(result.stamp).toBe("20261117T010000000Z");
+    expect(context.log.some((line) => line.includes("the run log no longer has"))).toBe(true);
+    const [entry] = await context.service.history.list(10, "a");
+    // The entry is the dry run's own: when it ran, its summary and what the dream changed, with no
+    // guess at what started it; the owner's counts are the apply's.
+    expect(entry).toMatchObject({
+      mode: "dry-run",
+      trigger: "unknown",
+      startedAt: at(1).getTime(),
+      endedAt: at(1).getTime(),
+      summary: "Moved the build notes.",
+      changes: { added: ["d.md"], changed: ["b.md"], deleted: ["c.md"] },
+      proposal: "20261117T010000000Z",
+      backup: "20261117T090000000Z",
+      applied: { at: context.now(), changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, edited: ["b.md"], removed: ["c.md"], danglingLinks: [{ file: "MEMORY.md", link: "c.md" }] },
+    });
+  });
+
+  it("logs the dream machine's warnings about an apply, discard or restore, and keeps them from the answer", async () => {
+    const context = setup({ start: at(12), projects: [project("a", null)] });
+    expect(await context.service.restore("a", "20261117T010000000Z")).toEqual({ stamp: "", changes: NO_CHANGES, backup: "" });
+    expect(context.log.some((line) => line.includes("Could not remove the staging folder"))).toBe(true);
+    context.discardWarnings.push("Could not remove your edits to the applied dry run from 20261116T010000000Z.");
+    expect(await context.service.discard("a", "20261117T010000000Z")).toEqual({ stamp: "20261117T010000000Z" });
+    expect(context.log.some((line) => line.includes("Could not remove your edits"))).toBe(true);
   });
 });
 

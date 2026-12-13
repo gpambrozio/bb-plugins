@@ -32,7 +32,7 @@ import type { Choices, Outcome, Overview, RunRecord, Waiting, WaitingProposal } 
 import { dreamEligible } from "../shared/filters";
 import { changeText, linksText, totalChanges } from "../shared/format";
 import { mostOverdue, type Thresholds } from "../shared/gate";
-import type { Changes, Finished, Mode, Prepared, ProjectInput, ProjectStatus, ProposalDiff } from "../shared/types";
+import type { ApplyResult, Changes, DanglingLinkInfo, FileEdit, Finished, Mode, Prepared, ProjectInput, ProjectStatus, ProposalDiff, RestoreResult } from "../shared/types";
 import { inWindow, windowClosesAt, windowOpensAt } from "../shared/window";
 import { createHistory, type KvLike } from "./history";
 import { checkoutsOn, findCheckout, mapWorktreeFolders, type BbProjectRow, type Checkout, type ThreadProjectLookup } from "./projects";
@@ -97,11 +97,15 @@ export interface HostPort {
   prepare(hostId: string, input: { runId: string; project: ProjectInput; mode: Mode | null; manual: boolean; thresholds: Thresholds; backupsToKeep: number }): Promise<Prepared>;
   checkCanary(hostId: string, input: { runId: string }): Promise<{ ok: boolean; reason: string }>;
   finish(hostId: string, input: { runId: string; ok: boolean; summary: string | null; threadId: string | null }): Promise<Finished>;
-  apply(hostId: string, input: { project: ProjectInput; stamp?: string; backupsToKeep: number }): Promise<{ stamp: string; changes: Changes; backup: string }>;
-  discard(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<{ stamp: string }>;
-  restore(hostId: string, input: { project: ProjectInput; stamp?: string; backupsToKeep: number }): Promise<{ stamp: string; changes: Changes; backup: string }>;
+  apply(
+    hostId: string,
+    input: { project: ProjectInput; stamp?: string; backupsToKeep: number; revision?: number },
+  ): Promise<ApplyResult>;
+  discard(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<{ stamp: string; warnings?: string[] }>;
+  restore(hostId: string, input: { project: ProjectInput; stamp?: string; backupsToKeep: number }): Promise<RestoreResult>;
   backups(hostId: string, input: { project: ProjectInput }): Promise<{ backups: Array<{ stamp: string; size: number }>; proposals: ProjectStatus["pendingProposal"][] }>;
   proposalDiff(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<ProposalDiff>;
+  editProposal(hostId: string, input: { project: ProjectInput; stamp: string; path: string; edit: FileEdit | null; version?: string }): Promise<ProposalDiff>;
   activeRuns(hostId: string): Promise<{ runs: Array<{ runId: string; projectId: string; startedAt: number }> }>;
   waiting(hostId: string): Promise<{ proposals: WaitingProposal[] }>;
 }
@@ -845,16 +849,58 @@ export function createDreamService(ports: DreamPorts) {
       return true;
     },
 
-    async apply(projectId: string, stamp?: string) {
+    /**
+     * Applies a dry run, the owner's edits included, and notes it on the dry run's entry in the log:
+     * when, what changed, and which files the owner edited or removed first. With `revision` (the
+     * proposal view's), the host refuses when the edits changed since.
+     */
+    async apply(projectId: string, stamp?: string, revision?: number) {
       const { hostId, project } = await checkoutOf(projectId);
-      const result = await ports.host.apply(hostId, { project, stamp, backupsToKeep: (await ports.config()).backupsToKeep });
+      const result = await ports.host.apply(hostId, { project, stamp, backupsToKeep: (await ports.config()).backupsToKeep, revision });
+      for (const warning of result.warnings ?? []) ports.log.warn(warning);
+      try {
+        const links = result.danglingLinks === undefined ? {} : { danglingLinks: result.danglingLinks };
+        const applied = { at: ports.now(), changes: result.changes, edited: result.edited ?? [], removed: result.removed ?? [], ...links };
+        const run = await history.findByProposal(projectId, result.stamp);
+        if (run !== null) await history.put({ ...run, applied });
+        else {
+          // A dry run can wait longer than the log keeps its entry: the apply gets one of its own, so
+          // the owner's edits are still on record.
+          // It is rebuilt from the dry run itself: when it ran and what the dream changed, not the apply's.
+          ports.log.warn(`Applied the dry run ${result.stamp} of ${project.name}, which the run log no longer has; noted it as a new entry.`);
+          const dryRun = result.dryRun ?? { createdAt: applied.at, summary: null, changes: result.changes };
+          await history.put({
+            runId: `applied-${result.stamp}`,
+            projectId,
+            projectName: project.name,
+            hostId,
+            mode: "dry-run",
+            trigger: "unknown",
+            startedAt: dryRun.createdAt,
+            endedAt: dryRun.createdAt,
+            outcome: "proposed",
+            threadId: null,
+            changes: dryRun.changes,
+            summary: dryRun.summary,
+            backup: result.backup,
+            proposal: result.stamp,
+            error: null,
+            ...links,
+            applied,
+          });
+        }
+      } catch (error) {
+        // The memory changed already: a log that cannot be written must not read as a failed apply.
+        ports.log.warn(`Applied the dry run ${result.stamp} of ${project.name}, but could not note it in the run log: ${error instanceof Error ? error.message : String(error)}`);
+      }
       ports.publish();
       return result;
     },
 
     async discard(projectId: string, stamp?: string) {
       const { hostId, project } = await checkoutOf(projectId);
-      const result = await ports.host.discard(hostId, { project, stamp });
+      const { warnings, ...result } = await ports.host.discard(hostId, { project, stamp });
+      for (const warning of warnings ?? []) ports.log.warn(warning);
       ports.publish();
       return result;
     },
@@ -862,7 +908,8 @@ export function createDreamService(ports: DreamPorts) {
     async restore(projectId: string, stamp?: string) {
       if ((await activeRecord())?.projectId === projectId) throw new DreamError("A dream is running for this project; restore once it has finished.");
       const { hostId, project } = await checkoutOf(projectId);
-      const result = await ports.host.restore(hostId, { project, stamp, backupsToKeep: (await ports.config()).backupsToKeep });
+      const { warnings, ...result } = await ports.host.restore(hostId, { project, stamp, backupsToKeep: (await ports.config()).backupsToKeep });
+      for (const warning of warnings ?? []) ports.log.warn(warning);
       ports.publish();
       return result;
     },
@@ -870,6 +917,17 @@ export function createDreamService(ports: DreamPorts) {
     async proposal(projectId: string, stamp?: string): Promise<ProposalDiff> {
       const { hostId, project } = await checkoutOf(projectId);
       return ports.host.proposalDiff(hostId, { project, stamp });
+    },
+
+    /**
+     * Sets, or with `edit` null forgets, the owner's edit to one file of a waiting dry run. With
+     * `version`, the host refuses when the file's edit changed since the editor opened.
+     */
+    async editProposal(projectId: string, stamp: string, file: string, edit: FileEdit | null, version?: string): Promise<ProposalDiff> {
+      const { hostId, project } = await checkoutOf(projectId);
+      const result = await ports.host.editProposal(hostId, { project, stamp, path: file, edit, ...(version === undefined ? {} : { version }) });
+      ports.publish();
+      return result;
     },
 
     async backups(projectId: string) {

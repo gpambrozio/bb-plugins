@@ -1,4 +1,5 @@
 /** Wording the server, the CLI and the app share. No SDK import. */
+import type { Applied } from "./contract-types";
 import type { Changes, DanglingLinkInfo } from "./types";
 
 /** "Updated 2, added 1 memory files", or with `conditional` "update 2, add 1 memory files". */
@@ -11,6 +12,14 @@ export function changeText(changes: Changes, conditional = false): string {
   if (parts.length === 0) return "No memory files changed";
   const text = `${parts.join(", ")} memory ${total === 1 ? "file" : "files"}`;
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
+/** "Applied 2026-11-17 09:00: updated 1 memory file; you edited b.md and removed c.md first". */
+export function appliedText(applied: Applied): string {
+  const owner = [applied.edited.length > 0 ? `edited ${applied.edited.join(", ")}` : null, applied.removed.length > 0 ? `removed ${applied.removed.join(", ")}` : null].filter(
+    (part) => part !== null,
+  );
+  return `Applied ${when(applied.at)}: ${changeText(applied.changes).toLowerCase()}${owner.length > 0 ? `; you ${owner.join(" and ")} first` : ""}`;
 }
 
 /** "2 links point at memory files that are gone", or null for none. */

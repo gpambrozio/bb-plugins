@@ -60,11 +60,13 @@ export default experimental_defineHostEntry({
     finish: (input, context) => dreamsIn(context.experimental_paths.dataDir).finish(input),
     checkCanary: (input, context) => dreamsIn(context.experimental_paths.dataDir).checkCanary(input.runId),
     apply: (input, context) =>
-      answer(() => dreamsIn(context.experimental_paths.dataDir).apply(input.project, input.stamp, input.backupsToKeep)),
+      answer(() => dreamsIn(context.experimental_paths.dataDir).apply(input.project, input.stamp, input.backupsToKeep, input.revision)),
     discard: (input, context) => answer(() => dreamsIn(context.experimental_paths.dataDir).discard(input.project, input.stamp)),
     restore: (input, context) =>
       answer(() => dreamsIn(context.experimental_paths.dataDir).restore(input.project, input.stamp, input.backupsToKeep)),
     proposalDiff: (input, context) => answer(() => dreamsIn(context.experimental_paths.dataDir).proposalDiff(input.project, input.stamp)),
+    editProposal: (input, context) =>
+      answer(() => dreamsIn(context.experimental_paths.dataDir).editProposal(input.project, input.stamp, input.path, input.edit, input.version)),
     backups: (input, context) => dreamsIn(context.experimental_paths.dataDir).backups(input.project),
     waiting: (_input, context) => ({ proposals: dreamsIn(context.experimental_paths.dataDir).waiting() }),
     activeRuns: (_input, context) => ({ runs: dreamsIn(context.experimental_paths.dataDir).activeRuns() }),
