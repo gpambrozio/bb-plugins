@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -23,7 +24,23 @@ import {
   sweepEdits,
 } from "./proposals";
 import { decide } from "../guard/guard.mjs";
-import { backup, containedPath, diffManifests, listBackups, manifest, markdownFiles, newestChange, pruneBackups, restoreBackup, stampOf, stampTime, UnsafePathError } from "./snapshot";
+import {
+  backup,
+  changeMemory,
+  containedPath,
+  diffManifests,
+  listBackups,
+  manifest,
+  markdownFiles,
+  NameCollisionError,
+  newestChange,
+  pruneBackups,
+  restoreBackup,
+  STAGE_PREFIX,
+  stampOf,
+  stampTime,
+  UnsafePathError,
+} from "./snapshot";
 import { checkoutFolders, checkoutSlugs, listSessions, parseWorktreeFolder, sessionTitle, TITLE_WINDOW_BYTES } from "./transcripts";
 
 let root: string;
@@ -168,7 +185,7 @@ describe("backups", () => {
     rmSync(path.join(memory, "MEMORY.md"));
     rmSync(path.join(memory, "notes.txt"));
 
-    const changes = await restoreBackup(archive, memory);
+    const { changes } = await restoreBackup(archive, memory);
     expect(changes).toEqual({ added: ["MEMORY.md"], changed: ["build.md"], deleted: ["new.md"] });
     expect(manifest(memory)).toEqual(before);
     expect(existsSync(path.join(memory, "notes.txt"))).toBe(false);
@@ -454,6 +471,26 @@ describe("the owner's edits to a dry run", () => {
     expect(statSync(path.join(memory, "Notes.md")).mode & 0o777).toBe(0o600);
   });
 
+  it("leaves the memory as it was when a write fails part-way, and applies on a retry", () => {
+    write(path.join(memory, "synced", "keep.md"), "kept in sync\n");
+    const ready = waiting();
+    write(path.join(ready.memoryDir, "synced", "keep.md"), "kept in sync, nightly\n");
+    const before = manifest(memory);
+    // The folder the last write lands in cannot be written: Apply has deleted stale.md and written
+    // ci.md and build.md by then.
+    chmodSync(path.join(memory, "synced"), 0o500);
+    try {
+      expect(() => applyProposal(ready, memory, planApply(ready, memory))).toThrow(/EACCES|permission denied/i);
+      expect(manifest(memory)).toEqual(before);
+      expect(readdirSync(memory).filter((name) => name.startsWith(STAGE_PREFIX))).toEqual([]);
+    } finally {
+      chmodSync(path.join(memory, "synced"), 0o700);
+    }
+    applyProposal(ready, memory, planApply(ready, memory));
+    expect(existsSync(path.join(memory, "stale.md"))).toBe(false);
+    expect(readFileSync(path.join(memory, "synced", "keep.md"), "utf8")).toBe("kept in sync, nightly\n");
+  });
+
   it("restores a file the owner deleted with the permissions it had", async () => {
     chmodSync(path.join(memory, "build.md"), 0o600);
     await backup(memory, path.join(root, "backups"), "20261117T010000000Z");
@@ -486,7 +523,7 @@ describe("the owner's edits to a dry run", () => {
       const second = createProposal(memory, proposals(), "20261118T010500000Z");
       write(path.join(second.memoryDir, "build.md"), "builds with bazel\n");
       const ready = finishProposal(second, true, null);
-      expect(applyProposal(ready, memory, planApply(ready, memory))).toBeNull();
+      expect(applyProposal(ready, memory, planApply(ready, memory))).toEqual([]);
       expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("builds with bazel\n");
     } finally {
       chmodSync(first.dir, 0o700);
@@ -658,5 +695,38 @@ describe("transcript folders", () => {
     const late = `${JSON.stringify({ type: "ai-title", aiTitle: "Late title" })}\n`;
     write(file, early + middle + hidden + middle + late);
     expect(await sessionTitle(file)).toBe("Late title");
+  });
+});
+
+describe("names the memory's disk takes for one file", () => {
+  it.runIf(caseInsensitive())("are refused before memory changes, even when lowercasing tells them apart", () => {
+    write(path.join(memory, "stale.md"), "old note\n");
+    const before = manifest(memory);
+    const writes = [
+      { file: "strasse.md", content: "the owner's edit\n" },
+      { file: "straße.md", content: "the dream's other note\n" },
+      { file: "build.md", content: "builds with ninja\n" },
+    ];
+    expect(() => changeMemory(memory, writes, ["stale.md"])).toThrow(NameCollisionError);
+    expect(() => changeMemory(memory, writes, ["stale.md"])).toThrow(/strasse\.md, straße\.md/);
+    expect(manifest(memory)).toEqual(before);
+    expect(readdirSync(memory).filter((name) => name.startsWith(STAGE_PREFIX))).toEqual([]);
+  });
+
+  it.runIf(caseInsensitive())("in a backup refuse the restore before memory changes", async () => {
+    write(path.join(memory, "Notes.md"), "mine\n");
+    const before = manifest(memory);
+    // A backup taken on a disk that tells Notes.md and notes.md apart (bsdtar's -s names the entries).
+    const source = path.join(root, "source");
+    write(path.join(source, "Notes.md"), "one\n");
+    write(path.join(source, "other", "notes.md"), "two\n");
+    write(path.join(source, "build.md"), "builds with make\n");
+    const archive = path.join(root, "two-notes.tar.gz");
+    execFileSync("tar", ["-czf", archive, "-C", source, "-s", ",^other/,,", "Notes.md", "other/notes.md", "build.md"]);
+    expect(execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).split("\n").filter(Boolean).sort()).toEqual(["Notes.md", "build.md", "notes.md"]);
+
+    await expect(restoreBackup(archive, memory)).rejects.toThrow(/holds 3 files, but only 2 could be unpacked/);
+    expect(manifest(memory)).toEqual(before);
+    expect(readdirSync(memory).filter((name) => name.startsWith(STAGE_PREFIX))).toEqual([]);
   });
 });

@@ -32,7 +32,7 @@ import type { Choices, Outcome, Overview, RunRecord, Waiting, WaitingProposal } 
 import { dreamEligible } from "../shared/filters";
 import { changeText, linksText, totalChanges } from "../shared/format";
 import { mostOverdue, type Thresholds } from "../shared/gate";
-import type { Changes, DanglingLinkInfo, FileEdit, Finished, Mode, Prepared, ProjectInput, ProjectStatus, ProposalDiff } from "../shared/types";
+import type { ApplyResult, Changes, DanglingLinkInfo, FileEdit, Finished, Mode, Prepared, ProjectInput, ProjectStatus, ProposalDiff, RestoreResult } from "../shared/types";
 import { inWindow, windowClosesAt, windowOpensAt } from "../shared/window";
 import { createHistory, type KvLike } from "./history";
 import { checkoutsOn, findCheckout, mapWorktreeFolders, type BbProjectRow, type Checkout, type ThreadProjectLookup } from "./projects";
@@ -100,9 +100,9 @@ export interface HostPort {
   apply(
     hostId: string,
     input: { project: ProjectInput; stamp?: string; backupsToKeep: number; revision?: number },
-  ): Promise<{ stamp: string; changes: Changes; backup: string; edited?: string[]; removed?: string[]; danglingLinks?: DanglingLinkInfo[]; warnings?: string[] }>;
+  ): Promise<ApplyResult>;
   discard(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<{ stamp: string; warnings?: string[] }>;
-  restore(hostId: string, input: { project: ProjectInput; stamp?: string; backupsToKeep: number }): Promise<{ stamp: string; changes: Changes; backup: string }>;
+  restore(hostId: string, input: { project: ProjectInput; stamp?: string; backupsToKeep: number }): Promise<RestoreResult>;
   backups(hostId: string, input: { project: ProjectInput }): Promise<{ backups: Array<{ stamp: string; size: number }>; proposals: ProjectStatus["pendingProposal"][] }>;
   proposalDiff(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<ProposalDiff>;
   editProposal(hostId: string, input: { project: ProjectInput; stamp: string; path: string; edit: FileEdit | null; version?: string }): Promise<ProposalDiff>;
@@ -866,20 +866,22 @@ export function createDreamService(ports: DreamPorts) {
         else {
           // A dry run can wait longer than the log keeps its entry: the apply gets one of its own, so
           // the owner's edits are still on record.
+          // It is rebuilt from the dry run itself: when it ran and what the dream changed, not the apply's.
           ports.log.warn(`Applied the dry run ${result.stamp} of ${project.name}, which the run log no longer has; noted it as a new entry.`);
+          const dryRun = result.dryRun ?? { createdAt: applied.at, summary: null, changes: result.changes };
           await history.put({
             runId: `applied-${result.stamp}`,
             projectId,
             projectName: project.name,
             hostId,
             mode: "dry-run",
-            trigger: "manual",
-            startedAt: applied.at,
-            endedAt: applied.at,
+            trigger: "unknown",
+            startedAt: dryRun.createdAt,
+            endedAt: dryRun.createdAt,
             outcome: "proposed",
             threadId: null,
-            changes: result.changes,
-            summary: null,
+            changes: dryRun.changes,
+            summary: dryRun.summary,
             backup: result.backup,
             proposal: result.stamp,
             error: null,
@@ -906,7 +908,8 @@ export function createDreamService(ports: DreamPorts) {
     async restore(projectId: string, stamp?: string) {
       if ((await activeRecord())?.projectId === projectId) throw new DreamError("A dream is running for this project; restore once it has finished.");
       const { hostId, project } = await checkoutOf(projectId);
-      const result = await ports.host.restore(hostId, { project, stamp, backupsToKeep: (await ports.config()).backupsToKeep });
+      const { warnings, ...result } = await ports.host.restore(hostId, { project, stamp, backupsToKeep: (await ports.config()).backupsToKeep });
+      for (const warning of warnings ?? []) ports.log.warn(warning);
       ports.publish();
       return result;
     },

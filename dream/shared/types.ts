@@ -189,6 +189,8 @@ export const ProposalDiffSchema = z.object({
   changes: ChangesSchema,
   /** Every file the dream changed, even one the owner's edits leave as it is. */
   files: z.array(ProposalFileSchema),
+  /** The memory folder Apply writes, the one the dry run was made from (missing before 0.2.0). */
+  target: z.string().optional(),
   /** Links the proposal, with the owner's edits, leaves pointing at a memory file that would be gone. */
   danglingLinks: z.array(DanglingLinkSchema),
   /** Counts the owner's edits; Apply given it refuses when the edits changed since. Missing before 0.2.0. */
@@ -207,7 +209,12 @@ export const ApplyResultSchema = z.object({
   danglingLinks: z.array(DanglingLinkSchema).optional(),
   /** What went wrong after the memory was written, for the log: an edits file left behind (missing before 0.2.0). */
   warnings: z.array(z.string()).optional(),
+  /** The dry run as the dream left it: when it ran, its summary and its own changes (missing before 0.2.0). */
+  dryRun: z.object({ createdAt: z.number(), summary: z.string().nullable(), changes: ChangesSchema }).optional(),
 });
-export const RestoreResultSchema = z.object({ stamp: z.string(), changes: ChangesSchema, backup: z.string() });
+export type ApplyResult = z.infer<typeof ApplyResultSchema>;
+/** `warnings`: what went wrong after the memory was restored, for the log (missing before 0.2.0). */
+export const RestoreResultSchema = z.object({ stamp: z.string(), changes: ChangesSchema, backup: z.string(), warnings: z.array(z.string()).optional() });
+export type RestoreResult = z.infer<typeof RestoreResultSchema>;
 
 export { ThresholdsSchema };

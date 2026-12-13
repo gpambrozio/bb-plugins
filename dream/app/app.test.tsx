@@ -167,6 +167,7 @@ describe("the proposal view", () => {
       { path: "ci.md", kind: "added" as const, current: null, proposed: "ci runs nightly\n", baseChanged: false, truncated: false },
     ],
     danglingLinks: [] as Array<{ file: string; link: string }>,
+    target: "/home/owner/.claude/projects/-app/memory",
   });
 
   it("opens from the project, shows the counts and each file's diff, and applies from there", async () => {
@@ -188,6 +189,7 @@ describe("the proposal view", () => {
     expect(index.querySelector('[data-kind="del"]')?.textContent).toContain("— make");
     expect(index.querySelector('[data-kind="add"]')?.textContent).toContain("— ninja");
     expect(screen.getByRole("table", { name: "Changes to ci.md" }).textContent).toContain("ci runs nightly");
+    expect(screen.getByText("/home/owner/.claude/projects/-app/memory")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(applied).toEqual(["20261117T010500000Z"]));
@@ -409,14 +411,17 @@ describe("editing a dry run before applying it", () => {
   });
 
   it("shows in the history what Apply did, not what the dream proposed, with the links it left", async () => {
+    // An entry rebuilt for a dry run the log had dropped: nothing says what started it.
     const applied: RunRecord = {
       ...run,
+      trigger: "unknown",
       danglingLinks: [{ file: "MEMORY.md", link: "ci.md" }],
       applied: { at: Date.UTC(2026, 10, 17, 9, 0), changes: { added: [], changed: ["build.md"], deleted: [] }, edited: [], removed: ["ci.md"], danglingLinks: [] },
     };
     renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, { rpc: stubs({ overview: () => overview, history: () => [applied] }) });
     fireEvent.click(await screen.findByRole("tab", { name: /History/ }));
     expect(await screen.findByText("· Updated 1 memory file")).toBeTruthy();
+    expect(screen.queryByText(/by hand|scheduled/)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { expanded: false }));
     expect(await screen.findByText("~ build.md")).toBeTruthy();
     expect(screen.queryByText("+ ci.md")).toBeNull();

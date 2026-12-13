@@ -16,6 +16,7 @@ import { danglingLinks, memoryNames, overlayFiles, type DanglingLink } from "./l
 import { claudeConfigDir, hookBlockers, resolveMemory, type MemoryEnvironment, type ResolvedMemory } from "./memory";
 import {
   applyProposal,
+  bindTarget,
   createProposal,
   describeProposal,
   applyOverlay,
@@ -23,6 +24,7 @@ import {
   findProposal,
   finishProposal,
   missingBaseFiles,
+  requireReady,
   listProposals,
   pendingProposal,
   planApply,
@@ -256,11 +258,12 @@ export function createDreams(options: DreamsOptions) {
   /**
    * The memory folder a dry run was made from, which is the only one Apply may write. Refuses when the
    * project's memory now resolves elsewhere (a branch switch changed `autoMemoryDirectory`, say). A
-   * proposal from before 0.2.0 recorded no folder; it is taken for the one the memory resolves to now
-   * only while that folder still has every file the dry run started from, by name (sessions change
-   * files, they seldom delete them), and refused otherwise.
+   * proposal from before 0.2.0 recorded no folder: the first time it is shown, edited or applied, it is
+   * bound to the one the memory resolves to then, as long as that folder still has every file the dry
+   * run started from, by name (sessions change files, they seldom delete them), and refused otherwise.
+   * Runs inside `exclusive`, since binding writes the proposal's record. Answers the proposal, bound.
    */
-  function targetOf(project: ProjectInput, proposal: Proposal): string {
+  function targetOf(project: ProjectInput, proposal: Proposal): { proposal: Proposal; memoryDir: string } {
     const memoryDir = realOrSelf(memoryOf(project).dir);
     if (proposal.target !== undefined && proposal.target !== memoryDir) {
       throw new DreamRefusal(
@@ -276,8 +279,9 @@ export function createDreams(options: DreamsOptions) {
           `The dry run from ${proposal.stamp} was made before Dream recorded which memory folder a dry run copies, and ${memoryDir} lacks files it started from (${missing.join(", ")}), so it may be another folder. Discard it and make a fresh dry run.`,
         );
       }
+      return { proposal: bindTarget(proposal, memoryDir), memoryDir };
     }
-    return memoryDir;
+    return { proposal, memoryDir };
   }
 
   /** Every name a `[[name]]` link may use, in the memory now or in the dream's version of it. */
@@ -286,14 +290,13 @@ export function createDreams(options: DreamsOptions) {
   }
 
   function describeWaiting(project: ProjectInput, stamp: string | undefined) {
-    const proposal = waitingProposal(project, stamp);
-    const memoryDir = targetOf(project, proposal);
+    const { proposal, memoryDir } = targetOf(project, waitingProposal(project, stamp));
     const edits = readEdits(proposal);
     const view = describeProposal(proposal, memoryDir, edits);
     // What Apply leaves is the memory now with its writes and removals: links a session added meanwhile
     // count, and so does a link to a memory only the dream had, which the owner removed.
     const result = overlayFiles(memoryDir, applyOverlay(proposal, view.changes, edits));
-    return { ...view, danglingLinks: danglingLinks(result, namesBefore(memoryDir, proposal)) };
+    return { ...view, target: memoryDir, danglingLinks: danglingLinks(result, namesBefore(memoryDir, proposal)) };
   }
 
   function proposalSummary(proposal: Proposal | null) {
@@ -637,9 +640,10 @@ export function createDreams(options: DreamsOptions) {
     apply(project: ProjectInput, stamp: string | undefined, backupsToKeep: number, revision?: number) {
       return exclusive(async () => {
         const warnings = sweepEdits(paths.proposals(project.projectId));
-        const proposal = findProposal(paths.proposals(project.projectId), stamp);
-        if (proposal === null) throw new DreamRefusal("proposal-pending", stamp ? `No dry run ${stamp} for ${project.name}.` : `${project.name} has no dry run waiting.`);
-        const memoryDir = targetOf(project, proposal);
+        const found = findProposal(paths.proposals(project.projectId), stamp);
+        if (found === null) throw new DreamRefusal("proposal-pending", stamp ? `No dry run ${stamp} for ${project.name}.` : `${project.name} has no dry run waiting.`);
+        requireReady(found, "apply");
+        const { proposal, memoryDir } = targetOf(project, found);
         const plan = planApply(proposal, memoryDir, revision);
         const { changes } = plan;
         const priorMtime = await takeLock(memoryDir);
@@ -649,8 +653,7 @@ export function createDreams(options: DreamsOptions) {
           await backup(memoryDir, paths.backups(project.projectId), backupStamp);
           pruneBackups(paths.backups(project.projectId), backupsToKeep);
           const names = namesBefore(memoryDir, proposal);
-          const cleanup = applyProposal(proposal, memoryDir, plan, now());
-          if (cleanup !== null) warnings.push(cleanup);
+          warnings.push(...applyProposal(proposal, memoryDir, plan, now()));
           const links = danglingLinks(memoryDir, names);
           markConsolidated(memoryDir, proposal.createdAt, options.pid);
           const state = load();
@@ -658,7 +661,8 @@ export function createDreams(options: DreamsOptions) {
           own.inPlace = true;
           own.lastDreamAt = Math.max(own.lastDreamAt ?? 0, proposal.createdAt);
           save(state);
-          return { stamp: proposal.stamp, changes, backup: backupStamp, edited: plan.edited, removed: plan.removed, danglingLinks: links, warnings };
+          const dryRun = { createdAt: proposal.createdAt, summary: proposal.summary, changes: proposal.changes ?? emptyChanges() };
+          return { stamp: proposal.stamp, changes, backup: backupStamp, edited: plan.edited, removed: plan.removed, danglingLinks: links, warnings, dryRun };
         } catch (error) {
           rollbackLock(memoryDir, priorMtime, options.pid);
           throw error;
@@ -692,9 +696,9 @@ export function createDreams(options: DreamsOptions) {
         try {
           const before = freshBackupStamp(project.projectId);
           await backup(memoryDir, paths.backups(project.projectId), before);
-          const changes = await restoreBackup(chosen.file, memoryDir);
+          const { changes, warnings } = await restoreBackup(chosen.file, memoryDir);
           pruneBackups(paths.backups(project.projectId), backupsToKeep + 1);
-          return { stamp: chosen.stamp, changes, backup: before };
+          return { stamp: chosen.stamp, changes, backup: before, warnings };
         } finally {
           // A restore is not a dream: the last-dream time stays what it was.
           rollbackLock(memoryDir, priorMtime, options.pid);
@@ -704,10 +708,11 @@ export function createDreams(options: DreamsOptions) {
 
     /**
      * The waiting dry run's changes, file by file, against the memory as it is now, with the owner's
-     * edits, and the links what Apply would leave points at nothing. Reads only.
+     * edits, and the links what Apply would leave points at nothing. Writes nothing but, for a dry run
+     * from before 0.2.0, the folder it is bound to (`targetOf`).
      */
     proposalDiff(project: ProjectInput, stamp: string | undefined) {
-      return describeWaiting(project, stamp);
+      return exclusive(() => describeWaiting(project, stamp));
     },
 
     /**
@@ -717,8 +722,7 @@ export function createDreams(options: DreamsOptions) {
      */
     editProposal(project: ProjectInput, stamp: string, file: string, edit: FileEdit | null, version?: string) {
       return exclusive(() => {
-        const proposal = waitingProposal(project, stamp);
-        targetOf(project, proposal);
+        const { proposal } = targetOf(project, waitingProposal(project, stamp));
         setEdit(proposal, file, edit, version);
         return describeWaiting(project, stamp);
       });

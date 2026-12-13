@@ -283,6 +283,11 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
               <span className="text-muted-foreground"> You can edit or delete any of these files before applying.</span>
             )}
           </p>
+          {proposal.target ? (
+            <p className="break-all text-xs text-muted-foreground">
+              Applies to the memory in <code>{proposal.target}</code>, the folder it was made from.
+            </p>
+          ) : null}
           {stale.length > 0 ? (
             <div className="rounded-md border border-warning px-3 py-2 text-sm text-warning-text" role="alert">
               The memory has changed since this dry run: {stale.join(", ")}. Applying it would undo those changes, so Apply is off. Discard it and dream

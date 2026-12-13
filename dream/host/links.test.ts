@@ -130,4 +130,13 @@ describe("how the disk spells names", () => {
     // The owner removes private.md: the link spelled PRIVATE.md breaks, as it will on the disk.
     expect(danglingLinks(overlayFiles(dir, { "private.md": null }), before)).toEqual([{ file: "index.md", link: "PRIVATE.md" }]);
   });
+
+  it.runIf(diskIgnoresCase())("reads a file renamed only in case by its new text, not as removed", () => {
+    write("notes.md", "nothing linked\n");
+    write("gone.md", memory("gone", "removed by the dream"));
+    const before = memoryNames(dir);
+    // Apply's overlay lists the writes before the removals, as here.
+    const overlay = { "Notes.md": "see [gone](gone.md)\n", "notes.md": null, "gone.md": null };
+    expect(danglingLinks(overlayFiles(dir, overlay), before)).toEqual([{ file: "Notes.md", link: "gone.md" }]);
+  });
 });

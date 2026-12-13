@@ -240,7 +240,8 @@ function RunRow({ run }: { run: RunRecord }) {
         {outcomePill(run)}
         {run.applied ? <Pill tone="success">Applied</Pill> : null}
         <span className="text-xs text-muted-foreground">
-          {when(run.startedAt)} · {run.mode === "dry-run" ? "dry run" : "dream"} · {run.trigger === "schedule" ? "scheduled" : "by hand"}
+          {when(run.startedAt)} · {run.mode === "dry-run" ? "dry run" : "dream"}
+          {run.trigger === "unknown" ? null : run.trigger === "schedule" ? " · scheduled" : " · by hand"}
         </span>
         {changes ? <span className="text-xs text-muted-foreground">· {changeText(changes)}</span> : null}
       </button>

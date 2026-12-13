@@ -204,10 +204,18 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
       },
       apply: async (_hostId, input) => {
         applies.push({ projectId: input.project.projectId, stamp: input.stamp, revision: input.revision });
-        return { stamp: input.stamp ?? "", changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, backup: "20261117T090000000Z", edited: ["b.md"], removed: ["c.md"], danglingLinks: [{ file: "MEMORY.md", link: "c.md" }] };
+        return {
+          stamp: input.stamp ?? "",
+          changes: { added: [], changed: ["b.md"], deleted: ["c.md"] },
+          backup: "20261117T090000000Z",
+          edited: ["b.md"],
+          removed: ["c.md"],
+          danglingLinks: [{ file: "MEMORY.md", link: "c.md" }],
+          dryRun: { createdAt: at(1).getTime(), summary: "Moved the build notes.", changes: { added: ["d.md"], changed: ["b.md"], deleted: ["c.md"] } },
+        };
       },
       discard: async (_hostId, input) => ({ stamp: input.stamp ?? "", warnings: [...discardWarnings] }),
-      restore: async () => ({ stamp: "", changes: NO_CHANGES, backup: "" }),
+      restore: async () => ({ stamp: "", changes: NO_CHANGES, backup: "", warnings: ["Could not remove the staging folder /m/.dream-stage-1-2."] }),
       backups: async () => ({ backups: [], proposals: [] }),
       activeRuns: async () => ({ runs: faults.hostRuns }),
       waiting: async () => {
@@ -539,16 +547,25 @@ describe("a reviewed dry run", () => {
     expect(result.stamp).toBe("20261117T010000000Z");
     expect(context.log.some((line) => line.includes("the run log no longer has"))).toBe(true);
     const [entry] = await context.service.history.list(10, "a");
+    // The entry is the dry run's own: when it ran, its summary and what the dream changed, with no
+    // guess at what started it; the owner's counts are the apply's.
     expect(entry).toMatchObject({
       mode: "dry-run",
+      trigger: "unknown",
+      startedAt: at(1).getTime(),
+      endedAt: at(1).getTime(),
+      summary: "Moved the build notes.",
+      changes: { added: ["d.md"], changed: ["b.md"], deleted: ["c.md"] },
       proposal: "20261117T010000000Z",
       backup: "20261117T090000000Z",
       applied: { at: context.now(), changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, edited: ["b.md"], removed: ["c.md"], danglingLinks: [{ file: "MEMORY.md", link: "c.md" }] },
     });
   });
 
-  it("logs the dream machine's warnings about an apply or discard, and keeps them from the answer", async () => {
+  it("logs the dream machine's warnings about an apply, discard or restore, and keeps them from the answer", async () => {
     const context = setup({ start: at(12), projects: [project("a", null)] });
+    expect(await context.service.restore("a", "20261117T010000000Z")).toEqual({ stamp: "", changes: NO_CHANGES, backup: "" });
+    expect(context.log.some((line) => line.includes("Could not remove the staging folder"))).toBe(true);
     context.discardWarnings.push("Could not remove your edits to the applied dry run from 20261116T010000000Z.");
     expect(await context.service.discard("a", "20261117T010000000Z")).toEqual({ stamp: "20261117T010000000Z" });
     expect(context.log.some((line) => line.includes("Could not remove your edits"))).toBe(true);

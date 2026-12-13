@@ -58,7 +58,8 @@ export const RunRecordSchema = z.object({
   projectName: z.string(),
   hostId: z.string(),
   mode: ModeSchema,
-  trigger: z.enum(["schedule", "manual"]),
+  /** `unknown` for a dry run applied after the log dropped its entry. */
+  trigger: z.enum(["schedule", "manual", "unknown"]),
   startedAt: z.number(),
   endedAt: z.number().nullable(),
   outcome: OutcomeSchema,

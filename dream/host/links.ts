@@ -70,7 +70,10 @@ export function overlayFiles(dir: string, overlay: Readonly<Record<string, strin
   // A link names a file as the disk resolves it: on macOS `PRIVATE.md` is `private.md`, so an
   // overlaid file answers under every spelling the disk would take for it.
   const key = nameKeyAt(dir);
-  const byKey = new Map(Object.keys(overlay).map((file) => [key(file), file]));
+  // Removals first, so a written file wins its key: a rename that only changes case (`notes.md` to
+  // `Notes.md`) leaves the new spelling's text, not the old one's removal.
+  const files = Object.keys(overlay).sort((a, b) => Number(overlay[a] !== null) - Number(overlay[b] !== null));
+  const byKey = new Map(files.map((file) => [key(file), file]));
   const overlaid = (file: string) => byKey.get(key(file));
   const has = (file: string) => overlaid(file) !== undefined;
   return {

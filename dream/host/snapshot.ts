@@ -12,8 +12,7 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 /** As the guard: `.git` and `agents` at any depth, without case (macOS volumes ignore it). */
@@ -43,7 +42,7 @@ export function markdownFiles(dir: string): string[] {
     for (const entry of entries) {
       const relative = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
       if (entry.isDirectory()) {
-        if (!isProtectedName(entry.name)) walk(path.join(folder, entry.name), relative);
+        if (!isProtectedName(entry.name) && !entry.name.startsWith(STAGE_PREFIX)) walk(path.join(folder, entry.name), relative);
       } else if (entry.isFile() && entry.name.endsWith(".md")) {
         files.push(relative);
       }
@@ -102,11 +101,12 @@ export function stampTime(stamp: string): number | null {
   return Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s), Number(ms));
 }
 
-function run(file: string, args: string[]): Promise<void> {
+/** Runs a command; answers its output. */
+function run(file: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { timeout: TAR_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 }, (error, _stdout, stderr) => {
+    execFile(file, args, { timeout: TAR_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) reject(new Error(`${file} ${args[0]} failed: ${String(stderr).trim() || error.message}`));
-      else resolve();
+      else resolve(String(stdout));
     });
   });
 }
@@ -116,7 +116,7 @@ export async function backup(memoryDir: string, backupsDir: string, stamp: strin
   mkdirSync(backupsDir, { recursive: true });
   const target = path.join(backupsDir, `${stamp}.tar.gz`);
   const partial = `${target}.partial`;
-  await run("tar", ["-czf", partial, "--exclude=.git", "--exclude=.consolidate-lock", "-C", memoryDir, "."]);
+  await run("tar", ["-czf", partial, "--exclude=.git", "--exclude=.consolidate-lock", `--exclude=${STAGE_PREFIX}*`, "-C", memoryDir, "."]);
   renameSync(partial, target);
   return target;
 }
@@ -189,20 +189,6 @@ export function containedPath(root: string, relative: string): string {
     if (last && !stats.isFile()) throw new UnsafePathError(`${current} is not a regular file`);
   }
   return path.join(root, ...parts);
-}
-
-/**
- * Copies `source` to `relative` in the memory folder through a temporary file beside it, contained.
- * A new file takes `mode` when given (the permissions of a file it replaces under another spelling),
- * else the source's (see `fileMode`).
- */
-export function writeMemoryFile(root: string, relative: string, source: string, mode?: number): void {
-  writeContained(root, relative, readFileSync(source), mode ?? statSync(source).mode);
-}
-
-/** Writes `text` to `relative` in the memory folder through a temporary file beside it, contained. */
-export function writeMemoryText(root: string, relative: string, text: string, mode?: number): void {
-  writeContained(root, relative, text, mode);
 }
 
 /** The bits the process's umask takes away from a new file; the strictest when it cannot be read. */
@@ -302,57 +288,217 @@ export function nameKeyAt(dir: string): (name: string) => string {
   return caseInsensitiveAt(dir) ? (name) => name.normalize("NFC").toLowerCase() : (name) => name;
 }
 
-function writeContained(root: string, relative: string, content: string | Buffer, preferred: number | undefined): void {
-  const target = containedPath(root, relative);
-  // Make the missing folders one at a time, re-checking, so none of them can be a link.
-  const parts = relative.split("/").slice(0, -1);
-  let current = root;
-  for (const part of parts) {
-    current = path.join(current, part);
-    try {
-      mkdirSync(current);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
+
+/**
+ * Folders Dream stages changes in. They are made inside the memory folder, so on its disk, where names
+ * are compared as that disk compares them; a memory scan never reads them.
+ */
+export const STAGE_PREFIX = ".dream-stage-";
+
+export class NameCollisionError extends Error {
+  constructor(readonly files: string[]) {
+    super(`These files would be one file on the memory's disk: ${files.join(", ")}. Nothing was changed.`);
   }
-  containedPath(root, relative);
-  const mode = fileMode(target, path.dirname(target), preferred);
-  const temporary = `${target}.dream-${process.pid}-${Date.now()}`;
-  // Readable by its owner only until it has its final permissions.
-  writeFileSync(temporary, content, { flag: "wx", mode: 0o600 });
-  chmodSync(temporary, mode);
-  renameSync(temporary, target);
 }
 
-export function removeMemoryFile(root: string, relative: string): void {
-  rmSync(containedPath(root, relative), { force: true });
+/** One file to write: its final content, and the permissions it takes if it is new (see `fileMode`). */
+export interface PlannedWrite {
+  file: string;
+  content: string | Buffer;
+  mode?: number;
+}
+
+function exists(target: string): boolean {
+  try {
+    lstatSync(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The nearest folder of `target` that exists, for the permissions a new file there may have. */
+function nearestFolder(root: string, target: string): string {
+  let folder = path.dirname(target);
+  while (folder.length > root.length && !exists(folder)) folder = path.dirname(folder);
+  return folder;
+}
+
+/** Makes a private staging folder inside the memory folder. */
+function makeStage(root: string): string {
+  const stage = path.join(root, `${STAGE_PREFIX}${process.pid}-${Date.now()}`);
+  mkdirSync(stage, { mode: 0o700 });
+  return stage;
+}
+
+/** Removes a staging folder; answers why it could not, for the log. */
+function removeStage(stage: string): string | null {
+  try {
+    rmSync(stage, { recursive: true, force: true });
+    return null;
+  } catch (error) {
+    return `Could not remove the staging folder ${stage} (${error instanceof Error ? error.message : String(error)}).`;
+  }
 }
 
 /**
- * Makes the memory folder's `.md` files those of `fromDir`, leaving every other file alone. Every
- * target is checked before anything changes, and again as it changes. Deletions run first: on a disk
- * that ignores case, `Notes.md` to delete and `notes.md` to write are one file, which writing first
- * and deleting after would lose. A file written under a new spelling keeps the old one's permissions.
- * Answers what changed.
+ * Writes each planned file, under its own name, into `<stage>/files/`, created exclusively: the disk
+ * itself says whether two planned names are one file (`strasse.md` and `straße.md`, `Notes.md` and
+ * `notes.md` on macOS), and `NameCollisionError` says so before memory changes. Each staged file has
+ * its final content and permissions. Answers the staged paths, in order.
  */
-export function syncMarkdown(fromDir: string, memoryDir: string): Changes {
-  const changes = diffManifests(manifest(memoryDir), manifest(fromDir));
-  const writes = [...changes.added, ...changes.changed];
-  for (const file of [...writes, ...changes.deleted]) containedPath(memoryDir, file);
-  const modes = new Map(writes.map((file) => [file, modeAt(memoryDir, file)]));
-  for (const file of changes.deleted) removeMemoryFile(memoryDir, file);
-  for (const file of writes) writeMemoryFile(memoryDir, file, path.join(fromDir, ...file.split("/")), modes.get(file));
-  return changes;
+function stageWrites(root: string, stage: string, writes: readonly PlannedWrite[]): string[] {
+  const staged: string[] = [];
+  for (const planned of writes) {
+    const target = path.join(stage, "files", ...planned.file.split("/"));
+    mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    try {
+      writeFileSync(target, planned.content, { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const other = writes.find((_, index) => index < staged.length && sameEntry(staged[index], target));
+      throw new NameCollisionError([other?.file, planned.file].filter((file): file is string => file !== undefined).sort());
+    }
+    const live = path.join(root, ...planned.file.split("/"));
+    chmodSync(target, fileMode(live, nearestFolder(root, live), planned.mode));
+    staged.push(target);
+  }
+  return staged;
 }
 
-/** Puts the backup's `.md` files back. The caller takes a backup of the current state first. */
-export async function restoreBackup(archive: string, memoryDir: string): Promise<Changes> {
-  const scratch = mkdtempSync(path.join(tmpdir(), "dream-restore-"));
+/**
+ * Moves staged files into the memory folder and `deletes` out of it so that a failure part-way leaves it
+ * as it was: a live file is never removed but set aside in the stage, and every step is undone in
+ * reverse when a later one fails. Deletions come first, so a rename that only changes case lands.
+ * Containment is checked as each change happens. When undoing fails too, the stage is kept, since it
+ * holds what was set aside, and the error says where.
+ */
+function commitStaged(root: string, stage: string, writes: readonly PlannedWrite[], staged: readonly string[], deletes: readonly string[]): void {
+  const aside = path.join(stage, "aside");
+  mkdirSync(aside, { mode: 0o700 });
+  const undo: Array<() => void> = [];
+  let count = 0;
+  const setAside = (target: string) => {
+    const kept = path.join(aside, String(count++));
+    renameSync(target, kept);
+    undo.push(() => renameSync(kept, target));
+  };
+  try {
+    for (const file of deletes) {
+      const target = containedPath(root, file);
+      if (exists(target)) setAside(target);
+    }
+    writes.forEach((planned, index) => {
+      let folder = root;
+      for (const part of planned.file.split("/").slice(0, -1)) {
+        folder = path.join(folder, part);
+        if (exists(folder)) continue;
+        mkdirSync(folder);
+        const made = folder;
+        undo.push(() => rmdirSync(made));
+      }
+      const target = containedPath(root, planned.file);
+      if (exists(target)) setAside(target);
+      renameSync(staged[index], target);
+      undo.push(() => renameSync(target, staged[index]));
+    });
+  } catch (error) {
+    const failures: string[] = [];
+    for (const step of undo.reverse()) {
+      try {
+        step();
+      } catch (undoError) {
+        failures.push(undoError instanceof Error ? undoError.message : String(undoError));
+      }
+    }
+    if (failures.length > 0) {
+      throw new KeptStageError(
+        `${error instanceof Error ? error.message : String(error)}; putting the memory back failed too (${failures.join("; ")}), and the files set aside are kept in ${stage}.`,
+      );
+    }
+    throw error;
+  }
+}
+
+class KeptStageError extends Error {}
+
+/**
+ * Writes and deletes memory files all or nothing: `writes` are staged first (`stageWrites`, which
+ * refuses names the disk takes for one file), `verify` runs (a last conflict check), then the change is
+ * committed (`commitStaged`, undone on failure). Throws before anything changes, or after putting
+ * everything back; answers warnings for the log.
+ */
+export function changeMemory(root: string, writes: readonly PlannedWrite[], deletes: readonly string[], verify?: () => void): string[] {
+  for (const file of [...writes.map((planned) => planned.file), ...deletes]) containedPath(root, file);
+  const stage = makeStage(root);
+  const warnings: string[] = [];
+  let keep = false;
+  try {
+    const staged = stageWrites(root, stage, writes);
+    verify?.();
+    commitStaged(root, stage, writes, staged, deletes);
+  } catch (error) {
+    keep = error instanceof KeptStageError;
+    throw error;
+  } finally {
+    const warning = keep ? null : removeStage(stage);
+    if (warning !== null) warnings.push(warning);
+  }
+  return warnings;
+}
+
+/**
+ * Makes the memory folder's `.md` files those of `fromDir`, leaving every other file alone, all or
+ * nothing (`changeMemory`). A file written under a new spelling keeps the old one's permissions.
+ * Answers what changed, and warnings for the log.
+ */
+export function syncMarkdown(fromDir: string, memoryDir: string): { changes: Changes; warnings: string[] } {
+  const changes = diffManifests(manifest(memoryDir), manifest(fromDir));
+  const writes = [...changes.added, ...changes.changed].map((file) => {
+    const source = path.join(fromDir, ...file.split("/"));
+    return { file, content: readFileSync(source), mode: statSync(source).mode };
+  });
+  return { changes, warnings: changeMemory(memoryDir, writes, changes.deleted) };
+}
+
+/** How many files an archive holds: `tar -tv` lines of a regular file (`-`) or a hard link (`h`). */
+async function archivedFileCount(archive: string): Promise<number> {
+  const listing = await run("tar", ["-tvzf", archive]);
+  return listing.split("\n").filter((line) => line.startsWith("-") || line.startsWith("h")).length;
+}
+
+/** How many regular files a folder holds, at any depth, following no symlink. */
+function fileCount(dir: string): number {
+  let count = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) count += fileCount(path.join(dir, entry.name));
+    else if (entry.isFile()) count++;
+  }
+  return count;
+}
+
+/**
+ * Puts the backup's `.md` files back, all or nothing (`syncMarkdown`). The archive is unpacked inside
+ * the memory folder, so on its disk, and refused before anything changes when fewer files arrive than it
+ * holds: two of its names that disk takes for one file (a backup made on a case-sensitive disk). The
+ * caller takes a backup of the current state first.
+ */
+export async function restoreBackup(archive: string, memoryDir: string): Promise<{ changes: Changes; warnings: string[] }> {
+  mkdirSync(memoryDir, { recursive: true });
+  const scratch = makeStage(memoryDir);
+  let result: { changes: Changes; warnings: string[] } | null = null;
   try {
     await run("tar", ["-xzf", archive, "-C", scratch]);
-    mkdirSync(memoryDir, { recursive: true });
-    return syncMarkdown(scratch, memoryDir);
+    const archived = await archivedFileCount(archive);
+    const arrived = fileCount(scratch);
+    if (arrived < archived) {
+      throw new Error(`The backup holds ${archived} files, but only ${arrived} could be unpacked next to the memory: its disk takes some of their names for one file. Nothing was restored.`);
+    }
+    result = syncMarkdown(scratch, memoryDir);
+    return result;
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    // Left behind, the folder is skipped by every scan and backup; the error that got here matters more.
+    const warning = removeStage(scratch);
+    if (warning !== null) result?.warnings.push(warning);
   }
 }

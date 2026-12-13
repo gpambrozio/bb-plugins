@@ -175,8 +175,14 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
   which the app makes too) cannot be edited, only deleted.
 - **Apply is the dream's changes with the edits over them** (`editedChanges`): a file an edit leaves as
   it was in `base.json` (an added file deleted, a file edited back) is not touched, and so not
-  conflict-checked; the view shows such a file (`untouched`) as the memory has it now. Edited texts are
-  written through the same containment as copied files (`writeMemoryText`).
+  conflict-checked; the view shows such a file (`untouched`) as the memory has it now.
+- **Apply and restore change memory all or nothing** (`changeMemory` in `host/snapshot.ts`): every file
+  to write is first created exclusively, with its final text and permissions, in a private staging folder
+  (`.dream-stage-*`, `rwx------`) inside the memory folder, so on its disk; then the last check runs;
+  then each file to delete or replace is moved aside into that folder (never removed) and the staged files
+  are moved in, every step undone in reverse if a later one fails (a read-only subfolder, say). A failed
+  Apply leaves the memory as it was and can be retried. Only when undoing fails too is the staging folder
+  kept, and the error names it. Memory scans, backups and the dry-run copy skip `.dream-stage-*`.
 - **`base.json` is the finished copy's manifest**, never the live folder's: a session can save while the
   copy is made, and a file the dream never received would otherwise read as one it deleted.
 - **Names are decided by the destination disk, never by lowercasing alone.** The conflict check reads each
@@ -186,20 +192,27 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
   addition may land on a file the same plan deletes, unchanged, only when the disk resolves both names to
   one directory entry and the new name is not an entry of its own (`freedBy`: same inode, not listed),
   so a session's separate `Notes.md` on a case-sensitive disk is a conflict. Whether two planned writes
-  collide (`ProposalAliasError`) follows `nameKeyAt`, which asks the disk (`caseInsensitiveAt`: an entry
-  of the folder looked up with its case swapped; a mount point's own name answers for the disk above it).
-  The dangling-links overlay compares names the same way. `applyProposal` runs the check again right
-  before the first write: the lock's settling wait and the backup take long enough for a session to save.
+  collide is the staging folder's answer: the second exclusive create of a name the disk takes for the
+  first fails (`NameCollisionError`), `strasse.md` and `straße.md` included, which JavaScript's
+  lowercasing tells apart and APFS does not. A restore unpacks the backup into a staging folder in the
+  memory folder too, and refuses before any change when fewer regular files arrive than `tar -tv` lists
+  (a backup taken on a case-sensitive disk holding `Notes.md` and `notes.md`). The dangling-links
+  overlay compares names by `nameKeyAt`, which asks the disk (`caseInsensitiveAt`: an entry of the
+  folder looked up with its case swapped; a mount point's own name answers for the disk above it), with
+  removals laid down first so a rename's new spelling wins its key. `applyProposal` runs the conflict
+  check again after staging: the lock's settling wait and the backup take long enough for a session to save.
 - **A dry run applies only to the folder it copied**: `proposal.json` records it (`target`), and Apply,
   the view and an edit refuse when the project's memory now resolves elsewhere (a branch switch can bring
-  an `autoMemoryDirectory`). A proposal from before 0.2.0 has none: it is taken for the folder the memory
-  resolves to only while that folder has every file in its `base.json`, by exact name
-  (`missingBaseFiles`), and refused with a request for a fresh dry run otherwise. Sessions change memory
-  files far more often than they delete them, so a waiting dry run stays appliable in its own folder.
+  an `autoMemoryDirectory`). The view shows that folder. A proposal from before 0.2.0 has none: the
+  first time it is shown, edited or applied (`targetOf`, inside `exclusive`, so the view is serialized
+  too), it is bound to the folder the memory resolves to then, provided that folder has every file in its
+  `base.json` by exact name (`missingBaseFiles`), and from then on held to it like a newer one; otherwise
+  it is refused with a request for a fresh dry run. Sessions change memory files far more often than they
+  delete them, so a waiting dry run stays appliable in its own folder.
 - **Written files keep their permissions** (`fileMode` in `host/snapshot.ts`): a replaced file keeps its
   own; a new one takes those of the file it stands for (the one of another spelling it replaces, the
   dream's copy, the backup's), less the umask, never more than `rw-r--r--` or than its folder lets others
-  in. The temporary file is `rw-------` until then. This covers restores too.
+  in. The staged file is `rw-------` until then. This covers restores too.
 - **Nothing is applied or overwritten unseen.** Apply from the view and from the project card sends the
   `revision` they showed (the card has it from the status's `pendingProposal`), and the host refuses
   another; `bb dream apply` sends none and applies the edits as they are, and `bb dream status` says
@@ -220,7 +233,8 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
 - Apply notes the result on the dry run's entry in the server's run log (`applied`: when, the changes,
   the files edited and deleted, the links it left), found by its proposal stamp; the history and
   `runText` show those, not the dream's own. A dry run can wait past the log's `KEEP_RUNS`: then the
-  apply gets an entry of its own. The memory has changed by then, so a log write that fails is logged as
+  apply gets an entry of its own, rebuilt from the dry run itself (the host's `dryRun`: when it ran, its
+  summary and the dream's own changes), with `trigger: "unknown"`, which the history leaves unsaid. The memory has changed by then, so a log write that fails is logged as
   a warning, never reported as a failed Apply.
 - The project card's Apply and Discard name the dry run they show (and Apply its revision), so a card
   out of date never acts on a dry run that finished since.

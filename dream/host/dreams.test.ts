@@ -393,7 +393,7 @@ describe("a project's dreams", () => {
     rmSync(path.join(dry.targetDir, "build.md"));
     const proposed = await host.finish({ runId: "run1", ok: true, summary: "Dropped the build note.", threadId: null });
     expect(proposed.danglingLinks).toEqual([{ file: "MEMORY.md", link: "build.md" }]);
-    expect(host.proposalDiff(project(), undefined).danglingLinks).toEqual([{ file: "MEMORY.md", link: "build.md" }]);
+    expect((await host.proposalDiff(project(), undefined)).danglingLinks).toEqual([{ file: "MEMORY.md", link: "build.md" }]);
     await host.discard(project(), undefined);
 
     const dream = await prepare(host, "run2", true, "dream");
@@ -440,10 +440,10 @@ describe("a project's dreams", () => {
     const host = dreams();
     const run = await prepare(host, "run1", true, "dry-run");
     if (!run.ok) throw new Error(run.reason);
-    expect(() => host.proposalDiff(project(), undefined)).toThrow(/no dry run waiting/);
+    await expect(host.proposalDiff(project(), undefined)).rejects.toThrow(/no dry run waiting/);
     write(path.join(run.targetDir, "build.md"), "builds with ninja\n");
     await host.finish({ runId: "run1", ok: true, summary: "Fixed the build tool.", threadId: null });
-    expect(host.proposalDiff(project(), undefined)).toMatchObject({ stamp: run.proposal, files: [{ path: "build.md", kind: "changed", proposed: "builds with ninja\n" }] });
+    expect(await host.proposalDiff(project(), undefined)).toMatchObject({ stamp: run.proposal, files: [{ path: "build.md", kind: "changed", proposed: "builds with ninja\n" }] });
   });
 
   it("keeps the owner's edits across a reload, flags the links a removal breaks, and applies exactly what was reviewed", async () => {
@@ -455,7 +455,7 @@ describe("a project's dreams", () => {
     write(path.join(run.targetDir, "deploy.md"), "deploys after [ci](ci.md)\n");
     write(path.join(run.targetDir, "MEMORY.md"), "- [Build](build.md) — ninja\n- [Deploy](deploy.md)\n");
     await host.finish({ runId: "run1", ok: true, summary: "Fixed the build, added deploy.", threadId: null });
-    expect(host.proposalDiff(project(), undefined).danglingLinks).toEqual([]);
+    expect((await host.proposalDiff(project(), undefined)).danglingLinks).toEqual([]);
 
     await host.editProposal(project(), run.proposal, "build.md", { kind: "edited", text: "builds with ninja -j8\n" });
     // Not a file the dream changed: refused, nothing written.
@@ -469,7 +469,7 @@ describe("a project's dreams", () => {
 
     // A reload: a new host worker reads the same edits.
     const reloaded = dreams();
-    const view = reloaded.proposalDiff(project(), run.proposal);
+    const view = await reloaded.proposalDiff(project(), run.proposal);
     expect(view.revision).toBe(2);
     expect(view.files.find((file) => file.path === "build.md")).toMatchObject({ edit: "edited", result: "builds with ninja -j8\n", proposed: "builds with ninja\n" });
     expect(view.files.find((file) => file.path === "deploy.md")).toMatchObject({ edit: "deleted", result: null });
@@ -550,7 +550,7 @@ describe("a project's dreams", () => {
     // A branch switch brings a project setting that moves the memory.
     write(path.join(checkout, ".claude", "settings.json"), JSON.stringify({ autoMemoryDirectory: elsewhere }));
     await expect(host.apply(project(), stamp, 20)).rejects.toThrow(/was made from the memory in .* but app's memory is now/);
-    expect(() => host.proposalDiff(project(), stamp)).toThrow(/Discard it and make a fresh dry run/);
+    await expect(host.proposalDiff(project(), stamp)).rejects.toThrow(/Discard it and make a fresh dry run/);
     expect(readdirSync(elsewhere)).toEqual([]);
     expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("builds with make\n");
     // Back where it was made from, it applies.
@@ -561,7 +561,7 @@ describe("a project's dreams", () => {
   it("checks links over the memory as Apply leaves it, with the names only the dream had", async () => {
     const host = dreams();
     const stamp = await waitingDryRun(host);
-    expect(host.proposalDiff(project(), stamp).danglingLinks).toEqual([]);
+    expect((await host.proposalDiff(project(), stamp)).danglingLinks).toEqual([]);
     // A session adds a note linking to build.md while the dry run waits; the owner removes build.md and fresh.md.
     write(path.join(memory, "notes.md"), "see [the build](build.md)\n");
     await host.editProposal(project(), stamp, "build.md", { kind: "deleted" });
@@ -579,7 +579,7 @@ describe("a project's dreams", () => {
   it("gives the status the edits' revision, and refuses an edit made from an older version of the file's edit", async () => {
     const host = dreams();
     const stamp = await waitingDryRun(host);
-    const opened = host.proposalDiff(project(), stamp).files.find((file) => file.path === "build.md")?.version;
+    const opened = (await host.proposalDiff(project(), stamp)).files.find((file) => file.path === "build.md")?.version;
     await host.editProposal(project(), stamp, "build.md", { kind: "edited", text: "one window's text\n" }, opened);
     await expect(host.editProposal(project(), stamp, "build.md", null, opened)).rejects.toThrow(/changed in another window/);
     expect(host.status([project()], DEFAULT_THRESHOLDS)[0].pendingProposal).toMatchObject({ stamp, revision: 1, edits: 1 });
@@ -602,9 +602,24 @@ describe("a project's dreams", () => {
     legacy(stamp);
     // A session changed a file meanwhile; the folder is still the same one.
     write(path.join(memory, "notes.md"), "a session's note\n");
-    expect(host.proposalDiff(project(), stamp).changes.added).toEqual(["fresh.md"]);
+    expect((await host.proposalDiff(project(), stamp)).changes.added).toEqual(["fresh.md"]);
     expect((await host.apply(project(), stamp, 20)).changes.added).toEqual(["fresh.md"]);
     expect(readFileSync(path.join(memory, "fresh.md"), "utf8")).toContain("a fresh note");
+  });
+
+  it("binds a dry run from before 0.2.0 to the folder it is first shown for, and refuses it anywhere else later", async () => {
+    const host = dreams();
+    const stamp = await waitingDryRun(host);
+    legacy(stamp);
+    expect((await host.proposalDiff(project(), stamp)).target).toBe(memory);
+    // Another folder with every file the dry run started from: the name check alone would take it.
+    const elsewhere = path.join(root, "elsewhere");
+    for (const file of readdirSync(memory).filter((name) => name.endsWith(".md"))) write(path.join(elsewhere, file), readFileSync(path.join(memory, file), "utf8"));
+    const before = readdirSync(elsewhere).sort();
+    write(path.join(checkout, ".claude", "settings.json"), JSON.stringify({ autoMemoryDirectory: elsewhere }));
+    await expect(host.apply(project(), stamp, 20)).rejects.toThrow(/was made from the memory in .* but app's memory is now/);
+    await expect(host.editProposal(project(), stamp, "build.md", { kind: "deleted" })).rejects.toThrow(/make a fresh dry run/);
+    expect(readdirSync(elsewhere).sort()).toEqual(before);
   });
 
   it("refuses a dry run from before 0.2.0 when the project's memory now resolves to a folder without its files", async () => {
@@ -615,7 +630,7 @@ describe("a project's dreams", () => {
     write(path.join(elsewhere, "MEMORY.md"), "- another index\n");
     write(path.join(checkout, ".claude", "settings.json"), JSON.stringify({ autoMemoryDirectory: elsewhere }));
     await expect(host.apply(project(), stamp, 20)).rejects.toThrow(/lacks files it started from \(build\.md\).*make a fresh dry run/);
-    expect(() => host.proposalDiff(project(), stamp)).toThrow(/make a fresh dry run/);
+    await expect(host.proposalDiff(project(), stamp)).rejects.toThrow(/make a fresh dry run/);
     expect(readdirSync(elsewhere)).toEqual(["MEMORY.md"]);
   });
 
