@@ -5,6 +5,22 @@ Notable changes to `dream`. The other plugins in this repository version separat
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.0
+
+### Added
+
+- **Edit or delete a dry run's files before applying it.** On a waiting dry run's changes, each file
+  now has *Edit*, to change the text it will have after you apply, and *Delete*, so it will not exist
+  after you apply (a file the dream would add is simply not added). *Use the dream's version* undoes
+  either. The diff, the counts and the warning about links left pointing at memory files that are gone
+  follow your changes, so a deletion that breaks a link shows before you apply.
+- **Your changes are kept until you apply or discard the dry run**, through a page or plugin reload, and
+  applying from the page, the project card or `bb dream apply` writes the proposal with them, after the
+  same backup and checks as before. If they changed in another window since you looked, applying from
+  the page asks you to look again.
+- **The history says what you changed**: a dry run you applied is marked *Applied*, with when, what it
+  changed and which files you edited or deleted first.
+
 ## 0.1.0
 
 ### Added

@@ -11,7 +11,8 @@
 // transcripts written into the dev bb's fake HOME as Claude Code would leave them:
 //
 // - Acme Web: never dreamed, with a dry run waiting (its proposal is written as the host leaves one: a
-//   copy of the memory with the dream's edits, the memory as it was, and the record);
+//   copy of the memory with the dream's edits, the memory as it was, and the record), and one of its
+//   files edited by the owner;
 // - Acme API: dreamed in place four days ago (its lock's time), with enough sessions since to be due;
 // - Mobile App: a custom memory folder set only in settings.local.json, so the page warns that its
 //   worktrees use another folder; too few sessions yet;
@@ -144,6 +145,10 @@ The nightly run fails when the browser runs out of memory, not on a real bug. Re
   "user_profile.md": WEB_MEMORY["user_profile.md"],
 };
 
+/** build.md as the owner edited it on the proposal view: the dream's text and one line of their own. */
+const WEB_BUILD_EDITED = `${WEB_PROPOSED["build.md"]}Coverage must stay above 80%; CI fails the build below it.
+`;
+
 const WEB_SUMMARY = `Looked at all 9 sessions since the memory began and checked each memory against the code.
 
 - **build.md**: the tests moved from Jest to Vitest (package.json, vitest.config.ts).
@@ -191,6 +196,8 @@ function runs(projects) {
       outcome: "proposed",
       changes: { added: ["reference_docs.md"], changed: ["MEMORY.md", "database.md"], deleted: [] },
       proposal: stamp(NOW - 9 * DAY),
+      // Applied the next morning, after the owner edited the database note.
+      applied: { at: NOW - 9 * DAY + 8 * HOUR, changes: { added: ["reference_docs.md"], changed: ["MEMORY.md", "database.md"], deleted: [] }, edited: ["database.md"], removed: [] },
       summary: "Looked at all 12 sessions and checked each memory against the code.\n\n- **database.md**: Postgres 15 → 16.\n- **reference_docs.md**: new; the reference is published from openapi.yaml.",
     }),
     record({
@@ -297,6 +304,11 @@ export async function seed({ bb, seed }) {
       2,
     )}\n`,
   );
+  // The owner's edit to the dry run, kept with it until it is applied or discarded: a line the dream left out.
+  write(
+    join(proposal, "edits.json"),
+    `${JSON.stringify({ revision: 1, files: { "build.md": { kind: "edited", text: WEB_BUILD_EDITED } } }, null, 2)}\n`,
+  );
   write(
     join(hostData, "state.json"),
     `${JSON.stringify(
@@ -356,11 +368,16 @@ export async function shoot({ shots, VARIANTS }) {
     await mobile.scrollIntoViewIfNeeded();
     await shots.still(page, `project-${theme}.png`, { around: [mobile], pad: 16 });
 
-    // The waiting dry run's changes, file by file.
-    await page.getByRole("button", { name: "View changes" }).click();
-    await page.getByRole("table", { name: "Changes to build.md" }).waitFor();
-    await shots.still(page, `proposal-${theme}.png`);
     await shots.closePage(page);
+
+    // The waiting dry run's changes, file by file, with Edit and Delete on each and the owner's edit to
+    // build.md. A taller window, so the edited file shows below the index.
+    const proposal = await openDream(shots, { ...variant, viewport: { width: 1280, height: 1100 } });
+    await proposal.getByRole("button", { name: "View changes" }).click();
+    await proposal.getByRole("table", { name: "Changes to build.md" }).waitFor();
+    await proposal.getByText("Edited by you").first().waitFor();
+    await shots.still(proposal, `proposal-${theme}.png`);
+    await shots.closePage(proposal);
 
     // The history, with the newest run opened.
     const history = await openDream(shots, variant);

@@ -446,6 +446,77 @@ describe("a project's dreams", () => {
     expect(host.proposalDiff(project(), undefined)).toMatchObject({ stamp: run.proposal, files: [{ path: "build.md", kind: "changed", proposed: "builds with ninja\n" }] });
   });
 
+  it("keeps the owner's edits across a reload, flags the links a removal breaks, and applies exactly what was reviewed", async () => {
+    write(path.join(memory, "ci.md"), "ci runs nightly\n", clock - 10 * DAY);
+    const host = dreams();
+    const run = await prepare(host, "run1", true, "dry-run");
+    if (!run.ok || run.proposal === null) throw new Error("no dry run");
+    write(path.join(run.targetDir, "build.md"), "builds with ninja\n");
+    write(path.join(run.targetDir, "deploy.md"), "deploys after [ci](ci.md)\n");
+    write(path.join(run.targetDir, "MEMORY.md"), "- [Build](build.md) — ninja\n- [Deploy](deploy.md)\n");
+    await host.finish({ runId: "run1", ok: true, summary: "Fixed the build, added deploy.", threadId: null });
+    expect(host.proposalDiff(project(), undefined).danglingLinks).toEqual([]);
+
+    await host.editProposal(project(), run.proposal, "build.md", { kind: "edited", text: "builds with ninja -j8\n" });
+    // Not a file the dream changed: refused, nothing written.
+    await expect(host.editProposal(project(), run.proposal, "ci.md", { kind: "deleted" })).rejects.toThrow(/not one of the files/);
+    const edited = await host.editProposal(project(), run.proposal, "deploy.md", { kind: "deleted" });
+    expect(edited.revision).toBe(2);
+    expect(edited.changes).toEqual({ added: [], changed: ["MEMORY.md", "build.md"], deleted: [] });
+    // The check runs over what Apply would leave: removing deploy.md breaks the index's link to it.
+    expect(edited.danglingLinks).toEqual([{ file: "MEMORY.md", link: "deploy.md" }]);
+    expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("builds with make\n");
+
+    // A reload: a new host worker reads the same edits.
+    const reloaded = dreams();
+    const view = reloaded.proposalDiff(project(), run.proposal);
+    expect(view.revision).toBe(2);
+    expect(view.files.find((file) => file.path === "build.md")).toMatchObject({ edit: "edited", result: "builds with ninja -j8\n", proposed: "builds with ninja\n" });
+    expect(view.files.find((file) => file.path === "deploy.md")).toMatchObject({ edit: "deleted", result: null });
+    // The owner fixes the index too.
+    const removed = await reloaded.editProposal(project(), run.proposal, "MEMORY.md", { kind: "edited", text: "- [Build](build.md) — ninja -j8\n" });
+    expect(removed.danglingLinks).toEqual([]);
+    expect(removed.changes).toEqual({ added: [], changed: ["MEMORY.md", "build.md"], deleted: [] });
+
+    // Apply given an older revision is refused, and changes nothing.
+    await expect(reloaded.apply(project(), run.proposal, 20, 2)).rejects.toThrow(/changed since you reviewed/);
+    expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("builds with make\n");
+
+    const applied = await reloaded.apply(project(), run.proposal, 20, removed.revision);
+    expect(applied).toMatchObject({ changes: { added: [], changed: ["MEMORY.md", "build.md"], deleted: [] }, edited: ["MEMORY.md", "build.md"], removed: ["deploy.md"] });
+    expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("builds with ninja -j8\n");
+    expect(readFileSync(path.join(memory, "MEMORY.md"), "utf8")).toBe("- [Build](build.md) — ninja -j8\n");
+    expect(existsSync(path.join(memory, "deploy.md"))).toBe(false);
+    expect(readdirSync(path.join(root, "bbdata", "plugins", "dream", "host-data", "backups", "proj_app"))).toEqual([`${applied.backup}.tar.gz`]);
+    await expect(reloaded.editProposal(project(), run.proposal, "build.md", null)).rejects.toThrow(/waits/);
+  });
+
+  it("applies the edited proposal when asked without a revision, as `bb dream apply` does", async () => {
+    const host = dreams();
+    const run = await prepare(host, "run1", true, "dry-run");
+    if (!run.ok || run.proposal === null) throw new Error("no dry run");
+    write(path.join(run.targetDir, "build.md"), "builds with ninja\n");
+    await host.finish({ runId: "run1", ok: true, summary: null, threadId: null });
+    await host.editProposal(project(), run.proposal, "build.md", { kind: "deleted" });
+    const applied = await host.apply(project(), undefined, 20);
+    expect(applied).toMatchObject({ changes: { added: [], changed: [], deleted: ["build.md"] }, removed: ["build.md"], edited: [] });
+    expect(existsSync(path.join(memory, "build.md"))).toBe(false);
+  });
+
+  it("counts the owner's edits in the project's status, and discards an edited dry run as any other", async () => {
+    const host = dreams();
+    const run = await prepare(host, "run1", true, "dry-run");
+    if (!run.ok || run.proposal === null) throw new Error("no dry run");
+    write(path.join(run.targetDir, "build.md"), "builds with ninja\n");
+    write(path.join(run.targetDir, "ci.md"), "ci\n");
+    await host.finish({ runId: "run1", ok: true, summary: null, threadId: null });
+    await host.editProposal(project(), run.proposal, "ci.md", { kind: "deleted" });
+    expect(host.status([project()], DEFAULT_THRESHOLDS)[0].pendingProposal).toMatchObject({ edits: 1, changes: { added: [], changed: ["build.md"], deleted: [] } });
+    await host.discard(project(), run.proposal);
+    expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("builds with make\n");
+    expect(host.waiting()).toEqual([]);
+  });
+
   it("never counts a dry run as a dream: not one that proposes nothing, not a discarded one", async () => {
     const host = dreams();
     const gate = () => host.status([project()], DEFAULT_THRESHOLDS)[0].gate;

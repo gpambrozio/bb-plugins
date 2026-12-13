@@ -16,7 +16,7 @@ import type { RpcContract } from "../shared/contract";
 import type { Overview, RunRecord } from "../shared/contract-types";
 import { FILTER_LABELS, matchesFilter, PROJECT_FILTERS, type ProjectFilter } from "../shared/filters";
 import { useWaiting } from "./waiting-badge";
-import { changeText, when } from "../shared/format";
+import { appliedText, changeText, when } from "../shared/format";
 import type { ProjectStatus } from "../shared/types";
 import { DanglingLinks } from "./dangling-links";
 import { openPluginSettings } from "./open-settings";
@@ -168,7 +168,8 @@ function ProjectCard({ status, alwaysDryRun, busy, onChanged, onView }: { status
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning px-3 py-2">
           <span className="min-w-0 flex-1 text-sm">
             Dry run from {when(status.pendingProposal.createdAt)}: would{" "}
-            {status.pendingProposal.changes ? changeText(status.pendingProposal.changes, true).toLowerCase() : "change nothing"}.{" "}
+            {status.pendingProposal.changes ? changeText(status.pendingProposal.changes, true).toLowerCase() : "change nothing"}
+            {status.pendingProposal.edits ? `, with your changes to ${status.pendingProposal.edits} ${status.pendingProposal.edits === 1 ? "file" : "files"}` : ""}.{" "}
             <span className="font-mono text-xs text-muted-foreground">{status.pendingProposal.dir}</span>
           </span>
           <Button size="sm" variant="outline" onClick={onView}>
@@ -223,6 +224,7 @@ function RunRow({ run }: { run: RunRecord }) {
         <Icon name={open ? "ChevronDown" : "ChevronRight"} className="size-4 shrink-0 text-muted-foreground" />
         <span className="text-sm font-medium">{run.projectName}</span>
         {outcomePill(run)}
+        {run.applied ? <Pill tone="success">Applied</Pill> : null}
         <span className="text-xs text-muted-foreground">
           {when(run.startedAt)} · {run.mode === "dry-run" ? "dry run" : "dream"} · {run.trigger === "schedule" ? "scheduled" : "by hand"}
         </span>
@@ -231,6 +233,7 @@ function RunRow({ run }: { run: RunRecord }) {
       {open ? (
         <div className="mt-3 space-y-3 pl-6">
           {run.error ? <p className="text-sm text-destructive">{run.error}</p> : null}
+          {run.applied ? <p className="text-sm">{appliedText(run.applied)}.</p> : null}
           <DanglingLinks links={run.danglingLinks} />
           {run.summary ? <Markdown content={run.summary} className="text-sm" /> : <p className="text-sm text-muted-foreground">No summary.</p>}
           {run.changes ? (

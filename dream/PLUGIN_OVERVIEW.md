@@ -7,7 +7,7 @@ The schedule ships off. Nothing dreams until you turn it on in the plugin's sett
 Each dream is a hidden Claude Code thread given Claude Code's dream prompt: orient, gather recent signal, consolidate, and prune and index, keeping MEMORY.md an index under 200 lines and about 25 KB. It also follows Claude Code's rules for memories that contradict CLAUDE.md: it deletes or rewrites what CLAUDE.md supersedes, annotates and reports what looks newer, and never edits CLAUDE.md or AGENTS.md. The thread is stopped and archived when it ends, and its summary goes into the Dream page's history.
 
 - The thread can read anything, but may write only .md files in that project's memory folder. Its shell is limited to ls, find, grep, cat, stat, wc, head and tail, plus rm -f of memory files. Anything else is denied without asking.
-- A project's first dream is a dry run on a copy. You apply its proposal or discard it; after that, dreams edit in place, or stay dry runs for every dream with the Always dry run setting.
+- A project's first dream is a dry run on a copy. You review each file's changes, can edit or delete any of them, and apply the proposal or discard it; after that, dreams edit in place, or stay dry runs for every dream with the Always dry run setting.
 - The memory folder is backed up before every change, the 20 newest kept per project, and any backup can be restored.
 - It checks memories against the newest copy of the project's main branch your repository already has, not a checkout that may be months old, without fetching or touching the checkout.
 - When it deletes or renames a memory it fixes the links to it, and any link it leaves pointing at nothing is listed with the run.

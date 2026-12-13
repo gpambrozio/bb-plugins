@@ -9,12 +9,27 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync 
 import path from "node:path";
 
 import { evaluateGate, type Thresholds } from "../shared/gate";
-import type { Finished, ManifestEntry, MemoryInfo, Mode, Prepared, ProjectInput, ProjectStatus } from "../shared/types";
+import type { FileEdit, Finished, ManifestEntry, MemoryInfo, Mode, Prepared, ProjectInput, ProjectStatus } from "../shared/types";
 import { acquireLock, lockState, markConsolidated, processIsAlive, rollbackLock, type AcquireOptions, type IsAlive } from "./lock";
 import { codeSource } from "./code";
-import { danglingLinks, memoryNames, type DanglingLink } from "./links";
+import { danglingLinks, memoryNames, overlayFiles, type DanglingLink } from "./links";
 import { claudeConfigDir, hookBlockers, resolveMemory, type MemoryEnvironment, type ResolvedMemory } from "./memory";
-import { applyProposal, createProposal, describeProposal, discardProposal, findProposal, finishProposal, listProposals, pendingProposal, planApply, type Proposal } from "./proposals";
+import {
+  applyProposal,
+  createProposal,
+  describeProposal,
+  discardProposal,
+  editOverlay,
+  findProposal,
+  finishProposal,
+  listProposals,
+  pendingProposal,
+  planApply,
+  proposalOutline,
+  readEdits,
+  setEdit,
+  type Proposal,
+} from "./proposals";
 import { projectSlug } from "./slug";
 import { backup, changeCount, diffManifests, listBackups, manifest, newestChange, pruneBackups, restoreBackup, stampOf, type Changes, type Manifest } from "./snapshot";
 import {
@@ -227,9 +242,27 @@ export function createDreams(options: DreamsOptions) {
     return { memory, info, folders: own, sessions, lock, pending, gate };
   }
 
+  /** The dry run `stamp` (the newest when undefined) when it waits to be applied or discarded. */
+  function waitingProposal(project: ProjectInput, stamp: string | undefined): Proposal {
+    const proposal = findProposal(paths.proposals(project.projectId), stamp);
+    if (proposal === null || proposal.status !== "ready") {
+      throw new DreamRefusal("proposal-pending", stamp ? `No dry run ${stamp} waits for ${project.name}.` : `${project.name} has no dry run waiting.`);
+    }
+    return proposal;
+  }
+
+  function describeWaiting(project: ProjectInput, stamp: string | undefined) {
+    const proposal = waitingProposal(project, stamp);
+    const memoryDir = realOrSelf(memoryOf(project).dir);
+    const edits = readEdits(proposal);
+    const result = overlayFiles(proposal.memoryDir, editOverlay(edits));
+    return { ...describeProposal(proposal, memoryDir, edits), danglingLinks: danglingLinks(result, memoryNames(memoryDir)) };
+  }
+
   function proposalSummary(proposal: Proposal | null) {
     if (proposal === null) return null;
-    return { stamp: proposal.stamp, createdAt: proposal.createdAt, status: proposal.status, changes: proposal.changes, dir: proposal.dir };
+    const { changes, edits } = proposalOutline(proposal);
+    return { stamp: proposal.stamp, createdAt: proposal.createdAt, status: proposal.status, changes, dir: proposal.dir, edits };
   }
 
   return {
@@ -558,26 +591,31 @@ export function createDreams(options: DreamsOptions) {
       });
     },
 
-    apply(project: ProjectInput, stamp: string | undefined, backupsToKeep: number) {
+    /**
+     * Applies the dry run, the owner's edits included. With `revision` (the proposal view's), refuses
+     * when the edits changed since they were shown.
+     */
+    apply(project: ProjectInput, stamp: string | undefined, backupsToKeep: number, revision?: number) {
       return exclusive(async () => {
         const memoryDir = realOrSelf(memoryOf(project).dir);
         const proposal = findProposal(paths.proposals(project.projectId), stamp);
         if (proposal === null) throw new DreamRefusal("proposal-pending", stamp ? `No dry run ${stamp} for ${project.name}.` : `${project.name} has no dry run waiting.`);
-        const changes = planApply(proposal, memoryDir);
+        const plan = planApply(proposal, memoryDir, revision);
+        const { changes } = plan;
         const priorMtime = await takeLock(memoryDir);
         if (priorMtime === null) throw new DreamRefusal("locked", "Another dream holds its memory lock.");
         try {
           const backupStamp = freshBackupStamp(project.projectId);
           await backup(memoryDir, paths.backups(project.projectId), backupStamp);
           pruneBackups(paths.backups(project.projectId), backupsToKeep);
-          applyProposal(proposal, memoryDir, changes, now());
+          applyProposal(proposal, memoryDir, plan, now());
           markConsolidated(memoryDir, proposal.createdAt, options.pid);
           const state = load();
           const own = projectState(state, project.projectId, project.name);
           own.inPlace = true;
           own.lastDreamAt = Math.max(own.lastDreamAt ?? 0, proposal.createdAt);
           save(state);
-          return { stamp: proposal.stamp, changes, backup: backupStamp };
+          return { stamp: proposal.stamp, changes, backup: backupStamp, edited: plan.edited, removed: plan.removed };
         } catch (error) {
           rollbackLock(memoryDir, priorMtime, options.pid);
           throw error;
@@ -619,14 +657,23 @@ export function createDreams(options: DreamsOptions) {
       });
     },
 
-    /** The waiting dry run's changes, file by file, against the memory as it is now. Reads only. */
+    /**
+     * The waiting dry run's changes, file by file, against the memory as it is now, with the owner's
+     * edits, and the links what Apply would leave points at nothing. Reads only.
+     */
     proposalDiff(project: ProjectInput, stamp: string | undefined) {
-      const proposal = findProposal(paths.proposals(project.projectId), stamp);
-      if (proposal === null || proposal.status !== "ready") {
-        throw new DreamRefusal("proposal-pending", stamp ? `No dry run ${stamp} waits for ${project.name}.` : `${project.name} has no dry run waiting.`);
-      }
-      const memoryDir = realOrSelf(memoryOf(project).dir);
-      return { ...describeProposal(proposal, memoryDir), danglingLinks: danglingLinks(proposal.memoryDir, memoryNames(memoryDir)) };
+      return describeWaiting(project, stamp);
+    },
+
+    /**
+     * Sets, or with `edit` null forgets, the owner's edit to one file of a waiting dry run, and answers
+     * the proposal as it now stands. Writes only the proposal's own edits file.
+     */
+    editProposal(project: ProjectInput, stamp: string, file: string, edit: FileEdit | null) {
+      return exclusive(() => {
+        setEdit(waitingProposal(project, stamp), file, edit);
+        return describeWaiting(project, stamp);
+      });
     },
 
     backups(project: ProjectInput) {

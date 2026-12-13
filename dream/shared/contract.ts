@@ -6,7 +6,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 import { ChoicesSchema, OverviewSchema, RunRecordSchema, WaitingSchema } from "./contract-types";
-import { ApplyResultSchema, BackupListSchema, ModeSchema, ProposalDiffSchema, RestoreResultSchema } from "./types";
+import { ApplyResultSchema, BackupListSchema, FileEditSchema, ModeSchema, ProposalDiffSchema, RestoreResultSchema } from "./types";
 
 const ByProject = z.object({ projectId: z.string().min(1) });
 const Started = z.object({ runId: z.string(), threadId: z.string(), mode: ModeSchema, projectName: z.string() });
@@ -18,7 +18,8 @@ export const rpcContract = defineRpcContract({
   setChoices: { input: ChoicesSchema.partial(), output: ChoicesSchema },
   run: { input: ByProject.extend({ dryRun: z.boolean() }), output: Started },
   stop: { input: z.object({}), output: z.object({ stopped: z.boolean() }) },
-  apply: { input: ByProject.extend({ stamp: z.string().optional() }), output: ApplyResultSchema },
+  /** Applies a dry run, the owner's edits included; with `revision` (the proposal view's), refuses when the edits changed since. */
+  apply: { input: ByProject.extend({ stamp: z.string().optional(), revision: z.number().int().optional() }), output: ApplyResultSchema },
   discard: { input: ByProject.extend({ stamp: z.string().optional() }), output: z.object({ stamp: z.string() }) },
   restore: { input: ByProject.extend({ stamp: z.string().optional() }), output: RestoreResultSchema },
   backups: { input: ByProject, output: BackupListSchema },
@@ -26,6 +27,8 @@ export const rpcContract = defineRpcContract({
   waiting: { input: z.object({}), output: WaitingSchema },
   /** A waiting dry run's changes, file by file, against the memory now. Reads only. */
   proposal: { input: ByProject.extend({ stamp: z.string().optional() }), output: ProposalDiffSchema },
+  /** Sets, or with `edit` null forgets, the owner's edit to one file of a waiting dry run; answers the proposal as it now stands. */
+  editProposal: { input: ByProject.extend({ stamp: z.string().min(1), path: z.string().min(1), edit: FileEditSchema.nullable() }), output: ProposalDiffSchema },
 });
 
 export type RpcContract = typeof rpcContract;

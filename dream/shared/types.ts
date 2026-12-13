@@ -53,8 +53,11 @@ export const ProposalSummarySchema = z.object({
   stamp: z.string(),
   createdAt: z.number(),
   status: z.enum(["running", "ready", "applied", "discarded", "failed"]),
+  /** What applying would change, the owner's edits included. */
   changes: ChangesSchema.nullable(),
   dir: z.string(),
+  /** How many of its files the owner edited or removed before applying; missing before 0.2.0. */
+  edits: z.number().int().optional(),
 });
 
 export const ProjectStatusSchema = z.object({
@@ -137,15 +140,33 @@ export const BackupListSchema = z.object({
   proposals: z.array(ProposalSummarySchema),
 });
 
+/** The most characters an edited memory file may hold, as much as the proposal view shows. */
+export const MAX_EDIT_TEXT = 200_000;
+
+/**
+ * The owner's change to one file of a waiting dry run, made before applying it: the text the file
+ * will have, or that it will not exist. Only files in the proposal can be edited.
+ */
+export const FileEditSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("edited"), text: z.string().max(MAX_EDIT_TEXT) }),
+  z.object({ kind: z.literal("deleted") }),
+]);
+export type FileEdit = z.infer<typeof FileEditSchema>;
+
 /** One memory file a waiting dry run would add, change or delete, with both texts for a diff. */
 export const ProposalFileSchema = z.object({
   path: z.string(),
+  /** What the dream did to the file. */
   kind: z.enum(["added", "changed", "deleted"]),
   /** The file as it is in the memory now; null when it does not exist (or could not be read). */
   current: z.string().nullable(),
   /** The file as the dream left it in its copy; null for a deletion. */
   proposed: z.string().nullable(),
-  /** The memory's file differs from what the dream started from: applying is refused. */
+  /** The owner's edit, if any: the file edited, or removed. Missing before 0.2.0. */
+  edit: z.enum(["edited", "deleted"]).nullable().optional(),
+  /** The file as Apply will leave it, the owner's edit included; null when it will not exist. Missing before 0.2.0. */
+  result: z.string().nullable().optional(),
+  /** The memory's file differs from what the dream started from, and Apply would change it: applying is refused. */
   baseChanged: z.boolean(),
   /** A text was cut to `MAX_DIFF_TEXT` characters. */
   truncated: z.boolean(),
@@ -156,14 +177,25 @@ export const ProposalDiffSchema = z.object({
   stamp: z.string(),
   createdAt: z.number(),
   summary: z.string().nullable(),
+  /** What Apply would change, the owner's edits included. */
   changes: ChangesSchema,
+  /** Every file the dream changed, even one the owner's edits leave as it is. */
   files: z.array(ProposalFileSchema),
-  /** Links the proposal leaves pointing at a memory file that would be gone. */
+  /** Links the proposal, with the owner's edits, leaves pointing at a memory file that would be gone. */
   danglingLinks: z.array(DanglingLinkSchema),
+  /** Counts the owner's edits; Apply given it refuses when the edits changed since. Missing before 0.2.0. */
+  revision: z.number().int().optional(),
 });
 export type ProposalDiff = z.infer<typeof ProposalDiffSchema>;
 
-export const ApplyResultSchema = z.object({ stamp: z.string(), changes: ChangesSchema, backup: z.string() });
+/** What an apply did; `edited` and `removed` are the files the owner edited or removed first (missing before 0.2.0). */
+export const ApplyResultSchema = z.object({
+  stamp: z.string(),
+  changes: ChangesSchema,
+  backup: z.string(),
+  edited: z.array(z.string()).optional(),
+  removed: z.array(z.string()).optional(),
+});
 export const RestoreResultSchema = z.object({ stamp: z.string(), changes: ChangesSchema, backup: z.string() });
 
 export { ThresholdsSchema };

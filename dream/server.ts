@@ -170,6 +170,7 @@ export default async function plugin(bb: BbPluginApi) {
       restore: (hostId, input) => host.call("restore", input, { hostId }),
       backups: (hostId, input) => host.call("backups", input, { hostId }),
       proposalDiff: (hostId, input) => host.call("proposalDiff", input, { hostId }),
+      editProposal: (hostId, input) => host.call("editProposal", input, { hostId }),
       activeRuns: (hostId) => host.call("activeRuns", {}, { hostId }),
       waiting: (hostId) => host.call("waiting", {}, { hostId }),
     },
@@ -246,10 +247,11 @@ export default async function plugin(bb: BbPluginApi) {
       return { runId: record.runId, threadId: record.threadId ?? "", mode: record.mode, projectName: record.projectName };
     },
     stop: async () => ({ stopped: await service.stopActive() }),
-    apply: ({ projectId, stamp }) => service.apply(projectId, stamp),
+    apply: ({ projectId, stamp, revision }) => service.apply(projectId, stamp, revision),
     discard: ({ projectId, stamp }) => service.discard(projectId, stamp),
     restore: ({ projectId, stamp }) => service.restore(projectId, stamp),
     proposal: ({ projectId, stamp }) => service.proposal(projectId, stamp),
+    editProposal: ({ projectId, stamp, path, edit }) => service.editProposal(projectId, stamp, path, edit),
     waiting: () => service.waiting(),
     backups: async ({ projectId }) => {
       const result = await service.backups(projectId);

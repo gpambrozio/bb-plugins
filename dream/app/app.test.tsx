@@ -170,6 +170,125 @@ describe("the proposal view", () => {
   });
 });
 
+describe("editing a dry run before applying it", () => {
+  type Edit = { kind: "edited"; text: string } | { kind: "deleted" };
+  const base = {
+    stamp: "20261117T010500000Z",
+    createdAt: Date.UTC(2026, 10, 17, 1, 5),
+    summary: null,
+    files: [
+      { path: "MEMORY.md", kind: "changed" as const, current: "- [Build](build.md) — make\n", proposed: "- [Build](build.md) — ninja\n- [CI](ci.md)\n", baseChanged: false, truncated: false },
+      { path: "ci.md", kind: "added" as const, current: null, proposed: "ci runs nightly\n", baseChanged: false, truncated: false },
+      { path: "huge.md", kind: "changed" as const, current: "a\n", proposed: "b\n", baseChanged: false, truncated: true },
+    ],
+  };
+
+  /** A server that keeps the owner's edits as the dream machine does, and answers the proposal with them. */
+  function server() {
+    const edits = new Map<string, Edit>();
+    let revision = 0;
+    const calls: Array<{ path: string; edit: Edit | null }> = [];
+    const applied: Array<number | undefined> = [];
+    const diff = () => {
+      const files = base.files.map((file) => {
+        const edit = edits.get(file.path) ?? null;
+        return { ...file, edit: edit?.kind ?? null, result: edit === null ? file.proposed : edit.kind === "edited" ? edit.text : null };
+      });
+      const ciGone = edits.get("ci.md")?.kind === "deleted";
+      return {
+        ...base,
+        files,
+        revision,
+        changes: { added: ciGone ? [] : ["ci.md"], changed: ["MEMORY.md", "huge.md"], deleted: [] },
+        danglingLinks: ciGone && edits.get("MEMORY.md") === undefined ? [{ file: "MEMORY.md", link: "ci.md" }] : [],
+      };
+    };
+    const rpc = stubs({
+      overview: () => overview,
+      history: () => [],
+      proposal: () => diff(),
+      editProposal: ({ path, edit }) => {
+        calls.push({ path, edit });
+        if (edit === null) edits.delete(path);
+        else edits.set(path, edit);
+        revision++;
+        return diff();
+      },
+      apply: ({ stamp, revision: reviewed }) => {
+        applied.push(reviewed);
+        return { stamp: stamp as string, changes: diff().changes, backup: "b", edited: [], removed: ["ci.md"] };
+      },
+    });
+    return { rpc, calls, applied };
+  }
+
+  async function open(rpc: ReturnType<typeof server>["rpc"]) {
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, { rpc });
+    fireEvent.click(await screen.findByRole("button", { name: "View changes" }));
+    await screen.findByRole("table", { name: "Changes to MEMORY.md" });
+  }
+
+  it("edits a file in place, shows the memory against the edit, goes back to the dream's version, and applies the revision shown", async () => {
+    const fake = server();
+    await open(fake.rpc);
+    fireEvent.click(screen.getByRole("button", { name: "Edit MEMORY.md" }));
+    const editor = screen.getByRole("textbox", { name: "Text of MEMORY.md after Apply" }) as HTMLTextAreaElement;
+    expect(editor.value).toBe("- [Build](build.md) — ninja\n- [CI](ci.md)\n");
+    fireEvent.change(editor, { target: { value: "- [Build](build.md) — ninja, release mode\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save edit" }));
+
+    expect(await screen.findByText("Edited by you")).toBeTruthy();
+    expect(fake.calls).toEqual([{ path: "MEMORY.md", edit: { kind: "edited", text: "- [Build](build.md) — ninja, release mode\n" } }]);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    const index = screen.getByRole("table", { name: "Changes to MEMORY.md" });
+    expect(index.querySelector('[data-kind="del"]')?.textContent).toContain("— make");
+    expect(Array.from(index.querySelectorAll('[data-kind="add"]')).map((row) => row.textContent)).toEqual(["+- [Build](build.md) — ninja, release mode"]);
+    expect(screen.getByText(/With your changes: 1 edited/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use the dream's version of MEMORY.md" }));
+    await waitFor(() => expect(screen.queryByText("Edited by you")).toBeNull());
+    expect(fake.calls[1]).toEqual({ path: "MEMORY.md", edit: null });
+    expect(screen.getByRole("table", { name: "Changes to MEMORY.md" }).textContent).toContain("[CI](ci.md)");
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(fake.applied).toEqual([2]));
+  });
+
+  it("deletes a file the dream would add, shows the link that breaks, and undoes it", async () => {
+    const fake = server();
+    await open(fake.rpc);
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete ci.md" }));
+    expect(await screen.findByText("Deleted by you")).toBeTruthy();
+    expect(fake.calls).toEqual([{ path: "ci.md", edit: { kind: "deleted" } }]);
+    expect(screen.getByText("You deleted this file: Apply will not add it.")).toBeTruthy();
+    expect(screen.getByText("This file will not be added.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete ci.md" })).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("MEMORY.md → ci.md");
+    expect(screen.getByText(/Would update 2 memory files/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use the dream's version of ci.md" }));
+    await waitFor(() => expect(screen.queryByText("Deleted by you")).toBeNull());
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("table", { name: "Changes to ci.md" }).textContent).toContain("ci runs nightly");
+  });
+
+  it("does not offer to edit a file shown only in part, but still to delete it", async () => {
+    await open(server().rpc);
+    expect(screen.getByRole("button", { name: "Edit huge.md" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Delete huge.md" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("says in the history which files the owner edited or deleted before applying", async () => {
+    const applied: RunRecord = { ...run, applied: { at: Date.UTC(2026, 10, 17, 9, 0), changes: { added: [], changed: ["build.md"], deleted: [] }, edited: ["build.md"], removed: ["ci.md"] } };
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, { rpc: stubs({ overview: () => overview, history: () => [applied] }) });
+    fireEvent.click(await screen.findByRole("tab", { name: /History/ }));
+    expect(screen.getByText("Applied")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { expanded: false }));
+    expect(await screen.findByText(/updated 1 memory file; you edited build.md and removed ci.md first/)).toBeTruthy();
+  });
+});
+
 describe("the project filters", () => {
   const base = overview.projects[0];
   const projects = [

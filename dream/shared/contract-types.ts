@@ -42,6 +42,9 @@ export const DEFAULT_CHOICES: Choices = { hostId: null, model: DEFAULT_MODEL, re
 export const OutcomeSchema = z.enum(["running", "changed", "unchanged", "proposed", "failed"]);
 export type Outcome = z.infer<typeof OutcomeSchema>;
 
+export const AppliedSchema = z.object({ at: z.number(), changes: ChangesSchema, edited: z.array(z.string()), removed: z.array(z.string()) });
+export type Applied = z.infer<typeof AppliedSchema>;
+
 export const RunRecordSchema = z.object({
   runId: z.string(),
   projectId: z.string(),
@@ -60,6 +63,8 @@ export const RunRecordSchema = z.object({
   error: z.string().nullable(),
   /** Links the dream left pointing at memory files that are gone; missing in runs logged before the check. */
   danglingLinks: z.array(DanglingLinkSchema).optional(),
+  /** A dry run's proposal once applied: when, what it changed, and the files the owner edited or removed first. */
+  applied: AppliedSchema.optional(),
 });
 export type RunRecord = z.infer<typeof RunRecordSchema>;
 

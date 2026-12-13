@@ -18,10 +18,10 @@ every plugin shares; this file covers what is specific to `dream`.
 | `host/links.ts` | The links a dream left pointing at a memory that is gone. |
 | `host/memory.ts`, `host/slug.ts` | Claude Code 2.1.326's memory-folder resolution and project-folder naming. |
 | `host/transcripts.ts` | Transcript folders and session files; titles from `ai-title` / `custom-title` lines. |
-| `host/lock.ts`, `host/snapshot.ts`, `host/proposals.ts`, `host/state.ts` | The `.consolidate-lock`, backups, dry runs and `state.json`. |
+| `host/lock.ts`, `host/snapshot.ts`, `host/proposals.ts`, `host/state.ts` | The `.consolidate-lock`, backups, dry runs (and the owner's edits to them) and `state.json`. |
 | `host/workspace.ts`, `guard/guard.mjs` | The dream thread's working directory, and the PreToolUse hook that limits its tools. |
 | `shared/gate.ts`, `shared/window.ts` | When a project is due, and the nightly window. Pure. |
-| `app/dream-page.tsx`, `app/settings-section.tsx` | The page, and the machine and model choices. |
+| `app/dream-page.tsx`, `app/proposal-view.tsx`, `app/settings-section.tsx` | The page, a dry run's proposal with its per-file Edit and Delete, and the machine and model choices. |
 
 `npm test` runs everything. Generated files: `host/guard-source.ts` and `server/dream-skill.ts`; run
 `npm run embed` after changing `guard/guard.mjs` or `skills/dream/SKILL.md` (a test fails until you do).
@@ -161,6 +161,34 @@ them with the run (`danglingLinks`, host history, kv run log, notification, the 
 (`namesBefore`, kept with the run, since an in-place dream overwrites the evidence): Claude Code's memory
 format allows a `[[name]]` with no memory yet. A Markdown link to a missing `.md` file always counts.
 Links in code are examples and are skipped. The check reports; it never edits memory.
+
+## The owner's edits to a dry run
+
+A waiting dry run's files can be edited or deleted on the proposal view before Apply (`host/proposals.ts`):
+
+- **The edits live beside the copy, never in it**: `<proposal>/edits.json` holds a `revision` (one more
+  per save) and one edit per file, `edited` with its text or `deleted`. The copy stays exactly as the
+  dream left it, so *Use the dream's version* only forgets the edit. Text edited back to the dream's is
+  no edit, and so is deleting a file the dream deletes. Only a file the dream changed can be edited
+  (editing one the dream deletes keeps it). Edits are capped at `MAX_EDIT_TEXT`, what the view shows; a file shown
+  only in part cannot be edited, only deleted.
+- **Apply is the dream's changes with the edits over them** (`editedChanges`): a file an edit leaves as
+  it was in `base.json` (an added file deleted, a file edited back) is not touched, and so not
+  conflict-checked. Edited texts are written through the same containment as copied files
+  (`writeMemoryText`). Everything else about Apply (the lock, the backup, the conflict refusal, marking
+  the project in place) is unchanged, and so is Discard.
+- **Apply from the proposal view sends the revision it showed**, and the host refuses another, so edits
+  made in another window are never applied unseen. The project card and `bb dream apply` send none and
+  apply the edits as they are; `bb dream status` says when a dry run has some.
+- An `edits.json` that cannot be read fails the view and Apply; it never reads as no edits. The status
+  line falls back to the dream's own counts for it, so one bad file cannot break the page.
+- The dangling-links check of the view runs over the copy with the edits laid over it in memory
+  (`overlayFiles` in `host/links.ts`), so it writes nothing.
+- Apply notes the edits on the dry run's entry in the server's run log (`applied`: when, the changes,
+  the files edited and deleted), found by its proposal stamp. The memory has changed by then, so a log
+  write that fails is logged as a warning, never reported as a failed Apply.
+- The SDK's `renderSlot` rpc stubs refuse an input with a key whose value is `undefined` (strict JSON),
+  so the view leaves `revision` out rather than sending it undefined.
 
 ## Dreams are sessions too
 

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { danglingLinks, memoryNames } from "./links";
+import { danglingLinks, memoryNames, overlayFiles } from "./links";
 
 let dir: string;
 
@@ -28,6 +28,29 @@ describe("memory names", () => {
     write("project_ask_tab.md", memory("ask-tab-issue-121", "x"));
     write("notes/build.md", "no front matter");
     expect(memoryNames(dir)).toEqual(["ask-tab-issue-121", "build", "notes/build", "project_ask_tab"]);
+  });
+});
+
+describe("dangling links over the owner's edits", () => {
+  it("reads an edited text in place of the file, and counts a removed file as gone, without writing", () => {
+    write("build.md", memory("build", "builds"));
+    write("deploy.md", memory("deploy", "after [[build]]"));
+    write("MEMORY.md", "- [Build](build.md)\n- [Deploy](deploy.md)\n");
+    const before = memoryNames(dir);
+    expect(danglingLinks(dir, before)).toEqual([]);
+
+    const files = overlayFiles(dir, { "build.md": null, "deploy.md": memory("deploy", "after [[build]], see [CI](ci.md)"), "ci.md": null });
+    expect(files.list()).toEqual(["MEMORY.md", "deploy.md"]);
+    expect(danglingLinks(files, before)).toEqual([
+      { file: "MEMORY.md", link: "build.md" },
+      { file: "deploy.md", link: "[[build]]" },
+      { file: "deploy.md", link: "ci.md" },
+    ]);
+    // An added file, from the overlay only, is a link target too.
+    expect(danglingLinks(overlayFiles(dir, { "build.md": null, "notes/new.md": "[Deploy](../deploy.md)\n", "MEMORY.md": "- [New](notes/new.md)\n" }), before)).toEqual([
+      { file: "deploy.md", link: "[[build]]" },
+    ]);
+    expect(memoryNames(dir)).toEqual(before);
   });
 });
 

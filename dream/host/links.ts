@@ -45,14 +45,56 @@ function frontMatterName(text: string): string | null {
   return name ? name[1].replace(/^["']|["']$/g, "") : null;
 }
 
+/** The memory files a scan reads: a folder's, or a folder's with some files replaced or removed. */
+export interface MemoryFiles {
+  /** The `.md` files, relative to the folder, sorted. */
+  list(): string[];
+  read(file: string): string | null;
+  exists(file: string): boolean;
+}
+
+export function folderFiles(dir: string): MemoryFiles {
+  return {
+    list: () => markdownFiles(dir),
+    read: (file) => readText(path.join(dir, ...file.split("/"))),
+    exists: (file) => existsSync(path.join(dir, ...file.split("/"))),
+  };
+}
+
+/**
+ * `dir`'s files with `overlay` over them: a text replaces the file (or adds it), null removes it. What
+ * a dry run's proposal leaves once the owner's edits are applied, without writing it anywhere.
+ */
+export function overlayFiles(dir: string, overlay: Readonly<Record<string, string | null>>): MemoryFiles {
+  const folder = folderFiles(dir);
+  const has = (file: string) => Object.prototype.hasOwnProperty.call(overlay, file);
+  return {
+    list: () => {
+      const files = new Set(folder.list());
+      for (const [file, text] of Object.entries(overlay)) {
+        if (text === null) files.delete(file);
+        else files.add(file);
+      }
+      return [...files].sort();
+    },
+    read: (file) => (has(file) ? overlay[file] : folder.read(file)),
+    exists: (file) => (has(file) ? overlay[file] !== null : folder.exists(file)),
+  };
+}
+
+function filesOf(source: string | MemoryFiles): MemoryFiles {
+  return typeof source === "string" ? folderFiles(source) : source;
+}
+
 /** Every name a `[[name]]` link may use for the folder's memories: front matter names and file names. */
-export function memoryNames(dir: string): string[] {
+export function memoryNames(source: string | MemoryFiles): string[] {
+  const files = filesOf(source);
   const names = new Set<string>();
-  for (const file of markdownFiles(dir)) {
+  for (const file of files.list()) {
     const stem = file.slice(0, -".md".length);
     names.add(stem);
     names.add(path.posix.basename(stem));
-    const text = readText(path.join(dir, ...file.split("/")));
+    const text = files.read(file);
     const name = text === null ? null : frontMatterName(text);
     if (name) names.add(name);
   }
@@ -81,17 +123,18 @@ function markdownTarget(raw: string, from: string): string | null {
 }
 
 /**
- * The links in `dir`'s memory files that point at nothing: Markdown links to a missing `.md` file,
- * and `[[name]]` links to a memory named in `namesBefore` that `dir` no longer has.
+ * The links in the memory files that point at nothing: Markdown links to a missing `.md` file, and
+ * `[[name]]` links to a memory named in `namesBefore` that the files no longer have.
  */
-export function danglingLinks(dir: string, namesBefore: readonly string[]): DanglingLink[] {
-  const files = markdownFiles(dir);
+export function danglingLinks(source: string | MemoryFiles, namesBefore: readonly string[]): DanglingLink[] {
+  const memory = filesOf(source);
+  const files = memory.list();
   const present = new Set(files);
-  const namesAfter = new Set(memoryNames(dir));
+  const namesAfter = new Set(memoryNames(memory));
   const before = new Set(namesBefore);
   const found: DanglingLink[] = [];
   for (const file of files) {
-    const text = readText(path.join(dir, ...file.split("/")));
+    const text = memory.read(file);
     if (text === null) continue;
     const prose = withoutCode(text);
     const seen = new Set<string>();
@@ -106,7 +149,7 @@ export function danglingLinks(dir: string, namesBefore: readonly string[]): Dang
     }
     for (const match of prose.matchAll(/\]\(\s*(<[^>\n]*>|[^)\s]+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g)) {
       const target = markdownTarget(match[1], file);
-      if (target !== null && !present.has(target) && !existsSync(path.join(dir, ...target.split("/")))) add(match[1]);
+      if (target !== null && !present.has(target) && !memory.exists(target)) add(match[1]);
     }
   }
   return found;

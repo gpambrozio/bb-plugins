@@ -4,7 +4,21 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { acquireLock, CLAIM_STALE_MS, lastConsolidatedAt, lockPath, lockState, markConsolidated, rollbackLock, takeClaim, LOCK_STALE_MS } from "./lock";
-import { applyProposal, createProposal, describeProposal, discardProposal, finishProposal, pendingProposal, planApply, ProposalConflictError } from "./proposals";
+import { MAX_EDIT_TEXT } from "../shared/types";
+import {
+  applyProposal,
+  createProposal,
+  describeProposal,
+  discardProposal,
+  finishProposal,
+  pendingProposal,
+  planApply,
+  proposalOutline,
+  ProposalConflictError,
+  ProposalRevisionError,
+  readEdits,
+  setEdit,
+} from "./proposals";
 import { decide } from "../guard/guard.mjs";
 import { backup, containedPath, diffManifests, listBackups, manifest, markdownFiles, newestChange, pruneBackups, restoreBackup, stampOf, stampTime, UnsafePathError } from "./snapshot";
 import { checkoutFolders, checkoutSlugs, listSessions, parseWorktreeFolder, sessionTitle, TITLE_WINDOW_BYTES } from "./transcripts";
@@ -220,11 +234,12 @@ describe("the proposal view", () => {
     const view = describeProposal(ready, memory);
     expect(view).toMatchObject({ stamp: "20261117T010500000Z", summary: "Consolidated.", changes: { added: ["ci.md"], changed: ["MEMORY.md", "build.md"], deleted: ["stale.md"] } });
     expect(view.files).toEqual([
-      { path: "MEMORY.md", kind: "changed", current: "- [Build](build.md) — make\n", proposed: "- [Build](build.md) — ninja\n", baseChanged: false, truncated: false },
-      { path: "build.md", kind: "changed", current: "builds with make\n", proposed: "builds with ninja\n", baseChanged: false, truncated: false },
-      { path: "ci.md", kind: "added", current: null, proposed: "ci nightly\n", baseChanged: false, truncated: false },
-      { path: "stale.md", kind: "deleted", current: "old note\n", proposed: null, baseChanged: false, truncated: false },
+      { path: "MEMORY.md", kind: "changed", current: "- [Build](build.md) — make\n", proposed: "- [Build](build.md) — ninja\n", edit: null, result: "- [Build](build.md) — ninja\n", baseChanged: false, truncated: false },
+      { path: "build.md", kind: "changed", current: "builds with make\n", proposed: "builds with ninja\n", edit: null, result: "builds with ninja\n", baseChanged: false, truncated: false },
+      { path: "ci.md", kind: "added", current: null, proposed: "ci nightly\n", edit: null, result: "ci nightly\n", baseChanged: false, truncated: false },
+      { path: "stale.md", kind: "deleted", current: "old note\n", proposed: null, edit: null, result: null, baseChanged: false, truncated: false },
     ]);
+    expect(view.revision).toBe(0);
     expect(manifest(memory)).toEqual(before);
     expect(pendingProposal(proposals)?.stamp).toBe("20261117T010500000Z");
   });
@@ -241,6 +256,119 @@ describe("the proposal view", () => {
     const view = describeProposal(ready, memory);
     expect(view.files.find((file) => file.path === "build.md")).toMatchObject({ baseChanged: true, current: "a session edited this\n" });
     expect(view.files.find((file) => file.path === "MEMORY.md")).toMatchObject({ baseChanged: true, current: null });
+  });
+});
+
+describe("the owner's edits to a dry run", () => {
+  const proposals = () => path.join(root, "proposals");
+
+  /** A dry run that changes build.md, adds ci.md and deletes MEMORY.md's sibling stale.md. */
+  function waiting() {
+    write(path.join(memory, "stale.md"), "old note\n");
+    const proposal = createProposal(memory, proposals(), "20261117T010500000Z");
+    write(path.join(proposal.memoryDir, "build.md"), "builds with ninja\n");
+    write(path.join(proposal.memoryDir, "ci.md"), "ci runs nightly\n");
+    rmSync(path.join(proposal.memoryDir, "stale.md"));
+    return finishProposal(proposal, true, null);
+  }
+
+  it("applies the edited text, leaves a removed added file out, removes a removed changed file, and keeps a deleted file the owner edited", () => {
+    const ready = waiting();
+    setEdit(ready, "build.md", { kind: "edited", text: "builds with ninja, in release mode\n" });
+    setEdit(ready, "ci.md", { kind: "deleted" });
+    setEdit(ready, "stale.md", { kind: "edited", text: "old note, still true\n" });
+    const copy = manifest(ready.memoryDir);
+
+    const plan = planApply(ready, memory);
+    expect(plan.changes).toEqual({ added: [], changed: ["build.md", "stale.md"], deleted: [] });
+    expect(plan).toMatchObject({ edited: ["build.md", "stale.md"], removed: ["ci.md"] });
+    applyProposal(ready, memory, plan);
+    expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("builds with ninja, in release mode\n");
+    expect(existsSync(path.join(memory, "ci.md"))).toBe(false);
+    expect(readFileSync(path.join(memory, "stale.md"), "utf8")).toBe("old note, still true\n");
+    // The dream's copy is never written: its version is still there to go back to.
+    expect(manifest(ready.memoryDir)).toEqual(copy);
+  });
+
+  it("removes a file the dream changed when the owner removes it", () => {
+    const ready = waiting();
+    setEdit(ready, "build.md", { kind: "deleted" });
+    const plan = planApply(ready, memory);
+    expect(plan.changes).toEqual({ added: ["ci.md"], changed: [], deleted: ["build.md", "stale.md"] });
+    applyProposal(ready, memory, plan);
+    expect(existsSync(path.join(memory, "build.md"))).toBe(false);
+  });
+
+  it("goes back to the dream's version when an edit is forgotten, or edited back to the dream's text", () => {
+    const ready = waiting();
+    setEdit(ready, "build.md", { kind: "edited", text: "mine\n" });
+    expect(setEdit(ready, "build.md", null)).toEqual({ revision: 2, files: {} });
+    expect(setEdit(ready, "build.md", { kind: "edited", text: "builds with ninja\n" }).files).toEqual({});
+    // A file the dream deletes, kept by the owner, then deleted again: as the dream had it.
+    setEdit(ready, "stale.md", { kind: "edited", text: "kept\n" });
+    expect(setEdit(ready, "stale.md", { kind: "deleted" }).files).toEqual({});
+    expect(planApply(ready, memory).changes).toEqual({ added: ["ci.md"], changed: ["build.md"], deleted: ["stale.md"] });
+  });
+
+  it("drops a file an edit leaves as it was, so a session's change to it no longer blocks Apply", () => {
+    const ready = waiting();
+    write(path.join(memory, "build.md"), "a session edited this\n");
+    expect(() => planApply(ready, memory)).toThrow(ProposalConflictError);
+    setEdit(ready, "build.md", { kind: "edited", text: "builds with make\n" });
+    expect(planApply(ready, memory).changes).toEqual({ added: ["ci.md"], changed: [], deleted: ["stale.md"] });
+    const view = describeProposal(ready, memory);
+    expect(view.files.find((file) => file.path === "build.md")).toMatchObject({ edit: "edited", result: "builds with make\n", baseChanged: false });
+  });
+
+  it("shows each file's edit and what Apply will leave, and counts what Apply would change", () => {
+    const ready = waiting();
+    setEdit(ready, "build.md", { kind: "edited", text: "mine\n" });
+    setEdit(ready, "ci.md", { kind: "deleted" });
+    const view = describeProposal(ready, memory);
+    expect(view.changes).toEqual({ added: [], changed: ["build.md"], deleted: ["stale.md"] });
+    expect(view.revision).toBe(2);
+    expect(view.files.map((file) => [file.path, file.edit, file.result])).toEqual([
+      ["build.md", "edited", "mine\n"],
+      ["ci.md", "deleted", null],
+      ["stale.md", null, null],
+    ]);
+    expect(proposalOutline(ready)).toEqual({ changes: { added: [], changed: ["build.md"], deleted: ["stale.md"] }, edits: 2 });
+  });
+
+  it("refuses to apply edits other than the ones reviewed", () => {
+    const ready = waiting();
+    setEdit(ready, "build.md", { kind: "edited", text: "mine\n" });
+    expect(planApply(ready, memory, 1).edited).toEqual(["build.md"]);
+    setEdit(ready, "build.md", { kind: "edited", text: "changed in another window\n" });
+    expect(() => planApply(ready, memory, 1)).toThrow(ProposalRevisionError);
+  });
+
+  it("edits only files in the proposal, of a waiting dry run, within the size limit", () => {
+    const ready = waiting();
+    expect(() => setEdit(ready, "MEMORY.md", { kind: "edited", text: "x\n" })).toThrow(/not one of the files/);
+    expect(() => setEdit(ready, "../outside.md", { kind: "deleted" })).toThrow(/not one of the files/);
+    expect(() => setEdit(ready, "build.md", { kind: "edited", text: "x".repeat(MAX_EDIT_TEXT + 1) })).toThrow(/at most/);
+    discardProposal(ready);
+    expect(() => setEdit({ ...ready, status: "discarded" }, "build.md", { kind: "deleted" })).toThrow(/discarded/);
+  });
+
+  it("refuses an edits file it cannot read rather than applying without it", () => {
+    const ready = waiting();
+    writeFileSync(path.join(ready.dir, "edits.json"), "{ not json");
+    expect(() => readEdits(ready)).toThrow(/cannot be read/);
+    expect(() => planApply(ready, memory)).toThrow(/cannot be read/);
+  });
+
+  it("writes an edited file through no link out of the memory", () => {
+    const ready = waiting();
+    setEdit(ready, "ci.md", { kind: "edited", text: "mine\n" });
+    const outside = path.join(root, "outside.md");
+    write(outside, "secret\n");
+    // A link is no memory file, so the plan does not see it; the write checks the path itself.
+    symlinkSync(outside, path.join(memory, "ci.md"));
+    const plan = planApply(ready, memory);
+    expect(() => applyProposal(ready, memory, plan)).toThrow(UnsafePathError);
+    expect(readFileSync(outside, "utf8")).toBe("secret\n");
   });
 });
 

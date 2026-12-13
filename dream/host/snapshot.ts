@@ -12,7 +12,7 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -193,6 +193,15 @@ export function containedPath(root: string, relative: string): string {
 
 /** Copies `source` to `relative` in the memory folder through a temporary file beside it, contained. */
 export function writeMemoryFile(root: string, relative: string, source: string): void {
+  writeContained(root, relative, (temporary) => copyFileSync(source, temporary, constants.COPYFILE_EXCL));
+}
+
+/** Writes `text` to `relative` in the memory folder through a temporary file beside it, contained. */
+export function writeMemoryText(root: string, relative: string, text: string): void {
+  writeContained(root, relative, (temporary) => writeFileSync(temporary, text, { flag: "wx" }));
+}
+
+function writeContained(root: string, relative: string, fill: (temporary: string) => void): void {
   const target = containedPath(root, relative);
   // Make the missing folders one at a time, re-checking, so none of them can be a link.
   const parts = relative.split("/").slice(0, -1);
@@ -207,7 +216,7 @@ export function writeMemoryFile(root: string, relative: string, source: string):
   }
   containedPath(root, relative);
   const temporary = `${target}.dream-${process.pid}-${Date.now()}`;
-  copyFileSync(source, temporary, constants.COPYFILE_EXCL);
+  fill(temporary);
   renameSync(temporary, target);
 }
 

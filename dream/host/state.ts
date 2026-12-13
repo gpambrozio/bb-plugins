@@ -7,7 +7,7 @@
  *     state.json
  *     guard.mjs                       the PreToolUse hook every dream runs under
  *     backups/<project id>/<stamp>.tar.gz
- *     proposals/<project id>/<stamp>/ a dry run: memory/, base.json, proposal.json
+ *     proposals/<project id>/<stamp>/ a dry run: memory/, base.json, proposal.json, edits.json
  *     runs/<run id>.log               the guard's decisions during one dream
  *
  * A dream thread's working directory is not here: bb refuses a thread workspace inside its own data
