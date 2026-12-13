@@ -152,6 +152,17 @@ describe("how the disk spells names", () => {
     expect(danglingLinks(dir, before)).toEqual(preview);
   });
 
+  it.runIf(diskIgnoresCase())("warns about a link to a removed file under another spelling that has a second hard link", () => {
+    write("straße.md", memory("strasse", "a note"));
+    linkSync(path.join(dir, "straße.md"), path.join(dir, "street.md"));
+    write("MEMORY.md", "- [the street](strasse.md)\n");
+    const before = memoryNames(dir);
+    const preview = danglingLinks(overlayFiles(dir, { "straße.md": null }), before);
+    rmSync(path.join(dir, "straße.md"));
+    expect(preview).toEqual([{ file: "MEMORY.md", link: "strasse.md" }]);
+    expect(danglingLinks(dir, before)).toEqual(preview);
+  });
+
   it.runIf(diskIgnoresCase())("reads a file renamed only in case by its new text, not as removed", () => {
     write("notes.md", "nothing linked\n");
     write("gone.md", memory("gone", "removed by the dream"));

@@ -209,7 +209,8 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
   folder looked up with its case swapped; a mount point's own name answers for the disk above it), with
   removals laid down first so a rename's new spelling wins its key, and a spelling the comparison misses
   (`strasse.md` for `straße.md`) matched through the entry it reaches on disk (`entryOf`: the entry
-  spelled as asked wins over another hard link to the file, and it never guesses between several). That
+  spelled as asked wins over another hard link to the file; between several others, the one `realpath`
+  names, which is the one the lookup went through). That
   lookup lists a folder, so it runs only for link targets the overlay does not name, never for the notes
   a scan reads: over 800 notes it would cost about half a second. `applyProposal` runs the conflict
   check again after staging: the lock's settling wait and the backup take long enough for a session to save.

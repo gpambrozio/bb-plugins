@@ -9,7 +9,7 @@
  * is missing counts whenever it is found. Links inside code (fenced blocks, inline spans) are examples,
  * not links, and are left out.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 import { markdownFiles, nameKeyAt, sameEntry } from "./snapshot";
@@ -62,10 +62,24 @@ export function folderFiles(dir: string): MemoryFiles {
 }
 
 /**
+ * Which of several names of one file (hard links) the disk's own lookup of `part` goes through, as
+ * `realpath` spells it (`straße.md` for `strasse.md`, beside a `street.md` link); undefined when that
+ * is none of them.
+ */
+function resolvedName(folder: string, part: string, names: readonly string[]): string | undefined {
+  try {
+    const name = path.basename(realpathSync.native(path.join(folder, part)));
+    return names.includes(name) ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The folder entry `file` reaches, spelled as the folder lists it (`straße.md` for `strasse.md` on
  * macOS), or `file` itself when it reaches none. An entry spelled as asked, or the same by `key`, wins
  * over another name of the same file (a hard link); when several names share the file and none is
- * spelled so, it does not guess and answers `file`.
+ * spelled so, the one the disk's lookup goes through (`resolvedName`), else `file`.
  */
 function entryOf(dir: string, file: string, key: (name: string) => string): string {
   let folder = dir;
@@ -79,7 +93,7 @@ function entryOf(dir: string, file: string, key: (name: string) => string): stri
     }
     const sameFile = names.includes(part) ? [part] : names.filter((other) => sameEntry(path.join(folder, other), path.join(folder, part)));
     const spelled = sameFile.filter((other) => key(other) === key(part));
-    const name = sameFile.length === 1 ? sameFile[0] : spelled.length === 1 ? spelled[0] : undefined;
+    const name = sameFile.length === 1 ? sameFile[0] : spelled.length === 1 ? spelled[0] : resolvedName(folder, part, sameFile);
     if (name === undefined) return file;
     parts.push(name);
     folder = path.join(folder, name);
