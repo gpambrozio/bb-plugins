@@ -1,0 +1,110 @@
+/**
+ * The spoken form of a web address the voice wrote, read back for the user's yes before it opens. A listener hears
+ * no punctuation and no letter case, so every character that carries meaning is said as a word ("dot", "slash",
+ * "dash"), and letter case as "capital" or "all caps": the read-back the voice must say word for word holds every
+ * character of the address (astra review pass 5, finding 2; pass 6, finding 31). An address whose spoken form
+ * could be heard as another (a literal word "dot", a character with no spoken name) has none, and is not opened
+ * by voice.
+ */
+
+/** Each character with meaning in a command, as it is said. */
+const SYMBOLS: Readonly<Record<string, string>> = {
+  ".": "dot",
+  "/": "slash",
+  "\\": "backslash",
+  "-": "dash",
+  _: "underscore",
+  "~": "tilde",
+  "*": "star",
+  "|": "pipe",
+  ">": "greater than",
+  "<": "less than",
+  "&": "ampersand",
+  ";": "semicolon",
+  ":": "colon",
+  "=": "equals",
+  $: "dollar",
+  '"': "double quote",
+  "'": "single quote",
+  "`": "backtick",
+  "(": "open paren",
+  ")": "close paren",
+  "[": "open bracket",
+  "]": "close bracket",
+  "{": "open brace",
+  "}": "close brace",
+  "#": "hash",
+  "@": "at sign",
+  "%": "percent",
+  "+": "plus",
+  "!": "bang",
+  "?": "question mark",
+  ",": "comma",
+  "^": "caret",
+};
+
+/** Words a spoken form uses for a character or for case: one said literally could be heard as that character. */
+const SPOKEN_WORDS = new Set(
+  "dot slash backslash dash underscore tilde star pipe ampersand semicolon colon equals dollar backtick hash percent plus bang comma caret capital".split(" "),
+);
+const SPOKEN_PHRASES = ["greater than", "less than", "double quote", "single quote", "open paren", "close paren", "open bracket", "close bracket", "open brace", "close brace", "at sign", "question mark", "all caps"];
+
+const LETTERS_OR_DIGITS = /^[\p{L}\p{N}]+$/u;
+
+export type SpokenForm = { spoken: string } | { ambiguous: string };
+
+/**
+ * `run`, letters and digits only, with its letter case said: "capital", "all caps", or split where case turns;
+ * null when it cannot be split into parts that can be said.
+ */
+function withCase(run: string): string | null {
+  if (!/\p{Lu}/u.test(run)) return run;
+  const letters = run.replace(/[^\p{L}]/gu, "");
+  if (letters.length > 1 && !/\p{Ll}/u.test(letters)) return `all caps ${run.toLowerCase()}`;
+  if (/^\p{Lu}[^\p{Lu}]*$/u.test(run)) return `capital ${run.toLowerCase()}`;
+  // Mixed: split where case turns (useState → use, State; XMLHttp → XML, Http; 東京App → 東京, App) and say each
+  // part. A part that does not split (once, an uppercase letter after an uncased one recursed for ever, astra review
+  // pass 6, finding 32) has no spoken form.
+  const parts = run.split(/(?<=[^\p{Lu}])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u);
+  if (parts.length < 2) return null;
+  const said = parts.map((part) => withCase(part));
+  return said.every((part) => part !== null) ? said.join(" ") : null;
+}
+
+/** One token, every character said; null when one has no spoken name. */
+function spellToken(token: string): string | null {
+  const words: string[] = [];
+  for (const piece of token.match(/[\p{L}\p{N}]+|[^\p{L}\p{N}]/gu) ?? []) {
+    if (LETTERS_OR_DIGITS.test(piece)) {
+      const cased = withCase(piece);
+      if (cased === null) return null;
+      words.push(cased);
+    } else {
+      const name = SYMBOLS[piece];
+      if (name === undefined) return null;
+      words.push(name);
+    }
+  }
+  return words.join(" ");
+}
+
+/** The words of `text` as said, lowercased, with the literal words a spoken form could be heard as. */
+function literalClash(text: string): string | null {
+  const words = (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(" ");
+  const single = words.split(" ").find((word) => SPOKEN_WORDS.has(word));
+  if (single !== undefined) return single;
+  return SPOKEN_PHRASES.find((phrase) => ` ${words} `.includes(` ${phrase} `)) ?? null;
+}
+
+/** The spoken form of `text`, every character said, or why it has none that is unambiguous. */
+export function spokenForm(text: string): SpokenForm {
+  const out: string[] = [];
+  for (const token of text.split(/\s+/u).filter((token) => token !== "")) {
+    const said = spellToken(token);
+    if (said === null) return { ambiguous: `"${token}" has a character the voice has no name for` };
+    out.push(said);
+  }
+  const clash = literalClash(text);
+  if (clash !== null) return { ambiguous: `it has the word "${clash}", which could be heard as the character it names` };
+  return { spoken: out.join(" ") };
+}
