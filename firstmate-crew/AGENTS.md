@@ -50,7 +50,7 @@ cleared thread keeps against bb 0.52.0 with Claude Code 2.1.
 | `server/testing/` | `createFakeSdk` and the other fakes. |
 | `skills/fm/` | The `/fm` skill bb puts in every thread: it pipes the user's request, base64, into `tell --message-base64-stdin`. Its test is `server/fm-skill.test.ts`, because bb copies the skill's folder into threads whole. |
 | `templates/` | **Everything the plugin writes into the home**, laid out as it lands there, plus `messages/` (what the plugin says to the first mate) and `parts/` (pieces inside other files). The first mate's behaviour is `templates/data/charter.md`. |
-| `app/restart.tsx`, `app/succession.ts` | The split Restart button (board and settings) with "Restart with another agent" and its picker, Compact in the same menu on the board (`app/mate-actions.tsx` runs it), and the overlay that takes a window showing the previous first mate to the new one. |
+| `app/restart.tsx`, `app/succession.ts`, `app/stored-files.ts` | The split Restart button (board and settings) with "Restart with another agent" and its picker, Compact in the same menu on the board (`app/mate-actions.tsx` runs it), and the overlay that takes a window showing the previous first mate to the new one, where it opens the carried files bb may not show. |
 | `app/card-files.tsx` | A card's Files button and its list (a popover, a sheet on a phone), opening a file in bb's preview. |
 | `app.tsx`, `app/` | The "FirstMate" action tab (`experimental_tab`; `panel.tsx` branches on the thread), the board and cards, the settings section, the command palette entries (`commands.tsx`), the row under a crewmate's thread header (`crew-header.tsx`), and the overlay that expands watch notes in chat. `use-fleet.ts` is the board's one read. |
 | `app/intro.tsx`, `app/intro-store.ts`, `app/local-host.ts`, `app/folder-browser.tsx` | The first-run guide: the offer's toast and the setup dialog (an app overlay), the window's own state (open, "Later", which thread gets the board), the composer contribution that opens the FirstMate tab in the new first mate's pane, the desktop app's machine lookup for Browse, and the in-dialog folder browser. |
@@ -93,7 +93,10 @@ Do not break these; each was paid for.
   - The previous thread's persisted side-panel tabs (`threads.tabs`) are copied to the new one, with the
     thread ids inside them moved; its own terminals and side chats belong to it and stay
     (`tab-carry.ts`). Which tab is selected and whether the panel is open are per window, not in
-    `threads.tabs`.
+    `threads.tabs`. bb 0.52's window can miss stored tabs (repo `AGENTS.md`), so the window that follows
+    also opens the stored files its panel does not show, through `experimental_openFilePreview`, and then
+    selects FirstMate again (`BoardOpener`, `app/stored-files.ts`). Other carried tabs (another plugin's
+    tab, a browser page) have no SDK call to open them and show only if bb catches up.
   - The hand-over (`succession`: from, to, at) is stored and its tag invalidated, so every window learns
     of it. A window follows (`toThread` and the FirstMate tab) only when it showed the previous thread
     within the last 30 seconds (`app/succession.ts`), and never for a hand-over from before it loaded.

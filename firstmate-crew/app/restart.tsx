@@ -63,9 +63,12 @@ export function anotherAgentConfirmation(pick: { providerId: string; model: stri
   return `A new first mate starts from scratch in a new thread, on ${pick.model} (${pick.providerId}). Your crew move over to it and keep working, and the current first mate's thread is archived but stays readable. The records carry over.`;
 }
 
-/** Goes to the new first mate's thread, in place of the current view, and opens the FirstMate tab beside it. */
+/**
+ * Goes to the new first mate's thread, in place of the current view, and opens the FirstMate tab beside it,
+ * with the files the restart carried over from the previous thread's side panel (`stored-files.ts`).
+ */
 function goToMate(navigate: Pick<BbNavigate, "toThread">, threadId: string): void {
-  introStore.showBoardFor(threadId);
+  introStore.showBoardFor(threadId, { reopenFiles: true });
   navigate.toThread(threadId);
 }
 

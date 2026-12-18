@@ -90,7 +90,7 @@ describe("the Restart button", () => {
     expect(view.rpcCalls.find((call) => call.method === "mate.restart")?.input).toEqual({});
     expect(toastMock.success).toHaveBeenCalledWith("A new first mate is aboard.", { description: "2 crewmates moved over." });
     expect(view.navigateCalls).toEqual([{ method: "toThread", threadId: NEW }]);
-    expect(introStore.get().boardFor).toBe(NEW);
+    expect(introStore.get()).toMatchObject({ boardFor: NEW, reopenFiles: true });
   });
 
   it("stays where it is when this window was not showing the first mate", async () => {
@@ -247,7 +247,7 @@ describe("a window following the first mate", () => {
     await view.experimental_invalidateRpc([SUCCESSION_TAG]);
 
     await waitFor(() => expect(view.navigateCalls).toEqual([{ method: "toThread", threadId: NEW }]));
-    expect(introStore.get().boardFor).toBe(NEW);
+    expect(introStore.get()).toMatchObject({ boardFor: NEW, reopenFiles: true });
   });
 
   it("stays where it is when it was showing another thread", async () => {

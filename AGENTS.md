@@ -302,7 +302,13 @@ What a port only learns by running it:
   tabs }` and `threads.tabs.update({ threadId, expectedRevision, tabs })` replaces them (`bb thread tabs
   show|set`); copied to another thread, they show there when its panel opens. Some name a thread
   (`host-file-preview`, a terminal's target), so rewrite those. Whether the panel is open and which tab
-  is selected are each window's own, not stored (`firstmate-crew/server/tab-carry.ts`).
+  is selected are each window's own, not stored (`firstmate-crew/server/tab-carry.ts`). A window can miss
+  them, though (bb 0.52): it reads a thread's stored tabs once when the thread opens, and a read that lands
+  while the window is still syncing tabs of its own (the FirstMate tab just opened, say) is dropped. The
+  panel keeps only what the window opened until a later change to the stored tabs makes it read again. A
+  fresh load showed this with no plugin installed, and a slow link (bb Connect) makes it likely. To be sure
+  a window shows stored files, open them in it with `experimental_openFilePreview` (same file, same tab),
+  as `firstmate-crew/app/stored-files.ts` does.
 - **A thread event page is at most 100 rows.** `bb.sdk.threads.events.list` with a `limit` over 100 fails
   with "HTTP 400: Thread event limit cannot exceed 100" (bb 0.48.1, `THREAD_EVENT_LIST_PAGE_SIZE`); the
   typings take any string. Page with `beforeSeq` (newest first) or `afterSeq`, and make a test fake refuse
