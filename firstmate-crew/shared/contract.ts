@@ -65,6 +65,7 @@ export const rpcContract = {
   "mate.release": { input: Empty, output: Done },
   /** A new first mate in a new thread, on `agent` or else the previous first mate's own, with the crew moved to it. */
   "mate.restart": { input: z.object({ agent: AgentPickSchema.optional() }), output: RestartOutcomeSchema },
+  "mate.agent": { input: Empty, output: AgentPickSchema.nullable() },
   "mate.succession": { input: Empty, output: SuccessionSchema.nullable(), tags: () => [SUCCESSION_TAG] },
   "mate.compact": { input: Empty, output: Done },
   "mate.command": { input: z.object({ command: z.enum(["bearings"]), args: z.string() }), output: Done },

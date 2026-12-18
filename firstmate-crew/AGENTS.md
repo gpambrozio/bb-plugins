@@ -17,7 +17,9 @@ and 0.48.0; the Notify parent guard (0.8.0) against bb 0.48.1, with the same SDK
 against bb 0.48.1's bundled push-notifications plugin, read from its build (not staged live); a card's
 Files (0.12.0) against bb 0.50.1, shot live in the screenshot harness's dev bb; the crew header row, the
 settled event and the palette's callback context (0.13.0) against bb 0.51.0 and SDK 0.6.216, which it
-needs since 0.13.0 (unit-tested and built, not staged live).
+needs since 0.13.0 (unit-tested and built, not staged live); restart into a new thread (0.14.0) against bb
+0.52.0 and the same SDK, live in the screenshot harness's dev bb with its scripted agent, and what a
+cleared thread keeps against bb 0.52.0 with Claude Code 2.1.
 
 ## Orientation
 
@@ -25,12 +27,13 @@ needs since 0.13.0 (unit-tested and built, not staged live).
 | --- | --- |
 | `server.ts` | Wiring only: settings, the RPCs, `bb firstmate-crew`, the watch and autocompact services, the thread events that invalidate the `fleet` tag (created, active, idle, a pending interaction, a thread moving to or from the first mate, and `experimental_thread.settled`'s failed, archived and deleted), and the producer that invalidates it every `refreshSeconds` while a board or a crew header row watches. Every decision lives in `server/`. |
 | `shared/contract.ts`, `shared/types.ts` | The RPC contract (zod), the card and fleet shapes, the crew metadata keys, `STATE_DIR`. The app imports the contract as a value (`experimental_useRpcQuery` takes it), so it imports nothing from the SDK at run time. |
-| `server/mate.ts` | Launch, adopt, release, restart, compact, `askMate`; the `mate` lock; the stored id. |
+| `server/mate.ts` | Launch, adopt, release, compact, `askMate`; the `mate` lock; the stored id. |
+| `server/restart.ts`, `server/tab-carry.ts` | Restart: a new first mate in a new thread, the crew moved to it, the previous thread's side-panel tabs copied over and the previous thread archived; `mateAgent` for the picker. |
 | `server/crew.ts` | Steer, interrupt, end, relaunch, board note. |
 | `server/fleet.ts` | The first mate's children joined to backlog items on `task`; the seven columns; `ReportCache`. |
 | `server/cli.ts` | `bb firstmate-crew crew spawn` and `bb firstmate-crew tell` (words or `--message-base64`, always under the relay line). |
 | `server/bb-ports.ts`, `server/ports.ts` | The narrow `ThreadsPort` and `ProjectsPort` over `bb.sdk`, so everything else is tested against fakes. Where the machine rule below lives. |
-| `server/store.ts` | `bb.storage.kv`: the first mate's thread id, the switched-off watches, autocompact's marks and the first-run guide's state. Nothing else. |
+| `server/store.ts` | `bb.storage.kv`: the first mate's thread id, the last restart's hand-over (`succession`), the switched-off watches, autocompact's marks and the first-run guide's state. Nothing else. |
 | `server/settings.ts` | `bb.settings.define`: home directory, crew provider/model/reasoning, board refresh, quiet shipshape, and autocompact's six (on, thousands of tokens, idle minutes, for the first mate and for the crew). The token thresholds are set in thousands (`*KTokens`, ×1,000 in `autoCompactRules`) because bb's number field shows no thousands separators. |
 | `server/intro.ts` | The first-run guide's server half: whether this install is offered it (`considerIntro`, decided once), the home folder check, and `startIntro` (writes the home setting, launches with the first-session prompt). |
 | `server/quiet-shipshape.ts` | `mateQuietShipshape`: the no-op rule (`isNoOpReply`) and marking the first mate's no-op turn read. |
@@ -47,6 +50,7 @@ needs since 0.13.0 (unit-tested and built, not staged live).
 | `server/testing/` | `createFakeSdk` and the other fakes. |
 | `skills/fm/` | The `/fm` skill bb puts in every thread: it pipes the user's request, base64, into `tell --message-base64-stdin`. Its test is `server/fm-skill.test.ts`, because bb copies the skill's folder into threads whole. |
 | `templates/` | **Everything the plugin writes into the home**, laid out as it lands there, plus `messages/` (what the plugin says to the first mate) and `parts/` (pieces inside other files). The first mate's behaviour is `templates/data/charter.md`. |
+| `app/restart.tsx`, `app/succession.ts` | The split Restart button (board and settings) with "Restart with another agent" and its picker, and the overlay that takes a window showing the previous first mate to the new one. |
 | `app/card-files.tsx` | A card's Files button and its list (a popover, a sheet on a phone), opening a file in bb's preview. |
 | `app.tsx`, `app/` | The "FirstMate" action tab (`experimental_tab`; `panel.tsx` branches on the thread), the board and cards, the settings section, the command palette entries (`commands.tsx`), the row under a crewmate's thread header (`crew-header.tsx`), and the overlay that expands watch notes in chat. `use-fleet.ts` is the board's one read. |
 | `app/intro.tsx`, `app/intro-store.ts`, `app/local-host.ts`, `app/folder-browser.tsx` | The first-run guide: the offer's toast and the setup dialog (an app overlay), the window's own state (open, "Later", which thread gets the board), the composer contribution that opens the FirstMate tab in the new first mate's pane, the desktop app's machine lookup for Browse, and the in-dialog folder browser. |
@@ -69,12 +73,34 @@ Do not break these; each was paid for.
 - **One message to the first mate in flight at a time** from the app (the board's buttons, suggestions and
   the command palette share `app/send-gate.ts`), so a double press sends once.
 - **Restart and Compact are refused while the first mate is mid-turn** — they go only when the first mate
-  is idle or errored (buttons and server). Restart clears context on the same thread, so crew stay its
-  children and two first mates cannot exist.
+  is idle or errored (buttons and server).
+- **A restart is a new thread, never a cleared one** (0.14.0). `threads.clearContext` keeps a thread's own
+  settings, and Code Mode is decided once, on a thread's first message (the code-mode plugin's invariant),
+  so a cleared first mate never came back in Code Mode; on bb 0.52 a clear does end the old process, so
+  the next turn gets the current Claude Code. A new thread gets everything a new thread gets, and any
+  agent. `server/restart.ts` holds the order; what must stay true:
+  - It runs under the `mate` lock, and the new thread's id is stored before anything else changes. A
+    failed store write archives the new thread again, so two first mates cannot exist.
+  - The crew (live children, hidden ones too) are listed *before* the spawn and moved
+    (`threads.update({ parentThreadId })`) right after the store write, in parallel, beside the tab copy,
+    to keep the gap small. bb tells each parent about each move.
+  - A crewmate that ended a turn between the start of the restart and its own move may have reported to
+    the previous thread; the new first mate is sent `messages/restart-missed.md` naming them, and its
+    "take the helm" sweep reads every crewmate anyway.
+  - bb's archive takes a thread's children and the threads whose lifecycle it owns. The previous thread
+    is archived only when `childIds` and `threads.experimental_listCascade` are both empty after the
+    moves; otherwise it is kept, with a warning. A crewmate that could not be moved stays under it.
+  - The previous thread's persisted side-panel tabs (`threads.tabs`) are copied to the new one, with the
+    thread ids inside them moved; its own terminals and side chats belong to it and stay
+    (`tab-carry.ts`). Which tab is selected and whether the panel is open are per window, not in
+    `threads.tabs`.
+  - The hand-over (`succession`: from, to, at) is stored and its tag invalidated, so every window learns
+    of it. A window follows (`toThread` and the FirstMate tab) only when it showed the previous thread
+    within the last 30 seconds (`app/succession.ts`), and never for a hand-over from before it loaded.
 - **Launch and adopt run under the `mate` lock**, and a launch that fails after the project exists stores
   no id. A launch spawns the first mate with `pinned: true` (bb 0.45), so nothing can fail between the
-  spawn and storing its id; there is no separate pin call. Adopt does not pin, and restart keeps the
-  same thread and so its pin.
+  spawn and storing its id; there is no separate pin call. Adopt does not pin; a restart's new thread is
+  spawned pinned too.
 - **Only a thread whose workspace is the home can be adopted** (compared by real path, on the bb server's
   machine). The charter is the home's `AGENTS.md`, and the board opens home files through the first
   mate's environment, so a first mate working elsewhere would see neither.
@@ -196,7 +222,7 @@ Do not break these; each was paid for.
   lock), and leaves the same mark before it asks bb to compact first; the check's
   compaction reads the mark again under the lock. So the check, another message, a launch, an adoption or
   a release that holds the lock first is respected, and one idle stretch is compacted once. Nothing that
-  sends through `compact-first.ts` may hold the lock (restart sends directly). When `threads.context` carries bb's `compactionOfferAt` (bb 0.47,
+  sends through `compact-first.ts` may hold the lock (a restart's prompt goes with its spawn). When `threads.context` carries bb's `compactionOfferAt` (bb 0.47,
   behind its `compactExpiredCache` experiment), that cache deadline replaces the idle minutes; the token
   threshold and every at-rest rule stay. A marked thread is skipped until `turn/started` events after it show a
   turn of its own — two when bb accepted, because the compaction is itself a turn, one when it refused.
@@ -268,8 +294,8 @@ Do not break these; each was paid for.
   that thread is gone. Adopting any thread and Release forget it too, so a released thread is never taken
   back. A reload forgets it; the thread can still be adopted from its tab.
 - **The first-session prompt is only the guide's.** `templates/messages/first-session.md` follows the
-  opening in the guide's launch (`LaunchOptions.firstSession`); a launch from settings and a restart send
-  the opening alone.
+  opening in the guide's launch (`LaunchOptions.firstSession`); a launch from settings sends the opening
+  alone, and a restart the opening and `messages/restart-note.md`.
 - **Nothing throws into the server's event loop.** Services and listeners catch and log per tick;
   everything is released in `bb.onDispose`.
 - **Server code logs only through the injected `Log` (`server/log.ts`), wired to `bb.log`**, never
@@ -469,6 +495,10 @@ charter tells the first mate to always pass `--title`.
   restart or plugin reload. Settings changes do not reload a plugin.
 - **The board UI has not yet been looked at** wide and narrow, light and dark. The live run had no display;
   everything behind it was driven over RPC.
+- **A restart follows only windows that showed the previous thread**, by what bb tells a plugin: the
+  composers on screen. A window that had it in a split pane is moved as a whole (`toThread` replaces the
+  current view; the SDK cannot replace one pane), and a window that never showed it stays put.
+  Terminals and side chats on the previous thread cannot move: they run in that thread.
 - **A stored first-mate id that no longer resolves** ("first mate gone") and a captain-edited outdated
   charter were not staged live; both are unit-tested.
 

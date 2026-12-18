@@ -44,6 +44,7 @@ beforeAll(async () => {
     radixAlertDialog: await import("@radix-ui/react-alert-dialog"),
     radixDialog: await import("@radix-ui/react-dialog"),
     radixPopover: await import("@radix-ui/react-popover"),
+    radixDropdownMenu: await import("@radix-ui/react-dropdown-menu"),
     // A bundle whose bb shims zod for plugin apps reads it from here too, as one built while shooting the
     // screenshots did.
     zod: await import("zod"),

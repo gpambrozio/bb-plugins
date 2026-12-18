@@ -7,7 +7,7 @@ import { CREW_METADATA, type ThreadStatus } from "../shared/types";
 import { readOpening } from "./home";
 import { MATE_TITLE, type MateDeps } from "./mate";
 import type { AgentPick, PanelTab } from "./ports";
-import { restartMate, type RestartOptions } from "./restart";
+import { mateAgent, restartMate, type RestartOptions } from "./restart";
 import { defaultSettings, type FirstmateSettings } from "./settings";
 import type { Store, Succession } from "./store";
 import { TEMPLATES, message } from "./templates";
@@ -55,6 +55,25 @@ function spawnedMate(threads: FakeThreads) {
   expect(threads.spawned).toHaveLength(1);
   return threads.spawned[0]!;
 }
+
+describe("mateAgent", () => {
+  it("reads the first mate's agent", async () => {
+    const { deps } = await setup();
+    expect(await mateAgent(deps)).toEqual(OPUS);
+  });
+
+  it("is null with no first mate aboard", async () => {
+    const { deps, store } = await setup();
+    await store.setMateThreadId(null);
+    expect(await mateAgent(deps)).toBeNull();
+  });
+
+  it("says what failed when bb cannot be read", async () => {
+    const { deps, threads } = await setup();
+    threads.failNext("agent", new Error("HTTP 500"));
+    await expect(mateAgent(deps)).rejects.toThrow("The first mate's agent could not be read: HTTP 500");
+  });
+});
 
 describe("restartMate refuses", () => {
   for (const status of ["active", "starting", "pending", "stopping"] as const) {

@@ -10,7 +10,8 @@ You tell the first mate what you want done; it sends each task to a worker, a bb
 - **Where things stand, on demand.** Bearings gives the state of everything, from the board or the command palette.
 - **Next steps as buttons.** The first mate offers what you will probably want next; pressing one sends it as if you had typed it.
 - **/fm from any thread.** Type `/fm` and a request in any thread, and the first mate gets it word for word with that thread's id, project and branch.
-- **Autocompact, if you want it.** Switch it on for the first mate, the crew or both, and a conversation that has sat idle long enough with a large context is compacted, so the next turn does not resend all of it.- **Compact and Restart on the board.** Compact frees room in the first mate's conversation. Restart starts it afresh on the same thread; its records and the workers carry over.
+- **Autocompact, if you want it.** Switch it on for the first mate, the crew or both, and a conversation that has sat idle long enough with a large context is compacted, so the next turn does not resend all of it.
+- **Compact and Restart on the board.** Compact frees room in the first mate's conversation. Restart starts a new first mate in a new thread, on the same agent or another; the workers move over to it.
 - **Quiet shipshape, if you want it.** No notification when the first mate's whole reply is "Captain, shipshape."
 
 ## How it works

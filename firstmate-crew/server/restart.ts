@@ -64,6 +64,16 @@ function plural(count: number, one: string, many: string): string {
 /** One crewmate's move: when it was done, by the clock, or why it failed. */
 type Move = { id: string; ok: true; at: number } | { id: string; ok: false; error: string };
 
+/**
+ * The agent the first mate runs on, for "Restart with another agent" to start from; null when there is no
+ * first mate or bb does not say.
+ */
+export async function mateAgent(deps: MateDeps): Promise<AgentPick | null> {
+  const mate = await resolveMate(deps);
+  if (mate === null) return null;
+  return step("The first mate's agent could not be read", () => deps.threads.agent(mate.id));
+}
+
 export function restartMate(deps: MateDeps, options: RestartOptions = {}): Promise<RestartOutcome> {
   const now = options.now ?? Date.now;
   return withMateLock(async () => {

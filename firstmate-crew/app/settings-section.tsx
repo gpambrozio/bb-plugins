@@ -2,7 +2,7 @@
  * FirstMate's section in the plugin's settings page, under the host-rendered settings form: where the
  * first mate stands, and launching, restarting or releasing it.
  *
- * Restart ends the first mate's conversation and starts a fresh one from the records; release lets go of
+ * Restart starts a new first mate in a new thread and moves the crew to it (`restart.tsx`); release lets go of
  * the thread without touching it, and the crew keeps running.
  */
 import { experimental_ProviderModelPicker as ProviderModelPicker, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
@@ -15,12 +15,13 @@ import type { rpcContract } from "../server";
 import { ConfirmDialog } from "./confirm-dialog";
 import { STATUS_WORDS } from "./format";
 import { openIntro } from "./intro-store";
-import { RESTART_CONFIRMATION, isBetweenTurns } from "./mate-actions";
+import { isBetweenTurns } from "./mate-actions";
 import { reportError } from "./notify";
+import { RestartButton } from "./restart";
 import { useDefaultPick } from "./use-default-pick";
 import { useFleet } from "./use-fleet";
 
-type Asking = "restart" | "release" | null;
+type Asking = "release" | null;
 
 export function SettingsSection() {
   const rpc = useRpc<typeof rpcContract>();
@@ -94,23 +95,13 @@ export function SettingsSection() {
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={busy || !isBetweenTurns(mate.status)} onClick={() => setAsking("restart")}>
-            Restart
-          </Button>
+          <RestartButton disabled={busy || !isBetweenTurns(mate.status)} onChanged={reload} />
           <Button variant="outline" disabled={busy} onClick={() => setAsking("release")}>
             Release
           </Button>
         </div>
       )}
 
-      <ConfirmDialog
-        open={asking === "restart"}
-        onOpenChange={(open) => !open && setAsking(null)}
-        title={RESTART_CONFIRMATION.title}
-        description={RESTART_CONFIRMATION.description}
-        confirmLabel={RESTART_CONFIRMATION.confirmLabel}
-        onConfirm={() => run(() => rpc.call("mate.restart", {}), RESTART_CONFIRMATION.success)}
-      />
       <ConfirmDialog
         open={asking === "release"}
         onOpenChange={(open) => !open && setAsking(null)}

@@ -5,6 +5,26 @@ Notable changes to `firstmate`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.14.0
+
+### Added
+
+- **Restart with another agent.** The arrow beside Restart opens a menu with **Restart with another
+  agent**: pick the provider, model and reasoning, confirm, and the new first mate starts on that agent.
+
+### Changed
+
+- **Restart starts a new first mate in a new thread.** It used to clear the first mate's conversation on
+  the same thread, which kept parts of the old session: a first mate restarted that way did not come back
+  in Code Mode, and could keep running an older Claude Code. Now a restart is a brand-new session on the
+  current Claude Code, in Code Mode when your setup turns it on for new threads. Your workers move over to
+  the new first mate and keep reporting to it, and the old thread is archived but stays readable (it is
+  kept, and you are told why, if archiving it would take anything with it).
+- **A restart brings your view along.** Files and other tabs open beside the old first mate open beside
+  the new one, and a window that was showing the old first mate moves to the new one with the board open.
+- **A worker that finished during the move is not missed.** If one ends its turn while the crew is moving
+  over, the new first mate is told to look at it.
+
 ## 0.13.0
 
 FirstMate now needs bb 0.51 or newer. On bb 0.47 to 0.50 it stays at 0.12.

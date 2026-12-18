@@ -18,7 +18,7 @@ everything that existed only because Paseo lacked native supervision or a chat U
 | Where the first mate and board live | **bb-native, thin.** The first mate is an ordinary pinned bb thread you chat with in bb's own chat. The board is a `threadPanelAction` tab. No dedicated nav panel. |
 | Files view | **Dropped.** The first mate's workspace is the home, so bb's own file panel opens and edits it. |
 | Crew dispatch | **A plugin CLI** — `bb firstmate crew spawn` — for the one crew-specific step; plain `bb thread …` for everything else. |
-| Restart | `threads.clearContext` on the same thread, then the opening + restart note. |
+| Restart | `threads.clearContext` on the same thread, then the opening + restart note. *Superseded in 0.14.0: a new thread, the crew moved to it (`firstmate-crew/AGENTS.md`).* |
 | End on a card | Archives. Immediate when the task is in the backlog's Done; otherwise a confirmation naming the worktree's removal. |
 | Watches | Plugin-owned runner (built-in automations run a stored snapshot and do not deliver output to a thread). |
 | `bb.host` | Not used. The home and watch scripts live on the bb server's machine. Recorded in `firstmate/AGENTS.md`. |
@@ -27,7 +27,7 @@ everything that existed only because Paseo lacked native supervision or a chat U
 
 - **Supervision.** A child thread notifies its parent when a turn completes, fails or is interrupted —
   Paseo's `notifyOnFinish`, and the reason the heartbeat goes.
-- **Restart keeps the crew.** Clearing context keeps the thread id, so children stay children.
+- **Restart keeps the crew.** Clearing context keeps the thread id, so children stay children. *(Until 0.14.0, which restarts into a new thread and re-parents the crew with `threads.update`.)*
 - **Crew operations.** `tell` (steers by default), `stop`, `compact`, `markRead`, context usage,
   interactions (questions, permissions, plans), attachments.
 - **The chat.** Transcript, composer, question forms, the context meter, a worker's live view.
@@ -121,6 +121,8 @@ Under the `mate` lock; refused when a stored first mate still resolves.
 the thread and its crew are untouched.
 
 ### Restart
+
+*Superseded in 0.14.0: a restart starts a new thread and moves the crew to it; see `firstmate-crew/AGENTS.md`.*
 
 Refused unless the first mate is idle (button and server both). `threads.clearContext`, then send the
 opening followed by `messages/restart-note.md`. Same thread id: crew stay its children and keep

@@ -33,7 +33,7 @@ import {
   type MateDeps,
 } from "./server/mate";
 import type { ProjectsPort, ThreadsPort } from "./server/ports";
-import { restartMate } from "./server/restart";
+import { mateAgent, restartMate } from "./server/restart";
 import { quietShipshape } from "./server/quiet-shipshape";
 import { serialized } from "./server/serialize";
 import { sharedLoop } from "./server/shared-loop";
@@ -406,6 +406,7 @@ export default async function plugin(bb: BbPluginApi) {
       publishFleet();
       return outcome;
     },
+    "mate.agent": () => mateAgent(deps),
     "mate.succession": () => store.succession(),
     "mate.compact": async () => {
       await compactMate(deps);
