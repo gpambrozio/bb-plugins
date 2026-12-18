@@ -7,10 +7,11 @@
 import type { PluginBbSdk } from "@get-bb/plugin-sdk";
 
 import { canonicalPath } from "./files";
-import { CompactFirstRefused, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort } from "./ports";
+import { CompactFirstRefused, type PanelTab, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort } from "./ports";
 
 type SpawnRequest = Parameters<PluginBbSdk["threads"]["spawn"]>[0];
 type ReasoningLevel = NonNullable<SpawnRequest["reasoningLevel"]>;
+type SdkPanelTabs = Parameters<PluginBbSdk["threads"]["tabs"]["update"]>[0]["tabs"];
 
 /** The fields of a bb thread row the plugin reads; `threads.get` and `threads.list` rows both have them. */
 interface ThreadRow extends ThreadInfo {
@@ -179,6 +180,37 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
       }
       return rows.filter(isLive).map(toInfo);
     },
+    async childIds(parentId) {
+      const ids: string[] = [];
+      for (let offset = 0; ; offset += THREAD_PAGE) {
+        const page = await sdk.threads.list({ parentThreadId: parentId, archived: false, includeHidden: true, limit: THREAD_PAGE, offset });
+        ids.push(...page.filter(isLive).map((row) => row.id));
+        if (page.length < THREAD_PAGE) break;
+      }
+      return ids;
+    },
+    async setParent(id, parentId) {
+      await sdk.threads.update({ threadId: id, parentThreadId: parentId });
+    },
+    async archiveTakes(id) {
+      const { threads } = await sdk.threads.experimental_listCascade({ threadIds: [id], action: "archive" });
+      return threads.find((row) => row.threadId === id)?.cascadeThreadIds ?? [];
+    },
+    async agent(id) {
+      const row = await nullIfNotFound(sdk.threads.get({ threadId: id }));
+      if (row === null || !isLive(row)) return null;
+      const options = await sdk.threads.defaultExecutionOptions({ threadId: id });
+      if (options === null) return null;
+      return { providerId: row.providerId, model: options.model, reasoningLevel: options.reasoningLevel };
+    },
+    async panelTabs(id) {
+      const { revision, tabs } = await sdk.threads.tabs.get({ threadId: id });
+      return { revision, tabs: tabs as PanelTab[] };
+    },
+    async setPanelTabs(id, revision, tabs) {
+      // bb's own descriptors, read from `tabs.get` and changed only in the thread ids they name.
+      await sdk.threads.tabs.update({ threadId: id, expectedRevision: revision, tabs: tabs as unknown as SdkPanelTabs });
+    },
     async metadata(id) {
       return sdk.threads.getPluginMetadata({ threadId: id });
     },
@@ -285,9 +317,6 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
     },
     async archive(id) {
       await sdk.threads.archive({ threadId: id });
-    },
-    async clearContext(id) {
-      await sdk.threads.clearContext({ threadId: id });
     },
     async compact(id) {
       await sdk.threads.compact({ threadId: id });

@@ -35,6 +35,7 @@ export const TEMPLATES = {
   firstSession: "messages/first-session.md",
   relaunch: "messages/relaunch.md",
   restartNote: "messages/restart-note.md",
+  restartMissed: "messages/restart-missed.md",
   watchOutput: "messages/watch-output.md",
   watchFailed: "messages/watch-failed.md",
   watchDropped: "messages/watch-dropped.md",

@@ -16,7 +16,6 @@ import {
   releaseMate,
   requireMate,
   resolveMate,
-  restartMate,
   type MateDeps,
 } from "./mate";
 import { defaultSettings, type FirstmateSettings } from "./settings";
@@ -163,46 +162,6 @@ describe("resolveMate", () => {
     await store.setMateThreadId(archived.id);
     expect(await resolveMate(deps)).toBeNull();
   });
-});
-
-describe("restartMate", () => {
-  const MID_TURN: ThreadStatus[] = ["active", "starting", "pending", "stopping"];
-
-  for (const status of MID_TURN) {
-    it(`restart refuses mid-turn (${status})`, async () => {
-      const { threads, store, deps } = await setup();
-      const mate = threads.add({ status });
-      await store.setMateThreadId(mate.id);
-
-      await expect(restartMate(deps)).rejects.toThrow("Restart refused: the first mate is mid-turn.");
-      expect(threads.callsTo("clearContext")).toEqual([]);
-      expect(threads.sent).toEqual([]);
-    });
-  }
-
-  it("restart refuses when no first mate is aboard", async () => {
-    const { threads, deps } = await setup();
-
-    await expect(restartMate(deps)).rejects.toThrow("No first mate aboard.");
-    expect(threads.calls).toEqual([]);
-  });
-
-  for (const status of ["idle", "error"] as const) {
-    it(`restart clears context then sends opening + restart note with mode auto (${status})`, async () => {
-      const { home, threads, store, deps } = await setup();
-      const mate = threads.add({ status });
-      await store.setMateThreadId(mate.id);
-
-      await restartMate(deps);
-
-      const mutations = threads.calls.filter((call) => call.method === "clearContext" || call.method === "send");
-      expect(mutations.map((call) => call.method)).toEqual(["clearContext", "send"]);
-      expect(threads.callsTo("clearContext")).toEqual([[mate.id]]);
-      const expected = `${await readOpening(home)}\n\n${await message(TEMPLATES.restartNote)}`;
-      expect(threads.sent).toEqual([{ id: mate.id, text: expected, mode: "auto" }]);
-      expect(await store.mateThreadId()).toBe(mate.id);
-    });
-  }
 });
 
 describe("compactMate", () => {

@@ -28,6 +28,16 @@ export type IntroState = "offered" | "done" | "dismissed" | "settled";
 
 const INTRO_STATES: readonly IntroState[] = ["offered", "done", "dismissed", "settled"];
 
+/**
+ * The last restart's hand-over: the first mate in thread `from` was replaced by a new one in thread `to`,
+ * at `at` (epoch milliseconds). Every window reads it to follow the first mate to its new thread.
+ */
+export interface Succession {
+  from: string;
+  to: string;
+  at: number;
+}
+
 export interface Store {
   mateThreadId(): Promise<string | null>;
   /** `null` forgets the first mate. */
@@ -45,6 +55,9 @@ export interface Store {
   /** Null until the guide has been considered for this install. */
   introState(): Promise<IntroState | null>;
   setIntroState(state: IntroState): Promise<void>;
+  /** The last restart's hand-over, or null when there has been none. */
+  succession(): Promise<Succession | null>;
+  setSuccession(succession: Succession): Promise<void>;
 }
 
 const MATE_THREAD_ID = "mateThreadId";
@@ -52,6 +65,13 @@ const DISABLED_WATCHES = "disabledWatches";
 /** One key per thread, so a large crew never meets kv's 256 KB limit on one value. */
 const COMPACTION_PREFIX = "autoCompaction:";
 const INTRO_STATE = "introState";
+const SUCCESSION = "succession";
+
+function isSuccession(value: unknown): value is Succession {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.from === "string" && typeof record.to === "string" && typeof record.at === "number";
+}
 
 function isMark(value: unknown): value is CompactionMark {
   if (typeof value !== "object" || value === null) return false;
@@ -98,6 +118,13 @@ export function createStore(kv: PluginKvStorage): Store {
     },
     async setIntroState(state) {
       await kv.set(INTRO_STATE, state);
+    },
+    async succession() {
+      const value = await kv.get<unknown>(SUCCESSION);
+      return isSuccession(value) ? { from: value.from, to: value.to, at: value.at } : null;
+    },
+    async setSuccession(succession) {
+      await kv.set(SUCCESSION, succession);
     },
   };
 }

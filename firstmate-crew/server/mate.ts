@@ -1,6 +1,6 @@
 /**
- * The first mate: launching one, adopting one, releasing it, restarting it, and carrying the
- * captain's words to it.
+ * The first mate: launching one, adopting one, releasing it, and carrying the captain's words to it.
+ * Restarting it, which starts a new first mate in a new thread, is `restart.ts`.
  *
  * The plugin never dispatches a crewmate. It gives the first mate a home and a charter and starts it
  * there; from then on the first mate owns intake, dispatch and supervision, with bb's own tools.
@@ -70,8 +70,8 @@ function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Runs one step of a launch, naming the step in the error when it fails. */
-async function step<T>(what: string, run: () => Promise<T>): Promise<T> {
+/** Runs one step of a launch or restart, naming the step in the error when it fails. */
+export async function step<T>(what: string, run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
@@ -108,7 +108,7 @@ export async function activeHome(deps: MateDeps): Promise<string> {
 }
 
 /** The home, created if missing and prepared (`home.ts`) with the current settings. */
-async function readyHome(settings: FirstmateSettings, home: string = homePath(settings.homeDirectory)): Promise<string> {
+export async function readyHome(settings: FirstmateSettings, home: string = homePath(settings.homeDirectory)): Promise<string> {
   await step(`The home ${home} could not be prepared`, async () => {
     await mkdir(home, { recursive: true });
     await prepareHome(home, homeConfig(settings));
@@ -281,26 +281,6 @@ export function releaseMate(deps: MateDeps): Promise<void> {
  */
 export function restartNote(): Promise<string> {
   return message(TEMPLATES.restartNote);
-}
-
-/**
- * Clears the first mate's context and starts it over with the opening and the restart note, on the
- * same thread: crew stay its children and keep notifying it, and two first mates cannot exist. The
- * home is prepared again first, so the charter carries the current settings. Refused unless the first
- * mate is idle or failed — a turn cut off halfway through a dispatch can leave a crewmate the records
- * never heard of.
- */
-export function restartMate(deps: MateDeps): Promise<void> {
-  return serialized(MATE_LOCK, async () => {
-    const mate = await resolveMate(deps);
-    if (mate === null) throw new Error("No first mate aboard.");
-    if (mate.status !== "idle" && mate.status !== "error") throw new Error("Restart refused: the first mate is mid-turn.");
-    // The first mate's own home, not the setting: it may name another home since the launch.
-    const home = await readyHome(await deps.settings(), await activeHome(deps));
-    const text = `${await readOpening(home)}\n\n${await restartNote()}`;
-    await deps.threads.clearContext(mate.id);
-    await deps.threads.send(mate.id, text, "auto");
-  });
 }
 
 /**

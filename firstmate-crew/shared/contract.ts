@@ -21,6 +21,22 @@ const ThreadRef = z.object({ threadId: z.string().min(1) });
 export const FLEET_TAG = "fleet";
 /** The tag `intro.status` reads carry; invalidated whenever the first-run guide's state may have changed. */
 export const INTRO_TAG = "intro";
+/** The tag `mate.succession` reads carry; invalidated when a restart hands the first mate's place to a new thread. */
+export const SUCCESSION_TAG = "succession";
+
+/** An agent to start a first mate on: provider, model, and a reasoning level the model lists. */
+const AgentPickSchema = z.object({ providerId: z.string().min(1), model: z.string().min(1), reasoningLevel: z.string().optional() });
+
+/** What a restart did: the new first mate's thread, the previous one's, the crew moved, and what went wrong. */
+export const RestartOutcomeSchema = z.object({
+  threadId: z.string(),
+  previousThreadId: z.string(),
+  moved: z.number().int().nonnegative(),
+  warnings: z.array(z.string()),
+});
+
+/** The last restart's hand-over: the first mate moved from thread `from` to thread `to` at `at` (epoch ms). */
+export const SuccessionSchema = z.object({ from: z.string(), to: z.string(), at: z.number() });
 
 export const rpcContract = {
   "fleet.load": { input: Empty, output: FleetSchema, tags: () => [FLEET_TAG] },
@@ -47,7 +63,9 @@ export const rpcContract = {
   },
   "mate.adopt": { input: ThreadRef, output: Done },
   "mate.release": { input: Empty, output: Done },
-  "mate.restart": { input: Empty, output: Done },
+  /** A new first mate in a new thread, on `agent` or else the previous first mate's own, with the crew moved to it. */
+  "mate.restart": { input: z.object({ agent: AgentPickSchema.optional() }), output: RestartOutcomeSchema },
+  "mate.succession": { input: Empty, output: SuccessionSchema.nullable(), tags: () => [SUCCESSION_TAG] },
   "mate.compact": { input: Empty, output: Done },
   "mate.command": { input: z.object({ command: z.enum(["bearings"]), args: z.string() }), output: Done },
   "mate.ask": { input: z.object({ text: z.string().min(1) }), output: Done },

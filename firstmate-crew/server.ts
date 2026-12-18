@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
-import { FLEET_TAG, INTRO_TAG, rpcContract } from "./shared/contract";
+import { FLEET_TAG, INTRO_TAG, rpcContract, SUCCESSION_TAG } from "./shared/contract";
 import { STATE_DIR } from "./shared/types";
 import { AUTOCOMPACT_INTERVAL_MS, checkAutoCompact, FailureLog } from "./server/autocompact";
 import { bbProjects, bbThreads } from "./server/bb-ports";
@@ -29,11 +29,11 @@ import {
   launchMate,
   releaseMate,
   resolveMate,
-  restartMate,
   withMateLock,
   type MateDeps,
 } from "./server/mate";
 import type { ProjectsPort, ThreadsPort } from "./server/ports";
+import { restartMate } from "./server/restart";
 import { quietShipshape } from "./server/quiet-shipshape";
 import { serialized } from "./server/serialize";
 import { sharedLoop } from "./server/shared-loop";
@@ -397,10 +397,16 @@ export default async function plugin(bb: BbPluginApi) {
       publishFleet();
       return null;
     },
-    "mate.restart": async () => {
-      await restartMate(deps);
-      return null;
+    "mate.restart": async ({ agent }) => {
+      const outcome = await restartMate(deps, {
+        ...(agent === undefined ? {} : { agent }),
+        onSuccession: () => bb.rpc.experimental_invalidate([SUCCESSION_TAG]),
+      });
+      for (const warning of outcome.warnings) bb.log.warn(`Restart: ${warning}`);
+      publishFleet();
+      return outcome;
     },
+    "mate.succession": () => store.succession(),
     "mate.compact": async () => {
       await compactMate(deps);
       return null;

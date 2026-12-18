@@ -226,11 +226,19 @@ describe("the messages to the first mate", () => {
     expect(agents).toMatch(/^<!-- Written by the FirstMate plugin for bb from data\/charter\.md/);
   });
 
-  it("the restart note keeps no heartbeat and says the crew still report to it", async () => {
+  it("the restart note keeps no heartbeat, says it is a new thread and that the crew are moved over to report to it", async () => {
     const text = await message(TEMPLATES.restartNote);
     expect(text).not.toMatch(/heartbeat/i);
-    expect(text).toContain("still your child threads");
-    expect(text).toContain("still report to you");
+    expect(text).toContain("a fresh start in a new thread");
+    expect(text).toContain("Your crew are being moved over to you from your previous thread");
+    expect(text).toContain("they report to you");
+  });
+
+  it("the restart's missed-report note lists the crew and points at taking the helm", async () => {
+    const text = await message(TEMPLATES.restartMissed, { crew: "- Fix login (thread: thr_w)" });
+    expect(text).toContain("bb may have told your previous thread instead of you");
+    expect(text).toContain("- Fix login (thread: thr_w)");
+    expect(text).toContain("section 3");
   });
 
   it("the board note is a <firstmate-board> note naming the crewmate and the captain's words", async () => {

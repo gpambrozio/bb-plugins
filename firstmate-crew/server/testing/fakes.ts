@@ -8,7 +8,10 @@ import type { PluginKvStorage } from "@get-bb/plugin-sdk";
 
 import type { Log } from "../log";
 import type {
+  AgentPick,
   ContextUsage,
+  PanelTab,
+  PanelTabs,
   ProjectsPort,
   ReadState,
   RestState,
@@ -52,6 +55,10 @@ export class FakeThreads implements ThreadsPort {
   private readonly reads = new Map<string, ReadState>();
   /** What `restState` adds to a thread's status; absent fields are at rest. */
   private readonly rest = new Map<string, Partial<Omit<RestState, "status" | "parentThreadId">>>();
+  private readonly agents = new Map<string, AgentPick>();
+  /** Threads bb hides from its lists unless asked: still children, still archived with their parent. */
+  private readonly hidden = new Set<string>();
+  private readonly tabs = new Map<string, PanelTabs>();
   private nextSeq = 1;
   private nextId = 1;
   private clock = 1_000;
@@ -143,6 +150,26 @@ export class FakeThreads implements ThreadsPort {
     else this.usages.set(id, { ...usage });
   }
 
+  /** The agent a thread runs, as `agent` reports it; a thread never given one answers null. */
+  setAgent(id: string, agent: AgentPick): void {
+    this.agents.set(id, { ...agent });
+  }
+
+  /** Marks a thread hidden, as a helper a plugin spawned with `visibility: "hidden"` is. */
+  setHidden(id: string): void {
+    this.hidden.add(id);
+  }
+
+  /** A thread's side-panel tabs, as the captain left them open; never set, it has none at revision 0. */
+  setTabs(id: string, tabs: PanelTab[], revision = 1): void {
+    this.tabs.set(id, { revision, tabs: structuredClone(tabs) });
+  }
+
+  /** The thread's side-panel tabs now. */
+  tabsOf(id: string): PanelTabs {
+    return structuredClone(this.tabs.get(id) ?? { revision: 0, tabs: [] });
+  }
+
   /** Archives without recording a call, as the captain archiving it in bb would. */
   archiveNow(id: string): void {
     this.update(id, { archivedAt: this.clock++ });
@@ -188,6 +215,56 @@ export class FakeThreads implements ThreadsPort {
     return [...this.threads.values()]
       .filter((thread) => thread.parentThreadId === parentId && thread.archivedAt === null)
       .map((thread) => ({ ...thread }));
+  }
+
+  async childIds(parentId: string): Promise<string[]> {
+    this.record("childIds", parentId);
+    await this.settle("childIds", undefined);
+    this.throwIfFailing("childIds");
+    return [...this.threads.values()].filter((thread) => thread.parentThreadId === parentId && thread.archivedAt === null).map((thread) => thread.id);
+  }
+
+  async setParent(id: string, parentId: string): Promise<void> {
+    this.record("setParent", id, parentId);
+    await this.settle("setParent", undefined);
+    this.throwIfFailing("setParent");
+    this.require(id);
+    this.update(id, { parentThreadId: parentId });
+  }
+
+  async archiveTakes(id: string): Promise<string[]> {
+    this.record("archiveTakes", id);
+    await this.settle("archiveTakes", undefined);
+    this.throwIfFailing("archiveTakes");
+    // bb leaves hidden threads out of this list, though its archive takes them too.
+    return this.liveChildren(id)
+      .filter((child) => !this.hidden.has(child))
+      .flatMap((child) => [child, ...this.liveChildren(child)]);
+  }
+
+  async agent(id: string): Promise<AgentPick | null> {
+    this.record("agent", id);
+    await this.settle("agent", undefined);
+    this.throwIfFailing("agent");
+    const thread = this.threads.get(id);
+    const agent = this.agents.get(id);
+    return thread === undefined || thread.archivedAt !== null || agent === undefined ? null : { ...agent };
+  }
+
+  async panelTabs(id: string): Promise<PanelTabs> {
+    this.record("panelTabs", id);
+    await this.settle("panelTabs", undefined);
+    this.throwIfFailing("panelTabs");
+    return this.tabsOf(id);
+  }
+
+  async setPanelTabs(id: string, revision: number, tabs: PanelTab[]): Promise<void> {
+    this.record("setPanelTabs", id, revision, tabs);
+    await this.settle("setPanelTabs", undefined);
+    this.throwIfFailing("setPanelTabs");
+    const current = this.tabsOf(id);
+    if (current.revision !== revision) throw new Error(`HTTP 409: tab revision ${revision} is stale (now ${current.revision})`);
+    this.tabs.set(id, { revision: revision + 1, tabs: structuredClone(tabs) });
   }
 
   async metadata(id: string): Promise<Record<string, unknown>> {
@@ -291,17 +368,13 @@ export class FakeThreads implements ThreadsPort {
 
   async archive(id: string): Promise<void> {
     this.record("archive", id);
-    await tick();
+    await this.settle("archive", undefined);
     this.throwIfFailing("archive");
     this.require(id);
-    this.update(id, { archivedAt: this.clock++ });
-  }
-
-  async clearContext(id: string): Promise<void> {
-    this.record("clearContext", id);
-    await tick();
-    this.throwIfFailing("clearContext");
-    this.require(id);
+    // As bb does: archiving a thread archives every child under it that is not archived yet.
+    const archiving = [id];
+    for (let index = 0; index < archiving.length; index += 1) archiving.push(...this.liveChildren(archiving[index]!));
+    for (const thread of archiving) this.update(thread, { archivedAt: this.clock++ });
   }
 
   async compact(id: string): Promise<void> {
@@ -409,6 +482,10 @@ export class FakeThreads implements ThreadsPort {
   private update(id: string, fields: Partial<ThreadInfo>): void {
     const thread = this.require(id);
     this.threads.set(id, { ...thread, ...fields, updatedAt: this.clock++ });
+  }
+
+  private liveChildren(parentId: string): string[] {
+    return [...this.threads.values()].filter((thread) => thread.parentThreadId === parentId && thread.archivedAt === null).map((thread) => thread.id);
   }
 
   private newId(): string {
