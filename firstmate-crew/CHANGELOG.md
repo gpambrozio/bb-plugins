@@ -14,6 +14,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Compact moved into Restart's menu.** The board's Compact button is now an entry in the menu under
+  the arrow beside Restart. It works as before.
 - **Restart starts a new first mate in a new thread.** It used to clear the first mate's conversation on
   the same thread, which kept parts of the old session: a first mate restarted that way did not come back
   in Code Mode, and could keep running an older Claude Code. Now a restart is a brand-new session on the

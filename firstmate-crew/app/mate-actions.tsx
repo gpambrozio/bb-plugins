@@ -1,7 +1,8 @@
 /**
- * The first mate's own controls at the top of the board: Compact, Restart (`restart.tsx`) and a
- * gear that opens FirstMate's settings page. Compact and Restart go only while the first mate is idle or
- * errored — the server refuses mid-turn too — and not while a message to it is on its way.
+ * The first mate's own controls at the top of the board: the split Restart button (`restart.tsx`), whose
+ * menu also holds Compact, and a gear that opens FirstMate's settings page. Compact and Restart go only
+ * while the first mate is idle or errored — the server refuses mid-turn too — and not while a message to
+ * it is on its way.
  */
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { useState } from "react";
@@ -41,15 +42,12 @@ export function MateActions({ status, sending, onChanged }: { status: ThreadStat
 
   return (
     <>
-      <Button
+      <RestartButton
         size="sm"
-        variant="outline"
         disabled={blocked}
-        onClick={() => run(() => rpc.call("mate.compact", {}), "The first mate is compacting its conversation.")}
-      >
-        Compact
-      </Button>
-      <RestartButton size="sm" disabled={blocked} onChanged={onChanged} />
+        onChanged={onChanged}
+        onCompact={() => run(() => rpc.call("mate.compact", {}), "The first mate is compacting its conversation.")}
+      />
       <Button size="sm" variant="ghost" className="ml-auto" aria-label="FirstMate settings" onClick={openPreferences}>
         <Icon name="Settings" className="size-4" />
       </Button>

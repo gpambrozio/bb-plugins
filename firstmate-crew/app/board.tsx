@@ -1,6 +1,6 @@
 /**
  * The crew board, shown on the first mate's thread: a notice when the plugin's charter has moved on, the
- * Bearings button beside the first mate's own controls (Compact, Restart, settings), the first
+ * Bearings button beside the first mate's own controls (Restart, with Compact in its menu, and settings), the first
  * mate's suggestions, the seven columns in the captain's order — each a collapsible section with its
  * count and arrows that move it past its shown neighbour, empty ones left out — and the home's watches.
  * Each fleet it shows drops the unsent words of cards that have left it (`./drafts`).

@@ -1,7 +1,7 @@
 /**
- * Restarting the first mate: the split Restart button (the board and the settings section), the agent
- * picker its menu opens, and the overlay that takes every window showing the previous first mate to the new
- * one.
+ * Restarting the first mate: the split Restart button (the board and the settings section), whose menu holds
+ * "Restart with another agent" and, on the board, Compact; the agent picker that entry opens; and the
+ * overlay that takes every window showing the previous first mate to the new one.
  *
  * Restart and "Restart with another agent" both start a new first mate in a new thread, move the crew to it
  * and archive the previous thread (`server/restart.ts`); they differ only in the agent. The button goes
@@ -21,7 +21,13 @@ import { toast } from "sonner";
 
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../components/ui/dropdown-menu";
 import { Icon } from "../components/ui/icon";
 import type { rpcContract as RpcContract } from "../server";
 import { rpcContract } from "../shared/contract";
@@ -44,6 +50,12 @@ export const ANOTHER_AGENT = {
   hint: "Pick the provider, model and reasoning",
   dialogTitle: "Restart with another agent",
   dialogDescription: "The new first mate starts on the agent you pick. Your crew keep the agents they run on.",
+} as const;
+
+/** The board's Compact, in the same menu: it runs at once, as it did as a button of its own. */
+export const COMPACT = {
+  label: "Compact",
+  hint: "Summarise the conversation to free room",
 } as const;
 
 /** The confirmation for a restart on another agent, naming it. */
@@ -155,11 +167,21 @@ function AgentDialog({ open, onOpenChange, onPicked }: { open: boolean; onOpenCh
 type Asking = { kind: "restart" } | { kind: "pick" } | { kind: "confirm-agent"; agent: Agent } | null;
 
 /**
- * Restart, with a menu for "Restart with another agent": an outline split button, as bb's own Talk button.
- * `disabled` is the caller's gate (the first mate mid-turn, a message on its way); a restart running is
- * this button's own.
+ * Restart, with a menu for "Restart with another agent" and, when `onCompact` is given (the board), Compact:
+ * an outline split button, as bb's own Talk button. `disabled` is the caller's gate (the first mate
+ * mid-turn, a message on its way, a compaction being asked for); a restart running is this button's own.
  */
-export function RestartButton({ disabled, size, onChanged }: { disabled: boolean; size?: "sm" | "default"; onChanged: () => void }) {
+export function RestartButton({
+  disabled,
+  size,
+  onChanged,
+  onCompact,
+}: {
+  disabled: boolean;
+  size?: "sm" | "default";
+  onChanged: () => void;
+  onCompact?: () => void;
+}) {
   const { busy, restart } = useRestart(onChanged);
   const [asking, setAsking] = useState<Asking>(null);
   const blocked = disabled || busy;
@@ -174,7 +196,7 @@ export function RestartButton({ disabled, size, onChanged }: { disabled: boolean
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size={size} variant="outline" className="rounded-l-none border-l-0 px-1.5" disabled={blocked} aria-label="More ways to restart">
+            <Button size={size} variant="outline" className="rounded-l-none border-l-0 px-1.5" disabled={blocked} aria-label={onCompact === undefined ? "More ways to restart" : "More first mate actions"}>
               <Icon name="ChevronDown" />
             </Button>
           </DropdownMenuTrigger>
@@ -186,6 +208,18 @@ export function RestartButton({ disabled, size, onChanged }: { disabled: boolean
                 <span className="text-muted-foreground">{ANOTHER_AGENT.hint}</span>
               </span>
             </DropdownMenuItem>
+            {onCompact === undefined ? null : (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem className="items-start gap-2" onSelect={onCompact}>
+                  <Icon name="Minimize2" className="mt-0.5 shrink-0 text-muted-foreground" />
+                  <span className="flex min-w-0 flex-col">
+                    <span>{COMPACT.label}</span>
+                    <span className="text-muted-foreground">{COMPACT.hint}</span>
+                  </span>
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

@@ -10,7 +10,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { SUCCESSION_TAG } from "../shared/contract";
 import { introStore } from "./intro-store";
-import { ANOTHER_AGENT, anotherAgentConfirmation, MateFollower, RESTART_CONFIRMATION, RestartButton } from "./restart";
+import { ANOTHER_AGENT, anotherAgentConfirmation, COMPACT, MateFollower, RESTART_CONFIRMATION, RestartButton } from "./restart";
 import { resetWindowFollow } from "./succession";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn(), dismiss: vi.fn() }) }));
@@ -149,6 +149,16 @@ describe("the Restart button", () => {
 
     expect((screen.getByRole("button", { name: "Restart" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "More ways to restart" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("has no Compact in its menu unless the caller offers one, as the settings section does not", async () => {
+    const { RestartButton } = await load();
+    renderSlot({ component: () => <RestartButton disabled={false} onChanged={() => {}} /> }, {}, {});
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "More ways to restart" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    const menu = await screen.findByRole("menu");
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([ANOTHER_AGENT.label + ANOTHER_AGENT.hint]);
+    expect(menu.textContent).not.toContain(COMPACT.label);
   });
 });
 
