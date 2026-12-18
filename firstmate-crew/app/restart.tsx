@@ -200,7 +200,7 @@ export function RestartButton({
               <Icon name="ChevronDown" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-72">
+          <DropdownMenuContent align="start" className="w-72">
             <DropdownMenuItem className="items-start gap-2" onSelect={() => setAsking({ kind: "pick" })}>
               <Icon name="Bot" className="mt-0.5 shrink-0 text-muted-foreground" />
               <span className="flex min-w-0 flex-col">
