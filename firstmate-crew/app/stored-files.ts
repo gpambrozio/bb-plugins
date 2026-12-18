@@ -75,6 +75,21 @@ function target(tab: Record<string, unknown>, threadId: string, hosts: ReadonlyM
 }
 
 /**
+ * The machine files keyed by this thread whose environment is among `environmentIds`: those that cannot be
+ * opened when the lookup of that environment's machine failed. Each has its stored tab's id and its path.
+ */
+export function hostFilesIn(tabs: readonly unknown[], threadId: string, environmentIds: readonly string[]): { id: string; path: string }[] {
+  const files: { id: string; path: string }[] = [];
+  for (const tab of tabs) {
+    if (!isRecord(tab) || !threadHostFile(tab, threadId) || !environmentIds.includes(tab.environmentId as string)) continue;
+    const id = text(tab.id);
+    const path = text(tab.path);
+    if (id !== null && path !== null) files.push({ id, path });
+  }
+  return files;
+}
+
+/**
  * The stored tabs of `threadId` that are files the preview can open there as the same tab, in their order.
  * `hosts` maps environments to their machine (`hostlessEnvironments`).
  */

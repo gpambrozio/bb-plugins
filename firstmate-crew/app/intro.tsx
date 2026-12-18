@@ -29,7 +29,7 @@ import { rpcContract } from "../shared/contract";
 import { PANEL_ACTION_ID } from "./commands";
 import { FolderBrowser } from "./folder-browser";
 import { introStore } from "./intro-store";
-import { hostlessEnvironments, storedFileOpens, type StoredFile } from "./stored-files";
+import { hostFilesIn, hostlessEnvironments, storedFileOpens, type StoredFile } from "./stored-files";
 import { findLocalHostId, isDesktopApp } from "./local-host";
 import { errorText, reportError } from "./notify";
 import { useDefaultPick } from "./use-default-pick";
@@ -411,7 +411,7 @@ export function BoardOpener() {
     const deadline = Date.now() + BOARD_OPEN_WINDOW_MS;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let cancelled = false;
-    const files = reopenFiles ? storedFiles(latest.current.sdk, threadId) : Promise.resolve([]);
+    const files = reopenFiles ? storedFiles(latest.current.sdk, threadId) : Promise.resolve(NO_FILES);
     const openBoard = () => latest.current.panel.openTab({ tab: { id: PANEL_ACTION_ID, context: { kind: "thread" }, availability: "action" } });
     const attempt = () => {
       const opened = openBoard();
@@ -423,13 +423,16 @@ export function BoardOpener() {
         introStore.showBoardFor(null);
         return;
       }
-      void files.then((stored) => {
+      void files.then(({ files: stored, unresolved }) => {
         if (cancelled) return;
         const { panel: current, navigate: go } = latest.current;
         // bb 0.52 keys a stored tab's panel tab by the stored id: one missing has no tab with its id.
         const shown = new Set(current.getTabs().tabs.map((tab) => tab.key));
         const missing = stored.filter((file) => !shown.has(file.id));
-        const refused = missing.filter((file) => !go.experimental_openFilePreview(file.open)).map((file) => file.open.target.path);
+        const refused = [
+          ...missing.filter((file) => !go.experimental_openFilePreview(file.open)).map((file) => file.open.target.path),
+          ...unresolved.filter((file) => !shown.has(file.id)).map((file) => file.path),
+        ];
         if (missing.length > 0) openBoard();
         if (refused.length > 0) {
           toast.warning("Some files open beside the previous first mate could not be opened here.", { description: refused.join(", ") });
@@ -446,22 +449,36 @@ export function BoardOpener() {
   return null;
 }
 
+/** The thread's stored files to open, and the ones that cannot be, by their stored tab's id and their path. */
+interface StoredFiles {
+  files: StoredFile[];
+  unresolved: { id: string; path: string }[];
+}
+
+const NO_FILES: StoredFiles = { files: [], unresolved: [] };
+
 /**
- * The files among the thread's stored side-panel tabs; none, with a warning, when bb does not say. A machine
- * file keyed by the thread opens from its environment's machine, which is read for it.
+ * The files among the thread's stored side-panel tabs; none, with a warning, when bb does not give the tabs.
+ * A machine file keyed by the thread opens from its environment's machine, which is read for it, each
+ * environment on its own: one that cannot be read leaves only its files unresolved.
  */
-async function storedFiles(sdk: ReturnType<typeof useSdk>, threadId: string): Promise<StoredFile[]> {
+async function storedFiles(sdk: ReturnType<typeof useSdk>, threadId: string): Promise<StoredFiles> {
+  let tabs: unknown[];
   try {
-    const { tabs } = await sdk.threads.tabs.get({ threadId });
-    const environments = hostlessEnvironments(tabs, threadId);
-    const hosts = new Map(
-      await Promise.all(environments.map(async (environmentId) => [environmentId, (await sdk.environments.get({ environmentId })).hostId] as const)),
-    );
-    return storedFileOpens(tabs, threadId, hosts);
+    ({ tabs } = await sdk.threads.tabs.get({ threadId }));
   } catch (caught) {
     toast.warning("The files open beside the previous first mate could not be opened here.", { description: errorText(caught) });
-    return [];
+    return NO_FILES;
   }
+  const environments = hostlessEnvironments(tabs, threadId);
+  const lookups = await Promise.allSettled(environments.map(async (environmentId) => (await sdk.environments.get({ environmentId })).hostId));
+  const hosts = new Map<string, string>();
+  const failed: string[] = [];
+  lookups.forEach((lookup, index) => {
+    if (lookup.status === "fulfilled") hosts.set(environments[index]!, lookup.value);
+    else failed.push(environments[index]!);
+  });
+  return { files: storedFileOpens(tabs, threadId, hosts), unresolved: hostFilesIn(tabs, threadId, failed) };
 }
 
 /**

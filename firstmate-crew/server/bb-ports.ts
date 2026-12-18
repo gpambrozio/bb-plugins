@@ -7,7 +7,7 @@
 import type { PluginBbSdk } from "@get-bb/plugin-sdk";
 
 import { canonicalPath } from "./files";
-import { CompactFirstRefused, type Dependent, type PanelTab, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort } from "./ports";
+import { CompactFirstRefused, type PanelTab, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort } from "./ports";
 
 type SpawnRequest = Parameters<PluginBbSdk["threads"]["spawn"]>[0];
 type ReasoningLevel = NonNullable<SpawnRequest["reasoningLevel"]>;
@@ -159,6 +159,52 @@ function sendModeOf(mode: SendMode): { mode: "auto" | "steer" | "queue-if-active
   return mode === "compact-first" ? { mode: "queue-if-active", compactFirst: true } : { mode };
 }
 
+/** The fields of a thread row that link it to the threads bb's archive would take it with. */
+interface LinkedRow extends ThreadRow {
+  lifecycleOwnerThreadId: string | null;
+  sourceThreadId: string | null;
+  visibility: string;
+}
+
+/**
+ * The threads whose archive takes this one along in bb 0.52 (`thread-archive.ts`): its parent, its lifecycle
+ * owner, and, for a hidden thread, the thread it was forked from.
+ */
+function archiveLinks(row: LinkedRow): string[] {
+  const links = [row.parentThreadId, row.lifecycleOwnerThreadId, row.visibility === "hidden" ? row.sourceThreadId : null];
+  return links.filter((link): link is string => link !== null && link !== row.id);
+}
+
+/** The threads some known thread links to whose own links are not known yet, other than `root`. */
+function unresolvedLinks(links: ReadonlyMap<string, readonly string[]>, root: string): string[] {
+  const unknown = new Set<string>();
+  for (const targets of links.values()) for (const target of targets) if (target !== root && !links.has(target)) unknown.add(target);
+  return [...unknown];
+}
+
+/** Every thread under `root` by the links, at any depth, each once, a link that loops back included. */
+function descendantsOf(root: string, links: ReadonlyMap<string, readonly string[]>): string[] {
+  const under = new Map<string, string[]>();
+  for (const [threadId, targets] of links) {
+    for (const target of targets) {
+      const list = under.get(target) ?? [];
+      list.push(threadId);
+      under.set(target, list);
+    }
+  }
+  const seen = new Set([root]);
+  const found: string[] = [];
+  for (let index = -1; index < found.length; index += 1) {
+    const from = index < 0 ? root : found[index]!;
+    for (const next of under.get(from) ?? []) {
+      if (seen.has(next)) continue;
+      seen.add(next);
+      found.push(next);
+    }
+  }
+  return found;
+}
+
 export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
   return {
     async get(id, signal) {
@@ -194,18 +240,37 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
     },
     async dependents(id) {
       // No list filter names a lifecycle owner, so every live thread is read, hidden ones included.
-      const found: Dependent[] = [];
+      const live = new Map<string, LinkedRow>();
       for (let offset = 0; ; offset += THREAD_PAGE) {
         const page = await sdk.threads.list({ archived: false, includeHidden: true, limit: THREAD_PAGE, offset });
-        for (const row of page) {
-          if (!isLive(row) || row.id === id) continue;
-          const hidden = row.visibility === "hidden";
-          const under = row.parentThreadId === id || row.lifecycleOwnerThreadId === id || (hidden && row.sourceThreadId === id);
-          if (under) found.push({ id: row.id, status: row.status, parentThreadId: row.parentThreadId, hidden });
-        }
+        for (const row of page) if (isLive(row)) live.set(row.id, row);
         if (page.length < THREAD_PAGE) break;
       }
-      return found;
+      // bb's archive follows the links through archived threads too (`listNonDeletedChildThreads`), so a thread
+      // a live one links to that is not live is read for its own links, until every chain ends.
+      const links = new Map<string, string[]>([...live].map(([threadId, row]) => [threadId, archiveLinks(row)]));
+      let unknown = unresolvedLinks(links, id);
+      while (unknown.length > 0) {
+        const rows = await Promise.all(unknown.map((threadId) => nullIfNotFound(sdk.threads.get({ threadId }))));
+        unknown.forEach((threadId, index) => {
+          const row = rows[index];
+          links.set(threadId, row === null || row === undefined || row.deletedAt !== null ? [] : archiveLinks(row));
+        });
+        unknown = unresolvedLinks(links, id);
+      }
+      return descendantsOf(id, links).flatMap((threadId) => {
+        const row = live.get(threadId);
+        return row === undefined ? [] : [{ id: row.id, status: row.status, parentThreadId: row.parentThreadId, hidden: row.visibility === "hidden" }];
+      });
+    },
+    async queuedSubmissions(id) {
+      const rows = await sdk.threads.queuedMessages.list({ threadId: id });
+      return rows.filter((row) => row.initiator !== "system").length;
+    },
+    async presence(id) {
+      const row = await nullIfNotFound(sdk.threads.get({ threadId: id }));
+      if (row === null || row.deletedAt !== null) return null;
+      return { status: row.status, archived: row.archivedAt !== null };
     },
     async archiveTakes(id) {
       const { threads } = await sdk.threads.experimental_listCascade({ threadIds: [id], action: "archive" });

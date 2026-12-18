@@ -12,8 +12,9 @@
  *
  * - a file opened from a machine, or a plugin tab opened on such a file, is the new thread's. bb 0.52 keys a
  *   machine file opened in a thread with an environment by that thread (`host-file-preview:<path>:thread:<id>:
- *   environment:<env>`, with no `hostId`), so its id is rewritten too: the new thread then has the same tab
- *   its window makes when it opens the file;
+ *   environment:<env>`, with no `hostId`), and a plugin's tab on a file by its parameters, which name the
+ *   thread, so the id is rewritten too: the new thread then has the same tab its window makes when it opens
+ *   the file;
  * - a file in the previous thread's own storage, and a plugin tab opened on one, are left behind: bb 0.52
  *   opens a thread's storage files only in that thread, so the new thread could not show them;
  * - a terminal started for the previous thread, and a side chat about its conversation, belong to that
@@ -73,13 +74,44 @@ function movedHostFile(tab: PanelTab, from: string, to: string): PanelTab {
   return { ...carried, id: threadHostFileId(tab.path, to, tab.environmentId) };
 }
 
+/**
+ * The id bb 0.52 gives a plugin's tab (`plugin-frontend`'s `au`): `plugin-panel`, then
+ * `<pluginId>:<actionId>:<paramsJson>` and `none` (it names no environment), each percent-encoded.
+ */
+export function pluginPanelId(pluginId: string, actionId: string, paramsJson: string | null): string {
+  return ["plugin-panel", encodeURIComponent(`${pluginId}:${actionId}:${paramsJson ?? ""}`), encodeURIComponent("none")].join(":");
+}
+
+/**
+ * A plugin's tab opened on a file of the previous thread, moved to the new one. bb 0.52 opens a file with a
+ * plugin's file opener as a plugin tab whose `paramsJson` is `{ path, source }`, `source` naming the thread
+ * the file was opened in, and whose id is made from `paramsJson`; it hands the opener `source`. So the
+ * thread is moved in the source too and the id made again, as the new thread's own window would make it, and
+ * opening the same file there finds this tab rather than adding another. Parameters it does not recognise
+ * are left as they are.
+ */
+function movedFileOpener(tab: PanelTab, owner: Record<string, unknown>, from: string, to: string): PanelTab {
+  const carried = { ...tab, fileOpenerOwner: moved(owner, from, to) } as PanelTab;
+  if (typeof tab.paramsJson !== "string" || typeof tab.pluginId !== "string" || typeof tab.actionId !== "string") return carried;
+  let params: unknown;
+  try {
+    params = JSON.parse(tab.paramsJson);
+  } catch {
+    return carried;
+  }
+  if (!isRecord(params) || !isRecord(params.source) || params.source.threadId !== from) return carried;
+  // JSON keeps the keys' order, so the parameters read back as bb wrote them, with only the thread changed.
+  const paramsJson = JSON.stringify({ ...params, source: moved(params.source, from, to) });
+  return { ...carried, paramsJson, id: pluginPanelId(tab.pluginId, tab.actionId, paramsJson) };
+}
+
 /** One tab as the new thread should have it, or the kind it is left behind as. */
 function carry(tab: PanelTab, from: string, to: string): PanelTab | { leftBehind: keyof typeof LEFT_BEHIND | string } {
   if (isOwnTerminal(tab, from) || tab.kind === "side-chat" || inOwnStorage(tab, from)) return { leftBehind: tab.kind };
   if (tab.kind === "host-file-preview") return movedHostFile(tab, from, to);
   if (tab.kind === "plugin-panel" && isRecord(tab.fileOpenerOwner)) {
     if (inOwnStorage(tab.fileOpenerOwner, from)) return { leftBehind: tab.kind };
-    return { ...tab, fileOpenerOwner: moved(tab.fileOpenerOwner, from, to) };
+    return movedFileOpener(tab, tab.fileOpenerOwner, from, to);
   }
   return tab;
 }

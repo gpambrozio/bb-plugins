@@ -40,13 +40,20 @@ export interface RestState {
 /**
  * A thread bb 0.52's archive would take along with another (`thread-archive.ts`, `listArchiveCandidates`):
  * a child, a thread whose lifecycle the other owns (`lifecycleOwnerThreadId`, which no update can change),
- * or a hidden fork of it (`sourceThreadId`).
+ * or a hidden fork of it (`sourceThreadId`) — and, the same way, any thread under one of those, at any depth.
  */
 export interface Dependent {
   id: string;
   status: ThreadStatus;
+  /** Its parent, which is the other thread only for a direct child. */
   parentThreadId: string | null;
   hidden: boolean;
+}
+
+/** Whether bb still has a thread, archived ones included: its status and whether it is archived. */
+export interface Presence {
+  status: ThreadStatus;
+  archived: boolean;
 }
 
 /** How far the captain has read a thread, in epoch milliseconds: bb's read watermark and its latest call for attention. */
@@ -178,11 +185,21 @@ export interface ThreadsPort {
    */
   archiveTakes(id: string): Promise<string[]>;
   /**
-   * Every live thread directly under this one by any of the links bb 0.52's archive follows, hidden ones
-   * included, which `archiveTakes` leaves out: its children, the threads whose lifecycle it owns, and its
-   * hidden forks.
+   * Every live thread bb 0.52's archive of this one would take, hidden ones included, which `archiveTakes`
+   * leaves out: its children, the threads whose lifecycle it owns and its hidden forks, then the same links
+   * from each of those, at any depth and through archived threads, as bb's archive follows them.
    */
   dependents(id: string): Promise<Dependent[]>;
+  /**
+   * How many messages wait in the thread's queue that are not bb's own notices (a child finished, a crewmate
+   * moved): a person's, an agent's or a plugin's.
+   */
+  queuedSubmissions(id: string): Promise<number>;
+  /**
+   * The thread's status and whether it is archived; null when bb has no such thread or it is deleted. Unlike
+   * `get`, an archived thread is reported: bb lets an archived thread's turn run on for its undo window.
+   */
+  presence(id: string): Promise<Presence | null>;
   /** The agent the thread runs now; null when the thread is missing, deleted or archived. */
   agent(id: string): Promise<AgentPick | null>;
   /** The thread's side-panel tabs as bb keeps them for it. */

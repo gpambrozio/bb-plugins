@@ -28,9 +28,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   over, the new first mate is told to look at it.
 - **A restart waits for a quiet first mate.** Restart is refused while a message waits in the first mate's
   queue, a question or approval waits on you, or one of its background agents is still running, so nothing
-  is lost with the old thread. A message you send while a restart runs goes to the new first mate.
+  is lost with the old thread. A message you send while a restart runs goes to the new first mate. While
+  the restart hands over, a message typed into the old first mate's thread is turned away with a note to
+  send it to the new one, and anything that still reaches the old thread keeps it from being archived.
 - **The old thread is kept when archiving it could take work with it.** That includes hidden helpers and
-  forks still at work. A kept old first mate is told to stand down and pass any report on to the new one.
+  forks still at work, however deep, and an archive that fails. A kept old first mate is told to stand down
+  and pass any report on to whoever is first mate, even after a later restart.
 - **Release and Restart act only on the first mate you saw.** If another first mate came aboard meanwhile
   (another window restarted it), they stop and ask you to look again. In Settings, Release waits for a
   restart that is running.

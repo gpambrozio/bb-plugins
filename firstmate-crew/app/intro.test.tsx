@@ -208,6 +208,42 @@ describe("the board opener", () => {
     ]);
   });
 
+  it("opens the files that need no machine lookup when one lookup fails, and names only the files it cost", async () => {
+    const openTab = vi.fn(() => true);
+    const hostFile = {
+      id: `host-file-preview:${encodeURIComponent("/Users/me/notes.md")}:${encodeURIComponent("thread:thr_mate:environment:env_home")}`,
+      kind: "host-file-preview",
+      environmentId: "env_home",
+      path: "/Users/me/notes.md",
+      threadId: "thr_mate",
+      lineRange: null,
+    };
+    introStore.showBoardFor("thr_mate", { reopenFiles: true });
+
+    const view = renderSlot({ component: BoardOpener }, {}, {
+      ...MATE_SCOPE,
+      experimental_panel: { openTab, getTabs: () => ({ open: true, selectedKey: null, tabs: [] }) as never },
+      sdk: {
+        threads: { tabs: { get: async () => ({ revision: 1, tabs: [fileTab("README.md"), hostFile] }) } },
+        environments: {
+          get: async () => {
+            throw new Error("HTTP 502");
+          },
+        },
+      } as never,
+      openFilePreview: () => true,
+    });
+
+    await waitFor(() => expect(introStore.get().boardFor).toBeNull());
+    expect(view.navigateCalls).toEqual([
+      { method: "experimental_openFilePreview", options: { target: { kind: "workspace", environmentId: "env_home", path: "README.md" }, location: null } },
+    ]);
+    expect((toast as unknown as { warning: ReturnType<typeof vi.fn> }).warning).toHaveBeenCalledWith(
+      "Some files open beside the previous first mate could not be opened here.",
+      { description: "/Users/me/notes.md" },
+    );
+  });
+
   it("names the files bb would not open", async () => {
     const openTab = vi.fn(() => true);
     introStore.showBoardFor("thr_mate", { reopenFiles: true });

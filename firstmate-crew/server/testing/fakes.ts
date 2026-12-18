@@ -12,6 +12,7 @@ import type {
   ContextUsage,
   Dependent,
   PanelTab,
+  Presence,
   PanelTabs,
   ProjectsPort,
   ReadState,
@@ -64,6 +65,8 @@ export class FakeThreads implements ThreadsPort {
   /** The thread each fork was made from (bb's `sourceThreadId`). */
   private readonly sources = new Map<string, string>();
   private readonly tabs = new Map<string, PanelTabs>();
+  /** How many messages that are not bb's own notices wait in each thread's queue. */
+  private readonly submissions = new Map<string, number>();
   private nextSeq = 1;
   private nextId = 1;
   private clock = 1_000;
@@ -175,6 +178,11 @@ export class FakeThreads implements ThreadsPort {
     this.sources.set(id, sourceId);
   }
 
+  /** Puts `count` messages a person, an agent or a plugin sent into the thread's queue. */
+  setQueuedSubmissions(id: string, count: number): void {
+    this.submissions.set(id, count);
+  }
+
   /** A thread's side-panel tabs, as the captain left them open; never set, it has none at revision 0. */
   setTabs(id: string, tabs: PanelTab[], revision = 1): void {
     this.tabs.set(id, { revision, tabs: structuredClone(tabs) });
@@ -261,10 +269,26 @@ export class FakeThreads implements ThreadsPort {
     this.record("dependents", id);
     await this.settle("dependents", undefined);
     this.throwIfFailing("dependents");
-    return this.liveDependents(id).map((child) => {
+    return this.underArchive(id).map((child) => {
       const thread = this.threads.get(child)!;
       return { id: child, status: thread.status, parentThreadId: thread.parentThreadId, hidden: this.hidden.has(child) };
     });
+  }
+
+  async queuedSubmissions(id: string): Promise<number> {
+    this.record("queuedSubmissions", id);
+    await this.settle("queuedSubmissions", undefined);
+    this.throwIfFailing("queuedSubmissions");
+    this.require(id);
+    return this.submissions.get(id) ?? 0;
+  }
+
+  async presence(id: string): Promise<Presence | null> {
+    this.record("presence", id);
+    await this.settle("presence", undefined);
+    this.throwIfFailing("presence");
+    const thread = this.threads.get(id);
+    return thread === undefined ? null : { status: thread.status, archived: thread.archivedAt !== null };
   }
 
   async agent(id: string): Promise<AgentPick | null> {
@@ -397,12 +421,8 @@ export class FakeThreads implements ThreadsPort {
     this.throwIfFailing("archive");
     this.require(id);
     // As bb 0.52 does: archiving a thread archives every live thread under it by any link its archive
-    // follows (children, lifecycle, hidden forks), hidden ones included.
-    const archiving = [id];
-    for (let index = 0; index < archiving.length; index += 1) {
-      for (const next of this.liveDependents(archiving[index]!)) if (!archiving.includes(next)) archiving.push(next);
-    }
-    for (const thread of archiving) this.update(thread, { archivedAt: this.clock++ });
+    // follows (children, lifecycle, hidden forks), at any depth, hidden ones included.
+    for (const thread of [id, ...this.underArchive(id)]) this.update(thread, { archivedAt: this.clock++ });
   }
 
   async compact(id: string): Promise<void> {
@@ -516,15 +536,27 @@ export class FakeThreads implements ThreadsPort {
     return [...this.threads.values()].filter((thread) => thread.parentThreadId === parentId && thread.archivedAt === null).map((thread) => thread.id);
   }
 
-  /** Live threads directly under the thread by any link bb's archive follows. */
-  private liveDependents(id: string): string[] {
+  /** Threads directly under the thread by any link bb's archive follows, archived ones included. */
+  private linkedUnder(id: string): string[] {
     return [...this.threads.values()]
-      .filter((thread) => thread.id !== id && thread.archivedAt === null)
+      .filter((thread) => thread.id !== id)
       .filter(
         (thread) =>
           thread.parentThreadId === id || this.owners.get(thread.id) === id || (this.hidden.has(thread.id) && this.sources.get(thread.id) === id),
       )
       .map((thread) => thread.id);
+  }
+
+  /**
+   * The live threads bb 0.52's archive of the thread takes: the links at any depth, followed through
+   * archived threads as bb follows them (`listNonDeletedChildThreads`).
+   */
+  private underArchive(id: string): string[] {
+    const seen = [id];
+    for (let index = 0; index < seen.length; index += 1) {
+      for (const next of this.linkedUnder(seen[index]!)) if (!seen.includes(next)) seen.push(next);
+    }
+    return seen.slice(1).filter((thread) => this.threads.get(thread)!.archivedAt === null);
   }
 
   private newId(): string {

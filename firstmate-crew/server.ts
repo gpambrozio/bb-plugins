@@ -33,6 +33,7 @@ import {
   type MateDeps,
 } from "./server/mate";
 import type { ProjectsPort, ThreadsPort } from "./server/ports";
+import { createHandover } from "./server/handover";
 import { mateAgent, restartMate } from "./server/restart";
 import { quietShipshape } from "./server/quiet-shipshape";
 import { serialized } from "./server/serialize";
@@ -353,6 +354,12 @@ export default async function plugin(bb: BbPluginApi) {
     }),
   );
 
+  // While a restart hands over from the previous first mate, what a person or an agent sends to that thread
+  // is refused with a message pointing at the new one (`server/handover.ts`). bb runs this for every message
+  // in bb and fails closed, so the decision is synchronous and never throws.
+  const handover = createHandover(bb.pluginId);
+  bb.experimental_hooks.on("message.dispatch", (context) => handover.decide(context));
+
   // --- RPCs and the CLI ----------------------------------------------------------------------------
 
   bb.rpc.register(rpcContract, {
@@ -401,6 +408,7 @@ export default async function plugin(bb: BbPluginApi) {
       const outcome = await restartMate(deps, {
         ...(agent === undefined ? {} : { agent }),
         ...(threadId === undefined ? {} : { shownThreadId: threadId }),
+        handover,
         onSuccession: () => bb.rpc.experimental_invalidate([SUCCESSION_TAG]),
       });
       for (const warning of outcome.warnings) bb.log.warn(`Restart: ${warning}`);

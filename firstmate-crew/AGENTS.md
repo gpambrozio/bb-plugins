@@ -28,7 +28,7 @@ cleared thread keeps against bb 0.52.0 with Claude Code 2.1.
 | `server.ts` | Wiring only: settings, the RPCs, `bb firstmate-crew`, the watch and autocompact services, the thread events that invalidate the `fleet` tag (created, active, idle, a pending interaction, a thread moving to or from the first mate, and `experimental_thread.settled`'s failed, archived and deleted), and the producer that invalidates it every `refreshSeconds` while a board or a crew header row watches. Every decision lives in `server/`. |
 | `shared/contract.ts`, `shared/types.ts` | The RPC contract (zod), the card and fleet shapes, the crew metadata keys, `STATE_DIR`. The app imports the contract as a value (`experimental_useRpcQuery` takes it), so it imports nothing from the SDK at run time. |
 | `server/mate.ts` | Launch, adopt, release, compact, `askMate`; the `mate` lock; the stored id. |
-| `server/restart.ts`, `server/tab-carry.ts` | Restart: a new first mate in a new thread, the crew moved to it, the previous thread's side-panel tabs copied over and the previous thread archived; `mateAgent` for the picker. |
+| `server/restart.ts`, `server/tab-carry.ts`, `server/handover.ts` | Restart: a new first mate in a new thread, the crew moved to it, the previous thread's side-panel tabs copied over and the previous thread archived; `mateAgent` for the picker; direct sends to the previous thread refused while it hands over. |
 | `server/crew.ts` | Steer, interrupt, end, relaunch, board note. |
 | `server/fleet.ts` | The first mate's children joined to backlog items on `task`; the seven columns; `ReportCache`. |
 | `server/cli.ts` | `bb firstmate-crew crew spawn` and `bb firstmate-crew tell` (words or `--message-base64`, always under the relay line). |
@@ -76,12 +76,20 @@ Do not break these; each was paid for.
   is idle or errored (buttons and server). A restart also wants the first mate at rest: no message queued
   for it, no question or approval waiting, no background agent running (`restState`), checked as it starts
   and again just before the new thread is spawned; bb does not send an archived thread's queue.
+- **From that last check until the restart is done, direct sends to the previous thread are refused**
+  (`server/handover.ts`, bb's `message.dispatch` hook, registered in `server.ts`): what a person or an
+  agent sends there gets bb's refusal with a message saying to send it to the new first mate. bb's own
+  notices (`initiator: "system"`: a child finished, a crewmate moved) and FirstMate's own messages (the
+  stand-down note) pass, and a re-attempt of queued messages is decided by each one's author. bb runs the
+  hook for every message in bb and fails closed, so the decision is synchronous and cannot throw. bb lets
+  an explicit Send now on a queued message bypass every hook, so this is not an absolute exclusion; the
+  checks before the archive catch what gets through.
 - **The first mate's messages hold the `mate` lock from choosing the first mate to the send** (`askMate`,
   and the whole of a watch delivery), so a restart cannot retire a thread a message was just accepted for:
   one sent meanwhile waits and reaches the new first mate. They send through
-  `sendCompactingIfDueLocked`, never `sendCompactingIfDue`, which takes the lock itself. A message the
-  captain types into the previous thread, and a crewmate's report bb delivers before its move, are not the
-  plugin's to hold.
+  `sendCompactingIfDueLocked`, never `sendCompactingIfDue`, which takes the lock itself. A crewmate's
+  report bb delivers before its move is not the plugin's to hold; a message the captain types into the
+  previous thread is refused during the hand-over (above).
 - **Release and Restart carry the first mate the captain confirmed for** (`threadId`); the server refuses
   either under the lock once another first mate is aboard (`requireShownMate`). In Settings, Release waits
   while a restart runs.
@@ -91,31 +99,45 @@ Do not break these; each was paid for.
   the next turn gets the current Claude Code. A new thread gets everything a new thread gets, and any
   agent. `server/restart.ts` holds the order; what must stay true:
   - It runs under the `mate` lock, and the new thread's id is stored before anything else changes. A
-    failed store write stops and archives the new thread again, so two first mates cannot exist; when
-    that clean-up fails too, the error names the thread and further restarts are refused while it exists
-    (`uncleaned`, per store, in memory).
+    failed store write stops and archives the new thread again, then reads it back with `presence`, which
+    unlike `get` reports an archived thread: bb lets an archived thread's turn run on for its 30-second undo
+    window, so archived is not done. Unless it is gone, or archived and between turns, the error says what
+    is left to do (it could not be archived, or it is archived but still running), and further restarts
+    are refused until it is settled (`uncleaned`, per store, in memory).
   - The crew (live children, hidden ones too) are listed *before* the spawn and moved
     (`threads.update({ parentThreadId })`) right after the store write, in parallel, beside the tab copy,
     to keep the gap small. bb tells each parent about each move. A failed move is tried once more.
   - A crewmate that ended a turn between the start of the restart and its own move may have reported to
     the previous thread; the new first mate is sent `messages/restart-missed.md` naming them, and its
     "take the helm" sweep reads every crewmate anyway.
-  - The previous thread is stopped, checked to be between turns, then checked for what bb 0.52's archive
-    would take, and archived right after: children, the threads whose lifecycle it owns
-    (`lifecycleOwnerThreadId`, which a re-parent does not change and no update can) and its hidden forks,
-    hidden ones included (`dependents`, a scan of every live thread, since no list filter names a lifecycle
-    owner and `experimental_listCascade` leaves hidden threads out). Only a hidden helper of its own with
-    no parent that is not at work (a side chat) may go along. Anything else, a failed stop or a failed
-    check keeps the thread, with a warning, and the kept thread is sent `messages/restart-retired.md`:
-    stand down, and pass any report to the new first mate. A crewmate that could not be moved stays under it.
+  - The previous thread is retired in this order (`retirePrevious`): new work a person or an agent gave
+    it (a queued message that is not bb's own notice, `queuedSubmissions`; a question; a background agent)
+    keeps it *before* the stop could end that work; then the stop; then `dependents`, everything bb 0.52's
+    archive would take: children, the threads whose lifecycle it owns (`lifecycleOwnerThreadId`, which a
+    re-parent does not change and no update can) and its hidden forks, then the same links from each of
+    those at any depth and through archived threads, hidden ones included. It is a scan of every live
+    thread, since no list filter names a lifecycle owner and `experimental_listCascade` leaves hidden
+    threads out, so it can take a while. Last, quick reads just before the archive, after the scan rather
+    than beside it: its rest and queued submissions again (a turn under way now keeps it), its children and
+    the visible threads bb would take. bb has no check-and-archive in one step, so these reads and the
+    archive are as close as a plugin can put them. Only a hidden thread with no parent that is not at work
+    (a side chat, or a side chat of one) may go along. Anything else, a failed stop, a failed check, or an
+    archive that fails with the thread still live afterwards (`presence`) keeps the thread, with a warning,
+    and the kept thread is sent `messages/restart-retired.md`: stand down, and pass any report on with
+    `bb firstmate-crew tell`, which reaches whoever is first mate then (a stored id would go stale at the
+    next restart) and marks it as relayed from the kept thread, naming the crewmate and quoting it. Standing
+    down is the agent's to do; nothing enforces it. A crewmate that could not be moved stays under it.
   - The previous thread's persisted side-panel tabs (`threads.tabs`) are copied to the new one, with the
-    thread ids inside them moved, and a machine file keyed by the previous thread re-keyed for the new one;
+    thread ids inside them moved, and a machine file keyed by the previous thread re-keyed for the new one,
+    as is a plugin's file-opener tab, whose `paramsJson.source` names the thread and whose id bb makes
+    from `paramsJson` (`pluginPanelId`);
     its own terminals, side chats and storage files belong to it and stay (`tab-carry.ts`: bb 0.52 opens a
     thread's storage files only in that thread). Which tab is selected and whether the panel is open are per window, not in
     `threads.tabs`. bb 0.52's window can miss stored tabs (repo `AGENTS.md`), so the window that follows
     also opens the stored files its panel does not show, through `experimental_openFilePreview`, and then
     selects FirstMate again (`BoardOpener`, `app/stored-files.ts`). A file is missing when no panel tab
-    has its stored id (bb 0.52's panel key), not its path. Other carried tabs (another plugin's tab, a
+    has its stored id (bb 0.52's panel key), not its path. A machine file needs its environment's machine,
+    looked up per environment: one lookup that fails leaves only its own files unopened, and names them. Other carried tabs (another plugin's tab, a
     browser page, a machine file stored with its `hostId`) have no SDK call that reopens them as the same
     tab and show only if bb catches up; a file the preview refuses is named in a warning.
   - The hand-over (`succession`: from, to, at) is stored and its tag invalidated, so every window learns

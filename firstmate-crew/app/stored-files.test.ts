@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { hostlessEnvironments, storedFileOpens } from "./stored-files";
+import { hostFilesIn, hostlessEnvironments, storedFileOpens } from "./stored-files";
 
 const THREAD = "thr_new";
 
@@ -92,5 +92,16 @@ describe("storedFileOpens", () => {
         THREAD,
       ),
     ).toEqual([]);
+  });
+});
+
+describe("hostFilesIn", () => {
+  it("names this thread's machine files in the environments given, by tab id and path", () => {
+    const notes = threadHostFile("/Users/me/notes.md");
+    const other = { ...threadHostFile("/Users/me/other.md"), environmentId: "env_other" };
+    const elsewhere = threadHostFile("/Users/me/theirs.md", "thr_other");
+
+    expect(hostFilesIn([workspace("README.md"), notes, other, elsewhere], THREAD, ["env_home"])).toEqual([{ id: notes.id, path: "/Users/me/notes.md" }]);
+    expect(hostFilesIn([notes], THREAD, [])).toEqual([]);
   });
 });

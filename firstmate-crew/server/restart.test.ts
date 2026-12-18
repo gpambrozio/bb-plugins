@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { CREW_METADATA, type ThreadStatus } from "../shared/types";
 import { readOpening } from "./home";
+import { firstmateCli, RELAY_PREFIX } from "./cli";
+import { createHandover, HANDOVER_REFUSAL } from "./handover";
 import { askMate, MATE_TITLE, type MateDeps } from "./mate";
 import type { AgentPick, PanelTab } from "./ports";
 import { mateAgent, restartMate, type RestartOptions } from "./restart";
@@ -299,14 +301,35 @@ describe("restartMate when something fails", () => {
     ]);
   });
 
-  it("an archive that fails is a warning, not a failed restart", async () => {
-    const { threads, store, deps } = await setup();
+  it("an archive that fails keeps the previous first mate, told to stand down, and is not a failed restart", async () => {
+    const { threads, store, deps, previous, crew } = await setup({ crew: 1 });
     threads.failNext("archive", new Error("HTTP 409: busy"));
 
     const outcome = await restart(deps);
 
     expect(await store.mateThreadId()).toBe(outcome.threadId);
-    expect(outcome.warnings).toEqual(["The previous first mate's thread could not be archived: HTTP 409: busy"]);
+    expect(threads.threads.get(crew[0]!.id)?.parentThreadId).toBe(outcome.threadId);
+    expect(threads.threads.get(previous.id)?.archivedAt).toBeNull();
+    const why = "it could not be archived (HTTP 409: busy)";
+    expect(outcome.warnings).toEqual([`The previous first mate's thread was kept, because ${why}.`]);
+    expect(threads.sent.filter((sent) => sent.id === previous.id)).toEqual([
+      { id: previous.id, text: await message(TEMPLATES.restartRetired, { threadId: outcome.threadId, reason: why }), mode: "queue-if-active" },
+    ]);
+  });
+
+  it("an archive that fails but went through all the same keeps nothing and tells no one", async () => {
+    const { threads, deps, previous } = await setup();
+    const archive = threads.archive.bind(threads);
+    threads.archive = async (id) => {
+      await archive(id);
+      throw new Error("socket hang up");
+    };
+
+    const outcome = await restart(deps);
+
+    expect(threads.threads.get(previous.id)?.archivedAt).not.toBeNull();
+    expect(outcome.warnings).toEqual([]);
+    expect(threads.sent.filter((sent) => sent.id === previous.id)).toEqual([]);
   });
 });
 
@@ -626,7 +649,7 @@ describe("restartMate when the new first mate cannot be recorded", () => {
       (caught: unknown) => caught,
     )) as Error;
     const started = [...threads.threads.values()].find((thread) => thread.id !== previous.id)!;
-    expect(error.message).toContain(`Its thread (${started.id}) could not be stopped and archived (archive: HTTP 500), so it may still be running.`);
+    expect(error.message).toContain(`Its thread (${started.id}) could not be archived (archive: HTTP 500), so it may still be running; archive ${started.id} before restarting again.`);
     expect(error.message).not.toContain("Nothing changed");
 
     await expect(restart(broken)).rejects.toThrow(`An earlier restart started a first mate (${started.id}) it could not record or archive.`);
@@ -648,5 +671,288 @@ describe("restartMate when the new first mate cannot be recorded", () => {
     const outcome = await restart(deps);
     expect(outcome.previousThreadId).toBe(previous.id);
     expect(threads.spawned).toHaveLength(2);
+  });
+});
+
+describe("restartMate and an archived new thread still at work", () => {
+  const failing = (store: Store): Store => ({
+    ...store,
+    async setMateThreadId() {
+      throw new Error("disk full");
+    },
+  });
+
+  it("refuses another restart while the unrecorded thread is archived but its turn still runs", async () => {
+    const { threads, store, deps: base, previous } = await setup();
+    // The stop does not finish (bb answers 409 while the turn winds down); the archive goes through.
+    threads.failNext("stop", new Error("HTTP 409: thread_stop_unfinished"));
+    let failWrites = true;
+    const deps = {
+      ...base,
+      store: {
+        ...store,
+        async setMateThreadId(id: string | null) {
+          if (failWrites) throw new Error("disk full");
+          await store.setMateThreadId(id);
+        },
+      },
+    };
+
+    const error = (await restart(deps).then(
+      () => new Error("the restart did not fail"),
+      (caught: unknown) => caught,
+    )) as Error;
+    const started = [...threads.threads.values()].find((thread) => thread.id !== previous.id)!;
+    expect(started).toMatchObject({ status: "starting" });
+    expect(started.archivedAt).not.toBeNull();
+    expect(error.message).toContain(`Its thread (${started.id}) was archived but is still starting; wait for it to stop, or stop it, before restarting again.`);
+    expect(error.message).not.toContain("Nothing changed");
+
+    await expect(restart(deps)).rejects.toThrow(`An earlier restart's first mate (${started.id}) is archived but still starting.`);
+    expect(threads.spawned).toHaveLength(1);
+
+    failWrites = false;
+    threads.setStatus(started.id, "idle");
+    const outcome = await restart(deps);
+    expect(outcome.previousThreadId).toBe(previous.id);
+    expect(threads.spawned).toHaveLength(2);
+  });
+
+  it("says nothing changed when the new thread ended up archived and at rest though its stop failed", async () => {
+    const { threads, store, deps } = await setup();
+    const stop = threads.stop.bind(threads);
+    threads.stop = async (id) => {
+      await stop(id);
+      throw new Error("HTTP 504");
+    };
+
+    await expect(restart({ ...deps, store: failing(store) })).rejects.toThrow("Nothing changed; the first mate is the one you had.");
+    threads.stop = stop;
+    await restart(deps);
+    expect(threads.spawned).toHaveLength(2);
+  });
+});
+
+describe("restartMate and threads deep under the previous first mate", () => {
+  it("keeps the previous first mate for an idle hidden fork whose own hidden child is at work", async () => {
+    const { threads, deps, previous } = await setup();
+    const fork = threads.add({ title: "Idle fork" });
+    threads.setHidden(fork.id);
+    threads.setSource(fork.id, previous.id);
+    const worker = threads.add({ title: "Its worker", parentThreadId: fork.id, status: "active" });
+    threads.setHidden(worker.id);
+
+    const outcome = await restart(deps);
+
+    expect(threads.threads.get(previous.id)?.archivedAt).toBeNull();
+    expect(threads.threads.get(fork.id)?.archivedAt).toBeNull();
+    expect(threads.threads.get(worker.id)?.archivedAt).toBeNull();
+    expect(outcome.warnings).toEqual([
+      `The previous first mate's thread was kept, because archiving it would also archive 1 thread still under it: ${worker.id}.`,
+    ]);
+  });
+
+  it("follows the links through an archived thread, as bb's archive does", async () => {
+    const { threads, deps, previous } = await setup();
+    const fork = threads.add({ title: "Archived fork" });
+    threads.setHidden(fork.id);
+    threads.setSource(fork.id, previous.id);
+    threads.archiveNow(fork.id);
+    const owned = threads.add({ title: "Owned by the archived fork", status: "active" });
+    threads.setLifecycleOwner(owned.id, fork.id);
+
+    const outcome = await restart(deps);
+
+    expect(threads.threads.get(previous.id)?.archivedAt).toBeNull();
+    expect(threads.threads.get(owned.id)?.archivedAt).toBeNull();
+    expect(outcome.warnings[0]).toContain(owned.id);
+  });
+
+  it("still lets a hidden side chat with idle side chats of its own go along", async () => {
+    const { threads, deps, previous } = await setup();
+    const sideChat = threads.add({ title: "Side chat" });
+    threads.setHidden(sideChat.id);
+    threads.setSource(sideChat.id, previous.id);
+    const nested = threads.add({ title: "Side chat of the side chat" });
+    threads.setHidden(nested.id);
+    threads.setSource(nested.id, sideChat.id);
+
+    const outcome = await restart(deps);
+
+    for (const thread of [previous, sideChat, nested]) expect(threads.threads.get(thread.id)?.archivedAt).not.toBeNull();
+    expect(outcome.warnings).toEqual([]);
+  });
+});
+
+describe("restartMate checks again just before the archive", () => {
+  it("keeps the previous first mate for a child attached while every thread was being scanned", async () => {
+    const { threads, deps, previous } = await setup();
+    const scan = threads.dependents.bind(threads);
+    let late: string | undefined;
+    // The scan reads pages one after another: a child attached to a page already read, while later pages are
+    // still loading, is not in its answer.
+    threads.dependents = async (id) => {
+      const found = await scan(id);
+      await new Promise((done) => setTimeout(done, 5));
+      late = threads.add({ parentThreadId: previous.id, title: "Attached mid-scan", status: "active" }).id;
+      return found;
+    };
+
+    const outcome = await restart(deps);
+
+    expect(threads.threads.get(late!)?.archivedAt).toBeNull();
+    expect(threads.threads.get(previous.id)?.archivedAt).toBeNull();
+    expect(outcome.warnings).toEqual([`The previous first mate's thread was kept, because archiving it would also archive 1 thread still under it: ${late}.`]);
+  });
+
+  it("keeps the previous first mate when a turn starts in it during the scan", async () => {
+    const { threads, deps, previous } = await setup();
+    const scan = threads.dependents.bind(threads);
+    threads.dependents = async (id) => {
+      const found = await scan(id);
+      threads.setStatus(previous.id, "active");
+      return found;
+    };
+
+    const outcome = await restart(deps);
+
+    expect(threads.threads.get(previous.id)?.archivedAt).toBeNull();
+    expect(outcome.warnings).toEqual(["The previous first mate's thread was kept, because it was still active after being stopped."]);
+  });
+
+  it("reads the previous thread again after the scan, not before it", async () => {
+    const { threads, deps, previous } = await setup();
+
+    await restart(deps);
+
+    const reads = threads.calls.filter((call) => call.args[0] === previous.id).map((call) => call.method);
+    const scanned = reads.indexOf("dependents");
+    expect(reads.indexOf("archive")).toBeGreaterThan(scanned);
+    for (const method of ["restState", "queuedSubmissions", "childIds", "archiveTakes"] as const) {
+      expect(reads.lastIndexOf(method)).toBeGreaterThan(scanned);
+      expect(reads.lastIndexOf(method)).toBeLessThan(reads.indexOf("archive"));
+    }
+  });
+});
+
+describe("restartMate and work that reaches the previous first mate during the hand-over", () => {
+  const cases = [
+    {
+      what: "a message queued by the captain",
+      give: (threads: FakeThreads, id: string) => threads.setQueuedSubmissions(id, 1),
+      why: "1 message sent to it during the restart waits in its queue",
+    },
+    {
+      what: "a question for the captain",
+      give: (threads: FakeThreads, id: string) => threads.setRest(id, { pendingInteractions: 1 }),
+      why: "it is waiting on 1 question or approval",
+    },
+    {
+      what: "a background agent",
+      give: (threads: FakeThreads, id: string) => threads.setRest(id, { backgroundAgents: 2 }),
+      why: "2 background agents of it are still running",
+    },
+  ];
+  for (const { what, give, why } of cases) {
+    it(`keeps it, unstopped, for ${what} that came while the tabs were copied`, async () => {
+      const { threads, deps, previous } = await setup({ crew: 1 });
+      const release = threads.hold("panelTabs");
+      const restarting = restart(deps);
+      await until(threads, "panelTabs");
+      give(threads, previous.id);
+      release();
+      const outcome = await restarting;
+
+      expect(threads.threads.get(previous.id)?.archivedAt).toBeNull();
+      expect(threads.callsTo("stop")).toEqual([]);
+      expect(outcome.warnings).toEqual([`The previous first mate's thread was kept, because ${why}.`]);
+      expect(threads.sent.filter((sent) => sent.id === previous.id).map((sent) => sent.text)).toEqual([
+        await message(TEMPLATES.restartRetired, { threadId: outcome.threadId, reason: why }),
+      ]);
+    });
+  }
+
+  it("still archives it when what waits in its queue is bb's own notice of the crew moving off", async () => {
+    const { threads, deps, previous } = await setup({ crew: 1 });
+    const release = threads.hold("panelTabs");
+    const restarting = restart(deps);
+    await until(threads, "panelTabs");
+    // bb counts its own notices in the queue; none of them was sent by anyone.
+    threads.setRest(previous.id, { queuedMessages: 1 });
+    release();
+    const outcome = await restarting;
+
+    expect(threads.threads.get(previous.id)?.archivedAt).not.toBeNull();
+    expect(outcome.warnings).toEqual([]);
+  });
+
+  it("refuses what the captain or an agent sends to the previous thread from the last check until the restart is done", async () => {
+    const { threads, deps, previous } = await setup({ crew: 1 });
+    const handover = createHandover("firstmate-crew");
+    const send = (threadId: string, initiator: "user" | "agent" | "system", originPluginId: string | null = null) =>
+      handover.decide({ thread: { id: threadId }, initiator, originPluginId, queuedMessages: [] });
+    const release = threads.hold("panelTabs");
+    const restarting = restart(deps, { handover });
+    await until(threads, "panelTabs");
+
+    const during = [send(previous.id, "user"), send(previous.id, "agent"), send(previous.id, "system"), send(previous.id, "user", "firstmate-crew")];
+    const elsewhere = send("thr_elsewhere", "user");
+    release();
+    await restarting;
+
+    expect(during).toEqual([
+      { action: "reject", message: HANDOVER_REFUSAL },
+      { action: "reject", message: HANDOVER_REFUSAL },
+      { action: "proceed" },
+      { action: "proceed" },
+    ]);
+    expect(elsewhere).toEqual({ action: "proceed" });
+    expect(send(previous.id, "user")).toEqual({ action: "proceed" });
+  });
+
+  it("refuses nothing once a restart is refused", async () => {
+    const { threads, deps, previous } = await setup();
+    const handover = createHandover("firstmate-crew");
+    const release = threads.hold("childIds");
+    const restarting = restart(deps, { handover });
+    await until(threads, "childIds");
+    threads.setStatus(previous.id, "active");
+    release();
+
+    await expect(restarting).rejects.toThrow("Restart refused: the first mate is mid-turn.");
+    expect(handover.decide({ thread: { id: previous.id }, initiator: "user", originPluginId: null, queuedMessages: [] })).toEqual({ action: "proceed" });
+  });
+});
+
+describe("restartMate and reports a kept first mate passes on", () => {
+  it("tells a kept first mate to pass reports through FirstMate, which reaches the first mate after another restart", async () => {
+    const { threads, deps, previous, crew } = await setup({ crew: 1 });
+    const stuck = crew[0]!;
+    const setParent = threads.setParent.bind(threads);
+    threads.setParent = async (id, parentId) => {
+      if (id === stuck.id) throw new Error("HTTP 500");
+      return setParent(id, parentId);
+    };
+
+    // A → B: the crewmate stays with A, which is kept and told to stand down.
+    const first = await restart(deps);
+    const note = threads.sent.find((sent) => sent.id === previous.id)!.text;
+    expect(note).toContain("bb firstmate-crew tell --message-base64-stdin");
+    expect(note).not.toContain("bb thread tell");
+    // B → C.
+    threads.setStatus(first.threadId, "idle");
+    const second = await restart(deps, { agent: OPUS });
+    expect(threads.threads.get(first.threadId)?.archivedAt).not.toBeNull();
+
+    // A follows its note for the crewmate's late report.
+    const report = `Crewmate @thread:${stuck.id} reported to the previous first mate:\n\nPR is green.`;
+    const result = await firstmateCli(deps).run(["tell", "--message-base64", Buffer.from(report, "utf8").toString("base64")], { threadId: previous.id });
+
+    expect(result.exitCode).toBe(0);
+    expect(threads.sent.at(-1)).toEqual({
+      id: second.threadId,
+      text: `${RELAY_PREFIX}, from thread ${previous.id} as the sender claims:\n\n${report}`,
+      mode: "auto",
+    });
   });
 });

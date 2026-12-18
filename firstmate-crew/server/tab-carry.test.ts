@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { PanelTab } from "./ports";
-import { carryTabs, threadHostFileId } from "./tab-carry";
+import { carryTabs, pluginPanelId, threadHostFileId } from "./tab-carry";
 
 const FROM = "thr_old";
 const TO = "thr_new";
@@ -84,5 +84,61 @@ describe("carryTabs", () => {
     const theirs = { ...file("README.md"), lineRange: { startLineNumber: 3, endLineNumber: 3 } };
 
     expect(carryTabs([theirs, file("a.md")], [mine], FROM, TO).tabs).toEqual([mine, file("a.md")]);
+  });
+});
+
+describe("carryTabs and plugins' file openers", () => {
+  /**
+   * A plugin's tab on a file, as bb 0.52 opens one in a thread (`thread-and-compose`'s `Md`, `Nd` and `Od`,
+   * `plugin-frontend`'s `au`): the owner and `paramsJson.source` name the thread, and the id is made from
+   * `paramsJson`.
+   */
+  function opened(threadId: string, file: "host" | "workspace"): PanelTab {
+    const path = file === "host" ? "/Users/me/notes.md" : "docs/plan.md";
+    const owner =
+      file === "host"
+        ? { kind: "host-file-preview", environmentId: "env_home", hostId: null, tab: { path, lineRange: null }, threadId }
+        : { kind: "workspace-file-preview", environmentId: "env_home", projectId: null, tab: { path, lineRange: null, source: { kind: "working-tree" } }, threadId };
+    const source =
+      file === "host"
+        ? { kind: "host", environmentId: "env_home", projectId: null, threadId }
+        : { kind: "workspace", environmentId: "env_home", projectId: null, threadId };
+    const paramsJson = JSON.stringify({ path, source });
+    const actionId = "file-opener:markdown";
+    return {
+      actionId,
+      id: ["plugin-panel", encodeURIComponent(`viewer:${actionId}:${paramsJson}`), encodeURIComponent("none")].join(":"),
+      kind: "plugin-panel",
+      paramsJson,
+      pluginId: "viewer",
+      title: path.split("/").at(-1)!,
+      fileOpenerOwner: owner,
+    };
+  }
+
+  it("gives a carried file opener the parameters and id the new thread's own window gives it", () => {
+    for (const file of ["host", "workspace"] as const) {
+      const { tabs } = carryTabs([opened(FROM, file)], [], FROM, TO);
+      expect(tabs).toEqual([opened(TO, file)]);
+      // Opening the same file in the new thread finds the carried tab rather than adding another.
+      expect(carryTabs([opened(FROM, file)], [opened(TO, file)], FROM, TO).tabs).toEqual([opened(TO, file)]);
+    }
+  });
+
+  it("makes the id as bb does", () => {
+    expect(pluginPanelId("firstmate-crew", "firstmate", null)).toBe("plugin-panel:firstmate-crew%3Afirstmate%3A:none");
+  });
+
+  it("leaves a plugin's own parameters alone when the tab is no file opener", () => {
+    const params = JSON.stringify({ source: { threadId: FROM }, view: "diff" });
+    const tab: PanelTab = { id: pluginPanelId("other", "view", params), kind: "plugin-panel", pluginId: "other", actionId: "view", paramsJson: params, title: "View" };
+
+    expect(carryTabs([tab], [], FROM, TO).tabs).toEqual([tab]);
+  });
+
+  it("moves only the owner of a file opener whose parameters it does not recognise", () => {
+    const tab: PanelTab = { ...opened(FROM, "host"), paramsJson: "not json" };
+
+    expect(carryTabs([tab], [], FROM, TO).tabs).toEqual([{ ...tab, fileOpenerOwner: { ...(tab.fileOpenerOwner as object), threadId: TO } }]);
   });
 });
