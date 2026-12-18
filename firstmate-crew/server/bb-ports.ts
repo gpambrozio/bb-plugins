@@ -7,7 +7,7 @@
 import type { PluginBbSdk } from "@get-bb/plugin-sdk";
 
 import { canonicalPath } from "./files";
-import { CompactFirstRefused, type PanelTab, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort } from "./ports";
+import { CompactFirstRefused, type Dependent, type PanelTab, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort } from "./ports";
 
 type SpawnRequest = Parameters<PluginBbSdk["threads"]["spawn"]>[0];
 type ReasoningLevel = NonNullable<SpawnRequest["reasoningLevel"]>;
@@ -191,6 +191,21 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
     },
     async setParent(id, parentId) {
       await sdk.threads.update({ threadId: id, parentThreadId: parentId });
+    },
+    async dependents(id) {
+      // No list filter names a lifecycle owner, so every live thread is read, hidden ones included.
+      const found: Dependent[] = [];
+      for (let offset = 0; ; offset += THREAD_PAGE) {
+        const page = await sdk.threads.list({ archived: false, includeHidden: true, limit: THREAD_PAGE, offset });
+        for (const row of page) {
+          if (!isLive(row) || row.id === id) continue;
+          const hidden = row.visibility === "hidden";
+          const under = row.parentThreadId === id || row.lifecycleOwnerThreadId === id || (hidden && row.sourceThreadId === id);
+          if (under) found.push({ id: row.id, status: row.status, parentThreadId: row.parentThreadId, hidden });
+        }
+        if (page.length < THREAD_PAGE) break;
+      }
+      return found;
     },
     async archiveTakes(id) {
       const { threads } = await sdk.threads.experimental_listCascade({ threadIds: [id], action: "archive" });

@@ -7,7 +7,9 @@
  *
  * "Showing" is what bb tells a plugin: the composers on screen (`useComposers`). The previous thread's
  * composer goes away when it is archived, which can be before this window hears of the hand-over, so a
- * thread counts as shown for a while after it left the screen.
+ * thread counts as shown for a while after it left the screen — but only while nothing else came on screen
+ * since: a thread that left because the captain went to another thread was not archived away, and that
+ * window stays where the captain took it.
  *
  * Two things tell a window: the server's hand-over record (`mate.succession`, refreshed in every window
  * when it changes) and, in the window whose button started the restart, the restart's own answer. Either
@@ -25,7 +27,10 @@ export interface HandOver {
 }
 
 export interface FollowState {
-  /** The threads on screen now. */
+  /**
+   * The threads on screen now. A thread that left counts as just shown only when no other thread came on
+   * screen with it or since: archiving takes its composer away, going to another thread brings one.
+   */
   noteShown(threadIds: readonly string[], now: number): void;
   /** Whether the thread is on screen, or left it less than `RECENTLY_SHOWN_MS` ago. */
   shown(threadId: string, now: number): boolean;
@@ -60,7 +65,8 @@ export function createFollowState(recentMs = RECENTLY_SHOWN_MS): FollowState {
   return {
     noteShown(threadIds, now) {
       const next = new Set(threadIds);
-      for (const id of current) if (!next.has(id)) leftAt.set(id, now);
+      if ([...next].some((id) => !current.has(id))) leftAt.clear();
+      else for (const id of current) if (!next.has(id)) leftAt.set(id, now);
       for (const id of next) leftAt.delete(id);
       current = next;
     },

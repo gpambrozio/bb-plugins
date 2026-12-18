@@ -10,8 +10,12 @@
  * Most descriptors name no thread and carry over as they are: the new first mate works in the same home,
  * so bb gives it the same environment. Those that name the previous thread are handled one by one:
  *
- * - a file opened from a machine, or a plugin tab opened on such a file, is the new thread's;
- * - a file in the previous thread's own storage stays a file there, which bb keeps after the archive;
+ * - a file opened from a machine, or a plugin tab opened on such a file, is the new thread's. bb 0.52 keys a
+ *   machine file opened in a thread with an environment by that thread (`host-file-preview:<path>:thread:<id>:
+ *   environment:<env>`, with no `hostId`), so its id is rewritten too: the new thread then has the same tab
+ *   its window makes when it opens the file;
+ * - a file in the previous thread's own storage, and a plugin tab opened on one, are left behind: bb 0.52
+ *   opens a thread's storage files only in that thread, so the new thread could not show them;
  * - a terminal started for the previous thread, and a side chat about its conversation, belong to that
  *   thread and are left behind.
  */
@@ -21,6 +25,8 @@ import type { PanelTab } from "./ports";
 export const LEFT_BEHIND = {
   terminal: "a terminal of the previous first mate",
   "side-chat": "a side chat about the previous first mate's conversation",
+  "thread-storage-file-preview": "a file in the previous first mate's own storage",
+  "plugin-panel": "a plugin's view of a file in the previous first mate's own storage",
 } as const;
 
 export interface CarriedTabs {
@@ -45,11 +51,34 @@ function moved(record: Record<string, unknown>, from: string, to: string): Recor
   return record.threadId === from ? { ...record, threadId: to } : record;
 }
 
-/** One tab as the new thread should have it, or null when it stays with the previous thread. */
-function carry(tab: PanelTab, from: string, to: string): PanelTab | null {
-  if (isOwnTerminal(tab, from) || tab.kind === "side-chat") return null;
-  if (tab.kind === "host-file-preview") return moved(tab, from, to) as PanelTab;
-  if (tab.kind === "plugin-panel" && isRecord(tab.fileOpenerOwner) && tab.fileOpenerOwner.kind !== "thread-storage-file-preview") {
+/** A file in the previous thread's own storage: one that names it, or none (the thread it is shown in). */
+function inOwnStorage(record: Record<string, unknown>, from: string): boolean {
+  return record.kind === "thread-storage-file-preview" && (record.threadId === from || record.threadId === null || record.threadId === undefined);
+}
+
+/**
+ * The id bb 0.52 gives a machine file opened in a thread with an environment, which names no machine
+ * (`plugin-frontend`'s `ql`/`Yl`): `host-file-preview`, the path and `thread:<id>:environment:<env>`, each
+ * percent-encoded, joined by colons.
+ */
+export function threadHostFileId(path: string, threadId: string, environmentId: string): string {
+  return ["host-file-preview", encodeURIComponent(path), encodeURIComponent(`thread:${threadId}:environment:${environmentId}`)].join(":");
+}
+
+/** A machine file opened in the previous thread, moved to the new one, under the id bb would give it there. */
+function movedHostFile(tab: PanelTab, from: string, to: string): PanelTab {
+  const carried = moved(tab, from, to) as PanelTab;
+  const named = typeof tab.hostId === "string" && tab.hostId !== "";
+  if (named || tab.threadId !== from || typeof tab.path !== "string" || typeof tab.environmentId !== "string") return carried;
+  return { ...carried, id: threadHostFileId(tab.path, to, tab.environmentId) };
+}
+
+/** One tab as the new thread should have it, or the kind it is left behind as. */
+function carry(tab: PanelTab, from: string, to: string): PanelTab | { leftBehind: keyof typeof LEFT_BEHIND | string } {
+  if (isOwnTerminal(tab, from) || tab.kind === "side-chat" || inOwnStorage(tab, from)) return { leftBehind: tab.kind };
+  if (tab.kind === "host-file-preview") return movedHostFile(tab, from, to);
+  if (tab.kind === "plugin-panel" && isRecord(tab.fileOpenerOwner)) {
+    if (inOwnStorage(tab.fileOpenerOwner, from)) return { leftBehind: tab.kind };
     return { ...tab, fileOpenerOwner: moved(tab.fileOpenerOwner, from, to) };
   }
   return tab;
@@ -65,8 +94,8 @@ export function carryTabs(previous: readonly PanelTab[], current: readonly Panel
   const leftBehind: string[] = [];
   for (const tab of previous) {
     const carried = carry(tab, from, to);
-    if (carried === null) {
-      leftBehind.push(LEFT_BEHIND[tab.kind as keyof typeof LEFT_BEHIND] ?? tab.kind);
+    if ("leftBehind" in carried) {
+      leftBehind.push(LEFT_BEHIND[carried.leftBehind as keyof typeof LEFT_BEHIND] ?? carried.leftBehind);
       continue;
     }
     if (have.has(carried.id)) continue;

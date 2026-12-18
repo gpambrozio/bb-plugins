@@ -32,6 +32,35 @@ describe("following the first mate to its new thread", () => {
     expect(state.observe({ from: OLD, to: NEW, at: 60 }, 51 + RECENTLY_SHOWN_MS)).toBeNull();
   });
 
+  it("stays put in a window the captain took from the previous thread to another one", () => {
+    const state = createFollowState();
+    state.observe(null, 0);
+    state.noteShown([OLD], 10);
+    state.noteShown(["thr_other"], 20);
+
+    expect(state.observe({ from: OLD, to: NEW, at: 30 }, 30)).toBeNull();
+    expect(state.restarted(OLD, NEW, 31)).toBeNull();
+  });
+
+  it("stays put when another thread came on screen after the previous one left", () => {
+    const state = createFollowState();
+    state.observe(null, 0);
+    state.noteShown([OLD], 10);
+    state.noteShown([], 20);
+    state.noteShown(["thr_other"], 25);
+
+    expect(state.observe({ from: OLD, to: NEW, at: 30 }, 30)).toBeNull();
+  });
+
+  it("still follows from a split pane whose other thread stays on screen", () => {
+    const state = createFollowState();
+    state.observe(null, 0);
+    state.noteShown([OLD, "thr_other"], 10);
+    state.noteShown(["thr_other"], 20);
+
+    expect(state.observe({ from: OLD, to: NEW, at: 30 }, 30)).toBe(NEW);
+  });
+
   it("stays put in a window that was showing something else", () => {
     const state = createFollowState();
     state.observe(null, 0);

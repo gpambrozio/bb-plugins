@@ -37,6 +37,18 @@ export interface RestState {
   backgroundAgents: number;
 }
 
+/**
+ * A thread bb 0.52's archive would take along with another (`thread-archive.ts`, `listArchiveCandidates`):
+ * a child, a thread whose lifecycle the other owns (`lifecycleOwnerThreadId`, which no update can change),
+ * or a hidden fork of it (`sourceThreadId`).
+ */
+export interface Dependent {
+  id: string;
+  status: ThreadStatus;
+  parentThreadId: string | null;
+  hidden: boolean;
+}
+
 /** How far the captain has read a thread, in epoch milliseconds: bb's read watermark and its latest call for attention. */
 export interface ReadState {
   lastReadAt: number | null;
@@ -165,6 +177,12 @@ export interface ThreadsPort {
    * lifecycle it owns, as bb's own archive cascades to them.
    */
   archiveTakes(id: string): Promise<string[]>;
+  /**
+   * Every live thread directly under this one by any of the links bb 0.52's archive follows, hidden ones
+   * included, which `archiveTakes` leaves out: its children, the threads whose lifecycle it owns, and its
+   * hidden forks.
+   */
+  dependents(id: string): Promise<Dependent[]>;
   /** The agent the thread runs now; null when the thread is missing, deleted or archived. */
   agent(id: string): Promise<AgentPick | null>;
   /** The thread's side-panel tabs as bb keeps them for it. */

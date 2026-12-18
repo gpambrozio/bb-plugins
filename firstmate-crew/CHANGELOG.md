@@ -26,6 +26,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the new one, and a window that was showing the old first mate moves to the new one with the board open.
 - **A worker that finished during the move is not missed.** If one ends its turn while the crew is moving
   over, the new first mate is told to look at it.
+- **A restart waits for a quiet first mate.** Restart is refused while a message waits in the first mate's
+  queue, a question or approval waits on you, or one of its background agents is still running, so nothing
+  is lost with the old thread. A message you send while a restart runs goes to the new first mate.
+- **The old thread is kept when archiving it could take work with it.** That includes hidden helpers and
+  forks still at work. A kept old first mate is told to stand down and pass any report on to the new one.
+- **Release and Restart act only on the first mate you saw.** If another first mate came aboard meanwhile
+  (another window restarted it), they stop and ask you to look again. In Settings, Release waits for a
+  restart that is running.
 
 ## 0.13.0
 

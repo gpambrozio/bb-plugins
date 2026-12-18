@@ -91,7 +91,7 @@ export function Board({ fleet, mateThreadId, onChanged }: { fleet: Fleet; mateTh
         <Button size="sm" variant="outline" disabled={mate.sending} onClick={() => mate.command("bearings")}>
           Bearings
         </Button>
-        {fleet.mate !== null ? <MateActions status={fleet.mate.status} sending={mate.sending} onChanged={onChanged} /> : null}
+        {fleet.mate !== null ? <MateActions mateId={fleet.mate.threadId} status={fleet.mate.status} sending={mate.sending} onChanged={onChanged} /> : null}
       </div>
 
       <Suggestions suggestions={fleet.suggestions} mateThreadId={mateThreadId} onChanged={onChanged} />

@@ -20,7 +20,18 @@ export function isBetweenTurns(status: ThreadStatus): boolean {
   return status === "idle" || status === "error";
 }
 
-export function MateActions({ status, sending, onChanged }: { status: ThreadStatus; sending: boolean; onChanged: () => void }) {
+export function MateActions({
+  mateId,
+  status,
+  sending,
+  onChanged,
+}: {
+  /** The first mate on the board: a confirmed restart goes for that one only. */
+  mateId?: string;
+  status: ThreadStatus;
+  sending: boolean;
+  onChanged: () => void;
+}) {
   const rpc = useRpc<typeof rpcContract>();
   const [busy, setBusy] = useState(false);
   const blocked = busy || sending || !isBetweenTurns(status);
@@ -45,6 +56,7 @@ export function MateActions({ status, sending, onChanged }: { status: ThreadStat
       <RestartButton
         size="sm"
         disabled={blocked}
+        {...(mateId === undefined ? {} : { mateId })}
         onChanged={onChanged}
         onCompact={() => run(() => rpc.call("mate.compact", {}), "The first mate is compacting its conversation.")}
       />

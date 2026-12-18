@@ -36,6 +36,7 @@ export const TEMPLATES = {
   relaunch: "messages/relaunch.md",
   restartNote: "messages/restart-note.md",
   restartMissed: "messages/restart-missed.md",
+  restartRetired: "messages/restart-retired.md",
   watchOutput: "messages/watch-output.md",
   watchFailed: "messages/watch-failed.md",
   watchDropped: "messages/watch-dropped.md",

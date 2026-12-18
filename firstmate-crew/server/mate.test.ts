@@ -14,6 +14,7 @@ import {
   compactMate,
   launchMate,
   releaseMate,
+  withMateLock,
   requireMate,
   resolveMate,
   type MateDeps,
@@ -209,6 +210,34 @@ describe("releaseMate", () => {
     expect(await store.mateThreadId()).toBeNull();
     expect(threads.calls).toEqual([]);
     expect((await threads.get(mate.id))?.archivedAt).toBeNull();
+  });
+
+  it("is refused once another first mate is aboard than the one the captain confirmed for", async () => {
+    const { threads, store, deps } = await setup();
+    const shown = threads.add({ status: "idle" });
+    const replacement = threads.add({ status: "starting" });
+    await store.setMateThreadId(replacement.id);
+
+    await expect(releaseMate(deps, shown.id)).rejects.toThrow("The first mate changed since this was shown");
+    expect(await store.mateThreadId()).toBe(replacement.id);
+  });
+
+  it("queued behind a change of first mate, keeps the new one", async () => {
+    const { threads, store, deps } = await setup();
+    const shown = threads.add({ status: "idle" });
+    await store.setMateThreadId(shown.id);
+    let finish: (() => void) | undefined;
+    const restarting = withMateLock(async () => {
+      await new Promise<void>((done) => (finish = done));
+      await store.setMateThreadId("thr_replacement");
+    });
+    while (finish === undefined) await new Promise((done) => setTimeout(done, 0));
+    const releasing = releaseMate(deps, shown.id);
+    finish();
+    await restarting;
+
+    await expect(releasing).rejects.toThrow("The first mate changed since this was shown");
+    expect(await store.mateThreadId()).toBe("thr_replacement");
   });
 });
 

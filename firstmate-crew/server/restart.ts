@@ -29,9 +29,9 @@
  */
 import { CREW_METADATA } from "../shared/types";
 import { readOpening } from "./home";
-import { activeHome, MATE_TITLE, readyHome, resolveMate, restartNote, step, withMateLock, type MateDeps } from "./mate";
-import type { AgentPick, ThreadInfo } from "./ports";
-import type { Succession } from "./store";
+import { activeHome, MATE_TITLE, readyHome, requireShownMate, resolveMate, restartNote, step, withMateLock, type MateDeps } from "./mate";
+import type { AgentPick, Dependent, RestState, ThreadInfo } from "./ports";
+import type { Store, Succession } from "./store";
 import { carryTabs } from "./tab-carry";
 import { TEMPLATES, message } from "./templates";
 
@@ -42,6 +42,8 @@ export interface RestartOptions {
   now?: () => number;
   /** Called once the hand-over is recorded, so every window can follow the first mate to its new thread. */
   onSuccession?: (succession: Succession) => void;
+  /** The first mate the captain confirmed the restart for; refused when another one is aboard by then. */
+  shownThreadId?: string;
 }
 
 export interface RestartOutcome {
@@ -77,9 +79,13 @@ export async function mateAgent(deps: MateDeps): Promise<AgentPick | null> {
 export function restartMate(deps: MateDeps, options: RestartOptions = {}): Promise<RestartOutcome> {
   const now = options.now ?? Date.now;
   return withMateLock(async () => {
+    // From here on a crewmate's report can go to the previous thread: the lower bound for step 7.
+    const startedAt = now();
+    await refuseUncleaned(deps);
+    await requireShownMate(deps, options.shownThreadId);
     const previous = await resolveMate(deps);
     if (previous === null) throw new Error("No first mate aboard.");
-    if (previous.status !== "idle" && previous.status !== "error") throw new Error("Restart refused: the first mate is mid-turn.");
+    await requireAtRest(deps, previous.id);
     // The first mate's own home, not the setting: it may name another home since the launch.
     const home = await readyHome(await deps.settings(), await activeHome(deps));
     const agent = options.agent ?? (await step("The first mate's agent could not be read", () => deps.threads.agent(previous.id)));
@@ -87,8 +93,9 @@ export function restartMate(deps: MateDeps, options: RestartOptions = {}): Promi
     const prompt = `${await readOpening(home)}\n\n${await restartNote()}`;
     // Listed before the new thread exists, so nothing stands between its start and the moves.
     const crew = await step("The crew could not be listed", () => deps.threads.childIds(previous.id));
+    // Again, last thing before the new thread starts: a turn or a message may have come in meanwhile.
+    await requireAtRest(deps, previous.id);
 
-    const startedAt = now();
     const mate = await step("The new first mate could not be started", () =>
       deps.threads.spawn({
         projectId: previous.projectId,
@@ -117,7 +124,7 @@ export function restartMate(deps: MateDeps, options: RestartOptions = {}): Promi
 
     const failed = moves.filter((move): move is Extract<Move, { ok: false }> => !move.ok);
     for (const move of failed) deps.log.error(`Crewmate ${move.id} could not be moved to the new first mate: ${move.error}`);
-    await retirePrevious(deps, previous, warnings);
+    await retirePrevious(deps, previous, mate.id, warnings);
     await reportMissed(deps, mate.id, moves, startedAt, warnings);
     if (failed.length > 0) {
       warnings.unshift(
@@ -128,37 +135,111 @@ export function restartMate(deps: MateDeps, options: RestartOptions = {}): Promi
   });
 }
 
+/** Whether a thread's status is between turns: idle, or failed. */
+function betweenTurns(status: ThreadInfo["status"]): boolean {
+  return status === "idle" || status === "error";
+}
+
 /**
- * Stores the new first mate's id. On failure its thread is archived again — it has no crew yet — and the
- * restart fails with the previous first mate still recorded and untouched.
+ * Refuses unless the first mate is at rest: between turns, with nothing queued for it, nothing waiting on
+ * the captain and no background agent running. bb does not send an archived thread's queue, and a turn,
+ * question or agent of the previous thread would carry on without anyone to hear it.
+ */
+async function requireAtRest(deps: MateDeps, id: string): Promise<void> {
+  const rest = await step("The first mate could not be read", () => deps.threads.restState(id));
+  if (rest === null) throw new Error("No first mate aboard.");
+  const busy = restBusy(rest);
+  if (busy !== null) throw new Error(`Restart refused: ${busy}`);
+}
+
+/** What keeps the first mate from being at rest, as the end of a sentence; null when nothing does. */
+function restBusy(rest: RestState): string | null {
+  if (!betweenTurns(rest.status)) return "the first mate is mid-turn.";
+  if (rest.queuedMessages > 0) {
+    return `${plural(rest.queuedMessages, "message waits", "messages wait")} in the first mate's queue. Let them go or remove them first.`;
+  }
+  if (rest.pendingInteractions > 0) {
+    return `the first mate is waiting on ${plural(rest.pendingInteractions, "question or approval", "questions or approvals")}. Answer first.`;
+  }
+  if (rest.backgroundAgents > 0) {
+    return `${plural(rest.backgroundAgents, "background agent", "background agents")} of the first mate ${rest.backgroundAgents === 1 ? "is" : "are"} still running.`;
+  }
+  return null;
+}
+
+/**
+ * New first mates a restart started but could neither record nor clean up: their thread may still be
+ * running. In memory, per store (one per plugin load), read and written only under the `mate` lock; a
+ * reload forgets it.
+ */
+const uncleaned = new WeakMap<Store, string>();
+
+/** Refuses a restart while a first mate an earlier one could not clean up still exists. */
+async function refuseUncleaned(deps: MateDeps): Promise<void> {
+  const id = uncleaned.get(deps.store);
+  if (id === undefined) return;
+  if ((await deps.threads.get(id)) === null) {
+    uncleaned.delete(deps.store);
+    return;
+  }
+  throw new Error(`An earlier restart started a first mate (${id}) it could not record or archive. Archive that thread, then restart again.`);
+}
+
+/**
+ * Stores the new first mate's id. On failure its thread is stopped and archived again — it has no crew yet —
+ * and the restart fails with the previous first mate still recorded and untouched. When that clean-up fails
+ * too, the error says which thread may still be running, and further restarts wait until it is gone.
  */
 async function recordNewMate(deps: MateDeps, mate: ThreadInfo): Promise<void> {
   try {
     await deps.store.setMateThreadId(mate.id);
   } catch (error) {
-    try {
-      await deps.threads.archive(mate.id);
-    } catch (cleanup) {
-      deps.log.error(`The new first mate ${mate.id} could not be archived after its id was not stored: ${reason(cleanup)}`);
+    const cleanup = await cleanUp(deps, mate.id);
+    if (cleanup === null) {
+      throw new Error(`The new first mate could not be recorded: ${reason(error)}. Nothing changed; the first mate is the one you had.`, {
+        cause: error,
+      });
     }
-    throw new Error(`The new first mate could not be recorded: ${reason(error)}. Nothing changed; the first mate is the one you had.`, {
-      cause: error,
-    });
+    uncleaned.set(deps.store, mate.id);
+    deps.log.error(`The new first mate ${mate.id} could not be cleaned up after its id was not stored: ${cleanup}`);
+    throw new Error(
+      `The new first mate could not be recorded: ${reason(error)}. Its thread (${mate.id}) could not be stopped and archived (${cleanup}), so it may still be running. The first mate is still the one you had; archive ${mate.id} before restarting again.`,
+      { cause: error },
+    );
   }
 }
 
-/** Moves every crewmate to the new first mate, all at once, noting when each move was done. */
-function moveCrew(deps: MateDeps, crew: readonly string[], to: string, now: () => number): Promise<Move[]> {
-  return Promise.all(
-    crew.map(async (id): Promise<Move> => {
-      try {
-        await deps.threads.setParent(id, to);
-        return { id, ok: true, at: now() };
-      } catch (error) {
-        return { id, ok: false, error: reason(error) };
-      }
-    }),
-  );
+/** Stops the thread and archives it; null when both worked, else what failed. */
+async function cleanUp(deps: MateDeps, id: string): Promise<string | null> {
+  const problems: string[] = [];
+  try {
+    await deps.threads.stop(id);
+  } catch (error) {
+    problems.push(`stop: ${reason(error)}`);
+  }
+  try {
+    await deps.threads.archive(id);
+  } catch (error) {
+    problems.push(`archive: ${reason(error)}`);
+  }
+  return problems.length === 0 ? null : problems.join("; ");
+}
+
+/**
+ * Moves every crewmate to the new first mate, all at once, noting when each move was done. A move that
+ * fails is tried once more: a crewmate left behind keeps reporting to the previous thread.
+ */
+async function moveCrew(deps: MateDeps, crew: readonly string[], to: string, now: () => number): Promise<Move[]> {
+  const move = async (id: string): Promise<Move> => {
+    try {
+      await deps.threads.setParent(id, to);
+      return { id, ok: true, at: now() };
+    } catch (error) {
+      return { id, ok: false, error: reason(error) };
+    }
+  };
+  const first = await Promise.all(crew.map(move));
+  return Promise.all(first.map((result) => (result.ok ? result : move(result.id))));
 }
 
 /** Copies the previous thread's side-panel tabs onto the new one. A failure only costs the tabs. */
@@ -176,35 +257,73 @@ async function copyTabs(deps: MateDeps, from: string, to: string, warnings: stri
 }
 
 /**
- * Archives the previous first mate's thread, unless something is still under it: bb's archive would take
- * it along. Stopped first, in case a crewmate's report reached it during the moves and started a turn.
+ * Whether a thread under the previous first mate may go with it when it is archived: a hidden helper of its
+ * own that is not at work, such as a side chat about its conversation (bb's side-chat plugin spawns those as
+ * hidden forks whose lifecycle the thread owns). A child, a thread another one has taken over, anything
+ * visible and anything running keeps the previous thread.
  */
-async function retirePrevious(deps: MateDeps, previous: ThreadInfo, warnings: string[]): Promise<void> {
+function goesAlong(dependent: Dependent): boolean {
+  return dependent.hidden && dependent.parentThreadId === null && betweenTurns(dependent.status);
+}
+
+/**
+ * Stops the previous first mate, checks it is at rest and archives it, unless something is still under it
+ * that bb's archive would take along. Stopped first, in case a crewmate's report reached it during the moves
+ * and started a turn, which could also attach a child; the check comes after the stop, just before the
+ * archive. A thread that cannot be stopped or checked is kept and told to stand down.
+ */
+async function retirePrevious(deps: MateDeps, previous: ThreadInfo, to: string, warnings: string[]): Promise<void> {
+  try {
+    await deps.threads.stop(previous.id);
+    const rest = await deps.threads.restState(previous.id);
+    if (rest !== null && !betweenTurns(rest.status)) {
+      await keepPrevious(deps, previous.id, to, `it was still ${rest.status} after being stopped`, warnings);
+      return;
+    }
+  } catch (error) {
+    deps.log.error(`The previous first mate ${previous.id} could not be stopped before its archive: ${reason(error)}`);
+    await keepPrevious(deps, previous.id, to, `it could not be stopped (${reason(error)})`, warnings);
+    return;
+  }
   let staying: string[];
   try {
-    const [children, takes] = await Promise.all([deps.threads.childIds(previous.id), deps.threads.archiveTakes(previous.id)]);
-    staying = [...new Set([...children, ...takes])];
+    const [dependents, takes] = await Promise.all([deps.threads.dependents(previous.id), deps.threads.archiveTakes(previous.id)]);
+    staying = [...new Set([...dependents.filter((dependent) => !goesAlong(dependent)).map((dependent) => dependent.id), ...takes])];
   } catch (error) {
     deps.log.error(`Could not check what archiving ${previous.id} would take with it: ${reason(error)}`);
-    warnings.push("The previous first mate's thread was kept: FirstMate could not check what archiving it would take with it.");
+    await keepPrevious(deps, previous.id, to, "FirstMate could not check what archiving it would take with it", warnings);
     return;
   }
   if (staying.length > 0) {
-    warnings.push(
-      `The previous first mate's thread was kept, because archiving it would also archive ${plural(staying.length, "thread", "threads")} still under it: ${staying.join(", ")}.`,
+    await keepPrevious(
+      deps,
+      previous.id,
+      to,
+      `archiving it would also archive ${plural(staying.length, "thread", "threads")} still under it: ${staying.join(", ")}`,
+      warnings,
     );
     return;
-  }
-  try {
-    await deps.threads.stop(previous.id);
-  } catch (error) {
-    deps.log.warn(`The previous first mate ${previous.id} could not be stopped before its archive: ${reason(error)}`);
   }
   try {
     await deps.threads.archive(previous.id);
   } catch (error) {
     deps.log.error(`The previous first mate ${previous.id} could not be archived: ${reason(error)}`);
     warnings.push(`The previous first mate's thread could not be archived: ${reason(error)}`);
+  }
+}
+
+/**
+ * Keeps the previous first mate's thread, says why, and tells it to stand down: bb still tells it about the
+ * threads left under it (and that the moved ones are gone), and it must not act on the records the new first
+ * mate now keeps. Whatever reports to it from then on, it passes to the new first mate.
+ */
+async function keepPrevious(deps: MateDeps, id: string, to: string, why: string, warnings: string[]): Promise<void> {
+  warnings.push(`The previous first mate's thread was kept, because ${why}.`);
+  try {
+    await deps.threads.send(id, await message(TEMPLATES.restartRetired, { threadId: to, reason: why }), "queue-if-active");
+  } catch (error) {
+    deps.log.error(`The kept previous first mate ${id} could not be told to stand down: ${reason(error)}`);
+    warnings.push("The previous first mate could not be told to stand down; tell it yourself to leave the crew to the new one.");
   }
 }
 

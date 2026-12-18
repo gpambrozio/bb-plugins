@@ -391,15 +391,16 @@ export default async function plugin(bb: BbPluginApi) {
       publishFleet();
       return null;
     },
-    "mate.release": async () => {
-      await releaseMate(deps);
+    "mate.release": async ({ threadId }) => {
+      await releaseMate(deps, threadId);
       void syncRunner();
       publishFleet();
       return null;
     },
-    "mate.restart": async ({ agent }) => {
+    "mate.restart": async ({ agent, threadId }) => {
       const outcome = await restartMate(deps, {
         ...(agent === undefined ? {} : { agent }),
+        ...(threadId === undefined ? {} : { shownThreadId: threadId }),
         onSuccession: () => bb.rpc.experimental_invalidate([SUCCESSION_TAG]),
       });
       for (const warning of outcome.warnings) bb.log.warn(`Restart: ${warning}`);

@@ -73,30 +73,51 @@ Do not break these; each was paid for.
 - **One message to the first mate in flight at a time** from the app (the board's buttons, suggestions and
   the command palette share `app/send-gate.ts`), so a double press sends once.
 - **Restart and Compact are refused while the first mate is mid-turn** — they go only when the first mate
-  is idle or errored (buttons and server).
+  is idle or errored (buttons and server). A restart also wants the first mate at rest: no message queued
+  for it, no question or approval waiting, no background agent running (`restState`), checked as it starts
+  and again just before the new thread is spawned; bb does not send an archived thread's queue.
+- **The first mate's messages hold the `mate` lock from choosing the first mate to the send** (`askMate`,
+  and the whole of a watch delivery), so a restart cannot retire a thread a message was just accepted for:
+  one sent meanwhile waits and reaches the new first mate. They send through
+  `sendCompactingIfDueLocked`, never `sendCompactingIfDue`, which takes the lock itself. A message the
+  captain types into the previous thread, and a crewmate's report bb delivers before its move, are not the
+  plugin's to hold.
+- **Release and Restart carry the first mate the captain confirmed for** (`threadId`); the server refuses
+  either under the lock once another first mate is aboard (`requireShownMate`). In Settings, Release waits
+  while a restart runs.
 - **A restart is a new thread, never a cleared one** (0.14.0). `threads.clearContext` keeps a thread's own
   settings, and Code Mode is decided once, on a thread's first message (the code-mode plugin's invariant),
   so a cleared first mate never came back in Code Mode; on bb 0.52 a clear does end the old process, so
   the next turn gets the current Claude Code. A new thread gets everything a new thread gets, and any
   agent. `server/restart.ts` holds the order; what must stay true:
   - It runs under the `mate` lock, and the new thread's id is stored before anything else changes. A
-    failed store write archives the new thread again, so two first mates cannot exist.
+    failed store write stops and archives the new thread again, so two first mates cannot exist; when
+    that clean-up fails too, the error names the thread and further restarts are refused while it exists
+    (`uncleaned`, per store, in memory).
   - The crew (live children, hidden ones too) are listed *before* the spawn and moved
     (`threads.update({ parentThreadId })`) right after the store write, in parallel, beside the tab copy,
-    to keep the gap small. bb tells each parent about each move.
+    to keep the gap small. bb tells each parent about each move. A failed move is tried once more.
   - A crewmate that ended a turn between the start of the restart and its own move may have reported to
     the previous thread; the new first mate is sent `messages/restart-missed.md` naming them, and its
     "take the helm" sweep reads every crewmate anyway.
-  - bb's archive takes a thread's children and the threads whose lifecycle it owns. The previous thread
-    is archived only when `childIds` and `threads.experimental_listCascade` are both empty after the
-    moves; otherwise it is kept, with a warning. A crewmate that could not be moved stays under it.
+  - The previous thread is stopped, checked to be between turns, then checked for what bb 0.52's archive
+    would take, and archived right after: children, the threads whose lifecycle it owns
+    (`lifecycleOwnerThreadId`, which a re-parent does not change and no update can) and its hidden forks,
+    hidden ones included (`dependents`, a scan of every live thread, since no list filter names a lifecycle
+    owner and `experimental_listCascade` leaves hidden threads out). Only a hidden helper of its own with
+    no parent that is not at work (a side chat) may go along. Anything else, a failed stop or a failed
+    check keeps the thread, with a warning, and the kept thread is sent `messages/restart-retired.md`:
+    stand down, and pass any report to the new first mate. A crewmate that could not be moved stays under it.
   - The previous thread's persisted side-panel tabs (`threads.tabs`) are copied to the new one, with the
-    thread ids inside them moved; its own terminals and side chats belong to it and stay
-    (`tab-carry.ts`). Which tab is selected and whether the panel is open are per window, not in
+    thread ids inside them moved, and a machine file keyed by the previous thread re-keyed for the new one;
+    its own terminals, side chats and storage files belong to it and stay (`tab-carry.ts`: bb 0.52 opens a
+    thread's storage files only in that thread). Which tab is selected and whether the panel is open are per window, not in
     `threads.tabs`. bb 0.52's window can miss stored tabs (repo `AGENTS.md`), so the window that follows
     also opens the stored files its panel does not show, through `experimental_openFilePreview`, and then
-    selects FirstMate again (`BoardOpener`, `app/stored-files.ts`). Other carried tabs (another plugin's
-    tab, a browser page) have no SDK call to open them and show only if bb catches up.
+    selects FirstMate again (`BoardOpener`, `app/stored-files.ts`). A file is missing when no panel tab
+    has its stored id (bb 0.52's panel key), not its path. Other carried tabs (another plugin's tab, a
+    browser page, a machine file stored with its `hostId`) have no SDK call that reopens them as the same
+    tab and show only if bb catches up; a file the preview refuses is named in a warning.
   - The hand-over (`succession`: from, to, at) is stored and its tag invalidated, so every window learns
     of it. A window follows (`toThread` and the FirstMate tab) only when it showed the previous thread
     within the last 30 seconds (`app/succession.ts`), and never for a hand-over from before it loaded.
@@ -225,7 +246,8 @@ Do not break these; each was paid for.
   lock), and leaves the same mark before it asks bb to compact first; the check's
   compaction reads the mark again under the lock. So the check, another message, a launch, an adoption or
   a release that holds the lock first is respected, and one idle stretch is compacted once. Nothing that
-  sends through `compact-first.ts` may hold the lock (a restart's prompt goes with its spawn). When `threads.context` carries bb's `compactionOfferAt` (bb 0.47,
+  calls `sendCompactingIfDue` may hold the lock (a restart's prompt goes with its spawn); the first mate's
+  messages hold it already and call `sendCompactingIfDueLocked`. When `threads.context` carries bb's `compactionOfferAt` (bb 0.47,
   behind its `compactExpiredCache` experiment), that cache deadline replaces the idle minutes; the token
   threshold and every at-rest rule stay. A marked thread is skipped until `turn/started` events after it show a
   turn of its own — two when bb accepted, because the compaction is itself a turn, one when it refused.
@@ -499,7 +521,8 @@ charter tells the first mate to always pass `--title`.
 - **The board UI has not yet been looked at** wide and narrow, light and dark. The live run had no display;
   everything behind it was driven over RPC.
 - **A restart follows only windows that showed the previous thread**, by what bb tells a plugin: the
-  composers on screen. A window that had it in a split pane is moved as a whole (`toThread` replaces the
+  composers on screen. A thread that left the screen counts for 30 seconds only while no other thread came
+  on screen since (archiving takes a composer away; going to another thread brings one). A window that had it in a split pane is moved as a whole (`toThread` replaces the
   current view; the SDK cannot replace one pane), and a window that never showed it stays put.
   Terminals and side chats on the previous thread cannot move: they run in that thread.
 - **A stored first-mate id that no longer resolves** ("first mate gone") and a captain-edited outdated

@@ -291,9 +291,13 @@ What a port only learns by running it:
 - **A thread can change parents, and archiving takes its children** (bb 0.52). `threads.update({ threadId,
   parentThreadId })` re-parents a thread: bb tells the new parent "@thread:X is now a child of this
   thread" and the old one that it no longer is, and the child's later notices go to the new parent.
-  `threads.archive` archives a thread's children and the threads whose lifecycle it owns with it;
-  `threads.experimental_listCascade({ threadIds, action: "archive" })` lists them first, leaving out hidden
-  ones, so check `threads.list({ parentThreadId, includeHidden: true })` too (`firstmate-crew/server/restart.ts`).
+  `threads.archive` archives, hidden ones included, a thread's children, the threads whose lifecycle it owns
+  (`lifecycleOwnerThreadId`: bb's side chats set it, for one; a re-parent does not change it and
+  `threads.update` cannot) and its hidden forks (`sourceThreadId`), and so on down.
+  `threads.experimental_listCascade({ threadIds, action: "archive" })` lists only the visible ones, and no
+  list filter names a lifecycle owner, so read every live thread with `includeHidden: true` and check the
+  three links (`firstmate-crew/server/bb-ports.ts`, `dependents`). An active thread archived keeps running
+  for bb's 30-second undo window; stop it first.
 - **`threads.clearContext` is not a new thread.** It ends the thread's process (bb 0.52: the next turn
   starts a new provider session on the current CLI) but keeps the thread's model, reasoning, environment
   and anything a plugin decided once for it, such as Code Mode, which the code-mode plugin decides on a
@@ -308,7 +312,12 @@ What a port only learns by running it:
   panel keeps only what the window opened until a later change to the stored tabs makes it read again. A
   fresh load showed this with no plugin installed, and a slow link (bb Connect) makes it likely. To be sure
   a window shows stored files, open them in it with `experimental_openFilePreview` (same file, same tab),
-  as `firstmate-crew/app/stored-files.ts` does.
+  as `firstmate-crew/app/stored-files.ts` does. bb 0.52's panel keys a stored tab by its `id`, which names
+  the file's place: `workspace-file-preview:<path>:<env>`, `host-file-preview:<path>:host:<hostId>` or, for a
+  machine file opened in a thread with an environment, `…:thread:<thread>:environment:<env>` with no
+  `hostId` (each part percent-encoded), and `thread-storage-file-preview:<path>:thread:<thread>`. So a copied
+  machine file needs its id re-keyed, and the preview opens a thread's storage files only in that thread
+  (`firstmate-crew/server/tab-carry.ts`).
 - **A thread event page is at most 100 rows.** `bb.sdk.threads.events.list` with a `limit` over 100 fails
   with "HTTP 400: Thread event limit cannot exceed 100" (bb 0.48.1, `THREAD_EVENT_LIST_PAGE_SIZE`); the
   typings take any string. Page with `beforeSeq` (newest first) or `afterSeq`, and make a test fake refuse

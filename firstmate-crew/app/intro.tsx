@@ -16,7 +16,6 @@ import {
   useRpc,
   useSdk,
   type BbNavigate,
-  type ExperimentalFilePreviewOptions,
   type ExperimentalProviderModelPickerValue,
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -30,7 +29,7 @@ import { rpcContract } from "../shared/contract";
 import { PANEL_ACTION_ID } from "./commands";
 import { FolderBrowser } from "./folder-browser";
 import { introStore } from "./intro-store";
-import { storedFileOpens } from "./stored-files";
+import { hostlessEnvironments, storedFileOpens, type StoredFile } from "./stored-files";
 import { findLocalHostId, isDesktopApp } from "./local-host";
 import { errorText, reportError } from "./notify";
 import { useDefaultPick } from "./use-default-pick";
@@ -424,13 +423,17 @@ export function BoardOpener() {
         introStore.showBoardFor(null);
         return;
       }
-      void files.then((opens) => {
+      void files.then((stored) => {
         if (cancelled) return;
         const { panel: current, navigate: go } = latest.current;
-        const shown = new Set(current.getTabs().tabs.flatMap((tab) => (tab.detail.kind === "file" ? [tab.detail.path] : [])));
-        const missing = opens.filter((open) => !shown.has(open.target.path));
-        for (const open of missing) go.experimental_openFilePreview(open);
+        // bb 0.52 keys a stored tab's panel tab by the stored id: one missing has no tab with its id.
+        const shown = new Set(current.getTabs().tabs.map((tab) => tab.key));
+        const missing = stored.filter((file) => !shown.has(file.id));
+        const refused = missing.filter((file) => !go.experimental_openFilePreview(file.open)).map((file) => file.open.target.path);
         if (missing.length > 0) openBoard();
+        if (refused.length > 0) {
+          toast.warning("Some files open beside the previous first mate could not be opened here.", { description: refused.join(", ") });
+        }
         introStore.showBoardFor(null);
       });
     };
@@ -443,11 +446,18 @@ export function BoardOpener() {
   return null;
 }
 
-/** The files among the thread's stored side-panel tabs; none, with a warning, when bb does not say. */
-async function storedFiles(sdk: ReturnType<typeof useSdk>, threadId: string): Promise<ExperimentalFilePreviewOptions[]> {
+/**
+ * The files among the thread's stored side-panel tabs; none, with a warning, when bb does not say. A machine
+ * file keyed by the thread opens from its environment's machine, which is read for it.
+ */
+async function storedFiles(sdk: ReturnType<typeof useSdk>, threadId: string): Promise<StoredFile[]> {
   try {
     const { tabs } = await sdk.threads.tabs.get({ threadId });
-    return storedFileOpens(tabs);
+    const environments = hostlessEnvironments(tabs, threadId);
+    const hosts = new Map(
+      await Promise.all(environments.map(async (environmentId) => [environmentId, (await sdk.environments.get({ environmentId })).hostId] as const)),
+    );
+    return storedFileOpens(tabs, threadId, hosts);
   } catch (caught) {
     toast.warning("The files open beside the previous first mate could not be opened here.", { description: errorText(caught) });
     return [];

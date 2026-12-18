@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { PanelTab } from "./ports";
-import { carryTabs } from "./tab-carry";
+import { carryTabs, threadHostFileId } from "./tab-carry";
 
 const FROM = "thr_old";
 const TO = "thr_new";
@@ -35,7 +35,26 @@ describe("carryTabs", () => {
     expect(tabs[1]).toEqual({ ...opener, fileOpenerOwner: { ...(opener.fileOpenerOwner as object), threadId: TO } });
   });
 
-  it("keeps a file from the previous thread's own storage pointing there", () => {
+  it("moves a machine file keyed by the previous thread under the id bb gives it in the new one", () => {
+    // How bb 0.52 stores a file of the thread's machine opened in a thread with an environment: no hostId.
+    const hostFile: PanelTab = {
+      id: threadHostFileId("/Users/me/notes.md", FROM, "env_home"),
+      kind: "host-file-preview",
+      path: "/Users/me/notes.md",
+      hostId: null,
+      threadId: FROM,
+      environmentId: "env_home",
+      lineRange: null,
+    };
+
+    const { tabs } = carryTabs([hostFile], [], FROM, TO);
+
+    expect(tabs).toEqual([{ ...hostFile, threadId: TO, id: "host-file-preview:%2FUsers%2Fme%2Fnotes.md:thread%3Athr_new%3Aenvironment%3Aenv_home" }]);
+    // Carried twice, or onto a thread that already opened it, it stays one tab.
+    expect(carryTabs([hostFile], tabs, FROM, TO).tabs).toEqual(tabs);
+  });
+
+  it("leaves files in the previous thread's own storage behind, since bb opens them only there", () => {
     const stored: PanelTab = { id: "thread-storage-file-preview:notes.md", kind: "thread-storage-file-preview", path: "notes.md", threadId: FROM, isPinned: false };
     const opener: PanelTab = {
       id: "plugin-panel:viewer",
@@ -43,7 +62,10 @@ describe("carryTabs", () => {
       fileOpenerOwner: { kind: "thread-storage-file-preview", threadId: FROM, tab: { path: "notes.md", lineRange: null } },
     };
 
-    expect(carryTabs([stored, opener], [], FROM, TO).tabs).toEqual([stored, opener]);
+    expect(carryTabs([stored, opener], [], FROM, TO)).toEqual({
+      tabs: [],
+      leftBehind: ["a file in the previous first mate's own storage", "a plugin's view of a file in the previous first mate's own storage"],
+    });
   });
 
   it("leaves the previous thread's own terminals and side chats behind, and says so", () => {

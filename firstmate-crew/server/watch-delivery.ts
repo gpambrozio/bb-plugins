@@ -10,11 +10,15 @@
  * A first mate that autocompact would compact right now is compacted first, in the same request
  * (`compact-first.ts`).
  *
+ * The whole delivery holds the `mate` lock, from reading the first mate's id to the send, so a restart
+ * (which holds it throughout) cannot archive the thread a note was just handed to; a note due during a
+ * restart waits and goes to the new first mate.
+ *
  * The first mate reads the whole note; the captain sees one line and a chip to the note, saved in the
  * home (`watch-notes.ts`). A note that cannot be saved goes whole, as it did before, rather than not at all.
  */
 import { WATCH_NOTES_FOLDER } from "../shared/types";
-import { sendCompactingIfDue } from "./compact-first";
+import { sendCompactingIfDueLocked } from "./compact-first";
 import { errorText, type Log } from "./log";
 import type { ThreadsPort } from "./ports";
 import type { AutoCompactRules } from "./settings";
@@ -30,33 +34,35 @@ export interface DeliveryDeps {
   log: Log;
   /** Autocompact's rules, so a first mate due for it is compacted before the note. */
   rules: () => Promise<AutoCompactRules>;
-  /** The `mate` lock, held while a note compacts the first mate first (`compact-first.ts`). */
+  /** The `mate` lock, held for the whole delivery. */
   withMateLock: <T>(work: () => Promise<T>) => Promise<T>;
   now?: () => Date;
 }
 
 export function createDeliver(deps: DeliveryDeps): (note: OutgoingNote) => Promise<DeliveryOutcome> {
   const now = deps.now ?? (() => new Date());
-  return async (note) => {
-    const id = await deps.store.mateThreadId();
-    if (id === null) return "wait";
-    const mate = await deps.threads.get(id);
-    if (mate === null || mate.status !== "idle") return "wait";
-    const compacting = { ...deps, now: () => now().getTime() };
-    let file: string;
-    try {
-      file = await saveWatchNote(deps.home, note.text, now());
-    } catch (error) {
-      deps.log.warn(`Could not save the watch note, so it goes to the first mate in full: ${errorText(error)}`);
-      await sendCompactingIfDue(compacting, mate.id, "queue-if-active", (mode) => deps.threads.send(mate.id, note.text, mode));
-      return "sent";
-    }
-    const shortened = {
-      shown: watchNoteLine(note.notes, note.dropped),
-      file: { path: `${WATCH_NOTES_FOLDER}/${file}`, label: "full note" },
-      hidden: note.text,
-    };
-    await sendCompactingIfDue(compacting, mate.id, "queue-if-active", (mode) => deps.threads.sendShortened(mate.id, shortened, mode));
+  return (note) => deps.withMateLock(() => deliverLocked(deps, now, note));
+}
+
+async function deliverLocked(deps: DeliveryDeps, now: () => Date, note: OutgoingNote): Promise<DeliveryOutcome> {
+  const id = await deps.store.mateThreadId();
+  if (id === null) return "wait";
+  const mate = await deps.threads.get(id);
+  if (mate === null || mate.status !== "idle") return "wait";
+  const compacting = { ...deps, now: () => now().getTime() };
+  let file: string;
+  try {
+    file = await saveWatchNote(deps.home, note.text, now());
+  } catch (error) {
+    deps.log.warn(`Could not save the watch note, so it goes to the first mate in full: ${errorText(error)}`);
+    await sendCompactingIfDueLocked(compacting, mate.id, "queue-if-active", (mode) => deps.threads.send(mate.id, note.text, mode));
     return "sent";
+  }
+  const shortened = {
+    shown: watchNoteLine(note.notes, note.dropped),
+    file: { path: `${WATCH_NOTES_FOLDER}/${file}`, label: "full note" },
+    hidden: note.text,
   };
+  await sendCompactingIfDueLocked(compacting, mate.id, "queue-if-active", (mode) => deps.threads.sendShortened(mate.id, shortened, mode));
+  return "sent";
 }

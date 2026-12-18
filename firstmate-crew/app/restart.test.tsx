@@ -73,6 +73,21 @@ function outcome(overrides: Partial<{ moved: number; warnings: string[] }> = {})
 }
 
 describe("the Restart button", () => {
+  it("restarts only the first mate it showed when the captain started asking", async () => {
+    const { RestartButton, RESTART_CONFIRMATION } = await load();
+    const onBusyChange = vi.fn();
+    const view = renderSlot({ component: () => <RestartButton disabled={false} mateId={OLD} onChanged={() => {}} onBusyChange={onBusyChange} /> }, {}, {
+      rpc: { "mate.restart": () => outcome() },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    fireEvent.click(await screen.findByRole("button", { name: RESTART_CONFIRMATION.confirmLabel }));
+
+    await waitFor(() => expect(onBusyChange).toHaveBeenLastCalledWith(false));
+    expect(view.rpcCalls.find((call) => call.method === "mate.restart")?.input).toEqual({ threadId: OLD });
+    expect(onBusyChange.mock.calls).toEqual([[true], [false]]);
+  });
+
   it("asks first, then restarts on the same agent and takes this window to the new first mate", async () => {
     const { RestartButton, RESTART_CONFIRMATION, introStore } = await load();
     const onChanged = vi.fn();

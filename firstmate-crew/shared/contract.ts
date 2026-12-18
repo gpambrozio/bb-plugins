@@ -62,9 +62,13 @@ export const rpcContract = {
     output: ThreadRef,
   },
   "mate.adopt": { input: ThreadRef, output: Done },
-  "mate.release": { input: Empty, output: Done },
-  /** A new first mate in a new thread, on `agent` or else the previous first mate's own, with the crew moved to it. */
-  "mate.restart": { input: z.object({ agent: AgentPickSchema.optional() }), output: RestartOutcomeSchema },
+/** `threadId`: the first mate the captain confirmed for; refused when another one is aboard by then. */
+  "mate.release": { input: z.object({ threadId: z.string().optional() }), output: Done },
+  /**
+   * A new first mate in a new thread, on `agent` or else the previous first mate's own, with the crew moved to it.
+   * `threadId`: the first mate the captain confirmed for; refused when another one is aboard by then.
+   */
+  "mate.restart": { input: z.object({ agent: AgentPickSchema.optional(), threadId: z.string().optional() }), output: RestartOutcomeSchema },
   "mate.agent": { input: Empty, output: AgentPickSchema.nullable() },
   "mate.succession": { input: Empty, output: SuccessionSchema.nullable(), tags: () => [SUCCESSION_TAG] },
   "mate.compact": { input: Empty, output: Done },

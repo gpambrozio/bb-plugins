@@ -106,17 +106,24 @@ describe("the board opener", () => {
 
   const MATE_SCOPE = { composer: { scope: { kind: "thread", threadId: "thr_mate", projectId: "proj_home", environmentId: "env_home" } } } as const;
   const BOARD = { tab: { id: "firstmate", context: { kind: "thread" }, availability: "action" } };
-  const fileTab = (path: string) => ({
-    id: `workspace-file-preview:${path}:env_home`,
+  const fileTab = (path: string, environmentId = "env_home") => ({
+    id: `workspace-file-preview:${path}:${environmentId}`,
     kind: "workspace-file-preview",
-    environmentId: "env_home",
+    environmentId,
     path,
     projectId: null,
     source: { kind: "working-tree" },
     lineRange: null,
     statusLabel: null,
   });
-  const shownFile = (path: string) => ({ key: path, title: path, status: null, closable: true, detail: { kind: "file", path } });
+  // bb 0.52 keys a stored tab's panel tab by the stored tab's id.
+  const shownFile = (path: string, environmentId = "env_home") => ({
+    key: fileTab(path, environmentId).id,
+    title: path,
+    status: null,
+    closable: true,
+    detail: { kind: "file", path },
+  });
 
   it("after a restart, opens the stored files the panel does not show, then selects FirstMate again", async () => {
     const openTab = vi.fn(() => true);
@@ -155,6 +162,68 @@ describe("the board opener", () => {
     await waitFor(() => expect(introStore.get().boardFor).toBeNull());
     expect(view.navigateCalls).toEqual([]);
     expect(openTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells apart files with the same path in different worktrees, by their tab ids", async () => {
+    const openTab = vi.fn(() => true);
+    introStore.showBoardFor("thr_mate", { reopenFiles: true });
+
+    const view = renderSlot({ component: BoardOpener }, {}, {
+      ...MATE_SCOPE,
+      experimental_panel: { openTab, getTabs: () => ({ open: true, selectedKey: null, tabs: [shownFile("README.md", "env_a")] }) as never },
+      sdk: { threads: { tabs: { get: async () => ({ revision: 1, tabs: [fileTab("README.md", "env_a"), fileTab("README.md", "env_b")] }) } } } as never,
+      openFilePreview: () => true,
+    });
+
+    await waitFor(() => expect(introStore.get().boardFor).toBeNull());
+    expect(view.navigateCalls).toEqual([
+      { method: "experimental_openFilePreview", options: { target: { kind: "workspace", environmentId: "env_b", path: "README.md" }, location: null } },
+    ]);
+  });
+
+  it("opens a machine file keyed by the thread from its environment's machine", async () => {
+    const openTab = vi.fn(() => true);
+    const environmentsGet = vi.fn(async () => ({ id: "env_home", hostId: "host_mac" }));
+    const hostFile = {
+      id: `host-file-preview:${encodeURIComponent("/Users/me/notes.md")}:${encodeURIComponent("thread:thr_mate:environment:env_home")}`,
+      kind: "host-file-preview",
+      environmentId: "env_home",
+      path: "/Users/me/notes.md",
+      threadId: "thr_mate",
+      lineRange: null,
+    };
+    introStore.showBoardFor("thr_mate", { reopenFiles: true });
+
+    const view = renderSlot({ component: BoardOpener }, {}, {
+      ...MATE_SCOPE,
+      experimental_panel: { openTab, getTabs: () => ({ open: true, selectedKey: null, tabs: [] }) as never },
+      sdk: { threads: { tabs: { get: async () => ({ revision: 1, tabs: [hostFile] }) } }, environments: { get: environmentsGet } } as never,
+      openFilePreview: () => true,
+    });
+
+    await waitFor(() => expect(introStore.get().boardFor).toBeNull());
+    expect(environmentsGet).toHaveBeenCalledWith({ environmentId: "env_home" });
+    expect(view.navigateCalls).toEqual([
+      { method: "experimental_openFilePreview", options: { target: { kind: "host", hostId: "host_mac", path: "/Users/me/notes.md" }, location: null } },
+    ]);
+  });
+
+  it("names the files bb would not open", async () => {
+    const openTab = vi.fn(() => true);
+    introStore.showBoardFor("thr_mate", { reopenFiles: true });
+
+    renderSlot({ component: BoardOpener }, {}, {
+      ...MATE_SCOPE,
+      experimental_panel: { openTab, getTabs: () => ({ open: true, selectedKey: null, tabs: [] }) as never },
+      sdk: { threads: { tabs: { get: async () => ({ revision: 1, tabs: [fileTab("gone.md")] }) } } } as never,
+      openFilePreview: () => false,
+    });
+
+    await waitFor(() => expect(introStore.get().boardFor).toBeNull());
+    expect((toast as unknown as { warning: ReturnType<typeof vi.fn> }).warning).toHaveBeenCalledWith(
+      "Some files open beside the previous first mate could not be opened here.",
+      { description: "gone.md" },
+    );
   });
 
   it("does not read the stored tabs when it only opens the board", async () => {

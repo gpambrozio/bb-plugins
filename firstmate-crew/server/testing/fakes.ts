@@ -10,6 +10,7 @@ import type { Log } from "../log";
 import type {
   AgentPick,
   ContextUsage,
+  Dependent,
   PanelTab,
   PanelTabs,
   ProjectsPort,
@@ -58,6 +59,10 @@ export class FakeThreads implements ThreadsPort {
   private readonly agents = new Map<string, AgentPick>();
   /** Threads bb hides from its lists unless asked: still children, still archived with their parent. */
   private readonly hidden = new Set<string>();
+  /** The thread whose lifecycle owns each thread (bb's `lifecycleOwnerThreadId`), which no update changes. */
+  private readonly owners = new Map<string, string>();
+  /** The thread each fork was made from (bb's `sourceThreadId`). */
+  private readonly sources = new Map<string, string>();
   private readonly tabs = new Map<string, PanelTabs>();
   private nextSeq = 1;
   private nextId = 1;
@@ -160,6 +165,16 @@ export class FakeThreads implements ThreadsPort {
     this.hidden.add(id);
   }
 
+  /** Makes `ownerId` own the thread's lifecycle, as bb's helpers (side chats, workflows) are spawned. */
+  setLifecycleOwner(id: string, ownerId: string): void {
+    this.owners.set(id, ownerId);
+  }
+
+  /** Marks the thread a fork of `sourceId`. */
+  setSource(id: string, sourceId: string): void {
+    this.sources.set(id, sourceId);
+  }
+
   /** A thread's side-panel tabs, as the captain left them open; never set, it has none at revision 0. */
   setTabs(id: string, tabs: PanelTab[], revision = 1): void {
     this.tabs.set(id, { revision, tabs: structuredClone(tabs) });
@@ -240,6 +255,16 @@ export class FakeThreads implements ThreadsPort {
     return this.liveChildren(id)
       .filter((child) => !this.hidden.has(child))
       .flatMap((child) => [child, ...this.liveChildren(child)]);
+  }
+
+  async dependents(id: string): Promise<Dependent[]> {
+    this.record("dependents", id);
+    await this.settle("dependents", undefined);
+    this.throwIfFailing("dependents");
+    return this.liveDependents(id).map((child) => {
+      const thread = this.threads.get(child)!;
+      return { id: child, status: thread.status, parentThreadId: thread.parentThreadId, hidden: this.hidden.has(child) };
+    });
   }
 
   async agent(id: string): Promise<AgentPick | null> {
@@ -360,7 +385,7 @@ export class FakeThreads implements ThreadsPort {
 
   async stop(id: string): Promise<void> {
     this.record("stop", id);
-    await tick();
+    await this.settle("stop", undefined);
     this.throwIfFailing("stop");
     this.require(id);
     this.update(id, { status: "idle" });
@@ -371,9 +396,12 @@ export class FakeThreads implements ThreadsPort {
     await this.settle("archive", undefined);
     this.throwIfFailing("archive");
     this.require(id);
-    // As bb does: archiving a thread archives every child under it that is not archived yet.
+    // As bb 0.52 does: archiving a thread archives every live thread under it by any link its archive
+    // follows (children, lifecycle, hidden forks), hidden ones included.
     const archiving = [id];
-    for (let index = 0; index < archiving.length; index += 1) archiving.push(...this.liveChildren(archiving[index]!));
+    for (let index = 0; index < archiving.length; index += 1) {
+      for (const next of this.liveDependents(archiving[index]!)) if (!archiving.includes(next)) archiving.push(next);
+    }
     for (const thread of archiving) this.update(thread, { archivedAt: this.clock++ });
   }
 
@@ -486,6 +514,17 @@ export class FakeThreads implements ThreadsPort {
 
   private liveChildren(parentId: string): string[] {
     return [...this.threads.values()].filter((thread) => thread.parentThreadId === parentId && thread.archivedAt === null).map((thread) => thread.id);
+  }
+
+  /** Live threads directly under the thread by any link bb's archive follows. */
+  private liveDependents(id: string): string[] {
+    return [...this.threads.values()]
+      .filter((thread) => thread.id !== id && thread.archivedAt === null)
+      .filter(
+        (thread) =>
+          thread.parentThreadId === id || this.owners.get(thread.id) === id || (this.hidden.has(thread.id) && this.sources.get(thread.id) === id),
+      )
+      .map((thread) => thread.id);
   }
 
   private newId(): string {

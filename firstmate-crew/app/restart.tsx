@@ -74,16 +74,24 @@ function goToMate(navigate: Pick<BbNavigate, "toThread">, threadId: string): voi
 
 type Agent = { providerId: string; model: string; reasoningLevel?: string | undefined };
 
-/** Runs a restart and reports it: a toast, one warning toast for each thing that did not go to plan. */
-function useRestart(onChanged: () => void) {
+/**
+ * Runs a restart and reports it: a toast, one warning toast for each thing that did not go to plan.
+ * `restart` takes the first mate the captain confirmed for: the server refuses once another one is aboard.
+ * `onBusyChange` hears when a restart starts and ends.
+ */
+function useRestart(onChanged: () => void, onBusyChange?: (busy: boolean) => void) {
   const rpc = useRpc<typeof RpcContract>();
   const navigate = useBbNavigate();
   const [busy, setBusy] = useState(false);
+  const report = (value: boolean) => {
+    setBusy(value);
+    onBusyChange?.(value);
+  };
 
-  function restart(agent?: Agent): void {
-    setBusy(true);
+  function restart(mateId: string | undefined, agent?: Agent): void {
+    report(true);
     rpc
-      .call("mate.restart", agent === undefined ? {} : { agent })
+      .call("mate.restart", { ...(agent === undefined ? {} : { agent }), ...(mateId === undefined ? {} : { threadId: mateId }) })
       .then((outcome) => {
         const crew = outcome.moved === 1 ? "1 crewmate moved over" : `${outcome.moved} crewmates moved over`;
         toast.success("A new first mate is aboard.", { description: outcome.moved === 0 ? undefined : `${crew}.` });
@@ -93,7 +101,7 @@ function useRestart(onChanged: () => void) {
         onChanged();
       })
       .catch(reportError)
-      .finally(() => setBusy(false));
+      .finally(() => report(false));
   }
 
   return { busy, restart };
@@ -167,25 +175,32 @@ function AgentDialog({ open, onOpenChange, onPicked }: { open: boolean; onOpenCh
   );
 }
 
-type Asking = { kind: "restart" } | { kind: "pick" } | { kind: "confirm-agent"; agent: Agent } | null;
+/** What the button is asking, with the first mate shown when the captain started asking. */
+type Asking = { kind: "restart"; mateId: string | undefined } | { kind: "pick"; mateId: string | undefined } | { kind: "confirm-agent"; agent: Agent; mateId: string | undefined } | null;
 
 /**
  * Restart, with a menu for "Restart with another agent" and, when `onCompact` is given (the board), Compact:
  * an outline split button, as bb's own Talk button. `disabled` is the caller's gate (the first mate
- * mid-turn, a message on its way, a compaction being asked for); a restart running is this button's own.
+ * mid-turn, a message on its way, a compaction being asked for); a restart running is this button's own, and
+ * `onBusyChange` tells the caller, so it can hold its other actions meanwhile. `mateId` is the first mate on
+ * screen: a confirmation restarts only that one.
  */
 export function RestartButton({
   disabled,
   size,
+  mateId,
   onChanged,
+  onBusyChange,
   onCompact,
 }: {
   disabled: boolean;
   size?: "sm" | "default";
+  mateId?: string;
   onChanged: () => void;
+  onBusyChange?: (busy: boolean) => void;
   onCompact?: () => void;
 }) {
-  const { busy, restart } = useRestart(onChanged);
+  const { busy, restart } = useRestart(onChanged, onBusyChange);
   const [asking, setAsking] = useState<Asking>(null);
   const blocked = disabled || busy;
   const close = (open: boolean) => !open && setAsking(null);
@@ -193,7 +208,7 @@ export function RestartButton({
   return (
     <>
       <div className="inline-flex" role="group" aria-label="Restart the first mate">
-        <Button size={size} variant="outline" className="rounded-r-none" disabled={blocked} onClick={() => setAsking({ kind: "restart" })}>
+        <Button size={size} variant="outline" className="rounded-r-none" disabled={blocked} onClick={() => setAsking({ kind: "restart", mateId })}>
           <Icon name="RotateCcw" />
           Restart
         </Button>
@@ -204,7 +219,7 @@ export function RestartButton({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-72">
-            <DropdownMenuItem className="items-start gap-2" onSelect={() => setAsking({ kind: "pick" })}>
+            <DropdownMenuItem className="items-start gap-2" onSelect={() => setAsking({ kind: "pick", mateId })}>
               <Icon name="Bot" className="mt-0.5 shrink-0 text-muted-foreground" />
               <span className="flex min-w-0 flex-col">
                 <span>{ANOTHER_AGENT.label}</span>
@@ -232,9 +247,15 @@ export function RestartButton({
         title={RESTART_CONFIRMATION.title}
         description={RESTART_CONFIRMATION.description}
         confirmLabel={RESTART_CONFIRMATION.confirmLabel}
-        onConfirm={() => restart()}
+        onConfirm={() => {
+          if (asking?.kind === "restart") restart(asking.mateId);
+        }}
       />
-      <AgentDialog open={asking?.kind === "pick"} onOpenChange={close} onPicked={(agent) => setAsking({ kind: "confirm-agent", agent })} />
+      <AgentDialog
+        open={asking?.kind === "pick"}
+        onOpenChange={close}
+        onPicked={(agent) => setAsking({ kind: "confirm-agent", agent, mateId: asking?.kind === "pick" ? asking.mateId : mateId })}
+      />
       <ConfirmDialog
         open={asking?.kind === "confirm-agent"}
         onOpenChange={close}
@@ -242,7 +263,7 @@ export function RestartButton({
         description={asking?.kind === "confirm-agent" ? anotherAgentConfirmation(asking.agent) : ""}
         confirmLabel={RESTART_CONFIRMATION.confirmLabel}
         onConfirm={() => {
-          if (asking?.kind === "confirm-agent") restart(asking.agent);
+          if (asking?.kind === "confirm-agent") restart(asking.mateId, asking.agent);
         }}
       />
     </>

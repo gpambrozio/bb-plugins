@@ -36,6 +36,29 @@ function setup(settings = defaultSettings()) {
 }
 
 describe("createDeliver", () => {
+  it("waits for a change of first mate under way and delivers to the first mate it leaves", async () => {
+    const { threads, store, deliver } = setup();
+    const previous = threads.add({ status: "idle" });
+    const next = threads.add({ status: "idle" });
+    await store.setMateThreadId(previous.id);
+    let finish: (() => void) | undefined;
+    const restarting = withMateLock(async () => {
+      await new Promise<void>((done) => (finish = done));
+      await store.setMateThreadId(next.id);
+      threads.archiveNow(previous.id);
+    });
+    while (finish === undefined) await new Promise((done) => setTimeout(done, 0));
+    const delivering = deliver(NOTE);
+    await new Promise((done) => setTimeout(done, 5));
+    const sentMeanwhile = threads.callsTo("sendShortened");
+    finish();
+    await restarting;
+    expect(sentMeanwhile).toEqual([]);
+
+    await expect(delivering).resolves.toBe("sent");
+    expect(threads.callsTo("sendShortened").map(([id]) => id)).toEqual([next.id]);
+  });
+
   it("waits, and sends nothing, while no first mate is stored", async () => {
     const { threads, deliver } = setup();
     threads.add({ status: "idle" });

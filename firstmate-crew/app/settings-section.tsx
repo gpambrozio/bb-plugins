@@ -21,7 +21,8 @@ import { RestartButton } from "./restart";
 import { useDefaultPick } from "./use-default-pick";
 import { useFleet } from "./use-fleet";
 
-type Asking = "release" | null;
+/** The release being confirmed, for the first mate shown when it was asked. */
+type Asking = { kind: "release"; threadId: string } | null;
 
 export function SettingsSection() {
   const rpc = useRpc<typeof rpcContract>();
@@ -31,6 +32,8 @@ export function SettingsSection() {
   const initial = useDefaultPick();
   const [chosen, setChosen] = useState<ExperimentalProviderModelPickerValue | null>(null);
   const [busy, setBusy] = useState(false);
+  // A restart is the Restart button's own; Release waits for it, as the restart waits for a release.
+  const [restarting, setRestarting] = useState(false);
   const [asking, setAsking] = useState<Asking>(null);
 
   const pick = chosen ?? initial.pick;
@@ -95,20 +98,29 @@ export function SettingsSection() {
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          <RestartButton disabled={busy || !isBetweenTurns(mate.status)} onChanged={reload} />
-          <Button variant="outline" disabled={busy} onClick={() => setAsking("release")}>
+          <RestartButton
+            disabled={busy || !isBetweenTurns(mate.status)}
+            mateId={mate.threadId}
+            onChanged={reload}
+            onBusyChange={setRestarting}
+          />
+          <Button variant="outline" disabled={busy || restarting} onClick={() => setAsking({ kind: "release", threadId: mate.threadId })}>
             Release
           </Button>
         </div>
       )}
 
       <ConfirmDialog
-        open={asking === "release"}
+        open={asking?.kind === "release"}
         onOpenChange={(open) => !open && setAsking(null)}
         title="Release the first mate?"
         description="FirstMate lets go of this thread. The thread and its crew are left as they are; you can launch or adopt a first mate again afterwards."
         confirmLabel="Release"
-        onConfirm={() => run(() => rpc.call("mate.release", {}), "The first mate was released.")}
+        onConfirm={() => {
+          if (asking?.kind !== "release") return;
+          const { threadId } = asking;
+          run(() => rpc.call("mate.release", { threadId }), "The first mate was released.");
+        }}
       />
     </div>
   );
