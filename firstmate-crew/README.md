@@ -199,7 +199,10 @@ Press **FirstMate** on the first mate's thread. Each card is a worker, a backlog
   **Answer** box and press Send: the first mate gets your words with the task's id and title in front, so
   it knows what they answer. Buttons the first mate adds to a card that is not waiting on you work the
   same way, and every card has the box, so you can tell the first mate something about any task or
-  worker; a worker with no task id is named by its thread id.
+  worker; a worker with no task id is named by its thread id. The words in front of what the first mate
+  needs ("Captain's call") are yours to change in the settings.
+- **Latest note.** A Queued or In flight card shows the newest note the first mate left on its backlog
+  line, so the card says where the task stands. A Done card shows how it ended instead.
 - **Notify parent.** FirstMate starts every worker with bb's Notify parent on Auto, so the first mate
   hears about each turn it finishes. bb lets you change that from any thread's menu; a card whose worker
   is set to When stuck or Off says so, because the first mate then isn't told when that worker finishes
@@ -270,6 +273,8 @@ how to write one; the first mate adds none without your approval.
   the refresh catches the rest, such as edits to the backlog. It runs once for every open board, in any
   window, and stops when the last one closes. On bb 0.48 a board whose tab is hidden, or whose panel is
   closed, does not reload until it is shown again.
+- **Hold label**: the words in front of a card's question when it waits on you. Default "Captain's call";
+  "Held" or "Needs you" work as well. Left empty, it is "Captain's call".
 - **First mate: no notification for "Captain, shipshape."** (default off): the first mate's no-op replies
   stop notifying you. See below.
 - **Autocompact**, once for the first mate and once for the crew: whether to compact the conversation on

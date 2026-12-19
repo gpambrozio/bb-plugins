@@ -34,6 +34,7 @@ function backlog(overrides: Partial<BacklogItem> = {}): BacklogItem {
     mode: null,
     threadId: null,
     hold: "Postgres or SQLite?",
+    notes: [],
     actions: [MERGE, WAIT],
     blockedBy: null,
     since: null,
@@ -62,11 +63,11 @@ function cardOf(item: BacklogItem): FleetCard {
 }
 
 /** `ask` answers `mate.ask`; a promise that has not settled keeps the send in flight. */
-function renderCard(item: BacklogItem, ask: () => unknown = () => null) {
+function renderCard(item: BacklogItem, ask: () => unknown = () => null, holdLabel?: string) {
   const changed: unknown[] = [];
   const view = renderSlot(
     { component: Card },
-    { card: cardOf(item), mateThreadId: "thr_mate", onChanged: () => changed.push(null) },
+    { card: cardOf(item), mateThreadId: "thr_mate", onChanged: () => changed.push(null), holdLabel },
     { rpc: { "mate.ask": ask } },
   );
   return { ...view, changed };
@@ -85,6 +86,17 @@ describe("Card actions", () => {
     expect(screen.getByText("Captain's call:")).toBeTruthy();
     const labels = screen.getAllByRole("button").map((button) => button.textContent);
     expect(labels.slice(0, 2)).toEqual(["Merge", "Wait"]);
+  });
+
+  it("puts the hold label setting in front of the hold", () => {
+    renderCard(backlog(), undefined, "Needs you");
+    expect(screen.getByText("Needs you:")).toBeTruthy();
+    expect(screen.queryByText("Captain's call:")).toBeNull();
+  });
+
+  it("says Captain's call when no label is given", () => {
+    renderCard(backlog(), undefined, undefined);
+    expect(screen.getByText("Captain's call:")).toBeTruthy();
   });
 
   it("sends an action's prompt to the first mate and brings its thread into view", async () => {
@@ -446,11 +458,11 @@ describe("Long card text", () => {
       expect(title.className).not.toContain("line-clamp-3");
       expect(screen.getByRole("button", { name: "Show less of the title" }).getAttribute("aria-expanded")).toBe("true");
 
-      const hold = screen.getByRole("button", { name: "Show all of the captain's call" });
+      const hold = screen.getByRole("button", { name: "Show all of the Captain's call" });
       expect(hold.previousElementSibling?.className).toContain("line-clamp-3");
       expect(hold.previousElementSibling?.textContent).toBe(`Captain's call: Which one? ${LONG}`);
       fireEvent.click(hold);
-      expect(screen.getByRole("button", { name: "Show less of the captain's call" }).previousElementSibling?.className).not.toContain(
+      expect(screen.getByRole("button", { name: "Show less of the Captain's call" }).previousElementSibling?.className).not.toContain(
         "line-clamp-3",
       );
 
@@ -486,5 +498,41 @@ describe("Files on a card", () => {
   it("draws no Files button on a card without files", () => {
     renderWithFiles(NO_FILES);
     expect(screen.queryByRole("button", { name: /^Files of/ })).toBeNull();
+  });
+});
+
+describe("Card latest note", () => {
+  const NOTES = ["started on the phone", "merged main (#206) in; runs 1-3 done"];
+
+  it("shows a queued item's newest note, muted, under its hold", () => {
+    renderCard(backlog({ notes: NOTES }));
+    const note = screen.getByText("Latest note:").parentElement;
+    expect(note?.textContent).toBe(`Latest note: ${NOTES[1]}`);
+    expect(note?.className).toContain("text-muted-foreground");
+    expect(note?.className).toContain("line-clamp-3");
+    expect(screen.queryByText(NOTES[0] ?? "", { exact: false })).toBeNull();
+    const hold = screen.getByText("Captain's call:").parentElement as HTMLElement;
+    expect(hold.compareDocumentPosition(note as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows an in-flight item's newest note", () => {
+    renderCard(backlog({ section: "in-flight", hold: null, kind: "ship", notes: NOTES }));
+    expect(screen.getByText("Latest note:").parentElement?.textContent).toBe(`Latest note: ${NOTES[1]}`);
+  });
+
+  it("shows no note on a Done card, which keeps its outcome", () => {
+    renderCard(backlog({ section: "done", hold: null, kind: "ship", actions: [], notes: NOTES, outcome: "merged 2026-09-21" }));
+    expect(screen.queryByText("Latest note:")).toBeNull();
+    expect(screen.getByText("merged 2026-09-21")).toBeTruthy();
+  });
+
+  it("shows nothing for an item with no notes, or one from a board read before notes existed", () => {
+    renderCard(backlog({ notes: [] }));
+    expect(screen.queryByText("Latest note:")).toBeNull();
+    cleanup();
+    const { notes: _dropped, ...older } = backlog();
+    renderCard(older as BacklogItem);
+    expect(screen.queryByText("Latest note:")).toBeNull();
+    expect(screen.getByText("Captain's call:")).toBeTruthy();
   });
 });

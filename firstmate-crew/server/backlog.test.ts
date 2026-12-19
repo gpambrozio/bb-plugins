@@ -164,11 +164,45 @@ describe("parseBacklog groups with parentheses", () => {
   });
 });
 
+describe("parseBacklog notes", () => {
+  it("keeps every note in the order written, the newest last", () => {
+    const [item] = parseBacklog(
+      "## In flight\n- [ ] my-task - Short title (note: started) (project: web) (note: merged main (#206) in) (note: runs 1-3 done (phone))",
+    );
+    expect(item).toMatchObject({ title: "Short title", project: "web" });
+    expect(item?.notes).toEqual(["started", "merged main (#206) in", "runs 1-3 done (phone)"]);
+  });
+
+  it("reads escaped parentheses inside a note", () => {
+    const [item] = parseBacklog(String.raw`## Queued
+- [ ] a - Alpha (note: said :\) twice) (note: a \( alone)`);
+    expect(item?.notes).toEqual(["said :) twice", "a ( alone"]);
+  });
+
+  it("drops empty notes and has none when the line has none", () => {
+    const [blank, none] = parseBacklog("## Queued\n- [ ] a - Alpha (note:  ) (note: kept) (note:)\n- [ ] b - Beta");
+    expect(blank?.notes).toEqual(["kept"]);
+    expect(none?.notes).toEqual([]);
+  });
+
+  it("leaves a note inside another group as that group's text", () => {
+    const [item] = parseBacklog("## Queued\n- [ ] a - Alpha (hold: which? (note: not this)) (note: this)");
+    expect(item).toMatchObject({ hold: "which? (note: not this)", notes: ["this"] });
+  });
+});
+
 describe("takeGroups", () => {
   it("returns the line without its groups and each value by its lower-cased key", () => {
     const taken = takeGroups("x - T (Project : web) (note: a (b) c) :( (see this)");
     expect(taken.rest).toBe("x - T   :( (see this)");
     expect(Object.fromEntries(taken.groups)).toEqual({ project: " web", note: " a (b) c" });
+  });
+
+  it("keeps every value of a repeated key, in line order, while groups keeps the last", () => {
+    const taken = takeGroups("x - T (note: one) (Note: two) (project: web)");
+    expect(taken.groups.get("note")).toBe(" two");
+    expect(taken.all.get("note")).toEqual([" one", " two"]);
+    expect(taken.all.get("project")).toEqual([" web"]);
   });
 
   it("reads \\( and \\) as lone parentheses inside a value", () => {

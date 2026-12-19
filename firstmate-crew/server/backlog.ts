@@ -18,7 +18,8 @@
  *
  * Every `(key: value)` group runs to its balanced closing parenthesis, so a value may hold parentheses
  * (`(note: merged main (#206) in)`) and still stays out of the title; see `takeGroups`. `(actions: …)` is
- * read first, with rules of its own for the buttons it describes; see `takeActions`.
+ * read first, with rules of its own for the buttons it describes; see `takeActions`. A line may carry
+ * several `(note: …)` groups, appended in time order: every one is kept, the newest last, as `notes`.
  *
  * The item shape is `BacklogItem` in `shared/types.ts`, which the board draws.
  */
@@ -116,8 +117,9 @@ function readField(body: string, start: number): { tokens: Token[] | null; end: 
 }
 
 /**
- * Takes every `(key: value)` group out of a line, returning the line without them and each value by its
- * lower-cased key (the last of a repeated key wins).
+ * Takes every `(key: value)` group out of a line, returning the line without them, each value by its
+ * lower-cased key (the last of a repeated key wins) in `groups`, and every value of each key, in line
+ * order, in `all`.
  *
  * - A group starts at a `(` followed by a key (a letter, then letters, digits, `_` or `-`) and a colon,
  *   anywhere outside another group: a `(key:` inside a group's value is that value's text. Any other
@@ -128,8 +130,9 @@ function readField(body: string, start: number): { tokens: Token[] | null; end: 
  *   comes first, or at the end of the line, so one missing parenthesis neither swallows the groups after
  *   it nor leaves its text in the title.
  */
-export function takeGroups(body: string): { rest: string; groups: Map<string, string> } {
+export function takeGroups(body: string): { rest: string; groups: Map<string, string>; all: Map<string, string[]> } {
   const groups = new Map<string, string>();
+  const all = new Map<string, string[]>();
   let rest = "";
   let from = 0;
   let index = body.indexOf("(");
@@ -142,12 +145,14 @@ export function takeGroups(body: string): { rest: string; groups: Map<string, st
     }
     rest += body.slice(from, index);
     const value = readValue(body, index + start[0].length);
-    groups.set((start[1] ?? "").toLowerCase(), value.text);
+    const key = (start[1] ?? "").toLowerCase();
+    groups.set(key, value.text);
+    all.set(key, [...(all.get(key) ?? []), value.text]);
     from = value.end;
     index = body.indexOf("(", from);
   }
   rest += body.slice(from);
-  return { rest, groups };
+  return { rest, groups, all };
 }
 
 /** A group's value from just after its colon: balanced when it can be, else up to its first `)` or the next group. */
@@ -208,7 +213,7 @@ function field(groups: Map<string, string>, ...names: string[]): string | null {
 function parseItem(section: BacklogSection, line: string): BacklogItem | null {
   // First, so a prompt's URLs and parentheses never reach the fields or the title below.
   const { rest: body, actions } = takeActions(line);
-  const { rest: outside, groups } = takeGroups(body);
+  const { rest: outside, groups, all } = takeGroups(body);
   // `blocked-by: x` is written bare as often as in parentheses.
   const bareBlocker = /\bblocked-by:\s*([\w.-]+)/i.exec(outside);
   const outcome = OUTCOME.exec(outside);
@@ -239,6 +244,7 @@ function parseItem(section: BacklogSection, line: string): BacklogItem | null {
     // `agent:` and `crewmate:` are the spellings from before crewmates were bb threads.
     threadId: field(groups, "thread", "agent", "crewmate"),
     hold: field(groups, "hold"),
+    notes: (all.get("note") ?? []).map((note) => note.trim()).filter((note) => note !== ""),
     actions,
     blockedBy: field(groups, "blocked-by") ?? bareBlocker?.[1] ?? null,
     since: field(groups, "since") ?? SINCE.exec(outside)?.[1]?.trim() ?? null,

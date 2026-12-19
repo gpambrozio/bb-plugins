@@ -27,6 +27,7 @@ const FLEET: Fleet = {
   suggestions: [],
   charter: { edited: false, outdated: false },
   watches: [],
+  holdLabel: "Captain's call",
 };
 
 function renderPanel(tabVisible: boolean) {

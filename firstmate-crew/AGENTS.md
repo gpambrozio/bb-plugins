@@ -34,7 +34,7 @@ cleared thread keeps against bb 0.52.0 with Claude Code 2.1.
 | `server/cli.ts` | `bb firstmate-crew crew spawn` and `bb firstmate-crew tell` (words or `--message-base64`, always under the relay line). |
 | `server/bb-ports.ts`, `server/ports.ts` | The narrow `ThreadsPort` and `ProjectsPort` over `bb.sdk`, so everything else is tested against fakes. Where the machine rule below lives. |
 | `server/store.ts` | `bb.storage.kv`: the first mate's thread id, the last restart's hand-over (`succession`), the switched-off watches, autocompact's marks and the first-run guide's state. Nothing else. |
-| `server/settings.ts` | `bb.settings.define`: home directory, crew provider/model/reasoning, board refresh, quiet shipshape, and autocompact's six (on, thousands of tokens, idle minutes, for the first mate and for the crew). The token thresholds are set in thousands (`*KTokens`, ×1,000 in `autoCompactRules`) because bb's number field shows no thousands separators. |
+| `server/settings.ts` | `bb.settings.define`: home directory, crew provider/model/reasoning, board refresh, the hold label (sent with the fleet, `holdLabelText` in `shared/types.ts`, so the board needs no settings read), quiet shipshape, and autocompact's six (on, thousands of tokens, idle minutes, for the first mate and for the crew). The token thresholds are set in thousands (`*KTokens`, ×1,000 in `autoCompactRules`) because bb's number field shows no thousands separators. |
 | `server/intro.ts` | The first-run guide's server half: whether this install is offered it (`considerIntro`, decided once), the home folder check, and `startIntro` (writes the home setting, launches with the first-session prompt). |
 | `server/quiet-shipshape.ts` | `mateQuietShipshape`: the no-op rule (`isNoOpReply`) and marking the first mate's no-op turn read. |
 | `server/autocompact.ts` | One autocompact check: which thread is at rest, idle long enough (bb's cache deadline, else the idle minutes) and over its threshold; the once-per-idle-stretch marks; `dueNow` for one thread. |
@@ -266,8 +266,10 @@ Do not break these; each was paid for.
 - **Every `(key: value)` group runs to its balanced `)`, whatever its key** (`takeGroups` in
   `server/backlog.ts`), so a note or hold holding parentheses never lands in the card's title: a regex
   that stopped at the first `(` inside a value once gave titles of thousands of characters. The board
-  still folds a card's title and hold to three lines (`app/clamped-text.tsx`), so no one card's text
-  can fill a column whatever the parser misses.
+  still folds a card's title, hold and latest note to three lines (`app/clamped-text.tsx`), so no one
+  card's text can fill a column whatever the parser misses. A repeated key keeps its last value as the
+  field, except `(note: …)`: the first mate appends notes in time order, so every one is kept as `notes`,
+  newest last, and Queued and In flight cards show the last.
 - **Unsent words on a card outlive its unmount** — the Answer box, an open Steer or Relaunch line, a
   worker's Note. Leaving the first mate's thread unmounts the board, so they are kept in `localStorage`
   under the card's `cardSubject` id (`app/drafts.ts`), written on every edit, removed when emptied,

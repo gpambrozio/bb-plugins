@@ -17,7 +17,7 @@ import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
 import { cn } from "../lib/utils";
 import type { rpcContract } from "../server";
-import type { BacklogAction, ColumnId, FleetCard } from "../shared/types";
+import { DEFAULT_HOLD_LABEL, type BacklogAction, type ColumnId, type FleetCard } from "../shared/types";
 import { useAutoGrow } from "./auto-grow";
 import { CardFilesButton } from "./card-files";
 import { ClampedText } from "./clamped-text";
@@ -51,6 +51,8 @@ type CardProps = {
   mateThreadId?: string | null;
   /** False where the worker's own thread is already in view. */
   showOpen?: boolean;
+  /** The words in front of a hold, from the settings (`Fleet.holdLabel`). */
+  holdLabel?: string;
 };
 
 /** A card that cannot be drawn says so in its place; the rest of the board stays. */
@@ -70,7 +72,7 @@ function CardFailed({ card, error }: { card: FleetCard; error: Error }) {
   );
 }
 
-function CardBody({ card, onChanged, mateThreadId = null, showOpen = true }: CardProps) {
+function CardBody({ card, onChanged, mateThreadId = null, showOpen = true, holdLabel = DEFAULT_HOLD_LABEL }: CardProps) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const mate = useMateSender();
@@ -131,6 +133,9 @@ function CardBody({ card, onChanged, mateThreadId = null, showOpen = true }: Car
   }
 
   const muted = crew === null ? null : parentNotificationsWarning(crew.parentNotifications);
+  // Where a Queued or In flight item stands; a Done card says so with its outcome instead. `notes` is read as
+  // possibly missing: an app updated with the board open can be handed the previous version's fleet.
+  const latestNote = backlog === null || backlog.section === "done" ? null : (backlog.notes?.at(-1) ?? null);
   const facts = [card.project, card.kind, card.taskId, backlog?.blockedBy ? `after ${backlog.blockedBy}` : null].filter(
     (fact): fact is string => fact !== null && fact !== "",
   );
@@ -157,11 +162,17 @@ function CardBody({ card, onChanged, mateThreadId = null, showOpen = true }: Car
         </div>
       )}
       {backlog?.hold ? (
-        <ClampedText text={backlog.hold} label="captain's call" className="text-xs">
-          <span className="font-semibold">Captain's call: </span>
+        <ClampedText text={backlog.hold} label={holdLabel} className="text-xs">
+          <span className="font-semibold">{holdLabel}: </span>
           {backlog.hold}
         </ClampedText>
       ) : null}
+      {latestNote === null ? null : (
+        <ClampedText text={latestNote} label="latest note" className="text-xs text-muted-foreground">
+          <span className="font-semibold">Latest note: </span>
+          {latestNote}
+        </ClampedText>
+      )}
       {backlog === null || backlog.actions.length === 0 ? null : (
         <BacklogActions actions={backlog.actions} sending={mate.sending} onPick={(action) => tellMate(action.prompt)} />
       )}

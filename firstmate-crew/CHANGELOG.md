@@ -5,6 +5,17 @@ Notable changes to `firstmate`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.15.0
+
+### Added
+
+- **Cards show their latest note.** A Queued or In flight card now shows the newest note the first mate
+  left on the task, under any question for you, so each card says where things stand. A long note folds
+  to three lines, with Show more to read it all. Done cards keep showing how the task ended.
+- **Choose the label on held cards.** A new setting, **Hold label**, sets the words in front of a card's
+  question when it waits on you. It starts as "Captain's call"; write "Held", "Needs you" or anything
+  else. Left empty, it goes back to "Captain's call".
+
 ## 0.14.0
 
 ### Added

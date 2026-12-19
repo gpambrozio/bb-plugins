@@ -19,11 +19,14 @@ export function CrewPanel({
   card,
   threadId,
   mateThreadId,
+  holdLabel,
   onChanged,
 }: {
   card: FleetCard;
   threadId: string;
   mateThreadId: string | null;
+  /** The words in front of a hold, from the settings. */
+  holdLabel?: string;
   onChanged: () => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
@@ -47,7 +50,7 @@ export function CrewPanel({
 
   return (
     <div className="flex flex-col gap-4">
-      <Card card={card} onChanged={onChanged} mateThreadId={mateThreadId} showOpen={false} />
+      <Card card={card} onChanged={onChanged} mateThreadId={mateThreadId} showOpen={false} holdLabel={holdLabel} />
       <div className="flex flex-col gap-2">
         <label htmlFor="firstmate-note" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Note

@@ -76,6 +76,8 @@ export const BacklogItemSchema = z.object({
   mode: z.string().nullable(),
   threadId: z.string().nullable(),
   hold: z.string().nullable(),
+  /** Every `(note: …)` on the line, in the order written: the first mate appends them, so the newest is last. */
+  notes: z.array(z.string()),
   actions: z.array(BacklogActionSchema),
   blockedBy: z.string().nullable(),
   since: z.string().nullable(),
@@ -292,5 +294,16 @@ export const FleetSchema = z.object({
   charter: CharterStateSchema,
   /** The home's watch scripts, by name; empty hides the card. */
   watches: z.array(WatchSummarySchema),
+  /** The words in front of a held card's hold, from the settings (`holdLabelText`). */
+  holdLabel: z.string(),
 });
 export type Fleet = z.infer<typeof FleetSchema>;
+
+/** What a held card calls its hold when the setting is left empty. */
+export const DEFAULT_HOLD_LABEL = "Captain's call";
+
+/** The hold label setting as the card shows it: trimmed, and the default when that leaves nothing. */
+export function holdLabelText(setting: string | null | undefined): string {
+  const label = setting?.trim() ?? "";
+  return label === "" ? DEFAULT_HOLD_LABEL : label;
+}

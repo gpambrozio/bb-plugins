@@ -48,6 +48,7 @@ const CREW_CARD: FleetCard = {
     mode: "reviewed-PR",
     threadId: "thr_voice",
     hold: "merge bb-plugins#130? merging publishes voice-pilot 0.1.0",
+    notes: [],
     actions: [{ label: "Merge now", prompt: "Merge https://github.com/you/bb-plugins/pull/130" }],
     blockedBy: null,
     since: "2026-11-23",
@@ -90,6 +91,7 @@ const DECISION_CARD: FleetCard = {
     mode: null,
     threadId: null,
     hold: "phase 3 decisions; go with the recommendations?",
+    notes: [],
     actions: [{ label: "Go with recommendations", prompt: "Accept all 12 recommendations in /home/firstmate/data/scout-shell/report.md" }],
     blockedBy: null,
     since: null,
@@ -120,6 +122,7 @@ const DONE_CARD: FleetCard = {
     mode: null,
     threadId: null,
     hold: null,
+    notes: [],
     actions: [],
     blockedBy: null,
     since: null,
@@ -149,6 +152,7 @@ const BOARD: Fleet = {
   ],
   charter: { edited: false, outdated: false },
   watches: [],
+  holdLabel: "Captain's call",
 };
 
 /** The same board as plugin 0.11.0 read it: no `files` on anything, no backlog `line`. */

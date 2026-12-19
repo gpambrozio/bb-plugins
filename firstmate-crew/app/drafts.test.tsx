@@ -31,6 +31,7 @@ function item(id: string, overrides: Partial<BacklogItem> = {}): BacklogItem {
     mode: null,
     threadId: null,
     hold: "Postgres or SQLite?",
+    notes: [],
     actions: [],
     blockedBy: null,
     since: null,
@@ -68,7 +69,7 @@ function workerCard(threadId: string): FleetCard {
 }
 
 function fleetOf(cards: FleetCard[]): Fleet {
-  return { home: "/h", homeReady: true, mate: null, mateMissing: false, cards, suggestions: [], charter: { edited: false, outdated: false }, watches: [] };
+  return { home: "/h", homeReady: true, mate: null, mateMissing: false, cards, suggestions: [], charter: { edited: false, outdated: false }, watches: [], holdLabel: "Captain's call" };
 }
 
 function renderBoard(cards: FleetCard[], rpc: Record<string, () => unknown> = {}) {
