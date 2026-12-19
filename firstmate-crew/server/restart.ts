@@ -366,7 +366,7 @@ async function retirePrevious(deps: MateDeps, previous: ThreadInfo, to: string, 
   if (work !== null) return keep(work);
   const busy = goers.flatMap((goer, index) => (helpers[index] === null ? [] : [`${goer.id} (${helpers[index]})`]));
   if (busy.length > 0) {
-    return keep(`archiving it would also archive ${plural(busy.length, "hidden helper", "hidden helpers")} still at work: ${busy.join(", ")}`);
+    return keep(`archiving it would also archive ${plural(busy.length, "hidden helper", "hidden helpers")} that must stay: ${busy.join(", ")}`);
   }
   const staying = [...new Set([...dependents.filter((dependent) => !goesAlong(dependent)).map((dependent) => dependent.id), ...children, ...takes])];
   if (staying.length > 0) {
@@ -412,7 +412,7 @@ async function newWork(deps: MateDeps, id: string, turn: boolean): Promise<strin
     if (started !== null) return started;
   }
   const queued = await deps.threads.queuedSubmissions(id);
-  if (queued > 0) return `${plural(queued, "message", "messages")} sent to it during the restart ${queued === 1 ? "waits" : "wait"} in its queue`;
+  if (queued > 0) return `${plural(queued, "message", "messages")} sent to it or retried during the restart ${queued === 1 ? "waits" : "wait"} in its queue`;
   if (rest.pendingInteractions > 0) return `it is waiting on ${plural(rest.pendingInteractions, "question or approval", "questions or approvals")}`;
   if (rest.backgroundAgents > 0) return `${plural(rest.backgroundAgents, "background agent", "background agents")} of it ${rest.backgroundAgents === 1 ? "is" : "are"} still running`;
   return null;
@@ -428,20 +428,24 @@ async function newWork(deps: MateDeps, id: string, turn: boolean): Promise<strin
 async function startedBy(deps: MateDeps, id: string): Promise<string | null> {
   const initiators = await deps.threads.turnRequestsSinceLastTurn(id);
   if (initiators.length === 0) return "it started a turn during the restart that FirstMate cannot trace to bb's own notices";
+  if (initiators.includes("retry")) return "it started a retry of its failed turn during the restart";
   if (initiators.some((initiator) => initiator !== "system")) return "it started a turn on a message sent to it during the restart";
   return null;
 }
 
 /**
- * What a hidden helper that would go with the previous thread still has to do, as a short phrase; null when
- * it is quiet. bb does not dispatch an archived thread's queue, and archiving ends its questions and agents.
+ * Why a hidden helper the scan found going with the previous thread must stay after all, as a short phrase;
+ * null when it may go. Read fresh just before the archive: a helper another thread adopted since the scan is
+ * a child of that thread now, which bb's archive still takes through the hidden-fork link (its cascade
+ * preview leaves hidden threads out). And its whole queue counts, a retry of a failed turn included, since bb
+ * does not dispatch an archived thread's queue; archiving also ends its questions and agents.
  */
 async function helperWork(deps: MateDeps, id: string): Promise<string | null> {
   const rest = await deps.threads.restState(id);
   if (rest === null) return null;
+  if (rest.parentThreadId !== null) return `now a child of ${rest.parentThreadId}`;
   if (!betweenTurns(rest.status)) return rest.status;
-  const queued = await deps.threads.queuedSubmissions(id);
-  if (queued > 0) return `${plural(queued, "queued message", "queued messages")}`;
+  if (rest.queuedMessages > 0) return plural(rest.queuedMessages, "queued message", "queued messages");
   if (rest.pendingInteractions > 0) return `${plural(rest.pendingInteractions, "question or approval", "questions or approvals")} waiting`;
   if (rest.backgroundAgents > 0) return `${plural(rest.backgroundAgents, "background agent", "background agents")} running`;
   return null;

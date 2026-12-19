@@ -70,6 +70,7 @@ export class FakeThreads implements ThreadsPort {
   private readonly requests = new Map<string, { seq: number; initiator: TurnInitiator }[]>();
   /** How many messages that are not bb's own notices wait in each thread's queue. */
   private readonly submissions = new Map<string, number>();
+  private readonly retries = new Map<string, number>();
   private nextSeq = 1;
   private nextId = 1;
   private clock = 1_000;
@@ -193,6 +194,11 @@ export class FakeThreads implements ThreadsPort {
     this.submissions.set(id, count);
   }
 
+  /** Puts a scheduled retry of the thread's failed turn into its queue, which bb marks `system`. */
+  queueRetry(id: string): void {
+    this.retries.set(id, (this.retries.get(id) ?? 0) + 1);
+  }
+
   /** A thread's side-panel tabs, as the captain left them open; never set, it has none at revision 0. */
   setTabs(id: string, tabs: PanelTab[], revision = 1): void {
     this.tabs.set(id, { revision, tabs: structuredClone(tabs) });
@@ -290,7 +296,7 @@ export class FakeThreads implements ThreadsPort {
     await this.settle("queuedSubmissions", undefined);
     this.throwIfFailing("queuedSubmissions");
     this.require(id);
-    return this.submissions.get(id) ?? 0;
+    return (this.submissions.get(id) ?? 0) + (this.retries.get(id) ?? 0);
   }
 
   async turnRequestsSinceLastTurn(id: string): Promise<TurnInitiator[]> {
@@ -486,7 +492,8 @@ export class FakeThreads implements ThreadsPort {
       status: thread.status,
       parentThreadId: thread.parentThreadId,
       runtimeStatus: rest.runtimeStatus ?? thread.status,
-      queuedMessages: rest.queuedMessages ?? 0,
+      // bb's count covers the whole queue, the submissions `setQueuedSubmissions` puts there included.
+      queuedMessages: rest.queuedMessages ?? (this.submissions.get(id) ?? 0) + (this.retries.get(id) ?? 0),
       pendingInteractions: rest.pendingInteractions ?? this.pending.get(id) ?? 0,
       backgroundAgents: rest.backgroundAgents ?? 0,
     };

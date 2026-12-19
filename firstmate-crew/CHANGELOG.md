@@ -24,7 +24,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kept, and you are told why, if archiving it would take anything with it).
 - **A restart brings your view along.** Files and other tabs open beside the old first mate open beside
   the new one, and a window that was showing the old first mate moves to the new one with the board open,
-  to the newest one after two restarts in quick succession.
+  to the newest one after two restarts in quick succession, even in a window that had only just opened.
 - **A worker that finished during the move is not missed.** If one ends its turn while the crew is moving
   over, the new first mate is told to look at it.
 - **A restart waits for a quiet first mate.** Restart is refused while a message waits in the first mate's
@@ -33,8 +33,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the restart hands over, a message typed into the old first mate's thread is turned away with a note to
   send it to the new one, and anything that still reaches the old thread keeps it from being archived.
 - **The old thread is kept when archiving it could take work with it.** That includes hidden helpers and
-  forks still at work, however deep, a side chat with a message, question or agent of its own, a turn
-  you started in the old thread during the restart, and an archive that fails. A kept old first mate is told to stand down
+  forks still at work, however deep, a side chat with a message, question or agent of its own, a side
+  chat another thread took over during the restart, a turn you started or retried in the old thread during
+  the restart, and an archive that fails. A kept old first mate is told to stand down
   and pass any report on to whoever is first mate, even after a later restart.
 - **Release and Restart act only on the first mate you saw.** If another first mate came aboard meanwhile
   (another window restarted it), they stop and ask you to look again. In Settings, Release waits for a

@@ -535,12 +535,44 @@ describe("bbThreads.queuedSubmissions and presence", () => {
     ]);
   });
 
+  it("tells a retry of a failed turn, which bb records as system, by its retry marker", async () => {
+    const { sdk, harness } = fakeSdk();
+    harness.stub("threads.events.list", (input: { types: string[] }) =>
+      input.types[0] === "turn/completed"
+        ? []
+        : [
+            // bb 0.52's turn-retry: a retry is dispatched as `system` (dispatch-author.ts) with its marker.
+            { seq: 7, type: "client/turn/requested", data: { initiator: "system", retryOfRequestId: "req_1", retryAttempt: 2 } },
+            // An ordinary notice, a crewmate moved off: `system` with no marker.
+            { seq: 8, type: "client/turn/requested", data: { initiator: "system" } },
+          ],
+    );
+
+    expect(await bbThreads(sdk).turnRequestsSinceLastTurn("thr_mate")).toEqual(["retry", "system"]);
+  });
+
   it("counts the queued messages that are not bb's own notices", async () => {
     const { sdk, harness } = fakeSdk();
-    harness.stub("threads.queuedMessages.list", () => [{ initiator: "system" }, { initiator: "user" }, { initiator: "agent" }, { initiator: "system" }]);
+    const inline = { kind: "inline" };
+    harness.stub("threads.queuedMessages.list", () => [
+      { initiator: "system", payload: inline },
+      { initiator: "user", payload: inline },
+      { initiator: "agent", payload: inline },
+      { initiator: "system", payload: inline },
+    ]);
 
     expect(await bbThreads(sdk).queuedSubmissions("thr_mate")).toBe(2);
     expect(harness.callsTo("threads.queuedMessages.list")[0]).toEqual([{ threadId: "thr_mate" }]);
+  });
+
+  it("counts a scheduled retry of a failed turn, though bb queues it as system, and not a notice", async () => {
+    const { sdk, harness } = fakeSdk();
+    harness.stub("threads.queuedMessages.list", () => [
+      { initiator: "system", payload: { kind: "retry", attempt: 2, reason: "rate-limit", retryOfTurnRequestId: "req_1" } },
+      { initiator: "system", payload: { kind: "inline" } },
+    ]);
+
+    expect(await bbThreads(sdk).queuedSubmissions("thr_mate")).toBe(1);
   });
 
   it("reports an archived thread, which get does not, and nothing for a deleted or missing one", async () => {

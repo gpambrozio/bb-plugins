@@ -20,6 +20,11 @@
  * the thread it showed: a read of just B → C followed by a late answer for A → B takes it to C, not to the
  * archived B. And while it is on its way to a thread whose composer has not mounted yet (`heading`), a
  * hand-over from that thread is followed too. Bringing any other thread on screen ends the trip.
+ *
+ * The window's first read moves nothing by itself, but its hand-overs are kept for the chain. So a restart
+ * answer that comes after it goes to the end of the chain (A → B answered after a first read of A → B and
+ * B → C goes to C), and a first read that comes after the window followed its own restart takes it on from
+ * there, whether the thread it went to is still mounting or already on screen.
  */
 
 /** How long a thread that left the screen still counts as shown. */
@@ -48,7 +53,8 @@ export interface FollowState {
   shown(threadId: string, now: number): boolean;
   /**
    * A read of the hand-over record. The window's first read is where it starts from: a hand-over from
-   * before it loaded is not followed. Answers the thread to go to, or null.
+   * before it loaded is not followed, only kept for tracing, unless it goes on from a thread this window
+   * already followed to. Answers the thread to go to, or null.
    */
   observe(handOver: HandOverRead | null, now: number): string | null;
   /** A restart this window started, from its answer. Answers the thread to go to, or null. */
@@ -101,6 +107,19 @@ export function createFollowState(recentMs = RECENTLY_SHOWN_MS): FollowState {
     return to;
   }
 
+  /** The thread to go on to from one this window followed to and still shows or is on its way to, or null. */
+  function goOn(now: number): string | null {
+    for (const at of [...followed].reverse()) {
+      if (!shown(at, now) && at !== heading) continue;
+      const to = newest(at);
+      if (to === at || followed.has(to) || current.has(to)) continue;
+      followed.add(to);
+      heading = to;
+      return to;
+    }
+    return null;
+  }
+
   return {
     noteShown(threadIds, now) {
       const next = new Set(threadIds);
@@ -114,8 +133,14 @@ export function createFollowState(recentMs = RECENTLY_SHOWN_MS): FollowState {
     shown,
     observe(handOver, now) {
       if (seenAt === undefined) {
-        seenAt = handOver === null ? Number.NEGATIVE_INFINITY : Math.max(handOver.at, ...(handOver.recent ?? []).map((entry) => entry.at));
-        return null;
+        if (handOver === null) {
+          seenAt = Number.NEGATIVE_INFINITY;
+          return null;
+        }
+        const known = [...(handOver.recent ?? []), handOver].sort((a, b) => a.at - b.at);
+        for (const entry of known) remember(entry.from, entry.to);
+        seenAt = known.at(-1)!.at;
+        return goOn(now);
       }
       if (handOver === null) return null;
       const fresh = [...(handOver.recent ?? []), handOver]

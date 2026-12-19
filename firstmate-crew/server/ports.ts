@@ -50,8 +50,12 @@ export interface Dependent {
   hidden: boolean;
 }
 
-/** Who asked bb for a turn: a person, an agent, bb itself (its notices), or an event that does not say. */
-export type TurnInitiator = "user" | "agent" | "system" | "unknown";
+/**
+ * Who asked bb for a turn: a person, an agent, bb itself (its notices), bb re-submitting a failed turn
+ * (`retry`: bb records a retry as `system` too, and only its retry marker tells it from a notice), or an
+ * event that does not say.
+ */
+export type TurnInitiator = "user" | "agent" | "system" | "retry" | "unknown";
 
 /** Whether bb still has a thread, archived ones included: its status and whether it is archived. */
 export interface Presence {
@@ -195,7 +199,8 @@ export interface ThreadsPort {
   dependents(id: string): Promise<Dependent[]>;
   /**
    * How many messages wait in the thread's queue that are not bb's own notices (a child finished, a crewmate
-   * moved): a person's, an agent's or a plugin's.
+   * moved): a person's, an agent's or a plugin's, and a scheduled retry of a failed turn (which bb marks
+   * `system` like its notices).
    */
   queuedSubmissions(id: string): Promise<number>;
   /**

@@ -115,7 +115,10 @@ Do not break these; each was paid for.
     it (a queued message that is not bb's own notice, `queuedSubmissions`; a question; a background agent;
     a turn under way that bb's own notices alone did not ask for) keeps it *before* the stop could end that
     work. A turn is traced by the `client/turn/requested` events since the last turn ended
-    (`turnRequestsSinceLastTurn`): only when every one is `initiator: "system"` is it stopped. An edited
+    (`turnRequestsSinceLastTurn`): only when every one is `initiator: "system"` with no retry marker is it
+    stopped. bb 0.52 dispatches a retry of a failed turn as `system` too (`dispatch-author.ts`), so only its
+    marker tells it from a notice: `retryOfRequestId` on the request, `payload.kind: "retry"` on a queued
+    row; `queuedSubmissions` counts such a row and a retry keeps the thread unstopped. An edited
     message's re-send and a Send now bypass the dispatch hook, and the re-send leaves no request, so a turn
     with none, or one that cannot be read, keeps the thread; then the stop; then `dependents`, everything bb 0.52's
     archive would take: children, the threads whose lifecycle it owns (`lifecycleOwnerThreadId`, which a
@@ -127,8 +130,10 @@ Do not break these; each was paid for.
     the visible threads bb would take. bb has no check-and-archive in one step, so these reads and the
     archive are as close as a plugin can put them. Only a hidden thread with no parent that is not at work
     (a side chat, or a side chat of one) may go along, and only once its full rest has been read just
-    before the archive: a queued message, a question or a background agent of its own keeps the previous
-    thread, as does a helper that cannot be read. Anything else, a failed stop, a failed check, or an
+    before the archive: a parent it was given since the scan (bb still archives it through the hidden-fork
+    link, and its cascade preview leaves hidden threads out), anything in its queue (bb's own notices and
+    retries included: an archived thread's queue is never sent), a question or a background agent of its
+    own keeps the previous thread, as does a helper that cannot be read. Anything else, a failed stop, a failed check, or an
     archive that fails with the thread still live afterwards (`presence`) keeps the thread, with a warning,
     and the kept thread is sent `messages/restart-retired.md`: stand down, and pass any report on with
     `bb firstmate-crew tell`, which reaches whoever is first mate then (a stored id would go stale at the
@@ -154,7 +159,10 @@ Do not break these; each was paid for.
     window goes to the end of the chain from the thread it showed: restarts in quick succession coalesce
     into one read, and a restart's late answer can name a thread already handed on. A hand-over from the
     thread the window is on its way to (its composer not mounted yet) is followed too; any thread coming
-    on screen ends that.
+    on screen ends that. The window's first read navigates nowhere by itself but keeps its hand-overs, so
+    the window's own restart answer, before or after that read, still reaches the end of the chain: an
+    answer after it is traced through it, and a read after the answer goes on from the thread the window
+    followed to, while that thread is mounting or on screen.
 - **Launch and adopt run under the `mate` lock**, and a launch that fails after the project exists stores
   no id. A launch spawns the first mate with `pinned: true` (bb 0.45), so nothing can fail between the
   spawn and storing its id; there is no separate pin call. Adopt does not pin; a restart's new thread is

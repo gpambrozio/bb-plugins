@@ -159,9 +159,15 @@ function sendModeOf(mode: SendMode): { mode: "auto" | "steer" | "queue-if-active
   return mode === "compact-first" ? { mode: "queue-if-active", compactFirst: true } : { mode };
 }
 
-/** Who asked for a turn, from a `client/turn/requested` event's data; `unknown` when it does not say. */
+/**
+ * Who asked for a turn, from a `client/turn/requested` event's data; `unknown` when it does not say. A retry
+ * of a failed turn carries `initiator: "system"`, as bb's notices do, and its retry marker
+ * (`retryOfRequestId`, with `retryAttempt`), which tells it apart.
+ */
 function initiatorOf(data: unknown): TurnInitiator {
-  const initiator = (data as { initiator?: unknown } | null)?.initiator;
+  const fields = data as { initiator?: unknown; retryOfRequestId?: unknown } | null;
+  if (typeof fields?.retryOfRequestId === "string") return "retry";
+  const initiator = fields?.initiator;
   return initiator === "user" || initiator === "agent" || initiator === "system" ? initiator : "unknown";
 }
 
@@ -285,7 +291,8 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
     },
     async queuedSubmissions(id) {
       const rows = await sdk.threads.queuedMessages.list({ threadId: id });
-      return rows.filter((row) => row.initiator !== "system").length;
+      // A scheduled retry is `system` too; its payload says it re-submits a failed turn.
+      return rows.filter((row) => row.initiator !== "system" || row.payload?.kind === "retry").length;
     },
     async presence(id) {
       const row = await nullIfNotFound(sdk.threads.get({ threadId: id }));

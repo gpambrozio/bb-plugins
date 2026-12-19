@@ -160,6 +160,56 @@ describe("following the first mate to its new thread", () => {
       expect(state.observe({ from: B, to: C, at: 30, recent: [{ from: A, to: B, at: 5 }, { from: B, to: C, at: 30 }] }, 30)).toBeNull();
     });
 
+    describe("when the window's first read comes during its own restart", () => {
+      const chain = { from: B, to: C, at: 30, recent: [{ from: A, to: B, at: 20 }, { from: B, to: C, at: 30 }] };
+
+      it("goes to C when the first read of A → B → C comes before the answer for A → B", () => {
+        const state = createFollowState();
+        state.noteShown([A], 10);
+        state.noteShown([], 15);
+
+        expect(state.observe(chain, 35)).toBeNull();
+        expect(state.restarted(A, B, 40)).toBe(C);
+        expect(state.observe(chain, 45)).toBeNull();
+      });
+
+      it("goes on to C when the answer for A → B came first and B is still mounting", () => {
+        const state = createFollowState();
+        state.noteShown([A], 10);
+        state.noteShown([], 15);
+
+        expect(state.restarted(A, B, 20)).toBe(B);
+        expect(state.observe(chain, 35)).toBe(C);
+        expect(state.observe(chain, 40)).toBeNull();
+      });
+
+      it("goes on to C when the answer for A → B came first and B is already on screen", () => {
+        const state = createFollowState();
+        state.noteShown([A], 10);
+        expect(state.restarted(A, B, 20)).toBe(B);
+        state.noteShown([B], 25);
+
+        expect(state.observe(chain, 35)).toBe(C);
+      });
+
+      it("stays put in a window that started no restart, however its first read traces", () => {
+        const state = createFollowState();
+        state.noteShown([A], 10);
+
+        expect(state.observe(chain, 35)).toBeNull();
+        expect(state.observe(chain, 40)).toBeNull();
+      });
+
+      it("stays where the captain went after following to B, when the first read comes", () => {
+        const state = createFollowState();
+        state.noteShown([A], 10);
+        expect(state.restarted(A, B, 20)).toBe(B);
+        state.noteShown(["thr_elsewhere"], 25);
+
+        expect(state.observe(chain, 35)).toBeNull();
+      });
+    });
+
     it("stops following once the captain goes to another thread on the way", () => {
       const state = createFollowState();
       state.observe(null, 0);

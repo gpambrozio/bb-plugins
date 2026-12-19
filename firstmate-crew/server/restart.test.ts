@@ -840,7 +840,7 @@ describe("restartMate and work that reaches the previous first mate during the h
     {
       what: "a message queued by the captain",
       give: (threads: FakeThreads, id: string) => threads.setQueuedSubmissions(id, 1),
-      why: "1 message sent to it during the restart waits in its queue",
+      why: "1 message sent to it or retried during the restart waits in its queue",
     },
     {
       what: "a question for the captain",
@@ -1067,6 +1067,39 @@ describe("restartMate and a turn already under way in the previous first mate", 
     expect(outcome.warnings).toEqual([]);
   });
 
+  it("keeps it, unstopped, for a retry of its failed turn under way, which bb records as system", async () => {
+    const env = await setup({ crew: 1 });
+    env.threads.setStatus(env.previous.id, "error");
+    const release = env.threads.hold("panelTabs");
+    const restarting = restart(env.deps, { handover: createHandover("firstmate-crew") });
+    await until(env.threads, "panelTabs");
+    env.threads.requestTurn(env.previous.id, "retry");
+    env.threads.setStatus(env.previous.id, "active");
+    release();
+    const outcome = await restarting;
+
+    expect(env.threads.callsTo("stop")).toEqual([]);
+    expect(env.threads.threads.get(env.previous.id)?.archivedAt).toBeNull();
+    expect(outcome.warnings).toEqual(["The previous first mate's thread was kept, because it started a retry of its failed turn during the restart."]);
+  });
+
+  it("keeps it, unstopped, for a retry of its failed turn waiting in its queue", async () => {
+    const env = await setup({ crew: 1 });
+    env.threads.setStatus(env.previous.id, "error");
+    const release = env.threads.hold("panelTabs");
+    const restarting = restart(env.deps, { handover: createHandover("firstmate-crew") });
+    await until(env.threads, "panelTabs");
+    env.threads.queueRetry(env.previous.id);
+    release();
+    const outcome = await restarting;
+
+    expect(env.threads.callsTo("stop")).toEqual([]);
+    expect(env.threads.threads.get(env.previous.id)?.archivedAt).toBeNull();
+    expect(outcome.warnings).toEqual([
+      "The previous first mate's thread was kept, because 1 message sent to it or retried during the restart waits in its queue.",
+    ]);
+  });
+
   it("does not count a request from before the last turn ended", async () => {
     const { threads, outcome } = await turnDuringTabs((fake, id) => {
       fake.requestTurn(id, "user");
@@ -1110,6 +1143,8 @@ describe("restartMate and hidden helpers that would go along", () => {
     { what: "a queued message", give: (threads: FakeThreads, id: string) => threads.setQueuedSubmissions(id, 1), shows: "1 queued message" },
     { what: "a question", give: (threads: FakeThreads, id: string) => threads.setRest(id, { pendingInteractions: 1 }), shows: "1 question or approval waiting" },
     { what: "a background agent", give: (threads: FakeThreads, id: string) => threads.setRest(id, { backgroundAgents: 1 }), shows: "1 background agent running" },
+    { what: "a scheduled retry of its failed turn", give: (threads: FakeThreads, id: string) => threads.queueRetry(id), shows: "1 queued message" },
+    { what: "bb's own notice queued", give: (threads: FakeThreads, id: string) => threads.setRest(id, { queuedMessages: 1 }), shows: "1 queued message" },
   ];
   for (const { what, give, shows } of cases) {
     it(`keeps the previous first mate for an idle hidden helper with ${what}`, async () => {
@@ -1122,7 +1157,7 @@ describe("restartMate and hidden helpers that would go along", () => {
       expect(threads.threads.get(previous.id)?.archivedAt).toBeNull();
       expect(threads.threads.get(sideChat.id)?.archivedAt).toBeNull();
       expect(outcome.warnings).toEqual([
-        `The previous first mate's thread was kept, because archiving it would also archive 1 hidden helper still at work: ${sideChat.id} (${shows}).`,
+        `The previous first mate's thread was kept, because archiving it would also archive 1 hidden helper that must stay: ${sideChat.id} (${shows}).`,
       ]);
     });
   }
@@ -1137,6 +1172,39 @@ describe("restartMate and hidden helpers that would go along", () => {
 
     expect(threads.threads.get(nested.id)?.archivedAt).toBeNull();
     expect(outcome.warnings[0]).toContain(`${nested.id} (2 queued messages)`);
+  });
+
+  it("keeps the previous first mate for an errored helper with a retry queued", async () => {
+    const { threads, deps, previous } = await setup();
+    const sideChat = helper(threads, previous.id);
+    threads.setStatus(sideChat.id, "error");
+    threads.queueRetry(sideChat.id);
+
+    const outcome = await restart(deps);
+
+    expect(threads.threads.get(sideChat.id)?.archivedAt).toBeNull();
+    expect(outcome.warnings[0]).toContain(`${sideChat.id} (1 queued message)`);
+  });
+
+  it("keeps the previous first mate for a helper another thread adopted after the scan", async () => {
+    const { threads, deps, previous } = await setup();
+    const sideChat = helper(threads, previous.id);
+    const adopter = threads.add({ title: "Someone else" });
+    const dependents = threads.dependents.bind(threads);
+    threads.dependents = async (id) => {
+      const found = await dependents(id);
+      // Parentless when the scan read it; adopted before the last reads.
+      threads.threads.set(sideChat.id, { ...threads.threads.get(sideChat.id)!, parentThreadId: adopter.id });
+      return found;
+    };
+
+    const outcome = await restart(deps);
+
+    expect(threads.threads.get(previous.id)?.archivedAt).toBeNull();
+    expect(threads.threads.get(sideChat.id)?.archivedAt).toBeNull();
+    expect(outcome.warnings).toEqual([
+      `The previous first mate's thread was kept, because archiving it would also archive 1 hidden helper that must stay: ${sideChat.id} (now a child of ${adopter.id}).`,
+    ]);
   });
 
   it("keeps the previous first mate when a helper cannot be read", async () => {
@@ -1160,7 +1228,7 @@ describe("restartMate and hidden helpers that would go along", () => {
 
     const outcome = await restart(deps);
 
-    expect(threads.callsTo("queuedSubmissions")).toContainEqual([sideChat.id]);
+    expect(threads.callsTo("restState")).toContainEqual([sideChat.id]);
     expect(threads.threads.get(sideChat.id)?.archivedAt).not.toBeNull();
     expect(outcome.warnings).toEqual([]);
   });
