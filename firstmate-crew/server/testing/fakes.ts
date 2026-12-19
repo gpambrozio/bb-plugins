@@ -12,8 +12,8 @@ import type {
   ContextUsage,
   Dependent,
   PanelTab,
-  Presence,
   PanelTabs,
+  Presence,
   ProjectsPort,
   ReadState,
   RestState,
@@ -25,6 +25,7 @@ import type {
   ThreadsPort,
   TurnEnd,
   TurnEvent,
+  TurnInitiator,
 } from "../ports";
 import { createStore, type Store } from "../store";
 
@@ -65,6 +66,8 @@ export class FakeThreads implements ThreadsPort {
   /** The thread each fork was made from (bb's `sourceThreadId`). */
   private readonly sources = new Map<string, string>();
   private readonly tabs = new Map<string, PanelTabs>();
+  /** Each thread's `client/turn/requested` events, numbered with the turn events. */
+  private readonly requests = new Map<string, { seq: number; initiator: TurnInitiator }[]>();
   /** How many messages that are not bb's own notices wait in each thread's queue. */
   private readonly submissions = new Map<string, number>();
   private nextSeq = 1;
@@ -178,6 +181,13 @@ export class FakeThreads implements ThreadsPort {
     this.sources.set(id, sourceId);
   }
 
+  /** Records that `initiator` asked bb for a turn in the thread, as bb's `client/turn/requested` does. */
+  requestTurn(id: string, initiator: TurnInitiator): void {
+    const requests = this.requests.get(id) ?? [];
+    requests.push({ seq: this.nextSeq++, initiator });
+    this.requests.set(id, requests);
+  }
+
   /** Puts `count` messages a person, an agent or a plugin sent into the thread's queue. */
   setQueuedSubmissions(id: string, count: number): void {
     this.submissions.set(id, count);
@@ -281,6 +291,14 @@ export class FakeThreads implements ThreadsPort {
     this.throwIfFailing("queuedSubmissions");
     this.require(id);
     return this.submissions.get(id) ?? 0;
+  }
+
+  async turnRequestsSinceLastTurn(id: string): Promise<TurnInitiator[]> {
+    this.record("turnRequestsSinceLastTurn", id);
+    await this.settle("turnRequestsSinceLastTurn", undefined);
+    this.throwIfFailing("turnRequestsSinceLastTurn");
+    const lastEnd = (this.turnEvents.get(id) ?? []).filter((event) => event.type === "completed").at(-1)?.seq ?? 0;
+    return (this.requests.get(id) ?? []).filter((request) => request.seq > lastEnd).map((request) => request.initiator);
   }
 
   async presence(id: string): Promise<Presence | null> {

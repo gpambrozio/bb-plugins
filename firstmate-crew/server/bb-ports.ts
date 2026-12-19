@@ -7,7 +7,7 @@
 import type { PluginBbSdk } from "@get-bb/plugin-sdk";
 
 import { canonicalPath } from "./files";
-import { CompactFirstRefused, type PanelTab, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort } from "./ports";
+import { CompactFirstRefused, type PanelTab, type TurnInitiator, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort } from "./ports";
 
 type SpawnRequest = Parameters<PluginBbSdk["threads"]["spawn"]>[0];
 type ReasoningLevel = NonNullable<SpawnRequest["reasoningLevel"]>;
@@ -159,6 +159,12 @@ function sendModeOf(mode: SendMode): { mode: "auto" | "steer" | "queue-if-active
   return mode === "compact-first" ? { mode: "queue-if-active", compactFirst: true } : { mode };
 }
 
+/** Who asked for a turn, from a `client/turn/requested` event's data; `unknown` when it does not say. */
+function initiatorOf(data: unknown): TurnInitiator {
+  const initiator = (data as { initiator?: unknown } | null)?.initiator;
+  return initiator === "user" || initiator === "agent" || initiator === "system" ? initiator : "unknown";
+}
+
 /** The fields of a thread row that link it to the threads bb's archive would take it with. */
 interface LinkedRow extends ThreadRow {
   lifecycleOwnerThreadId: string | null;
@@ -255,6 +261,9 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
         unknown.forEach((threadId, index) => {
           const row = rows[index];
           links.set(threadId, row === null || row === undefined || row.deletedAt !== null ? [] : archiveLinks(row));
+          // Live after all: the pages shifted under the scan (a thread archived on an earlier page moves the
+          // rest up), and it is as much a thread the archive would take as any listed one.
+          if (row !== null && row !== undefined && isLive(row)) live.set(threadId, row);
         });
         unknown = unresolvedLinks(links, id);
       }
@@ -262,6 +271,17 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
         const row = live.get(threadId);
         return row === undefined ? [] : [{ id: row.id, status: row.status, parentThreadId: row.parentThreadId, hidden: row.visibility === "hidden" }];
       });
+    },
+    async turnRequestsSinceLastTurn(id) {
+      const [end] = await sdk.threads.events.list({ threadId: id, types: ["turn/completed"], order: "desc", limit: "1" });
+      const rows = await sdk.threads.events.list({
+        threadId: id,
+        types: ["client/turn/requested"],
+        order: "asc",
+        limit: String(EVENT_PAGE),
+        ...(end === undefined ? {} : { afterSeq: String(end.seq) }),
+      });
+      return rows.map((row) => initiatorOf(row.data));
     },
     async queuedSubmissions(id) {
       const rows = await sdk.threads.queuedMessages.list({ threadId: id });

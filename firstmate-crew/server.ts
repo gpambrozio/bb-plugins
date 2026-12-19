@@ -416,7 +416,10 @@ export default async function plugin(bb: BbPluginApi) {
       return outcome;
     },
     "mate.agent": () => mateAgent(deps),
-    "mate.succession": () => store.succession(),
+    "mate.succession": async () => {
+      const last = await store.succession();
+      return last === null ? null : { ...last, recent: await store.recentSuccessions() };
+    },
     "mate.compact": async () => {
       await compactMate(deps);
       return null;

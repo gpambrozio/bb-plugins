@@ -57,6 +57,12 @@ export interface Store {
   setIntroState(state: IntroState): Promise<void>;
   /** The last restart's hand-over, or null when there has been none. */
   succession(): Promise<Succession | null>;
+  /**
+   * The last few hand-overs, oldest first, the last restart's included, so a window that missed one between
+   * two reads can still trace the first mate from the thread it shows (`app/succession.ts`).
+   */
+  recentSuccessions(): Promise<Succession[]>;
+  /** Records a hand-over as the last one, and among the recent ones. */
   setSuccession(succession: Succession): Promise<void>;
 }
 
@@ -66,6 +72,9 @@ const DISABLED_WATCHES = "disabledWatches";
 const COMPACTION_PREFIX = "autoCompaction:";
 const INTRO_STATE = "introState";
 const SUCCESSION = "succession";
+const RECENT_SUCCESSIONS = "recentSuccessions";
+/** How many hand-overs `recentSuccessions` keeps. */
+export const RECENT_SUCCESSION_LIMIT = 8;
 
 function isSuccession(value: unknown): value is Succession {
   if (typeof value !== "object" || value === null) return false;
@@ -80,6 +89,18 @@ function isMark(value: unknown): value is CompactionMark {
 }
 
 export function createStore(kv: PluginKvStorage): Store {
+  async function lastSuccession(): Promise<Succession | null> {
+    const value = await kv.get<unknown>(SUCCESSION);
+    return isSuccession(value) ? { from: value.from, to: value.to, at: value.at } : null;
+  }
+  async function recentSuccessions(): Promise<Succession[]> {
+    const value = await kv.get<unknown>(RECENT_SUCCESSIONS);
+    const recent = Array.isArray(value) ? value.filter(isSuccession).map(({ from, to, at }) => ({ from, to, at })) : [];
+    if (recent.length > 0) return recent;
+    // Recorded before the recent ones were kept: the last one alone.
+    const last = await lastSuccession();
+    return last === null ? [] : [last];
+  }
   return {
     async mateThreadId() {
       const id = await kv.get<unknown>(MATE_THREAD_ID);
@@ -119,11 +140,11 @@ export function createStore(kv: PluginKvStorage): Store {
     async setIntroState(state) {
       await kv.set(INTRO_STATE, state);
     },
-    async succession() {
-      const value = await kv.get<unknown>(SUCCESSION);
-      return isSuccession(value) ? { from: value.from, to: value.to, at: value.at } : null;
-    },
+    succession: lastSuccession,
+    recentSuccessions,
     async setSuccession(succession) {
+      const recent = [...(await recentSuccessions()), succession].slice(-RECENT_SUCCESSION_LIMIT);
+      await kv.set(RECENT_SUCCESSIONS, recent);
       await kv.set(SUCCESSION, succession);
     },
   };

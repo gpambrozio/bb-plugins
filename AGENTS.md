@@ -208,7 +208,7 @@ not a subprocess's. The surface a port uses most:
 | Long-running work | `bb.background.service(name, { start(signal) })` — sleeps must wake on abort or reload reports "degraded" |
 | Cron | `bb.background.schedule(name, "m h dom mon dow", fn)` — server-local time, only while loaded |
 | React to threads | `bb.events.on("thread.idle" \| "thread.failed" \| "interaction.pending" \| …, handler)` — observe only. bb 0.51's `experimental_thread.settled` is one event for every way a thread's work ends (`completed`, `failed`, `cancelled`, `archived`, `deleted`); don't listen to it beside the events it stands for, or each lands twice (`firstmate-crew/server.ts`). There is no event for an interaction being *answered*: read `threads.interactions.get`, or `hasPendingInteraction` from `experimental_useSidebarThreads` in the app |
-| Gate a send | `bb.experimental_hooks.on("message.dispatch", …)` — fails closed, 10 s limit; runs for every message in bb, bb's own notices included (`initiator: "system"`), and a `reject` shows its `message` to the sender. An explicit Send now on a queued message bypasses every hook (`firstmate-crew/server/handover.ts`) |
+| Gate a send | `bb.experimental_hooks.on("message.dispatch", …)` — fails closed, 10 s limit; runs for every message in bb, bb's own notices included (`initiator: "system"`), and a `reject` shows its `message` to the sender. An explicit Send now on a queued message and an edited message's re-send bypass every hook, and the re-send records no `client/turn/requested` event; that event's `initiator` says who asked for each other turn (`firstmate-crew/server/handover.ts`, `restart.ts`) |
 | Settings | `bb.settings.define({...})` → `get()`, `experimental_set()`, `onChange()`; the host renders the form; `secret: true` never reaches the app |
 | Storage | `bb.storage.kv` (JSON, 256 KB per value) or `bb.storage.database()` (own SQLite) with append-only `bb.storage.migrate` |
 | bb itself | `bb.sdk` — threads (`spawn`, `send`, `list`, `timeline`, `stop`, `archive`, `delete`, plugin metadata), projects, environments, hosts, files, terminals, providers, skills |
@@ -299,7 +299,10 @@ What a port only learns by running it:
   every live thread with `includeHidden: true`, follow the three links up from each row, and read a linked
   thread that is not live with `threads.get` for its own links (`firstmate-crew/server/bb-ports.ts`,
   `dependents`). An active thread archived keeps running for bb's 30-second undo window, and `threads.get`
-  still answers it (with `archivedAt`), so check its `status` rather than its absence; stop it first. bb
+  still answers it (with `archivedAt`), so check its `status` rather than its absence; stop it first. A
+  thread spawned while a dispatch hook holds its first message stays `pending` with nothing provisioned: a
+  stop leaves it so, and archived, its queue is never sent. A scan over `threads.list` pages can shift when
+  a thread is archived meanwhile, so a row it misses may come back only from `threads.get`. bb
   queues its own notices to a thread (a child moved off or finished) beside what people send:
   `threads.queuedMessages.list` rows say which by `initiator` (`"system"` for bb's own).
 - **`threads.clearContext` is not a new thread.** It ends the thread's process (bb 0.52: the next turn

@@ -478,6 +478,35 @@ describe("bbThreads.dependents", () => {
     expect(harness.callsTo("threads.list").map(([args]) => (args as { offset: number }).offset)).toEqual([0, 200]);
   });
 
+  it("keeps a live worker it found only by its id, when the pages shifted under the scan", async () => {
+    const { sdk, harness } = fakeSdk();
+    const filler = Array.from({ length: 198 }, (_, index) => row(`thr_other${index}`));
+    const before = [
+      row("thr_mate"),
+      row("thr_gone"),
+      ...filler,
+      // First on page two: an active hidden fork of the first mate, then its own idle, parentless hidden fork.
+      row("thr_worker", { visibility: "hidden", sourceThreadId: "thr_mate", status: "active" }),
+      row("thr_nested", { visibility: "hidden", sourceThreadId: "thr_worker" }),
+    ];
+    // thr_gone is archived between the two pages: everything after it moves up one, so the worker, the last
+    // row of page one now, is read on neither page.
+    const after = before.filter((thread) => thread.id !== "thr_gone");
+    harness.stub("threads.list", ({ limit, offset }: { limit: number; offset?: number }) =>
+      (offset ?? 0) === 0 ? before.slice(0, limit) : after.slice(offset, (offset ?? 0) + limit),
+    );
+    harness.stub("threads.get", async ({ threadId }: { threadId: string }) => {
+      const found = after.find((thread) => thread.id === threadId);
+      if (found === undefined) throw notFound();
+      return found;
+    });
+
+    const found = await bbThreads(sdk).dependents("thr_mate");
+
+    expect(found).toContainEqual({ id: "thr_worker", status: "active", parentThreadId: null, hidden: true });
+    expect(found.map((dependent) => dependent.id).sort()).toEqual(["thr_nested", "thr_worker"]);
+  });
+
   it("ends a loop of links", async () => {
     const { sdk, harness } = fakeSdk();
     const live = [row("thr_mate"), row("thr_a", { parentThreadId: "thr_b" }), row("thr_b", { lifecycleOwnerThreadId: "thr_a" }), row("thr_c", { parentThreadId: "thr_mate" })];
@@ -488,6 +517,24 @@ describe("bbThreads.dependents", () => {
 });
 
 describe("bbThreads.queuedSubmissions and presence", () => {
+  it("lists who asked for each turn since the last one ended, reading no further back", async () => {
+    const { sdk, harness } = fakeSdk();
+    harness.stub("threads.events.list", (input: { types: string[] }) =>
+      input.types[0] === "turn/completed"
+        ? [{ seq: 40, createdAt: 1, type: "turn/completed" }]
+        : [
+            { seq: 41, type: "client/turn/requested", data: { initiator: "system" } },
+            { seq: 42, type: "client/turn/requested", data: { initiator: "user" } },
+            { seq: 43, type: "client/turn/requested", data: {} },
+          ],
+    );
+
+    expect(await bbThreads(sdk).turnRequestsSinceLastTurn("thr_mate")).toEqual(["system", "user", "unknown"]);
+    expect(harness.callsTo("threads.events.list")[1]).toEqual([
+      { threadId: "thr_mate", types: ["client/turn/requested"], order: "asc", limit: "100", afterSeq: "40" },
+    ]);
+  });
+
   it("counts the queued messages that are not bb's own notices", async () => {
     const { sdk, harness } = fakeSdk();
     harness.stub("threads.queuedMessages.list", () => [{ initiator: "system" }, { initiator: "user" }, { initiator: "agent" }, { initiator: "system" }]);

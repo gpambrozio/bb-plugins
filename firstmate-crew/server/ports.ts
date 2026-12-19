@@ -50,6 +50,9 @@ export interface Dependent {
   hidden: boolean;
 }
 
+/** Who asked bb for a turn: a person, an agent, bb itself (its notices), or an event that does not say. */
+export type TurnInitiator = "user" | "agent" | "system" | "unknown";
+
 /** Whether bb still has a thread, archived ones included: its status and whether it is archived. */
 export interface Presence {
   status: ThreadStatus;
@@ -195,6 +198,12 @@ export interface ThreadsPort {
    * moved): a person's, an agent's or a plugin's.
    */
   queuedSubmissions(id: string): Promise<number>;
+  /**
+   * Who asked for each turn requested since the thread's last turn ended (its `client/turn/requested`
+   * events), oldest first: what a turn under way now was started by. An edited message's re-send can start a
+   * turn with no such event.
+   */
+  turnRequestsSinceLastTurn(id: string): Promise<TurnInitiator[]>;
   /**
    * The thread's status and whether it is archived; null when bb has no such thread or it is deleted. Unlike
    * `get`, an archived thread is reported: bb lets an archived thread's turn run on for its undo window.

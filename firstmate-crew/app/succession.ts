@@ -14,6 +14,12 @@
  * Two things tell a window: the server's hand-over record (`mate.succession`, refreshed in every window
  * when it changes) and, in the window whose button started the restart, the restart's own answer. Either
  * may come first; the window follows once.
+ *
+ * Restarts can come in quick succession (A → B → C), and the record holds only the last, so each read brings
+ * the last few too (`recent`) and every hand-over seen is kept. The window goes to the end of the chain from
+ * the thread it showed: a read of just B → C followed by a late answer for A → B takes it to C, not to the
+ * archived B. And while it is on its way to a thread whose composer has not mounted yet (`heading`), a
+ * hand-over from that thread is followed too. Bringing any other thread on screen ends the trip.
  */
 
 /** How long a thread that left the screen still counts as shown. */
@@ -25,6 +31,12 @@ export interface HandOver {
   to: string;
   at: number;
 }
+
+/** A read of the record: the last hand-over, with the last few (oldest first), absent from an older server. */
+export type HandOverRead = HandOver & { recent?: readonly HandOver[] };
+
+/** How many hand-overs a window keeps for tracing the chain. */
+const KEPT_HAND_OVERS = 16;
 
 export interface FollowState {
   /**
@@ -38,7 +50,7 @@ export interface FollowState {
    * A read of the hand-over record. The window's first read is where it starts from: a hand-over from
    * before it loaded is not followed. Answers the thread to go to, or null.
    */
-  observe(handOver: HandOver | null, now: number): string | null;
+  observe(handOver: HandOverRead | null, now: number): string | null;
   /** A restart this window started, from its answer. Answers the thread to go to, or null. */
   restarted(from: string, to: string, now: number): string | null;
 }
@@ -49,6 +61,10 @@ export function createFollowState(recentMs = RECENTLY_SHOWN_MS): FollowState {
   /** The newest hand-over seen; undefined until the first read. */
   let seenAt: number | undefined;
   const followed = new Set<string>();
+  /** Every hand-over seen since the first read, and from restarts this window started: from → to. */
+  const successors = new Map<string, string>();
+  /** The thread this window is on its way to, until a thread comes on screen. */
+  let heading: string | null = null;
 
   function shown(threadId: string, now: number): boolean {
     if (current.has(threadId)) return true;
@@ -56,31 +72,63 @@ export function createFollowState(recentMs = RECENTLY_SHOWN_MS): FollowState {
     return left !== undefined && now - left <= recentMs;
   }
 
-  function follow(from: string, to: string, now: number): string | null {
-    if (followed.has(to) || !shown(from, now)) return null;
+  function remember(from: string, to: string): void {
+    successors.delete(from);
+    successors.set(from, to);
+    while (successors.size > KEPT_HAND_OVERS) successors.delete(successors.keys().next().value!);
+  }
+
+  /** The end of the chain of hand-overs from `threadId`. */
+  function newest(threadId: string): string {
+    const seen = new Set<string>();
+    let at = threadId;
+    while (successors.has(at) && !seen.has(at)) {
+      seen.add(at);
+      at = successors.get(at)!;
+    }
+    return at;
+  }
+
+  /** Remembers the hand-overs, then the thread to go to if one starts from where this window is, or null. */
+  function consider(handOvers: readonly { from: string; to: string }[], now: number): string | null {
+    for (const handOver of handOvers) remember(handOver.from, handOver.to);
+    const start = handOvers.find((handOver) => shown(handOver.from, now) || handOver.from === heading);
+    if (start === undefined) return null;
+    const to = newest(start.to);
+    if (followed.has(to) || current.has(to)) return null;
     followed.add(to);
+    heading = to;
     return to;
   }
 
   return {
     noteShown(threadIds, now) {
       const next = new Set(threadIds);
-      if ([...next].some((id) => !current.has(id))) leftAt.clear();
-      else for (const id of current) if (!next.has(id)) leftAt.set(id, now);
+      if ([...next].some((id) => !current.has(id))) {
+        leftAt.clear();
+        heading = null;
+      } else for (const id of current) if (!next.has(id)) leftAt.set(id, now);
       for (const id of next) leftAt.delete(id);
       current = next;
     },
     shown,
     observe(handOver, now) {
       if (seenAt === undefined) {
-        seenAt = handOver?.at ?? Number.NEGATIVE_INFINITY;
+        seenAt = handOver === null ? Number.NEGATIVE_INFINITY : Math.max(handOver.at, ...(handOver.recent ?? []).map((entry) => entry.at));
         return null;
       }
-      if (handOver === null || handOver.at <= seenAt) return null;
-      seenAt = handOver.at;
-      return follow(handOver.from, handOver.to, now);
+      if (handOver === null) return null;
+      const fresh = [...(handOver.recent ?? []), handOver]
+        .filter((entry) => entry.at > seenAt!)
+        .filter((entry, index, all) => all.findIndex((other) => other.at === entry.at && other.from === entry.from) === index)
+        .sort((a, b) => a.at - b.at);
+      if (fresh.length === 0) return null;
+      seenAt = fresh.at(-1)!.at;
+      return consider(fresh, now);
     },
-    restarted: follow,
+    restarted(from, to, now) {
+      return consider([{ from, to }], now);
+    },
   };
 }
 

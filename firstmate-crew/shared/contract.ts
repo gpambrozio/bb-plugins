@@ -38,6 +38,13 @@ export const RestartOutcomeSchema = z.object({
 /** The last restart's hand-over: the first mate moved from thread `from` to thread `to` at `at` (epoch ms). */
 export const SuccessionSchema = z.object({ from: z.string(), to: z.string(), at: z.number() });
 
+/**
+ * The last hand-over, with the last few (`recent`, oldest first, the last one included), so a window that
+ * missed one between two reads can still trace the first mate. `recent` may be missing in data an older
+ * server sent.
+ */
+export const SuccessionReadSchema = SuccessionSchema.extend({ recent: z.array(SuccessionSchema).optional() });
+
 export const rpcContract = {
   "fleet.load": { input: Empty, output: FleetSchema, tags: () => [FLEET_TAG] },
   /** One crewmate's card, for the row under its thread's header; null for any other thread. */
@@ -70,7 +77,7 @@ export const rpcContract = {
    */
   "mate.restart": { input: z.object({ agent: AgentPickSchema.optional(), threadId: z.string().optional() }), output: RestartOutcomeSchema },
   "mate.agent": { input: Empty, output: AgentPickSchema.nullable() },
-  "mate.succession": { input: Empty, output: SuccessionSchema.nullable(), tags: () => [SUCCESSION_TAG] },
+  "mate.succession": { input: Empty, output: SuccessionReadSchema.nullable(), tags: () => [SUCCESSION_TAG] },
   "mate.compact": { input: Empty, output: Done },
   "mate.command": { input: z.object({ command: z.enum(["bearings"]), args: z.string() }), output: Done },
   "mate.ask": { input: z.object({ text: z.string().min(1) }), output: Done },

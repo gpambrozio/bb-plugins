@@ -202,11 +202,15 @@ function restBusy(rest: RestState): string | null {
 const uncleaned = new WeakMap<Store, string>();
 
 /**
- * Whether a thread is out of the way: gone, or archived and between turns. bb lets an archived thread's
- * turn run on for its 30-second undo window, so archived alone is not enough.
+ * Whether a thread is out of the way: gone, or archived and unable to run. bb lets an archived thread's turn
+ * run on for its 30-second undo window, so archived alone is not enough: an archived thread counts only
+ * between turns, or still `pending`, never started. A pending thread has nothing provisioned for a stop to
+ * end (bb 0.52 leaves it as it is), and bb never dispatches an archived thread's queue, so its first message
+ * cannot start it. `starting`, `active` and `stopping` can still run.
  */
 function settled(presence: Presence | null): boolean {
-  return presence === null || (presence.archived && betweenTurns(presence.status));
+  if (presence === null) return true;
+  return presence.archived && (betweenTurns(presence.status) || presence.status === "pending");
 }
 
 /** Refuses a restart while a first mate an earlier one could not clean up may still be at work. */
@@ -318,13 +322,15 @@ function goesAlong(dependent: Dependent): boolean {
  * Retires the previous first mate: stops it and archives it, unless that would cut off work or take threads
  * with it, in which case it is kept and told to stand down (`keepPrevious`).
  *
- * 1. New work a person or an agent gave it during the hand-over (bb's dispatch hook does not hold a Send now)
- *    keeps it, before the stop could end any of it: a queued message, a question, a background agent.
+ * 1. New work a person or an agent gave it during the hand-over (bb's dispatch hook does not hold a Send now
+ *    or an edited message's re-send) keeps it, before the stop could end any of it: a queued message, a
+ *    question, a background agent, or a turn under way that bb's own notices alone did not ask for.
  * 2. It is stopped, in case a crewmate's report reached it during the moves and started a turn.
  * 3. Every thread bb's archive would take with it is listed (`dependents`): a scan of every live thread,
  *    which can take a while.
  * 4. Last, quick reads just before the archive, so the scan's time is not a gap: its rest again, its
- *    children and the visible threads bb would take. bb offers no check-and-archive in one step, so these
+ *    children, the visible threads bb would take, and the full rest of each hidden helper that would go
+ *    along (the scan's rows say nothing of a helper's queue, questions or agents). bb offers no check-and-archive in one step, so these
  *    reads and the archive are as close as a plugin can put them.
  * 5. The archive. One that fails, with the thread still live after it, keeps the thread too.
  */
@@ -344,13 +350,24 @@ async function retirePrevious(deps: MateDeps, previous: ThreadInfo, to: string, 
 
   const dependents = await checking(deps, previous.id, "what archiving it would take with it", () => deps.threads.dependents(previous.id));
   if (dependents === undefined) return keep("FirstMate could not check what archiving it would take with it");
+  // Helpers that may go along are read in full: the scan's rows say nothing of a queue, a question or an agent.
+  const goers = dependents.filter(goesAlong);
   const last = await checking(deps, previous.id, "it just before its archive", () =>
-    Promise.all([newWork(deps, previous.id, true), deps.threads.childIds(previous.id), deps.threads.archiveTakes(previous.id)]),
+    Promise.all([
+      newWork(deps, previous.id, true),
+      deps.threads.childIds(previous.id),
+      deps.threads.archiveTakes(previous.id),
+      Promise.all(goers.map((goer) => helperWork(deps, goer.id))),
+    ]),
   );
   if (last === undefined) return keep("FirstMate could not check it again just before its archive");
-  const [work, children, takes] = last;
+  const [work, children, takes, helpers] = last;
   if (work === gone) return;
   if (work !== null) return keep(work);
+  const busy = goers.flatMap((goer, index) => (helpers[index] === null ? [] : [`${goer.id} (${helpers[index]})`]));
+  if (busy.length > 0) {
+    return keep(`archiving it would also archive ${plural(busy.length, "hidden helper", "hidden helpers")} still at work: ${busy.join(", ")}`);
+  }
   const staying = [...new Set([...dependents.filter((dependent) => !goesAlong(dependent)).map((dependent) => dependent.id), ...children, ...takes])];
   if (staying.length > 0) {
     return keep(`archiving it would also archive ${plural(staying.length, "thread", "threads")} still under it: ${staying.join(", ")}`);
@@ -390,10 +407,43 @@ async function newWork(deps: MateDeps, id: string, turn: boolean): Promise<strin
   const rest = await deps.threads.restState(id);
   if (rest === null) return gone;
   if (turn && !betweenTurns(rest.status)) return `it was still ${rest.status} after being stopped`;
+  if (!turn && !betweenTurns(rest.status)) {
+    const started = await startedBy(deps, id);
+    if (started !== null) return started;
+  }
   const queued = await deps.threads.queuedSubmissions(id);
   if (queued > 0) return `${plural(queued, "message", "messages")} sent to it during the restart ${queued === 1 ? "waits" : "wait"} in its queue`;
   if (rest.pendingInteractions > 0) return `it is waiting on ${plural(rest.pendingInteractions, "question or approval", "questions or approvals")}`;
   if (rest.backgroundAgents > 0) return `${plural(rest.backgroundAgents, "background agent", "background agents")} of it ${rest.backgroundAgents === 1 ? "is" : "are"} still running`;
+  return null;
+}
+
+/**
+ * Why a turn under way in the previous thread is not the stop's to end, as the end of "kept, because …";
+ * null when bb's own notices alone asked for it (a crewmate's report, a crewmate moved off), which the new
+ * first mate hears of anyway. The dispatch hook refuses what a person or an agent sends, but an edited
+ * message's re-send and a Send now on a queued message pass no hook, and an edited re-send leaves no
+ * request behind: a turn nothing explains is kept too.
+ */
+async function startedBy(deps: MateDeps, id: string): Promise<string | null> {
+  const initiators = await deps.threads.turnRequestsSinceLastTurn(id);
+  if (initiators.length === 0) return "it started a turn during the restart that FirstMate cannot trace to bb's own notices";
+  if (initiators.some((initiator) => initiator !== "system")) return "it started a turn on a message sent to it during the restart";
+  return null;
+}
+
+/**
+ * What a hidden helper that would go with the previous thread still has to do, as a short phrase; null when
+ * it is quiet. bb does not dispatch an archived thread's queue, and archiving ends its questions and agents.
+ */
+async function helperWork(deps: MateDeps, id: string): Promise<string | null> {
+  const rest = await deps.threads.restState(id);
+  if (rest === null) return null;
+  if (!betweenTurns(rest.status)) return rest.status;
+  const queued = await deps.threads.queuedSubmissions(id);
+  if (queued > 0) return `${plural(queued, "queued message", "queued messages")}`;
+  if (rest.pendingInteractions > 0) return `${plural(rest.pendingInteractions, "question or approval", "questions or approvals")} waiting`;
+  if (rest.backgroundAgents > 0) return `${plural(rest.backgroundAgents, "background agent", "background agents")} running`;
   return null;
 }
 

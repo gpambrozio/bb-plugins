@@ -101,8 +101,9 @@ Do not break these; each was paid for.
   - It runs under the `mate` lock, and the new thread's id is stored before anything else changes. A
     failed store write stops and archives the new thread again, then reads it back with `presence`, which
     unlike `get` reports an archived thread: bb lets an archived thread's turn run on for its 30-second undo
-    window, so archived is not done. Unless it is gone, or archived and between turns, the error says what
-    is left to do (it could not be archived, or it is archived but still running), and further restarts
+    window, so archived is not done. Unless it is gone, or archived and between turns, or archived and
+    still `pending` (never provisioned: bb 0.52 leaves such a thread as it is on a stop, and never dispatches
+    an archived thread's queue, so it cannot start), the error says what is left to do (it could not be archived, or it is archived but still running), and further restarts
     are refused until it is settled (`uncleaned`, per store, in memory).
   - The crew (live children, hidden ones too) are listed *before* the spawn and moved
     (`threads.update({ parentThreadId })`) right after the store write, in parallel, beside the tab copy,
@@ -111,8 +112,12 @@ Do not break these; each was paid for.
     the previous thread; the new first mate is sent `messages/restart-missed.md` naming them, and its
     "take the helm" sweep reads every crewmate anyway.
   - The previous thread is retired in this order (`retirePrevious`): new work a person or an agent gave
-    it (a queued message that is not bb's own notice, `queuedSubmissions`; a question; a background agent)
-    keeps it *before* the stop could end that work; then the stop; then `dependents`, everything bb 0.52's
+    it (a queued message that is not bb's own notice, `queuedSubmissions`; a question; a background agent;
+    a turn under way that bb's own notices alone did not ask for) keeps it *before* the stop could end that
+    work. A turn is traced by the `client/turn/requested` events since the last turn ended
+    (`turnRequestsSinceLastTurn`): only when every one is `initiator: "system"` is it stopped. An edited
+    message's re-send and a Send now bypass the dispatch hook, and the re-send leaves no request, so a turn
+    with none, or one that cannot be read, keeps the thread; then the stop; then `dependents`, everything bb 0.52's
     archive would take: children, the threads whose lifecycle it owns (`lifecycleOwnerThreadId`, which a
     re-parent does not change and no update can) and its hidden forks, then the same links from each of
     those at any depth and through archived threads, hidden ones included. It is a scan of every live
@@ -121,7 +126,9 @@ Do not break these; each was paid for.
     than beside it: its rest and queued submissions again (a turn under way now keeps it), its children and
     the visible threads bb would take. bb has no check-and-archive in one step, so these reads and the
     archive are as close as a plugin can put them. Only a hidden thread with no parent that is not at work
-    (a side chat, or a side chat of one) may go along. Anything else, a failed stop, a failed check, or an
+    (a side chat, or a side chat of one) may go along, and only once its full rest has been read just
+    before the archive: a queued message, a question or a background agent of its own keeps the previous
+    thread, as does a helper that cannot be read. Anything else, a failed stop, a failed check, or an
     archive that fails with the thread still live afterwards (`presence`) keeps the thread, with a warning,
     and the kept thread is sent `messages/restart-retired.md`: stand down, and pass any report on with
     `bb firstmate-crew tell`, which reaches whoever is first mate then (a stored id would go stale at the
@@ -142,7 +149,12 @@ Do not break these; each was paid for.
     tab and show only if bb catches up; a file the preview refuses is named in a warning.
   - The hand-over (`succession`: from, to, at) is stored and its tag invalidated, so every window learns
     of it. A window follows (`toThread` and the FirstMate tab) only when it showed the previous thread
-    within the last 30 seconds (`app/succession.ts`), and never for a hand-over from before it loaded.
+    within the last 30 seconds (`app/succession.ts`), and never for a hand-over from before it loaded. The
+    store keeps the last few hand-overs (`recentSuccessions`), which the read carries as `recent`, and the
+    window goes to the end of the chain from the thread it showed: restarts in quick succession coalesce
+    into one read, and a restart's late answer can name a thread already handed on. A hand-over from the
+    thread the window is on its way to (its composer not mounted yet) is followed too; any thread coming
+    on screen ends that.
 - **Launch and adopt run under the `mate` lock**, and a launch that fails after the project exists stores
   no id. A launch spawns the first mate with `pinned: true` (bb 0.45), so nothing can fail between the
   spawn and storing its id; there is no separate pin call. Adopt does not pin; a restart's new thread is
