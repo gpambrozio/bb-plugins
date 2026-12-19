@@ -24,7 +24,17 @@ import { ClampedText } from "./clamped-text";
 import { ConfirmDialog } from "./confirm-dialog";
 import { ErrorBoundary } from "./error-boundary";
 import { useCardDraft } from "./drafts";
-import { STATE_WORDS, STATUS_WORDS, answerText, cardSubject, isRunning, parentNotificationsWarning, relativeTime, shortUrl } from "./format";
+import {
+  STATE_WORDS,
+  STATUS_WORDS,
+  answerText,
+  cardSubject,
+  isRunning,
+  noteText,
+  parentNotificationsWarning,
+  relativeTime,
+  shortUrl,
+} from "./format";
 import { reportError } from "./notify";
 import { useMateSender } from "./use-mate-sender";
 
@@ -135,7 +145,8 @@ function CardBody({ card, onChanged, mateThreadId = null, showOpen = true, holdL
   const muted = crew === null ? null : parentNotificationsWarning(crew.parentNotifications);
   // Where a Queued or In flight item stands; a Done card says so with its outcome instead. `notes` is read as
   // possibly missing: an app updated with the board open can be handed the previous version's fleet.
-  const latestNote = backlog === null || backlog.section === "done" ? null : (backlog.notes?.at(-1) ?? null);
+  const newestNote = backlog === null || backlog.section === "done" ? undefined : backlog.notes?.at(-1);
+  const latestNote = newestNote === undefined ? null : noteText(newestNote);
   const facts = [card.project, card.kind, card.taskId, backlog?.blockedBy ? `after ${backlog.blockedBy}` : null].filter(
     (fact): fact is string => fact !== null && fact !== "",
   );
@@ -169,7 +180,7 @@ function CardBody({ card, onChanged, mateThreadId = null, showOpen = true, holdL
       ) : null}
       {latestNote === null ? null : (
         <ClampedText text={latestNote} label="latest note" className="text-xs text-muted-foreground">
-          <span className="font-semibold">Latest note: </span>
+          <span className="font-semibold">Latest: </span>
           {latestNote}
         </ClampedText>
       )}

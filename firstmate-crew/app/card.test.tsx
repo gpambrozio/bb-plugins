@@ -506,8 +506,8 @@ describe("Card latest note", () => {
 
   it("shows a queued item's newest note, muted, under its hold", () => {
     renderCard(backlog({ notes: NOTES }));
-    const note = screen.getByText("Latest note:").parentElement;
-    expect(note?.textContent).toBe(`Latest note: ${NOTES[1]}`);
+    const note = screen.getByText("Latest:").parentElement;
+    expect(note?.textContent).toBe(`Latest: ${NOTES[1]}`);
     expect(note?.className).toContain("text-muted-foreground");
     expect(note?.className).toContain("line-clamp-3");
     expect(screen.queryByText(NOTES[0] ?? "", { exact: false })).toBeNull();
@@ -515,24 +515,29 @@ describe("Card latest note", () => {
     expect(hold.compareDocumentPosition(note as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("shows the note without a leading date, and keeps dates elsewhere in it", () => {
+    renderCard(backlog({ notes: ["old", "2026-12-18 14:05: merged main in; retry after 2026-12-20"] }));
+    expect(screen.getByText("Latest:").parentElement?.textContent).toBe("Latest: merged main in; retry after 2026-12-20");
+  });
+
   it("shows an in-flight item's newest note", () => {
     renderCard(backlog({ section: "in-flight", hold: null, kind: "ship", notes: NOTES }));
-    expect(screen.getByText("Latest note:").parentElement?.textContent).toBe(`Latest note: ${NOTES[1]}`);
+    expect(screen.getByText("Latest:").parentElement?.textContent).toBe(`Latest: ${NOTES[1]}`);
   });
 
   it("shows no note on a Done card, which keeps its outcome", () => {
     renderCard(backlog({ section: "done", hold: null, kind: "ship", actions: [], notes: NOTES, outcome: "merged 2026-09-21" }));
-    expect(screen.queryByText("Latest note:")).toBeNull();
+    expect(screen.queryByText("Latest:")).toBeNull();
     expect(screen.getByText("merged 2026-09-21")).toBeTruthy();
   });
 
   it("shows nothing for an item with no notes, or one from a board read before notes existed", () => {
     renderCard(backlog({ notes: [] }));
-    expect(screen.queryByText("Latest note:")).toBeNull();
+    expect(screen.queryByText("Latest:")).toBeNull();
     cleanup();
     const { notes: _dropped, ...older } = backlog();
     renderCard(older as BacklogItem);
-    expect(screen.queryByText("Latest note:")).toBeNull();
+    expect(screen.queryByText("Latest:")).toBeNull();
     expect(screen.getByText("Captain's call:")).toBeTruthy();
   });
 });

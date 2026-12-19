@@ -115,3 +115,15 @@ export function cardSubject(card: Pick<FleetCard, "taskId" | "title" | "backlog"
   const id = card.backlog?.id ?? card.taskId ?? card.crew?.threadId ?? card.title;
   return { id, title: card.title };
 }
+
+/**
+ * A leading date the first mate writes in front of a note (`2026-12-18: …`, `2026-12-18 14:05 - …`): the
+ * date, an optional time, then a colon, a dash or a space.
+ */
+const LEADING_DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?(?:\s*[:\-–—]\s*|\s+)/;
+
+/** A note as a card shows it: without a leading date, which the card has no room for. Dates elsewhere stay. */
+export function noteText(note: string): string {
+  const rest = note.replace(LEADING_DATE, "").trim();
+  return rest === "" ? note : rest;
+}

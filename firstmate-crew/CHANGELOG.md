@@ -10,7 +10,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Cards show their latest note.** A Queued or In flight card now shows the newest note the first mate
-  left on the task, under any question for you, so each card says where things stand. A long note folds
+  left on the task, labelled "Latest", under any question for you, so each card says where things stand.
+  A date at the start of the note is left off; dates elsewhere in it stay. A long note folds
   to three lines, with Show more to read it all. Done cards keep showing how the task ended.
 - **Choose the label on held cards.** A new setting, **Hold label**, sets the words in front of a card's
   question when it waits on you. It starts as "Captain's call"; write "Held", "Needs you" or anything
