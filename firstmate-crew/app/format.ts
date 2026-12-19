@@ -1,5 +1,4 @@
-/** Words and small pure helpers the board shares. */
-import type { BacklogItem, ColumnId, CrewState, FleetCard, ParentNotifications, ThreadStatus, WatchResult, WatchSummary } from "../shared/types";
+/** Words and small pure helpers the board shares. */import type { BacklogItem, ColumnId, CrewState, FleetCard, ParentNotifications, ThreadStatus, WatchResult, WatchSummary } from "../shared/types";
 
 export const COLUMN_TITLES: Readonly<Record<ColumnId, string>> = {
   queued: "Queued",
@@ -116,21 +115,33 @@ export function cardSubject(card: Pick<FleetCard, "taskId" | "title" | "backlog"
   return { id, title: card.title };
 }
 
-/** A time after a date: read whole, so a separator is never taken out of it (`14:05:09` is not `14:05` and `:09`). */
+/** A time after a date: read whole (`14:05:09` is never `14:05` and `:09`), or not at all. */
 const TIME = String.raw`\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?![:.]?\d)`;
-const ZONE = String.raw`(?:Z|[+-]\d{2}(?::?\d{2})?|\s?UTC)?`;
+/** `Z`, `+02:00`, `-1030` or ` UTC`; an offset needs its minutes, so `14:05-15` is not a zone. */
+const ZONE = String.raw`(?:Z|[+-]\d{2}:?\d{2}(?!\d)|\s?UTC\b)`;
 /**
- * A leading date the first mate writes in front of a note (`2026-12-18: …`, `2026-12-18 14:05 - …`): the
- * date, an optional time and zone, then a colon, a dash with a space after it, or a space. A time after the
- * date is part of it or nothing is taken, so a timestamp alone stays whole; a dash must be followed by a
- * space, so `-5%` keeps its sign.
+ * The timestamp at a note's start: a date, then a time and a zone when they are there. Read on its own and
+ * taken whole, so nothing after it can make it give back part of itself. A date followed by something
+ * shaped like a time that is not one is no timestamp at all.
  */
-const LEADING_DATE = new RegExp(
-  String.raw`^\d{4}-\d{2}-\d{2}(?:[T ]${TIME}${ZONE}|(?![T ]\d{1,2}:\d{2}))(?:\s*:\s*|\s*[-–—]\s+|\s+)`,
-);
+const LEADING_TIMESTAMP = new RegExp(String.raw`^\d{4}-\d{2}-\d{2}(?:[T ]${TIME}${ZONE}?|(?![T ]\d{1,2}:\d))`);
+/** What may follow the timestamp: spaces, a colon or a dash, spaces. */
+const SEPARATOR = /^(\s*)([:\-–—]?)(\s*)/;
 
-/** A note as a card shows it: without a leading date, which the card has no room for. Dates elsewhere stay. */
+/**
+ * A note as a card shows it: without the date the first mate writes in front of it (`2026-12-18: …`,
+ * `2026-12-18 14:05 - …`), which the card has no room for. Only a whole leading timestamp, followed by a
+ * separator and something to show, is left off; anything else, a timestamp alone included, is shown as
+ * written. Dates elsewhere stay, and a dash must be followed by a space, so `-5%` keeps its sign.
+ */
 export function noteText(note: string): string {
-  const rest = note.replace(LEADING_DATE, "").trim();
-  return rest === "" ? note : rest;
+  const stamp = LEADING_TIMESTAMP.exec(note);
+  if (stamp === null) return note;
+  const after = note.slice(stamp[0].length);
+  const [separator = "", before = "", mark = "", spaces = ""] = SEPARATOR.exec(after) ?? [];
+  // A dash with no space after it is a sign (`-5%`), part of the note; spaces must then separate it.
+  const isSign = mark !== "" && mark !== ":" && spaces === "" && after.length > separator.length;
+  if ((mark === "" || isSign) && before === "") return note;
+  const message = (mark === "" || isSign ? after.slice(before.length) : after.slice(separator.length)).trim();
+  return message === "" ? note : message;
 }

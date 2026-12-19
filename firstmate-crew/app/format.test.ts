@@ -30,6 +30,32 @@ describe("noteText", () => {
     expect(noteText("2026-12-18T14:05")).toBe("2026-12-18T14:05");
   });
 
+  it("keeps a timestamp alone whole, whatever its zone", () => {
+    for (const note of ["2026-12-18 -", "2026-12-18 14:05 —", "2026-12-18T14:05:09.123+02:00", "2026-12-18T14:05:09-10:30", "2026-12-18 14:05 UTC", "2026-12-18T14:05Z", "2026-12-18 14:05:09 "]) {
+      expect(noteText(note)).toBe(note);
+    }
+  });
+
+  it("leaves off every combination of date, time and zone with every separator", () => {
+    const times = ["", " 14:05", "T14:05", " 9:30", " 14:05:09", "T14:05:09.123"];
+    const zones = ["", "Z", "+02:00", "-1030", " UTC"];
+    const separators = [": ", ":", " - ", " – ", " — ", " "];
+    for (const time of times) {
+      for (const zone of time === "" ? [""] : zones) {
+        for (const separator of separators) {
+          const stamp = `2026-12-18${time}${zone}`;
+          expect(noteText(`${stamp}${separator}merged main in`), JSON.stringify(stamp + separator)).toBe("merged main in");
+          expect(noteText(`${stamp}${separator}`), JSON.stringify(stamp + separator)).toBe(`${stamp}${separator}`);
+        }
+      }
+    }
+  });
+
+  it("keeps a time that is not one, or an offset with no minutes, as written", () => {
+    expect(noteText("2026-12-18 14:05-15 tests")).toBe("2026-12-18 14:05-15 tests");
+    expect(noteText("2026-12-18 14:5 tests")).toBe("2026-12-18 14:5 tests");
+  });
+
   it("keeps the sign of a value right after the date", () => {
     expect(noteText("2026-12-18 -5% CPU")).toBe("-5% CPU");
     expect(noteText("2026-12-18 - -5% CPU")).toBe("-5% CPU");
