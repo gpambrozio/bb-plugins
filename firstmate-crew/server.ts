@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
-import { FLEET_TAG, INTRO_TAG, rpcContract } from "./shared/contract";
+import { FLEET_TAG, INTRO_TAG, rpcContract, SUCCESSION_TAG } from "./shared/contract";
 import { STATE_DIR } from "./shared/types";
 import { AUTOCOMPACT_INTERVAL_MS, checkAutoCompact, FailureLog } from "./server/autocompact";
 import { bbProjects, bbThreads } from "./server/bb-ports";
@@ -29,11 +29,12 @@ import {
   launchMate,
   releaseMate,
   resolveMate,
-  restartMate,
   withMateLock,
   type MateDeps,
 } from "./server/mate";
 import type { ProjectsPort, ThreadsPort } from "./server/ports";
+import { createHandover } from "./server/handover";
+import { mateAgent, restartMate } from "./server/restart";
 import { quietShipshape } from "./server/quiet-shipshape";
 import { serialized } from "./server/serialize";
 import { sharedLoop } from "./server/shared-loop";
@@ -353,6 +354,12 @@ export default async function plugin(bb: BbPluginApi) {
     }),
   );
 
+  // While a restart hands over from the previous first mate, what a person or an agent sends to that thread
+  // is refused with a message pointing at the new one (`server/handover.ts`). bb runs this for every message
+  // in bb and fails closed, so the decision is synchronous and never throws.
+  const handover = createHandover(bb.pluginId);
+  bb.experimental_hooks.on("message.dispatch", (context) => handover.decide(context));
+
   // --- RPCs and the CLI ----------------------------------------------------------------------------
 
   bb.rpc.register(rpcContract, {
@@ -391,15 +398,27 @@ export default async function plugin(bb: BbPluginApi) {
       publishFleet();
       return null;
     },
-    "mate.release": async () => {
-      await releaseMate(deps);
+    "mate.release": async ({ threadId }) => {
+      await releaseMate(deps, threadId);
       void syncRunner();
       publishFleet();
       return null;
     },
-    "mate.restart": async () => {
-      await restartMate(deps);
-      return null;
+    "mate.restart": async ({ agent, threadId }) => {
+      const outcome = await restartMate(deps, {
+        ...(agent === undefined ? {} : { agent }),
+        ...(threadId === undefined ? {} : { shownThreadId: threadId }),
+        handover,
+        onSuccession: () => bb.rpc.experimental_invalidate([SUCCESSION_TAG]),
+      });
+      for (const warning of outcome.warnings) bb.log.warn(`Restart: ${warning}`);
+      publishFleet();
+      return outcome;
+    },
+    "mate.agent": () => mateAgent(deps),
+    "mate.succession": async () => {
+      const last = await store.succession();
+      return last === null ? null : { ...last, recent: await store.recentSuccessions() };
     },
     "mate.compact": async () => {
       await compactMate(deps);

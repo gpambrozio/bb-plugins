@@ -439,3 +439,155 @@ describe("bbThreads read state and turn events", () => {
     expect(await bbThreads(sdk).readState("thr_mate")).toBeNull();
   });
 });
+
+describe("bbThreads.dependents", () => {
+  const row = (id: string, fields: Record<string, unknown> = {}) =>
+    makeThreadResponse({ id, status: "idle", parentThreadId: null, lifecycleOwnerThreadId: null, sourceThreadId: null, visibility: "visible", ...fields } as never);
+  const notFound = () => Object.assign(new Error("HTTP 404: not found"), { status: 404 });
+
+  it("finds threads at any depth, across pages, through an archived thread, and stops at a deleted one", async () => {
+    const { sdk, harness } = fakeSdk();
+    const filler = Array.from({ length: 200 }, (_, index) => row(`thr_other${index}`));
+    const live = [
+      row("thr_mate"),
+      row("thr_fork", { visibility: "hidden", sourceThreadId: "thr_mate" }),
+      ...filler,
+      // On the second page, under the fork on the first.
+      row("thr_fork_child", { visibility: "hidden", parentThreadId: "thr_fork", status: "active" }),
+      // Under an archived side chat of the first mate, which no live page has.
+      row("thr_owned", { lifecycleOwnerThreadId: "thr_archived" }),
+      // Under a deleted thread that was the first mate's child: bb's archive no longer reaches it.
+      row("thr_orphan", { parentThreadId: "thr_deleted" }),
+      // A visible fork is not taken along.
+      row("thr_visible_fork", { sourceThreadId: "thr_mate" }),
+      // Its parent is gone from bb altogether.
+      row("thr_stray", { parentThreadId: "thr_missing" }),
+    ];
+    harness.stub("threads.list", ({ limit, offset }: { limit: number; offset?: number }) => live.slice(offset ?? 0, (offset ?? 0) + limit));
+    // Async, as the real SDK's requests are: a 404 arrives as a rejection.
+    harness.stub("threads.get", async ({ threadId }: { threadId: string }) => {
+      if (threadId === "thr_archived") return row("thr_archived", { visibility: "hidden", sourceThreadId: "thr_mate", archivedAt: 5 });
+      if (threadId === "thr_deleted") return row("thr_deleted", { parentThreadId: "thr_mate", archivedAt: 5, deletedAt: 6 });
+      throw notFound();
+    });
+
+    const found = await bbThreads(sdk).dependents("thr_mate");
+
+    expect(found.map((dependent) => dependent.id).sort()).toEqual(["thr_fork", "thr_fork_child", "thr_owned"]);
+    expect(found.find((dependent) => dependent.id === "thr_fork_child")).toEqual({ id: "thr_fork_child", status: "active", parentThreadId: "thr_fork", hidden: true });
+    expect(harness.callsTo("threads.list").map(([args]) => (args as { offset: number }).offset)).toEqual([0, 200]);
+  });
+
+  it("keeps a live worker it found only by its id, when the pages shifted under the scan", async () => {
+    const { sdk, harness } = fakeSdk();
+    const filler = Array.from({ length: 198 }, (_, index) => row(`thr_other${index}`));
+    const before = [
+      row("thr_mate"),
+      row("thr_gone"),
+      ...filler,
+      // First on page two: an active hidden fork of the first mate, then its own idle, parentless hidden fork.
+      row("thr_worker", { visibility: "hidden", sourceThreadId: "thr_mate", status: "active" }),
+      row("thr_nested", { visibility: "hidden", sourceThreadId: "thr_worker" }),
+    ];
+    // thr_gone is archived between the two pages: everything after it moves up one, so the worker, the last
+    // row of page one now, is read on neither page.
+    const after = before.filter((thread) => thread.id !== "thr_gone");
+    harness.stub("threads.list", ({ limit, offset }: { limit: number; offset?: number }) =>
+      (offset ?? 0) === 0 ? before.slice(0, limit) : after.slice(offset, (offset ?? 0) + limit),
+    );
+    harness.stub("threads.get", async ({ threadId }: { threadId: string }) => {
+      const found = after.find((thread) => thread.id === threadId);
+      if (found === undefined) throw notFound();
+      return found;
+    });
+
+    const found = await bbThreads(sdk).dependents("thr_mate");
+
+    expect(found).toContainEqual({ id: "thr_worker", status: "active", parentThreadId: null, hidden: true });
+    expect(found.map((dependent) => dependent.id).sort()).toEqual(["thr_nested", "thr_worker"]);
+  });
+
+  it("ends a loop of links", async () => {
+    const { sdk, harness } = fakeSdk();
+    const live = [row("thr_mate"), row("thr_a", { parentThreadId: "thr_b" }), row("thr_b", { lifecycleOwnerThreadId: "thr_a" }), row("thr_c", { parentThreadId: "thr_mate" })];
+    harness.stub("threads.list", () => live);
+
+    expect((await bbThreads(sdk).dependents("thr_mate")).map((dependent) => dependent.id)).toEqual(["thr_c"]);
+  });
+});
+
+describe("bbThreads.queuedSubmissions and presence", () => {
+  it("lists who asked for each turn since the last one ended, reading no further back", async () => {
+    const { sdk, harness } = fakeSdk();
+    harness.stub("threads.events.list", (input: { types: string[] }) =>
+      input.types[0] === "turn/completed"
+        ? [{ seq: 40, createdAt: 1, type: "turn/completed" }]
+        : [
+            { seq: 41, type: "client/turn/requested", data: { initiator: "system" } },
+            { seq: 42, type: "client/turn/requested", data: { initiator: "user" } },
+            { seq: 43, type: "client/turn/requested", data: {} },
+          ],
+    );
+
+    expect(await bbThreads(sdk).turnRequestsSinceLastTurn("thr_mate")).toEqual(["system", "user", "unknown"]);
+    expect(harness.callsTo("threads.events.list")[1]).toEqual([
+      { threadId: "thr_mate", types: ["client/turn/requested"], order: "asc", limit: "100", afterSeq: "40" },
+    ]);
+  });
+
+  it("tells a retry of a failed turn, which bb records as system, by its retry marker", async () => {
+    const { sdk, harness } = fakeSdk();
+    harness.stub("threads.events.list", (input: { types: string[] }) =>
+      input.types[0] === "turn/completed"
+        ? []
+        : [
+            // bb 0.52's turn-retry: a retry is dispatched as `system` (dispatch-author.ts) with its marker.
+            { seq: 7, type: "client/turn/requested", data: { initiator: "system", retryOfRequestId: "req_1", retryAttempt: 2 } },
+            // An ordinary notice, a crewmate moved off: `system` with no marker.
+            { seq: 8, type: "client/turn/requested", data: { initiator: "system" } },
+          ],
+    );
+
+    expect(await bbThreads(sdk).turnRequestsSinceLastTurn("thr_mate")).toEqual(["retry", "system"]);
+  });
+
+  it("counts the queued messages that are not bb's own notices", async () => {
+    const { sdk, harness } = fakeSdk();
+    const inline = { kind: "inline" };
+    harness.stub("threads.queuedMessages.list", () => [
+      { initiator: "system", payload: inline },
+      { initiator: "user", payload: inline },
+      { initiator: "agent", payload: inline },
+      { initiator: "system", payload: inline },
+    ]);
+
+    expect(await bbThreads(sdk).queuedSubmissions("thr_mate")).toBe(2);
+    expect(harness.callsTo("threads.queuedMessages.list")[0]).toEqual([{ threadId: "thr_mate" }]);
+  });
+
+  it("counts a scheduled retry of a failed turn, though bb queues it as system, and not a notice", async () => {
+    const { sdk, harness } = fakeSdk();
+    harness.stub("threads.queuedMessages.list", () => [
+      { initiator: "system", payload: { kind: "retry", attempt: 2, reason: "rate-limit", retryOfTurnRequestId: "req_1" } },
+      { initiator: "system", payload: { kind: "inline" } },
+    ]);
+
+    expect(await bbThreads(sdk).queuedSubmissions("thr_mate")).toBe(1);
+  });
+
+  it("reports an archived thread, which get does not, and nothing for a deleted or missing one", async () => {
+    const { sdk, harness } = fakeSdk();
+    const threads = bbThreads(sdk);
+    harness.stub("threads.get", () => makeThreadResponse({ id: "thr_1", status: "active", archivedAt: 5 }));
+    expect(await threads.presence("thr_1")).toEqual({ status: "active", archived: true });
+    expect(await threads.get("thr_1")).toBeNull();
+
+    harness.stub("threads.get", () => makeThreadResponse({ id: "thr_1", archivedAt: 5, deletedAt: 6 }));
+    expect(await threads.presence("thr_1")).toBeNull();
+
+    harness.stub("threads.get", async () => {
+      throw Object.assign(new Error("HTTP 404"), { status: 404 });
+    });
+    expect(await threads.presence("thr_1")).toBeNull();
+  });
+});

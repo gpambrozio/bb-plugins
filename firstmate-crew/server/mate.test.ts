@@ -14,9 +14,9 @@ import {
   compactMate,
   launchMate,
   releaseMate,
+  withMateLock,
   requireMate,
   resolveMate,
-  restartMate,
   type MateDeps,
 } from "./mate";
 import { defaultSettings, type FirstmateSettings } from "./settings";
@@ -165,46 +165,6 @@ describe("resolveMate", () => {
   });
 });
 
-describe("restartMate", () => {
-  const MID_TURN: ThreadStatus[] = ["active", "starting", "pending", "stopping"];
-
-  for (const status of MID_TURN) {
-    it(`restart refuses mid-turn (${status})`, async () => {
-      const { threads, store, deps } = await setup();
-      const mate = threads.add({ status });
-      await store.setMateThreadId(mate.id);
-
-      await expect(restartMate(deps)).rejects.toThrow("Restart refused: the first mate is mid-turn.");
-      expect(threads.callsTo("clearContext")).toEqual([]);
-      expect(threads.sent).toEqual([]);
-    });
-  }
-
-  it("restart refuses when no first mate is aboard", async () => {
-    const { threads, deps } = await setup();
-
-    await expect(restartMate(deps)).rejects.toThrow("No first mate aboard.");
-    expect(threads.calls).toEqual([]);
-  });
-
-  for (const status of ["idle", "error"] as const) {
-    it(`restart clears context then sends opening + restart note with mode auto (${status})`, async () => {
-      const { home, threads, store, deps } = await setup();
-      const mate = threads.add({ status });
-      await store.setMateThreadId(mate.id);
-
-      await restartMate(deps);
-
-      const mutations = threads.calls.filter((call) => call.method === "clearContext" || call.method === "send");
-      expect(mutations.map((call) => call.method)).toEqual(["clearContext", "send"]);
-      expect(threads.callsTo("clearContext")).toEqual([[mate.id]]);
-      const expected = `${await readOpening(home)}\n\n${await message(TEMPLATES.restartNote)}`;
-      expect(threads.sent).toEqual([{ id: mate.id, text: expected, mode: "auto" }]);
-      expect(await store.mateThreadId()).toBe(mate.id);
-    });
-  }
-});
-
 describe("compactMate", () => {
   for (const status of ["active", "starting", "pending", "stopping"] as const) {
     it(`compact refuses mid-turn (${status})`, async () => {
@@ -250,6 +210,34 @@ describe("releaseMate", () => {
     expect(await store.mateThreadId()).toBeNull();
     expect(threads.calls).toEqual([]);
     expect((await threads.get(mate.id))?.archivedAt).toBeNull();
+  });
+
+  it("is refused once another first mate is aboard than the one the captain confirmed for", async () => {
+    const { threads, store, deps } = await setup();
+    const shown = threads.add({ status: "idle" });
+    const replacement = threads.add({ status: "starting" });
+    await store.setMateThreadId(replacement.id);
+
+    await expect(releaseMate(deps, shown.id)).rejects.toThrow("The first mate changed since this was shown");
+    expect(await store.mateThreadId()).toBe(replacement.id);
+  });
+
+  it("queued behind a change of first mate, keeps the new one", async () => {
+    const { threads, store, deps } = await setup();
+    const shown = threads.add({ status: "idle" });
+    await store.setMateThreadId(shown.id);
+    let finish: (() => void) | undefined;
+    const restarting = withMateLock(async () => {
+      await new Promise<void>((done) => (finish = done));
+      await store.setMateThreadId("thr_replacement");
+    });
+    while (finish === undefined) await new Promise((done) => setTimeout(done, 0));
+    const releasing = releaseMate(deps, shown.id);
+    finish();
+    await restarting;
+
+    await expect(releasing).rejects.toThrow("The first mate changed since this was shown");
+    expect(await store.mateThreadId()).toBe("thr_replacement");
   });
 });
 

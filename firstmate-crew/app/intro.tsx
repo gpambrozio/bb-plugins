@@ -29,6 +29,7 @@ import { rpcContract } from "../shared/contract";
 import { PANEL_ACTION_ID } from "./commands";
 import { FolderBrowser } from "./folder-browser";
 import { introStore } from "./intro-store";
+import { hostFilesIn, hostlessEnvironments, storedFileOpens, type StoredFile } from "./stored-files";
 import { findLocalHostId, isDesktopApp } from "./local-host";
 import { errorText, reportError } from "./notify";
 import { useDefaultPick } from "./use-default-pick";
@@ -386,37 +387,98 @@ export function IntroDialog({
 
 /**
  * Opens the FirstMate tab in the first mate's thread once its composer is on screen, the guide having
- * just opened the thread (`showFirstMate`), or a crewmate's Board button (`showBoard` in
- * `crew-header.tsx`). A composer contribution that draws nothing, because only a component inside the
- * thread's view gets that view's panel controller: an app overlay's opens no pane's.
- * bb mounts the pane a moment after the guide asks for it, so it tries again briefly.
+ * just opened the thread (`showFirstMate`), a crewmate's Board button (`showBoard` in
+ * `crew-header.tsx`), or a restart (`goToMate` in `restart.tsx`). A composer contribution that draws
+ * nothing, because only a component inside the thread's view gets that view's panel controller: an app
+ * overlay's opens no pane's. bb mounts the pane a moment after the guide asks for it, so it tries again
+ * briefly.
+ *
+ * After a restart it first opens the files the restart copied into the thread's stored tabs that the panel
+ * does not show (`stored-files.ts`: bb can drop them on a slow link), then selects FirstMate again.
  */
 export function BoardOpener() {
-  const { boardFor } = useIntroWindow();
+  const { boardFor, reopenFiles } = useIntroWindow();
   const { scope } = useComposer();
   const panel = experimental_useAppPanel();
-  const panelRef = useRef(panel);
-  panelRef.current = panel;
+  const sdk = useSdk();
+  const navigate = useBbNavigate();
+  const latest = useRef({ panel, sdk, navigate });
+  latest.current = { panel, sdk, navigate };
   const threadId = scope?.kind === "thread" ? scope.threadId : null;
 
   useEffect(() => {
     if (boardFor === null || threadId !== boardFor) return;
     const deadline = Date.now() + BOARD_OPEN_WINDOW_MS;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+    const files = reopenFiles ? storedFiles(latest.current.sdk, threadId) : Promise.resolve(NO_FILES);
+    const openBoard = () => latest.current.panel.openTab({ tab: { id: PANEL_ACTION_ID, context: { kind: "thread" }, availability: "action" } });
     const attempt = () => {
-      const opened = panelRef.current.openTab({ tab: { id: PANEL_ACTION_ID, context: { kind: "thread" }, availability: "action" } });
-      if (opened === true || Date.now() > deadline) {
+      const opened = openBoard();
+      if (opened !== true && Date.now() <= deadline) {
+        timer = setTimeout(attempt, BOARD_OPEN_RETRY_MS);
+        return;
+      }
+      if (opened !== true || !reopenFiles) {
         introStore.showBoardFor(null);
         return;
       }
-      timer = setTimeout(attempt, BOARD_OPEN_RETRY_MS);
+      void files.then(({ files: stored, unresolved }) => {
+        if (cancelled) return;
+        const { panel: current, navigate: go } = latest.current;
+        // bb 0.52 keys a stored tab's panel tab by the stored id: one missing has no tab with its id.
+        const shown = new Set(current.getTabs().tabs.map((tab) => tab.key));
+        const missing = stored.filter((file) => !shown.has(file.id));
+        const refused = [
+          ...missing.filter((file) => !go.experimental_openFilePreview(file.open)).map((file) => file.open.target.path),
+          ...unresolved.filter((file) => !shown.has(file.id)).map((file) => file.path),
+        ];
+        if (missing.length > 0) openBoard();
+        if (refused.length > 0) {
+          toast.warning("Some files open beside the previous first mate could not be opened here.", { description: refused.join(", ") });
+        }
+        introStore.showBoardFor(null);
+      });
     };
     attempt();
     return () => {
+      cancelled = true;
       if (timer !== null) clearTimeout(timer);
     };
-  }, [boardFor, threadId]);
+  }, [boardFor, reopenFiles, threadId]);
   return null;
+}
+
+/** The thread's stored files to open, and the ones that cannot be, by their stored tab's id and their path. */
+interface StoredFiles {
+  files: StoredFile[];
+  unresolved: { id: string; path: string }[];
+}
+
+const NO_FILES: StoredFiles = { files: [], unresolved: [] };
+
+/**
+ * The files among the thread's stored side-panel tabs; none, with a warning, when bb does not give the tabs.
+ * A machine file keyed by the thread opens from its environment's machine, which is read for it, each
+ * environment on its own: one that cannot be read leaves only its files unresolved.
+ */
+async function storedFiles(sdk: ReturnType<typeof useSdk>, threadId: string): Promise<StoredFiles> {
+  let tabs: unknown[];
+  try {
+    ({ tabs } = await sdk.threads.tabs.get({ threadId }));
+  } catch (caught) {
+    toast.warning("The files open beside the previous first mate could not be opened here.", { description: errorText(caught) });
+    return NO_FILES;
+  }
+  const environments = hostlessEnvironments(tabs, threadId);
+  const lookups = await Promise.allSettled(environments.map(async (environmentId) => (await sdk.environments.get({ environmentId })).hostId));
+  const hosts = new Map<string, string>();
+  const failed: string[] = [];
+  lookups.forEach((lookup, index) => {
+    if (lookup.status === "fulfilled") hosts.set(environments[index]!, lookup.value);
+    else failed.push(environments[index]!);
+  });
+  return { files: storedFileOpens(tabs, threadId, hosts), unresolved: hostFilesIn(tabs, threadId, failed) };
 }
 
 /**

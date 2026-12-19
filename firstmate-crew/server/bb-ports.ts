@@ -7,10 +7,11 @@
 import type { PluginBbSdk } from "@get-bb/plugin-sdk";
 
 import { canonicalPath } from "./files";
-import { CompactFirstRefused, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort } from "./ports";
+import { CompactFirstRefused, type PanelTab, type TurnInitiator, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort } from "./ports";
 
 type SpawnRequest = Parameters<PluginBbSdk["threads"]["spawn"]>[0];
 type ReasoningLevel = NonNullable<SpawnRequest["reasoningLevel"]>;
+type SdkPanelTabs = Parameters<PluginBbSdk["threads"]["tabs"]["update"]>[0]["tabs"];
 
 /** The fields of a bb thread row the plugin reads; `threads.get` and `threads.list` rows both have them. */
 interface ThreadRow extends ThreadInfo {
@@ -158,6 +159,64 @@ function sendModeOf(mode: SendMode): { mode: "auto" | "steer" | "queue-if-active
   return mode === "compact-first" ? { mode: "queue-if-active", compactFirst: true } : { mode };
 }
 
+/**
+ * Who asked for a turn, from a `client/turn/requested` event's data; `unknown` when it does not say. A retry
+ * of a failed turn carries `initiator: "system"`, as bb's notices do, and its retry marker
+ * (`retryOfRequestId`, with `retryAttempt`), which tells it apart.
+ */
+function initiatorOf(data: unknown): TurnInitiator {
+  const fields = data as { initiator?: unknown; retryOfRequestId?: unknown } | null;
+  if (typeof fields?.retryOfRequestId === "string") return "retry";
+  const initiator = fields?.initiator;
+  return initiator === "user" || initiator === "agent" || initiator === "system" ? initiator : "unknown";
+}
+
+/** The fields of a thread row that link it to the threads bb's archive would take it with. */
+interface LinkedRow extends ThreadRow {
+  lifecycleOwnerThreadId: string | null;
+  sourceThreadId: string | null;
+  visibility: string;
+}
+
+/**
+ * The threads whose archive takes this one along in bb 0.52 (`thread-archive.ts`): its parent, its lifecycle
+ * owner, and, for a hidden thread, the thread it was forked from.
+ */
+function archiveLinks(row: LinkedRow): string[] {
+  const links = [row.parentThreadId, row.lifecycleOwnerThreadId, row.visibility === "hidden" ? row.sourceThreadId : null];
+  return links.filter((link): link is string => link !== null && link !== row.id);
+}
+
+/** The threads some known thread links to whose own links are not known yet, other than `root`. */
+function unresolvedLinks(links: ReadonlyMap<string, readonly string[]>, root: string): string[] {
+  const unknown = new Set<string>();
+  for (const targets of links.values()) for (const target of targets) if (target !== root && !links.has(target)) unknown.add(target);
+  return [...unknown];
+}
+
+/** Every thread under `root` by the links, at any depth, each once, a link that loops back included. */
+function descendantsOf(root: string, links: ReadonlyMap<string, readonly string[]>): string[] {
+  const under = new Map<string, string[]>();
+  for (const [threadId, targets] of links) {
+    for (const target of targets) {
+      const list = under.get(target) ?? [];
+      list.push(threadId);
+      under.set(target, list);
+    }
+  }
+  const seen = new Set([root]);
+  const found: string[] = [];
+  for (let index = -1; index < found.length; index += 1) {
+    const from = index < 0 ? root : found[index]!;
+    for (const next of under.get(from) ?? []) {
+      if (seen.has(next)) continue;
+      seen.add(next);
+      found.push(next);
+    }
+  }
+  return found;
+}
+
 export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
   return {
     async get(id, signal) {
@@ -178,6 +237,86 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
         if (page.length < THREAD_PAGE) break;
       }
       return rows.filter(isLive).map(toInfo);
+    },
+    async childIds(parentId) {
+      const ids: string[] = [];
+      for (let offset = 0; ; offset += THREAD_PAGE) {
+        const page = await sdk.threads.list({ parentThreadId: parentId, archived: false, includeHidden: true, limit: THREAD_PAGE, offset });
+        ids.push(...page.filter(isLive).map((row) => row.id));
+        if (page.length < THREAD_PAGE) break;
+      }
+      return ids;
+    },
+    async setParent(id, parentId) {
+      await sdk.threads.update({ threadId: id, parentThreadId: parentId });
+    },
+    async dependents(id) {
+      // No list filter names a lifecycle owner, so every live thread is read, hidden ones included.
+      const live = new Map<string, LinkedRow>();
+      for (let offset = 0; ; offset += THREAD_PAGE) {
+        const page = await sdk.threads.list({ archived: false, includeHidden: true, limit: THREAD_PAGE, offset });
+        for (const row of page) if (isLive(row)) live.set(row.id, row);
+        if (page.length < THREAD_PAGE) break;
+      }
+      // bb's archive follows the links through archived threads too (`listNonDeletedChildThreads`), so a thread
+      // a live one links to that is not live is read for its own links, until every chain ends.
+      const links = new Map<string, string[]>([...live].map(([threadId, row]) => [threadId, archiveLinks(row)]));
+      let unknown = unresolvedLinks(links, id);
+      while (unknown.length > 0) {
+        const rows = await Promise.all(unknown.map((threadId) => nullIfNotFound(sdk.threads.get({ threadId }))));
+        unknown.forEach((threadId, index) => {
+          const row = rows[index];
+          links.set(threadId, row === null || row === undefined || row.deletedAt !== null ? [] : archiveLinks(row));
+          // Live after all: the pages shifted under the scan (a thread archived on an earlier page moves the
+          // rest up), and it is as much a thread the archive would take as any listed one.
+          if (row !== null && row !== undefined && isLive(row)) live.set(threadId, row);
+        });
+        unknown = unresolvedLinks(links, id);
+      }
+      return descendantsOf(id, links).flatMap((threadId) => {
+        const row = live.get(threadId);
+        return row === undefined ? [] : [{ id: row.id, status: row.status, parentThreadId: row.parentThreadId, hidden: row.visibility === "hidden" }];
+      });
+    },
+    async turnRequestsSinceLastTurn(id) {
+      const [end] = await sdk.threads.events.list({ threadId: id, types: ["turn/completed"], order: "desc", limit: "1" });
+      const rows = await sdk.threads.events.list({
+        threadId: id,
+        types: ["client/turn/requested"],
+        order: "asc",
+        limit: String(EVENT_PAGE),
+        ...(end === undefined ? {} : { afterSeq: String(end.seq) }),
+      });
+      return rows.map((row) => initiatorOf(row.data));
+    },
+    async queuedSubmissions(id) {
+      const rows = await sdk.threads.queuedMessages.list({ threadId: id });
+      // A scheduled retry is `system` too; its payload says it re-submits a failed turn.
+      return rows.filter((row) => row.initiator !== "system" || row.payload?.kind === "retry").length;
+    },
+    async presence(id) {
+      const row = await nullIfNotFound(sdk.threads.get({ threadId: id }));
+      if (row === null || row.deletedAt !== null) return null;
+      return { status: row.status, archived: row.archivedAt !== null };
+    },
+    async archiveTakes(id) {
+      const { threads } = await sdk.threads.experimental_listCascade({ threadIds: [id], action: "archive" });
+      return threads.find((row) => row.threadId === id)?.cascadeThreadIds ?? [];
+    },
+    async agent(id) {
+      const row = await nullIfNotFound(sdk.threads.get({ threadId: id }));
+      if (row === null || !isLive(row)) return null;
+      const options = await sdk.threads.defaultExecutionOptions({ threadId: id });
+      if (options === null) return null;
+      return { providerId: row.providerId, model: options.model, reasoningLevel: options.reasoningLevel };
+    },
+    async panelTabs(id) {
+      const { revision, tabs } = await sdk.threads.tabs.get({ threadId: id });
+      return { revision, tabs: tabs as PanelTab[] };
+    },
+    async setPanelTabs(id, revision, tabs) {
+      // bb's own descriptors, read from `tabs.get` and changed only in the thread ids they name.
+      await sdk.threads.tabs.update({ threadId: id, expectedRevision: revision, tabs: tabs as unknown as SdkPanelTabs });
     },
     async metadata(id) {
       return sdk.threads.getPluginMetadata({ threadId: id });
@@ -285,9 +424,6 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
     },
     async archive(id) {
       await sdk.threads.archive({ threadId: id });
-    },
-    async clearContext(id) {
-      await sdk.threads.clearContext({ threadId: id });
     },
     async compact(id) {
       await sdk.threads.compact({ threadId: id });

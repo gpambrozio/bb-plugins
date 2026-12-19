@@ -62,6 +62,19 @@ export async function sendCompactingIfDue<T>(
   return deps.withMateLock(() => sendUnderLock(deps, threadId, mode, send));
 }
 
+/**
+ * `sendCompactingIfDue` for a caller that already holds the `mate` lock: the first mate's messages, which
+ * hold it from choosing the first mate to the send so a restart cannot retire the thread in between.
+ */
+export function sendCompactingIfDueLocked<T>(
+  deps: CompactFirstDeps,
+  threadId: string,
+  mode: SendMode,
+  send: (mode: SendMode) => Promise<T>,
+): Promise<T> {
+  return sendUnderLock(deps, threadId, mode, send);
+}
+
 async function sendUnderLock<T>(
   deps: CompactFirstDeps,
   threadId: string,

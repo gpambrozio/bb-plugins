@@ -208,7 +208,7 @@ not a subprocess's. The surface a port uses most:
 | Long-running work | `bb.background.service(name, { start(signal) })` — sleeps must wake on abort or reload reports "degraded" |
 | Cron | `bb.background.schedule(name, "m h dom mon dow", fn)` — server-local time, only while loaded |
 | React to threads | `bb.events.on("thread.idle" \| "thread.failed" \| "interaction.pending" \| …, handler)` — observe only. bb 0.51's `experimental_thread.settled` is one event for every way a thread's work ends (`completed`, `failed`, `cancelled`, `archived`, `deleted`); don't listen to it beside the events it stands for, or each lands twice (`firstmate-crew/server.ts`). There is no event for an interaction being *answered*: read `threads.interactions.get`, or `hasPendingInteraction` from `experimental_useSidebarThreads` in the app |
-| Gate a send | `bb.experimental_hooks.on("message.dispatch", …)` — fails closed, 10 s limit |
+| Gate a send | `bb.experimental_hooks.on("message.dispatch", …)` — fails closed, 10 s limit; runs for every message in bb, bb's own notices included (`initiator: "system"`), and a `reject` shows its `message` to the sender. An explicit Send now on a queued message and an edited message's re-send bypass every hook, and the re-send records no `client/turn/requested` event; that event's `initiator` says who asked for each other turn. A retry of a failed turn (`threads.retry`, bb's own retry policies) is `initiator: "system"` like bb's notices (bb 0.52): its request carries `retryOfRequestId` and `retryAttempt`, and its queued row `payload.kind: "retry"`, which tell it apart (`firstmate-crew/server/handover.ts`, `restart.ts`, `bb-ports.ts`) |
 | Settings | `bb.settings.define({...})` → `get()`, `experimental_set()`, `onChange()`; the host renders the form; `secret: true` never reaches the app |
 | Storage | `bb.storage.kv` (JSON, 256 KB per value) or `bb.storage.database()` (own SQLite) with append-only `bb.storage.migrate` |
 | bb itself | `bb.sdk` — threads (`spawn`, `send`, `list`, `timeline`, `stop`, `archive`, `delete`, plugin metadata), projects, environments, hosts, files, terminals, providers, skills |
@@ -288,6 +288,45 @@ What a port only learns by running it:
   one, so it is a typing change). Page with `offset` until a page comes back shorter than its `limit`
   (`firstmate-crew/server/bb-ports.ts`); `bb thread list` itself stops at 200 rows unless given
   `--limit` or `--offset`.
+- **A thread can change parents, and archiving takes its children** (bb 0.52). `threads.update({ threadId,
+  parentThreadId })` re-parents a thread: bb tells the new parent "@thread:X is now a child of this
+  thread" and the old one that it no longer is, and the child's later notices go to the new parent.
+  `threads.archive` archives, hidden ones included, a thread's children, the threads whose lifecycle it owns
+  (`lifecycleOwnerThreadId`: bb's side chats set it, for one; a re-parent does not change it and
+  `threads.update` cannot) and its hidden forks (`sourceThreadId`), and so on down, through archived
+  threads too (a live thread under an archived child goes). `threads.experimental_listCascade({ threadIds,
+  action: "archive" })` lists only the visible ones, and no list filter names a lifecycle owner, so read
+  every live thread with `includeHidden: true`, follow the three links up from each row, and read a linked
+  thread that is not live with `threads.get` for its own links (`firstmate-crew/server/bb-ports.ts`,
+  `dependents`). An active thread archived keeps running for bb's 30-second undo window, and `threads.get`
+  still answers it (with `archivedAt`), so check its `status` rather than its absence; stop it first. A
+  thread spawned while a dispatch hook holds its first message stays `pending` with nothing provisioned: a
+  stop leaves it so, and archived, its queue is never sent. A scan over `threads.list` pages can shift when
+  a thread is archived meanwhile, so a row it misses may come back only from `threads.get`. bb
+  queues its own notices to a thread (a child moved off or finished) beside what people send:
+  `threads.queuedMessages.list` rows say which by `initiator` (`"system"` for bb's own).
+- **`threads.clearContext` is not a new thread.** It ends the thread's process (bb 0.52: the next turn
+  starts a new provider session on the current CLI) but keeps the thread's model, reasoning, environment
+  and anything a plugin decided once for it, such as Code Mode, which the code-mode plugin decides on a
+  thread's first message only. For a fresh session in every respect, spawn a new thread.
+- **A thread's side-panel tabs are stored with it.** `threads.tabs.get({ threadId })` gives `{ revision,
+  tabs }` and `threads.tabs.update({ threadId, expectedRevision, tabs })` replaces them (`bb thread tabs
+  show|set`); copied to another thread, they show there when its panel opens. Some name a thread
+  (`host-file-preview`, a terminal's target), so rewrite those. Whether the panel is open and which tab
+  is selected are each window's own, not stored (`firstmate-crew/server/tab-carry.ts`). A window can miss
+  them, though (bb 0.52): it reads a thread's stored tabs once when the thread opens, and a read that lands
+  while the window is still syncing tabs of its own (the FirstMate tab just opened, say) is dropped. The
+  panel keeps only what the window opened until a later change to the stored tabs makes it read again. A
+  fresh load showed this with no plugin installed, and a slow link (bb Connect) makes it likely. To be sure
+  a window shows stored files, open them in it with `experimental_openFilePreview` (same file, same tab),
+  as `firstmate-crew/app/stored-files.ts` does. bb 0.52's panel keys a stored tab by its `id`, which names
+  the file's place: `workspace-file-preview:<path>:<env>`, `host-file-preview:<path>:host:<hostId>` or, for a
+  machine file opened in a thread with an environment, `…:thread:<thread>:environment:<env>` with no
+  `hostId` (each part percent-encoded), and `thread-storage-file-preview:<path>:thread:<thread>`. A plugin's
+  tab is `plugin-panel:<pluginId:actionId:paramsJson, encoded as one part>:none`; one a plugin's file opener shows has
+  `paramsJson` `{ path, source }`, its `source` naming the thread it was opened in. So a copied machine file
+  or file-opener tab needs its id re-keyed, and the preview opens a thread's storage files only in that
+  thread (`firstmate-crew/server/tab-carry.ts`).
 - **A thread event page is at most 100 rows.** `bb.sdk.threads.events.list` with a `limit` over 100 fails
   with "HTTP 400: Thread event limit cannot exceed 100" (bb 0.48.1, `THREAD_EVENT_LIST_PAGE_SIZE`); the
   typings take any string. Page with `beforeSeq` (newest first) or `afterSeq`, and make a test fake refuse

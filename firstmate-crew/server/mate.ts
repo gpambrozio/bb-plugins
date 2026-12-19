@@ -1,6 +1,6 @@
 /**
- * The first mate: launching one, adopting one, releasing it, restarting it, and carrying the
- * captain's words to it.
+ * The first mate: launching one, adopting one, releasing it, and carrying the captain's words to it.
+ * Restarting it, which starts a new first mate in a new thread, is `restart.ts`.
  *
  * The plugin never dispatches a crewmate. It gives the first mate a home and a charter and starts it
  * there; from then on the first mate owns intake, dispatch and supervision, with bb's own tools.
@@ -12,7 +12,7 @@
 import { mkdir } from "node:fs/promises";
 
 import { CREW_METADATA } from "../shared/types";
-import { sendCompactingIfDue, type CompactFirstDeps } from "./compact-first";
+import { sendCompactingIfDueLocked, type CompactFirstDeps } from "./compact-first";
 import { canonicalPath } from "./files";
 import { prepareHome, readOpening } from "./home";
 import type { Log } from "./log";
@@ -70,8 +70,8 @@ function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Runs one step of a launch, naming the step in the error when it fails. */
-async function step<T>(what: string, run: () => Promise<T>): Promise<T> {
+/** Runs one step of a launch or restart, naming the step in the error when it fails. */
+export async function step<T>(what: string, run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
@@ -108,7 +108,7 @@ export async function activeHome(deps: MateDeps): Promise<string> {
 }
 
 /** The home, created if missing and prepared (`home.ts`) with the current settings. */
-async function readyHome(settings: FirstmateSettings, home: string = homePath(settings.homeDirectory)): Promise<string> {
+export async function readyHome(settings: FirstmateSettings, home: string = homePath(settings.homeDirectory)): Promise<string> {
   await step(`The home ${home} could not be prepared`, async () => {
     await mkdir(home, { recursive: true });
     await prepareHome(home, homeConfig(settings));
@@ -267,9 +267,25 @@ export function adoptMate(deps: MateDeps, threadId: string): Promise<ThreadInfo>
   });
 }
 
-/** Forgets the first mate, and any first mate a failed launch left waiting. The threads and crew are untouched. */
-export function releaseMate(deps: MateDeps): Promise<void> {
+/**
+ * Refuses when the first mate is no longer the thread the caller showed: a restart or another window may
+ * have changed it while the request waited for the lock. Run it under the `mate` lock.
+ */
+export async function requireShownMate(deps: MateDeps, shown: string | undefined): Promise<void> {
+  if (shown === undefined) return;
+  const current = await deps.store.mateThreadId();
+  if (current !== shown) {
+    throw new Error("The first mate changed since this was shown (a restart or another window). Look again and retry.");
+  }
+}
+
+/**
+ * Forgets the first mate, and any first mate a failed launch left waiting. The threads and crew are untouched.
+ * `shown` is the first mate the captain confirmed for: a release is refused once another one is aboard.
+ */
+export function releaseMate(deps: MateDeps, shown?: string): Promise<void> {
   return serialized(MATE_LOCK, async () => {
+    await requireShownMate(deps, shown);
     await deps.store.setMateThreadId(null);
     unrecorded.delete(deps.store);
   });
@@ -281,26 +297,6 @@ export function releaseMate(deps: MateDeps): Promise<void> {
  */
 export function restartNote(): Promise<string> {
   return message(TEMPLATES.restartNote);
-}
-
-/**
- * Clears the first mate's context and starts it over with the opening and the restart note, on the
- * same thread: crew stay its children and keep notifying it, and two first mates cannot exist. The
- * home is prepared again first, so the charter carries the current settings. Refused unless the first
- * mate is idle or failed — a turn cut off halfway through a dispatch can leave a crewmate the records
- * never heard of.
- */
-export function restartMate(deps: MateDeps): Promise<void> {
-  return serialized(MATE_LOCK, async () => {
-    const mate = await resolveMate(deps);
-    if (mate === null) throw new Error("No first mate aboard.");
-    if (mate.status !== "idle" && mate.status !== "error") throw new Error("Restart refused: the first mate is mid-turn.");
-    // The first mate's own home, not the setting: it may name another home since the launch.
-    const home = await readyHome(await deps.settings(), await activeHome(deps));
-    const text = `${await readOpening(home)}\n\n${await restartNote()}`;
-    await deps.threads.clearContext(mate.id);
-    await deps.threads.send(mate.id, text, "auto");
-  });
 }
 
 /**
@@ -338,8 +334,14 @@ export function commandText(command: MateCommand, args: string): Promise<string>
 /**
  * Delivers the captain's words, joining the first mate's turn if it is mid-way through one, and compacting
  * it first when autocompact would compact it now.
+ *
+ * Under the `mate` lock from choosing the first mate to the send: a restart, which holds it throughout, then
+ * cannot retire the thread a message was just accepted for. A message sent during a restart waits for it and
+ * goes to the new first mate. Never call it with the lock held.
  */
-export async function askMate(deps: MateDeps, text: string): Promise<void> {
-  const mate = await requireMate(deps);
-  await sendCompactingIfDue(compactFirstDeps(deps), mate.id, "auto", (mode) => deps.threads.send(mate.id, text, mode));
+export function askMate(deps: MateDeps, text: string): Promise<void> {
+  return withMateLock(async () => {
+    const mate = await requireMate(deps);
+    await sendCompactingIfDueLocked(compactFirstDeps(deps), mate.id, "auto", (mode) => deps.threads.send(mate.id, text, mode));
+  });
 }

@@ -5,6 +5,42 @@ Notable changes to `firstmate`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.14.0
+
+### Added
+
+- **Restart with another agent.** The arrow beside Restart opens a menu with **Restart with another
+  agent**: pick the provider, model and reasoning, confirm, and the new first mate starts on that agent.
+
+### Changed
+
+- **Compact moved into Restart's menu.** The board's Compact button is now an entry in the menu under
+  the arrow beside Restart. It works as before.
+- **Restart starts a new first mate in a new thread.** It used to clear the first mate's conversation on
+  the same thread, which kept parts of the old session: a first mate restarted that way did not come back
+  in Code Mode, and could keep running an older Claude Code. Now a restart is a brand-new session on the
+  current Claude Code, in Code Mode when your setup turns it on for new threads. Your workers move over to
+  the new first mate and keep reporting to it, and the old thread is archived but stays readable (it is
+  kept, and you are told why, if archiving it would take anything with it).
+- **A restart brings your view along.** Files and other tabs open beside the old first mate open beside
+  the new one, and a window that was showing the old first mate moves to the new one with the board open,
+  to the newest one after two restarts in quick succession, even in a window that had only just opened.
+- **A worker that finished during the move is not missed.** If one ends its turn while the crew is moving
+  over, the new first mate is told to look at it.
+- **A restart waits for a quiet first mate.** Restart is refused while a message waits in the first mate's
+  queue, a question or approval waits on you, or one of its background agents is still running, so nothing
+  is lost with the old thread. A message you send while a restart runs goes to the new first mate. While
+  the restart hands over, a message typed into the old first mate's thread is turned away with a note to
+  send it to the new one, and anything that still reaches the old thread keeps it from being archived.
+- **The old thread is kept when archiving it could take work with it.** That includes hidden helpers and
+  forks still at work, however deep, a side chat with a message, question or agent of its own, a side
+  chat another thread took over during the restart, a turn you started or retried in the old thread during
+  the restart, and an archive that fails. A kept old first mate is told to stand down
+  and pass any report on to whoever is first mate, even after a later restart.
+- **Release and Restart act only on the first mate you saw.** If another first mate came aboard meanwhile
+  (another window restarted it), they stop and ask you to look again. In Settings, Release waits for a
+  restart that is running.
+
 ## 0.13.0
 
 FirstMate now needs bb 0.51 or newer. On bb 0.47 to 0.50 it stays at 0.12.

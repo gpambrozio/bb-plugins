@@ -37,6 +37,32 @@ export interface RestState {
   backgroundAgents: number;
 }
 
+/**
+ * A thread bb 0.52's archive would take along with another (`thread-archive.ts`, `listArchiveCandidates`):
+ * a child, a thread whose lifecycle the other owns (`lifecycleOwnerThreadId`, which no update can change),
+ * or a hidden fork of it (`sourceThreadId`) — and, the same way, any thread under one of those, at any depth.
+ */
+export interface Dependent {
+  id: string;
+  status: ThreadStatus;
+  /** Its parent, which is the other thread only for a direct child. */
+  parentThreadId: string | null;
+  hidden: boolean;
+}
+
+/**
+ * Who asked bb for a turn: a person, an agent, bb itself (its notices), bb re-submitting a failed turn
+ * (`retry`: bb records a retry as `system` too, and only its retry marker tells it from a notice), or an
+ * event that does not say.
+ */
+export type TurnInitiator = "user" | "agent" | "system" | "retry" | "unknown";
+
+/** Whether bb still has a thread, archived ones included: its status and whether it is archived. */
+export interface Presence {
+  status: ThreadStatus;
+  archived: boolean;
+}
+
 /** How far the captain has read a thread, in epoch milliseconds: bb's read watermark and its latest call for attention. */
 export interface ReadState {
   lastReadAt: number | null;
@@ -112,6 +138,25 @@ export interface ShortenedMessage {
   hidden: string;
 }
 
+/** The agent a thread runs: its provider, model and reasoning level (empty or absent: the model's default). */
+export interface AgentPick {
+  providerId: string;
+  model: string;
+  reasoningLevel?: string;
+}
+
+/**
+ * One tab of a thread's side panel as bb keeps it (`threads.tabs`): bb's own descriptor, passed through
+ * as it is. `kind` says what it shows (a file, a plugin's tab, a terminal, …).
+ */
+export type PanelTab = { id: string; kind: string } & Record<string, unknown>;
+
+/** A thread's side-panel tabs, with the revision a write must name so it cannot overwrite a newer list. */
+export interface PanelTabs {
+  revision: number;
+  tabs: PanelTab[];
+}
+
 export interface SpawnArgs {
   projectId: string;
   title: string;
@@ -137,6 +182,44 @@ export interface ThreadsPort {
   get(id: string, signal?: AbortSignal): Promise<ThreadInfo | null>;
   /** The thread's non-archived children. */
   children(parentId: string, signal?: AbortSignal): Promise<ThreadInfo[]>;
+  /** The ids of every child of the thread that is not archived, hidden ones included. */
+  childIds(parentId: string): Promise<string[]>;
+  /** Makes the thread a child of another; bb tells both parents (bb 0.52, "ownership change"). */
+  setParent(id: string, parentId: string): Promise<void>;
+  /**
+   * The visible threads that archiving this one would also archive: its children and the threads whose
+   * lifecycle it owns, as bb's own archive cascades to them.
+   */
+  archiveTakes(id: string): Promise<string[]>;
+  /**
+   * Every live thread bb 0.52's archive of this one would take, hidden ones included, which `archiveTakes`
+   * leaves out: its children, the threads whose lifecycle it owns and its hidden forks, then the same links
+   * from each of those, at any depth and through archived threads, as bb's archive follows them.
+   */
+  dependents(id: string): Promise<Dependent[]>;
+  /**
+   * How many messages wait in the thread's queue that are not bb's own notices (a child finished, a crewmate
+   * moved): a person's, an agent's or a plugin's, and a scheduled retry of a failed turn (which bb marks
+   * `system` like its notices).
+   */
+  queuedSubmissions(id: string): Promise<number>;
+  /**
+   * Who asked for each turn requested since the thread's last turn ended (its `client/turn/requested`
+   * events), oldest first: what a turn under way now was started by. An edited message's re-send can start a
+   * turn with no such event.
+   */
+  turnRequestsSinceLastTurn(id: string): Promise<TurnInitiator[]>;
+  /**
+   * The thread's status and whether it is archived; null when bb has no such thread or it is deleted. Unlike
+   * `get`, an archived thread is reported: bb lets an archived thread's turn run on for its undo window.
+   */
+  presence(id: string): Promise<Presence | null>;
+  /** The agent the thread runs now; null when the thread is missing, deleted or archived. */
+  agent(id: string): Promise<AgentPick | null>;
+  /** The thread's side-panel tabs as bb keeps them for it. */
+  panelTabs(id: string): Promise<PanelTabs>;
+  /** Replaces the thread's side-panel tabs; bb refuses it when `revision` is no longer the current one. */
+  setPanelTabs(id: string, revision: number, tabs: PanelTab[]): Promise<void>;
   /** The thread's metadata in this plugin's namespace. */
   metadata(id: string): Promise<Record<string, unknown>>;
   /**
@@ -166,7 +249,6 @@ export interface ThreadsPort {
   sendShortened(id: string, message: ShortenedMessage, mode: SendMode): Promise<"sent" | "queued">;
   stop(id: string): Promise<void>;
   archive(id: string): Promise<void>;
-  clearContext(id: string): Promise<void>;
   /** Asks bb for the same structured `/compact` turn its composer sends. */
   compact(id: string): Promise<void>;
   /** Marks the whole thread read up to now, as opening it in bb does. */

@@ -1,3 +1,3 @@
-<!-- Sent to a restarted first mate after data/opening.md: its conversation was cleared, so it has the records but not what was said. The thread is the same, so its crew stay its children. -->
+<!-- Sent to a restarted first mate after data/opening.md. A restart starts a new first mate in a new thread and moves the crew over to it, so it has the records but not what was said. -->
 
-This is a fresh start: your conversation was cleared, and what you knew before is in your records. Your crew are still your child threads and still report to you — bb tells you when each finishes a turn, fails, is interrupted or needs your attention — so take the helm as section 3 says and carry on.
+This is a fresh start in a new thread: the captain restarted you, and what you knew before is in your records. Your crew are being moved over to you from your previous thread as you start — bb tells you "… is now a child of this thread" for each one — and from then on they report to you: bb tells you when each finishes a turn, fails, is interrupted or needs your attention. Take the helm as section 3 says and carry on.

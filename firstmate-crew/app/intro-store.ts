@@ -14,6 +14,11 @@ export interface IntroWindowState {
    * the FirstMate tab when it shows.
    */
   boardFor: string | null;
+  /**
+   * Whether the window also opens the files stored among that thread's side-panel tabs: after a restart,
+   * whose copied tabs bb may not show (`stored-files.ts`).
+   */
+  reopenFiles: boolean;
 }
 
 type Listener = () => void;
@@ -24,11 +29,11 @@ export interface IntroStore {
   open(): void;
   close(): void;
   snooze(): void;
-  showBoardFor(threadId: string | null): void;
+  showBoardFor(threadId: string | null, options?: { reopenFiles?: boolean }): void;
 }
 
 export function createIntroStore(): IntroStore {
-  let state: IntroWindowState = { open: false, snoozed: false, boardFor: null };
+  let state: IntroWindowState = { open: false, snoozed: false, boardFor: null, reopenFiles: false };
   const listeners = new Set<Listener>();
   function set(change: Partial<IntroWindowState>): void {
     state = { ...state, ...change };
@@ -43,7 +48,7 @@ export function createIntroStore(): IntroStore {
     open: () => set({ open: true }),
     close: () => set({ open: false }),
     snooze: () => set({ snoozed: true }),
-    showBoardFor: (threadId) => set({ boardFor: threadId }),
+    showBoardFor: (threadId, options) => set({ boardFor: threadId, reopenFiles: threadId !== null && options?.reopenFiles === true }),
   };
 }
 

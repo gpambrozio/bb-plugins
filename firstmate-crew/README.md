@@ -162,11 +162,16 @@ Two bb settings are worth a look once you are under way. FirstMate changes neith
   takes a suggestion off the list without sending it, and remembers it: the first mate is told not to
   suggest it again, and the board hides it if the first mate does, word for word. A suggestion whose
   words change shows as usual.
-- **Compact** and **Restart** sit beside Bearings at the top of the board, with a gear that
-  opens FirstMate's settings. Compact has bb summarise the first mate's conversation to free room, as
-  bb's own `/compact` does. Restart starts the first mate afresh on the same thread, after asking you:
-  the old conversation stays readable above bb's "context cleared" line, its records carry over, and the
-  workers keep going and stay its crew. Both wait until the first mate is between turns.
+- **Restart** sits beside Bearings at the top of the board, with a gear that opens FirstMate's
+  settings. Restart, after asking you, starts a new first mate in a new thread, on the
+  same agent: a brand-new session, so it runs the current Claude Code and comes up in Code Mode when your
+  setup turns Code Mode on for new threads. Its records carry over, the workers keep going and move over to
+  it as its crew, and the old thread is archived but stays readable. Files and other tabs open beside the
+  old thread open beside the new one, and a window that was showing the old thread moves to the new one
+  with the board open. The arrow beside Restart opens a menu with **Restart with another agent**, which
+  picks the provider, model and reasoning first, and **Compact**, which has bb summarise the first mate's
+  conversation to free room, as bb's own `/compact` does. All three wait until the first mate is between
+  turns.
 
 ## The board
 
@@ -272,7 +277,7 @@ how to write one; the first mate adds none without your approval.
   tokens), and after how many idle minutes (default 60). See below.
 
 The board's gear opens this page. The settings also hold the first mate's status, **Launch**, **Restart**
-and **Release**. Release lets go
+(with Restart with another agent) and **Release**. Release lets go
 of the thread, leaving it and its crew as they are.
 
 ## Autocompact

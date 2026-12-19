@@ -5,6 +5,7 @@ import { CrewHeaderRow } from "./app/crew-header";
 import { SHIP_ICON } from "./app/icons";
 import { BoardOpener, IntroOverlay } from "./app/intro";
 import { Panel } from "./app/panel";
+import { MateFollower } from "./app/restart";
 import { SettingsSection } from "./app/settings-section";
 import { WatchNoteExpander } from "./app/watch-note-expander";
 
@@ -21,6 +22,7 @@ export default definePluginApp((app) => {
   app.slots.settingsSection({ id: "firstmate", component: SettingsSection });
   app.slots.experimental_appOverlay({ id: "watch-notes", component: WatchNoteExpander });
   app.slots.experimental_appOverlay({ id: "intro", component: IntroOverlay });
+  app.slots.experimental_appOverlay({ id: "follow-mate", component: MateFollower });
   // Experimental: a bb without the slot gets no row, and the board and tab are unchanged.
   if (typeof app.slots.experimental_threadHeaderRow === "function") {
     app.slots.experimental_threadHeaderRow({ id: "crew", component: CrewHeaderRow });

@@ -2,7 +2,7 @@
  * FirstMate's section in the plugin's settings page, under the host-rendered settings form: where the
  * first mate stands, and launching, restarting or releasing it.
  *
- * Restart ends the first mate's conversation and starts a fresh one from the records; release lets go of
+ * Restart starts a new first mate in a new thread and moves the crew to it (`restart.tsx`); release lets go of
  * the thread without touching it, and the crew keeps running.
  */
 import { experimental_ProviderModelPicker as ProviderModelPicker, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
@@ -15,12 +15,14 @@ import type { rpcContract } from "../server";
 import { ConfirmDialog } from "./confirm-dialog";
 import { STATUS_WORDS } from "./format";
 import { openIntro } from "./intro-store";
-import { RESTART_CONFIRMATION, isBetweenTurns } from "./mate-actions";
+import { isBetweenTurns } from "./mate-actions";
 import { reportError } from "./notify";
+import { RestartButton } from "./restart";
 import { useDefaultPick } from "./use-default-pick";
 import { useFleet } from "./use-fleet";
 
-type Asking = "restart" | "release" | null;
+/** The release being confirmed, for the first mate shown when it was asked. */
+type Asking = { kind: "release"; threadId: string } | null;
 
 export function SettingsSection() {
   const rpc = useRpc<typeof rpcContract>();
@@ -30,6 +32,8 @@ export function SettingsSection() {
   const initial = useDefaultPick();
   const [chosen, setChosen] = useState<ExperimentalProviderModelPickerValue | null>(null);
   const [busy, setBusy] = useState(false);
+  // A restart is the Restart button's own; Release waits for it, as the restart waits for a release.
+  const [restarting, setRestarting] = useState(false);
   const [asking, setAsking] = useState<Asking>(null);
 
   const pick = chosen ?? initial.pick;
@@ -94,30 +98,29 @@ export function SettingsSection() {
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={busy || !isBetweenTurns(mate.status)} onClick={() => setAsking("restart")}>
-            Restart
-          </Button>
-          <Button variant="outline" disabled={busy} onClick={() => setAsking("release")}>
+          <RestartButton
+            disabled={busy || !isBetweenTurns(mate.status)}
+            mateId={mate.threadId}
+            onChanged={reload}
+            onBusyChange={setRestarting}
+          />
+          <Button variant="outline" disabled={busy || restarting} onClick={() => setAsking({ kind: "release", threadId: mate.threadId })}>
             Release
           </Button>
         </div>
       )}
 
       <ConfirmDialog
-        open={asking === "restart"}
-        onOpenChange={(open) => !open && setAsking(null)}
-        title={RESTART_CONFIRMATION.title}
-        description={RESTART_CONFIRMATION.description}
-        confirmLabel={RESTART_CONFIRMATION.confirmLabel}
-        onConfirm={() => run(() => rpc.call("mate.restart", {}), RESTART_CONFIRMATION.success)}
-      />
-      <ConfirmDialog
-        open={asking === "release"}
+        open={asking?.kind === "release"}
         onOpenChange={(open) => !open && setAsking(null)}
         title="Release the first mate?"
         description="FirstMate lets go of this thread. The thread and its crew are left as they are; you can launch or adopt a first mate again afterwards."
         confirmLabel="Release"
-        onConfirm={() => run(() => rpc.call("mate.release", {}), "The first mate was released.")}
+        onConfirm={() => {
+          if (asking?.kind !== "release") return;
+          const { threadId } = asking;
+          run(() => rpc.call("mate.release", { threadId }), "The first mate was released.");
+        }}
       />
     </div>
   );
