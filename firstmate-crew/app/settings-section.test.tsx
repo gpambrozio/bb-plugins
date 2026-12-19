@@ -45,6 +45,7 @@ const FLEET: Fleet = {
   suggestions: [],
   charter: { edited: false, outdated: false },
   watches: [],
+  holdLabel: "Captain's call",
 };
 
 const sdk = { providers: { list: async () => [], models: async () => ({ models: [] }) } } as never;

@@ -68,6 +68,7 @@ describe("backlogColumn", () => {
     mode: null,
     threadId: null,
     hold: null,
+    notes: [],
     actions: [],
     blockedBy: null,
     since: null,
@@ -277,6 +278,14 @@ describe("loadFleet", () => {
     expect(fleet).toMatchObject({ home, mate: null, mateMissing: false });
     expect(fleet.cards.map((card) => [card.taskId, card.column])).toEqual([["next", "queued"]]);
     expect(threads.callsTo("children")).toEqual([]);
+  });
+
+  it("sends the hold label setting, trimmed, and the default for an empty one", async () => {
+    const { deps } = await setup();
+    const base = await deps.settings();
+    expect((await loadFleet(deps)).holdLabel).toBe("Captain's call");
+    expect((await loadFleet({ ...deps, settings: async () => ({ ...base, holdLabel: "  Held " }) })).holdLabel).toBe("Held");
+    expect((await loadFleet({ ...deps, settings: async () => ({ ...base, holdLabel: " " }) })).holdLabel).toBe("Captain's call");
   });
 
   it("with a stored id that no longer resolves, says the first mate is missing", async () => {

@@ -164,11 +164,58 @@ describe("parseBacklog groups with parentheses", () => {
   });
 });
 
+describe("parseBacklog notes", () => {
+  it("keeps every note in the order written, the newest last", () => {
+    const [item] = parseBacklog(
+      "## In flight\n- [ ] my-task - Short title (note: started) (project: web) (note: merged main (#206) in) (note: runs 1-3 done (phone))",
+    );
+    expect(item).toMatchObject({ title: "Short title", project: "web" });
+    expect(item?.notes).toEqual(["started", "merged main (#206) in", "runs 1-3 done (phone)"]);
+  });
+
+  it("reads escaped parentheses inside a note", () => {
+    const [item] = parseBacklog(String.raw`## Queued
+- [ ] a - Alpha (note: said :\) twice) (note: a \( alone)`);
+    expect(item?.notes).toEqual(["said :) twice", "a ( alone"]);
+  });
+
+  it("drops empty notes and has none when the line has none", () => {
+    const [blank, none] = parseBacklog("## Queued\n- [ ] a - Alpha (note:  ) (note: kept) (note:)\n- [ ] b - Beta");
+    expect(blank?.notes).toEqual(["kept"]);
+    expect(none?.notes).toEqual([]);
+  });
+
+  it("reads many notes in order, in time that grows with the line", () => {
+    const count = 40_000;
+    const line = Array.from({ length: count }, (_, index) => `(note: n${index})`).join(" ");
+    const started = performance.now();
+    const [item] = parseBacklog(`## Queued\n- [ ] a - Alpha ${line}`);
+    const elapsed = performance.now() - started;
+    expect(item?.notes).toHaveLength(count);
+    expect(item?.notes.at(0)).toBe("n0");
+    expect(item?.notes.at(-1)).toBe(`n${count - 1}`);
+    // Copying the notes so far on each append took well over a second here; a push takes a few milliseconds.
+    expect(elapsed).toBeLessThan(400);
+  });
+
+  it("leaves a note inside another group as that group's text", () => {
+    const [item] = parseBacklog("## Queued\n- [ ] a - Alpha (hold: which? (note: not this)) (note: this)");
+    expect(item).toMatchObject({ hold: "which? (note: not this)", notes: ["this"] });
+  });
+});
+
 describe("takeGroups", () => {
   it("returns the line without its groups and each value by its lower-cased key", () => {
     const taken = takeGroups("x - T (Project : web) (note: a (b) c) :( (see this)");
     expect(taken.rest).toBe("x - T   :( (see this)");
     expect(Object.fromEntries(taken.groups)).toEqual({ project: " web", note: " a (b) c" });
+  });
+
+  it("keeps every value of a repeated key, in line order, while groups keeps the last", () => {
+    const taken = takeGroups("x - T (note: one) (Note: two) (project: web)");
+    expect(taken.groups.get("note")).toBe(" two");
+    expect(taken.all.get("note")).toEqual([" one", " two"]);
+    expect(taken.all.get("project")).toEqual([" web"]);
   });
 
   it("reads \\( and \\) as lone parentheses inside a value", () => {
@@ -256,6 +303,35 @@ describe("takeActions", () => {
       hold: "answer with (actions: Merge => Merge it) later",
       actions: [{ label: "Postgres", prompt: "Use Postgres" }],
     });
+  });
+
+  it("ends other groups where takeGroups does, escaped parentheses included", () => {
+    const quoted = takeActions(String.raw`x - T (note: smile :\) (actions: Merge => Merge now) example) (actions: Wait => Wait for review)`);
+    expect(quoted.actions).toEqual([{ label: "Wait", prompt: "Wait for review" }]);
+    expect(quoted.rest).toBe(String.raw`x - T (note: smile :\) (actions: Merge => Merge now) example) `);
+
+    const opened = takeActions(String.raw`x - T (note: literal \() (actions: Merge => Merge https://github.com/you/web/pull/42)`);
+    expect(opened.actions).toEqual([{ label: "Merge", prompt: "Merge https://github.com/you/web/pull/42" }]);
+  });
+
+  it("reads a note with escaped parentheses whole, and keeps a quoted prompt's URL out of the card", () => {
+    const [quoted, opened] = parseBacklog(
+      "## Queued\n" +
+        String.raw`- [ ] a - Alpha (note: smile :\) (actions: Merge => Merge now) example) (actions: Wait => Wait for review)` +
+        "\n" +
+        String.raw`- [ ] b - Beta (note: literal \() (actions: Merge => Merge https://github.com/you/web/pull/42)`,
+    );
+    expect(quoted).toMatchObject({
+      title: "Alpha",
+      notes: ["smile :) (actions: Merge => Merge now) example"],
+      actions: [{ label: "Wait", prompt: "Wait for review" }],
+    });
+    expect(opened).toMatchObject({ title: "Beta", notes: ["literal ("], url: null });
+    expect(opened?.actions).toHaveLength(1);
+  });
+
+  it("finds a field after plain parentheses that open no group, a stray one included", () => {
+    expect(takeActions("x - Sad :( (see this) (actions: Go => Start x)").actions).toEqual([{ label: "Go", prompt: "Start x" }]);
   });
 
   it("finds a field after a stray closing parenthesis outside any group", () => {

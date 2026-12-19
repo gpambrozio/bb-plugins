@@ -26,6 +26,7 @@ export function ClampedText({
   const [open, setOpen] = useState(false);
   const [overflows, setOverflows] = useState(false);
 
+  // Measured again when the label changes too: a hold's label ("Captain's call: ") is drawn in the box.
   useLayoutEffect(() => {
     const element = box.current;
     if (element === null || open) return;
@@ -35,7 +36,7 @@ export function ClampedText({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [text, open]);
+  }, [text, label, open]);
 
   return (
     <div className="flex flex-col items-start gap-0.5">

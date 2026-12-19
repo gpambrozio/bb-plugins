@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 
+import { holdLabelText } from "../shared/types";
 import {
   autoCompactRules,
   defaultSettings,
@@ -33,6 +34,21 @@ describe("homePath", () => {
 
   it("refuses ~user, which it cannot expand", () => {
     expect(() => homePath("~someone/x")).toThrow("Home directory must be an absolute path or start with ~: ~someone/x");
+  });
+});
+
+describe("hold label", () => {
+  it("defaults to Captain's call, and says what an empty one means", () => {
+    expect(defaultSettings().holdLabel).toBe("Captain's call");
+    expect(SETTINGS.holdLabel.type).toBe("string");
+    expect(SETTINGS.holdLabel.description).toContain("Captain's call");
+  });
+
+  it("is trimmed, and falls back to the default when empty or blank", () => {
+    expect(holdLabelText("  Needs you ")).toBe("Needs you");
+    expect(holdLabelText("")).toBe("Captain's call");
+    expect(holdLabelText("   ")).toBe("Captain's call");
+    expect(holdLabelText(undefined)).toBe("Captain's call");
   });
 });
 

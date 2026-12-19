@@ -41,6 +41,7 @@ const FLEET: Fleet = {
         mode: null,
         threadId: "thr_worker",
         hold: "merge?",
+        notes: [],
         actions: [{ label: "Merge", prompt: "Merge https://github.com/you/web/pull/42" }],
         blockedBy: null,
         since: null,
@@ -70,6 +71,7 @@ const FLEET: Fleet = {
   suggestions: [],
   charter: { edited: false, outdated: false },
   watches: [],
+  holdLabel: "Captain's call",
 };
 
 const answerBox = () => screen.getByRole("textbox", { name: "Answer for fix-login" }) as HTMLInputElement;

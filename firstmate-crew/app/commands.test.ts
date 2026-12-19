@@ -26,6 +26,7 @@ function fleet(mateThreadId: string | null): Fleet {
     suggestions: [],
     charter: { edited: false, outdated: false },
     watches: [],
+    holdLabel: "Captain's call",
   };
 }
 

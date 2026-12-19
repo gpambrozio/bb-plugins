@@ -274,6 +274,8 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   settings.onChange((next, prev) => {
+    // The board draws the hold label from the fleet it reads.
+    if (next.holdLabel !== prev.holdLabel) publishFleet();
     if (next.homeDirectory === prev.homeDirectory) return;
     // With a first mate aboard the runner stays in its home; with none it follows the setting.
     if (watching) void syncRunner();

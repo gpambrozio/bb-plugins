@@ -1,5 +1,4 @@
-/** Words and small pure helpers the board shares. */
-import type { BacklogItem, ColumnId, CrewState, FleetCard, ParentNotifications, ThreadStatus, WatchResult, WatchSummary } from "../shared/types";
+/** Words and small pure helpers the board shares. */import type { BacklogItem, ColumnId, CrewState, FleetCard, ParentNotifications, ThreadStatus, WatchResult, WatchSummary } from "../shared/types";
 
 export const COLUMN_TITLES: Readonly<Record<ColumnId, string>> = {
   queued: "Queued",
@@ -114,4 +113,35 @@ export function answerText(item: Pick<BacklogItem, "id" | "title">, text: string
 export function cardSubject(card: Pick<FleetCard, "taskId" | "title" | "backlog" | "crew">): { id: string; title: string } {
   const id = card.backlog?.id ?? card.taskId ?? card.crew?.threadId ?? card.title;
   return { id, title: card.title };
+}
+
+/** A time after a date: read whole (`14:05:09` is never `14:05` and `:09`), or not at all. */
+const TIME = String.raw`\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?![:.]?\d)`;
+/** `Z`, `+02:00`, `-1030` or ` UTC`; an offset needs its minutes, so `14:05-15` is not a zone. */
+const ZONE = String.raw`(?:Z|[+-]\d{2}:?\d{2}(?!\d)|\s?UTC\b)`;
+/**
+ * The timestamp at a note's start: a date, then a time and a zone when they are there. Read on its own and
+ * taken whole, so nothing after it can make it give back part of itself. A date followed by something
+ * shaped like a time that is not one is no timestamp at all.
+ */
+const LEADING_TIMESTAMP = new RegExp(String.raw`^\d{4}-\d{2}-\d{2}(?:[T ]${TIME}${ZONE}?|(?![T ]\d{1,2}:\d))`);
+/** What may follow the timestamp: spaces, a colon or a dash, spaces. */
+const SEPARATOR = /^(\s*)([:\-–—]?)(\s*)/;
+
+/**
+ * A note as a card shows it: without the date the first mate writes in front of it (`2026-12-18: …`,
+ * `2026-12-18 14:05 - …`), which the card has no room for. Only a whole leading timestamp, followed by a
+ * separator and something to show, is left off; anything else, a timestamp alone included, is shown as
+ * written. Dates elsewhere stay, and a dash must be followed by a space, so `-5%` keeps its sign.
+ */
+export function noteText(note: string): string {
+  const stamp = LEADING_TIMESTAMP.exec(note);
+  if (stamp === null) return note;
+  const after = note.slice(stamp[0].length);
+  const [separator = "", before = "", mark = "", spaces = ""] = SEPARATOR.exec(after) ?? [];
+  // A dash with no space after it is a sign (`-5%`), part of the note; spaces must then separate it.
+  const isSign = mark !== "" && mark !== ":" && spaces === "" && after.length > separator.length;
+  if ((mark === "" || isSign) && before === "") return note;
+  const message = (mark === "" || isSign ? after.slice(before.length) : after.slice(separator.length)).trim();
+  return message === "" ? note : message;
 }

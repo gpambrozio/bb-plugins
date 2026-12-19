@@ -8,6 +8,8 @@
  */
 import {
   CREW_METADATA,
+  DEFAULT_HOLD_LABEL,
+  holdLabelText,
   NO_FILES,
   type BacklogItem,
   type CharterState,
@@ -294,7 +296,7 @@ export async function loadCrewHeader(deps: Pick<FleetDeps, "threads" | "projects
  */
 export async function loadFleet(deps: FleetDeps): Promise<Fleet> {
   const home = await activeHome(deps);
-  const [storedMateId, mate, homeReady, backlog, suggestions, charter, watches] = await Promise.all([
+  const [storedMateId, mate, homeReady, backlog, suggestions, charter, watches, holdLabel] = await Promise.all([
     deps.store.mateThreadId(),
     resolveMate(deps),
     orFallback(deps.log, "whether the home is ready", false, () => isHomeReady(home), home),
@@ -302,6 +304,7 @@ export async function loadFleet(deps: FleetDeps): Promise<Fleet> {
     orFallback(deps.log, "the suggestions", [], () => readSuggestions(home), home),
     orFallback(deps.log, "the charter", UNTOUCHED_CHARTER, () => charterState(home), home),
     orFallback(deps.log, "the watches", [], () => deps.watches(), home),
+    orFallback(deps.log, "the hold label setting", DEFAULT_HOLD_LABEL, async () => holdLabelText((await deps.settings()).holdLabel)),
   ]);
 
   const children = mate === null ? [] : await deps.threads.children(mate.id);
@@ -346,5 +349,6 @@ export async function loadFleet(deps: FleetDeps): Promise<Fleet> {
     suggestions: suggestionCards,
     charter,
     watches,
+    holdLabel,
   };
 }

@@ -483,6 +483,16 @@ describe("server wiring", () => {
     expect(await harness.callRpc("watch.toggle", { name: "pr-watch", enabled: true })).toEqual([]);
   });
 
+  it("refreshes open boards when the hold label changes, and draws the new one", async () => {
+    const { harness } = await load();
+    const before = fleetSignals(harness);
+    await harness.setSettings({ holdLabel: " Needs you " });
+    expect(fleetSignals(harness)).toBe(before + 1);
+    expect(((await harness.callRpc("fleet.load", {})) as { holdLabel: string }).holdLabel).toBe("Needs you");
+    await harness.setSettings({ refreshSeconds: 5 });
+    expect(fleetSignals(harness)).toBe(before + 1);
+  });
+
   it("rebuilds the runner for a new home directory", async () => {
     const { home, harness } = await load();
     await prepareHome(home, { crewProvider: "", crewReasoning: "" });
