@@ -185,6 +185,19 @@ describe("parseBacklog notes", () => {
     expect(none?.notes).toEqual([]);
   });
 
+  it("reads many notes in order, in time that grows with the line", () => {
+    const count = 40_000;
+    const line = Array.from({ length: count }, (_, index) => `(note: n${index})`).join(" ");
+    const started = performance.now();
+    const [item] = parseBacklog(`## Queued\n- [ ] a - Alpha ${line}`);
+    const elapsed = performance.now() - started;
+    expect(item?.notes).toHaveLength(count);
+    expect(item?.notes.at(0)).toBe("n0");
+    expect(item?.notes.at(-1)).toBe(`n${count - 1}`);
+    // Copying the notes so far on each append took well over a second here; a push takes a few milliseconds.
+    expect(elapsed).toBeLessThan(400);
+  });
+
   it("leaves a note inside another group as that group's text", () => {
     const [item] = parseBacklog("## Queued\n- [ ] a - Alpha (hold: which? (note: not this)) (note: this)");
     expect(item).toMatchObject({ hold: "which? (note: not this)", notes: ["this"] });
@@ -290,6 +303,35 @@ describe("takeActions", () => {
       hold: "answer with (actions: Merge => Merge it) later",
       actions: [{ label: "Postgres", prompt: "Use Postgres" }],
     });
+  });
+
+  it("ends other groups where takeGroups does, escaped parentheses included", () => {
+    const quoted = takeActions(String.raw`x - T (note: smile :\) (actions: Merge => Merge now) example) (actions: Wait => Wait for review)`);
+    expect(quoted.actions).toEqual([{ label: "Wait", prompt: "Wait for review" }]);
+    expect(quoted.rest).toBe(String.raw`x - T (note: smile :\) (actions: Merge => Merge now) example) `);
+
+    const opened = takeActions(String.raw`x - T (note: literal \() (actions: Merge => Merge https://github.com/you/web/pull/42)`);
+    expect(opened.actions).toEqual([{ label: "Merge", prompt: "Merge https://github.com/you/web/pull/42" }]);
+  });
+
+  it("reads a note with escaped parentheses whole, and keeps a quoted prompt's URL out of the card", () => {
+    const [quoted, opened] = parseBacklog(
+      "## Queued\n" +
+        String.raw`- [ ] a - Alpha (note: smile :\) (actions: Merge => Merge now) example) (actions: Wait => Wait for review)` +
+        "\n" +
+        String.raw`- [ ] b - Beta (note: literal \() (actions: Merge => Merge https://github.com/you/web/pull/42)`,
+    );
+    expect(quoted).toMatchObject({
+      title: "Alpha",
+      notes: ["smile :) (actions: Merge => Merge now) example"],
+      actions: [{ label: "Wait", prompt: "Wait for review" }],
+    });
+    expect(opened).toMatchObject({ title: "Beta", notes: ["literal ("], url: null });
+    expect(opened?.actions).toHaveLength(1);
+  });
+
+  it("finds a field after plain parentheses that open no group, a stray one included", () => {
+    expect(takeActions("x - Sad :( (see this) (actions: Go => Start x)").actions).toEqual([{ label: "Go", prompt: "Start x" }]);
   });
 
   it("finds a field after a stray closing parenthesis outside any group", () => {

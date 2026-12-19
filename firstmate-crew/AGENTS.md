@@ -267,9 +267,12 @@ Do not break these; each was paid for.
   `server/backlog.ts`), so a note or hold holding parentheses never lands in the card's title: a regex
   that stopped at the first `(` inside a value once gave titles of thousands of characters. The board
   still folds a card's title, hold and latest note to three lines (`app/clamped-text.tsx`), so no one
-  card's text can fill a column whatever the parser misses. A repeated key keeps its last value as the
-  field, except `(note: …)`: the first mate appends notes in time order, so every one is kept as `notes`,
-  newest last, and Queued and In flight cards show the last.
+  card's text can fill a column whatever the parser misses. `(actions: …)` is read first, and only the
+  first such field gives buttons; it looks for that field only outside other groups, ending them exactly
+  as `takeGroups` does (escapes included), so the two passes never disagree on where a note ends. Of the
+  other groups, a repeated key keeps its last value as the field, except `(note: …)`: the first mate
+  appends notes in time order, so every note that is not empty once trimmed is kept as `notes`, in line
+  order, and Queued and In flight cards show the last, without a leading date (`noteText`).
 - **Unsent words on a card outlive its unmount** — the Answer box, an open Steer or Relaunch line, a
   worker's Note. Leaving the first mate's thread unmounts the board, so they are kept in `localStorage`
   under the card's `cardSubject` id (`app/drafts.ts`), written on every edit, removed when emptied,

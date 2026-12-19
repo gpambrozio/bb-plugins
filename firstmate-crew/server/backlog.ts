@@ -55,9 +55,10 @@ type Token = { char: string; escaped: boolean };
  * Takes every `(actions: Label => prompt | Label => prompt)` field out of a backlog line, returning the
  * line without them and the buttons the first one describes.
  *
- * - Only a field outside every other parenthesis counts: an `(actions:` inside `(hold: …)`, or inside
- *   any other group, is that group's text and is left alone. Parentheses outside the field are counted
- *   as written (no escapes there), and a stray `)` outside any group is ignored.
+ * - Only a field outside every other group counts: an `(actions:` inside `(hold: …)`, or inside any other
+ *   `(key: …)` group, is that group's text and is left alone. Those groups end where `takeGroups` ends
+ *   them (`readValue`, escapes included), so a `\)` or `\(` in a note cannot move where the field is
+ *   looked for. Parentheses that open no group (`:(`, `(see this)`) are plain text and hide nothing.
  * - The field runs from `(actions:` (any case) to its matching `)`. Parentheses inside are counted, so a
  *   balanced pair — `(see web#42)`, a URL with `(` and `)` — needs no escaping.
  * - A backslash makes the next `\`, `|`, `(` or `)` literal: `\|` is a pipe inside a prompt, `\)` a lone
@@ -73,24 +74,22 @@ export function takeActions(body: string): { rest: string; actions: BacklogActio
   let rest = "";
   let actions: BacklogAction[] | null = null;
   let from = 0;
-  let depth = 0;
-  let index = 0;
-  while (index < body.length) {
-    const char = body[index];
-    if (char === "(" && depth === 0) {
-      ACTIONS_START.lastIndex = index;
-      const start = ACTIONS_START.exec(body);
-      if (start !== null) {
-        rest += body.slice(from, index);
-        const field = readField(body, index + start[0].length);
-        if (actions === null) actions = field.tokens === null ? [] : toActions(field.tokens);
-        from = index = field.end;
-        continue;
-      }
+  let index = body.indexOf("(");
+  while (index !== -1) {
+    ACTIONS_START.lastIndex = index;
+    const start = ACTIONS_START.exec(body);
+    if (start !== null) {
+      rest += body.slice(from, index);
+      const field = readField(body, index + start[0].length);
+      if (actions === null) actions = field.tokens === null ? [] : toActions(field.tokens);
+      from = field.end;
+      index = body.indexOf("(", from);
+      continue;
     }
-    if (char === "(") depth += 1;
-    if (char === ")") depth = Math.max(0, depth - 1);
-    index += 1;
+    GROUP_START.lastIndex = index;
+    const group = GROUP_START.exec(body);
+    // Another group stays in the line; skip to its end, as `takeGroups` will read it.
+    index = body.indexOf("(", group === null ? index + 1 : readValue(body, index + group[0].length).end);
   }
   rest += body.slice(from);
   return { rest, actions: actions ?? [] };
@@ -147,7 +146,9 @@ export function takeGroups(body: string): { rest: string; groups: Map<string, st
     const value = readValue(body, index + start[0].length);
     const key = (start[1] ?? "").toLowerCase();
     groups.set(key, value.text);
-    all.set(key, [...(all.get(key) ?? []), value.text]);
+    const values = all.get(key);
+    if (values === undefined) all.set(key, [value.text]);
+    else values.push(value.text);
     from = value.end;
     index = body.indexOf("(", from);
   }

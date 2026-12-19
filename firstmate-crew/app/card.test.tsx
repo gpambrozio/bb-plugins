@@ -473,6 +473,19 @@ describe("Long card text", () => {
     }
   });
 
+  it("folds a long latest note too, and opens it whole", () => {
+    const restore = layOutLongTextAsOverflowing();
+    try {
+      renderCard(backlog({ hold: null, kind: "ship", notes: [LONG] }));
+      const note = screen.getByRole("button", { name: "Show all of the latest note" });
+      expect(note.previousElementSibling?.className).toContain("line-clamp-3");
+      fireEvent.click(note);
+      expect(screen.getByRole("button", { name: "Show less of the latest note" }).previousElementSibling?.textContent).toBe(`Latest: ${LONG}`);
+    } finally {
+      restore();
+    }
+  });
+
   it("shows no button for text that fits", () => {
     const restore = layOutLongTextAsOverflowing();
     try {

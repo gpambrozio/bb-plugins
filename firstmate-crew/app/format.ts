@@ -116,11 +116,18 @@ export function cardSubject(card: Pick<FleetCard, "taskId" | "title" | "backlog"
   return { id, title: card.title };
 }
 
+/** A time after a date: read whole, so a separator is never taken out of it (`14:05:09` is not `14:05` and `:09`). */
+const TIME = String.raw`\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?![:.]?\d)`;
+const ZONE = String.raw`(?:Z|[+-]\d{2}(?::?\d{2})?|\s?UTC)?`;
 /**
  * A leading date the first mate writes in front of a note (`2026-12-18: …`, `2026-12-18 14:05 - …`): the
- * date, an optional time, then a colon, a dash or a space.
+ * date, an optional time and zone, then a colon, a dash with a space after it, or a space. A time after the
+ * date is part of it or nothing is taken, so a timestamp alone stays whole; a dash must be followed by a
+ * space, so `-5%` keeps its sign.
  */
-const LEADING_DATE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?)?(?:\s*[:\-–—]\s*|\s+)/;
+const LEADING_DATE = new RegExp(
+  String.raw`^\d{4}-\d{2}-\d{2}(?:[T ]${TIME}${ZONE}|(?![T ]\d{1,2}:\d{2}))(?:\s*:\s*|\s*[-–—]\s+|\s+)`,
+);
 
 /** A note as a card shows it: without a leading date, which the card has no room for. Dates elsewhere stay. */
 export function noteText(note: string): string {

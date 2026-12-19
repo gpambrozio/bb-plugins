@@ -22,6 +22,19 @@ describe("noteText", () => {
     expect(noteText("2026-12-18: due 2026-12-20")).toBe("due 2026-12-20");
   });
 
+  it("takes a whole timestamp, zone included, or none of it", () => {
+    expect(noteText("2026-12-18 14:05:09")).toBe("2026-12-18 14:05:09");
+    expect(noteText("2026-12-18T14:05:09Z: merged")).toBe("merged");
+    expect(noteText("2026-12-18T14:05:09.123+02:00 merged")).toBe("merged");
+    expect(noteText("2026-12-18 14:05 UTC - merged")).toBe("merged");
+    expect(noteText("2026-12-18T14:05")).toBe("2026-12-18T14:05");
+  });
+
+  it("keeps the sign of a value right after the date", () => {
+    expect(noteText("2026-12-18 -5% CPU")).toBe("-5% CPU");
+    expect(noteText("2026-12-18 - -5% CPU")).toBe("-5% CPU");
+  });
+
   it("keeps a date that runs into other text, and a note that is only a date", () => {
     expect(noteText("2026-12-18x")).toBe("2026-12-18x");
     expect(noteText("2026-12-18")).toBe("2026-12-18");
