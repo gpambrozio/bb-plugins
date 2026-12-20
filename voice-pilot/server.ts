@@ -27,10 +27,6 @@ import { PROMPT_EDIT_TAG, promptContract } from "./shared/prompt-edit";
 const Sdp = z.string().min(10).max(20_000);
 const HostId = z.string().min(1).max(200);
 const ThreadId = z.string().min(1).max(200).nullable();
-/** Where a pause or a resume comes in the order the window asked for them (`VoiceSession.inOrder`). */
-const Intent = z.number().int().min(1).optional();
-/** The window's number for a report of the thread on its screen, in the order the screen changed. */
-const FocusSeq = z.number().int().min(0).optional();
 
 export const rpcContract = defineRpcContract({
   /** The voice's staged edit of its own instructions: read, apply (as staged or tweaked), reject. App only. */
@@ -50,7 +46,7 @@ export const rpcContract = defineRpcContract({
   "session.renewed": { input: z.object({ sessionId: z.string() }), output: z.null() },
   "session.end": { input: z.object({ sessionId: z.string(), reason: z.string().max(80) }), output: z.null() },
   /** bb left the phone's screen: the session is paused, not ended (`paused` false when it is not live or not a phone's). */
-  "session.pause": { input: z.object({ sessionId: z.string(), reason: z.string().max(80), pauseId: z.string().max(64).optional(), kind: z.enum(["away", "interruption", "user"]).optional(), interruption: z.boolean().optional(), cue: z.boolean().optional(), intent: Intent }), output: z.object({ paused: z.boolean() }) },
+  "session.pause": { input: z.object({ sessionId: z.string(), reason: z.string().max(80), pauseId: z.string().max(64).optional(), kind: z.enum(["away", "interruption", "user"]).optional(), interruption: z.boolean().optional(), cue: z.boolean().optional() }), output: z.object({ paused: z.boolean() }) },
   "session.report": {
     input: z.object({
       sessionId: z.string(),
@@ -60,23 +56,13 @@ export const rpcContract = defineRpcContract({
     output: z.null(),
   },
   /** The phone is back: a new offer for the paused session's next call. */
-  /** The app is back with a new offer, and the thread on its screen now, which its tools use from the start. */
-  "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp, threadId: ThreadId.optional(), intent: Intent, focusSeq: FocusSeq }), output: z.object({ answerSdp: z.string() }) },
-  /**
-   * The app still holds the session: the thread on its screen, and whether its microphone is muted. The answer
-   * says whether the session goes on, and whether it is paused here, so a window that missed a pause or an end
-   * (bb's link was down) catches up.
-   */
-  "session.alive": {
-    input: z.object({ sessionId: z.string(), threadId: ThreadId.optional(), muted: z.boolean().optional(), focusSeq: FocusSeq }),
-    output: z.object({ live: z.boolean(), paused: z.boolean().optional(), pausedFor: z.enum(["away", "interruption", "user"]).optional() }),
-  },
+  "session.resume": { input: z.object({ sessionId: z.string(), sdp: Sdp }), output: z.object({ answerSdp: z.string() }) },
+  /** The app still holds the call: the thread on its screen, and whether its microphone is muted. */
+  "session.alive": { input: z.object({ sessionId: z.string(), threadId: ThreadId.optional(), muted: z.boolean().optional() }), output: z.object({ live: z.boolean() }) },
   /** The window answered the voice's mute: whether its microphone track is now disabled. */
   "session.muted": { input: z.object({ sessionId: z.string(), muted: z.boolean() }), output: z.null() },
-  /** The window answered the voice's open_link: whether the link opened. */
-  "session.opened": { input: z.object({ sessionId: z.string(), openId: z.string().max(100), ok: z.boolean() }), output: z.null() },
   /** The thread on the screen of the window holding the call changed. */
-  "session.focus": { input: z.object({ sessionId: z.string(), threadId: ThreadId, focusSeq: FocusSeq }), output: z.null() },
+  "session.focus": { input: z.object({ sessionId: z.string(), threadId: ThreadId }), output: z.null() },
   "session.current": { input: z.object({}), output: z.object({ sessionId: z.string().nullable() }) },
   /**
    * The debug view: a session's log after `afterSeq`, of `sessionId` (one of the kept sessions) or of the
@@ -162,7 +148,7 @@ export const SETTINGS = {
     type: "boolean",
     label: "Headphone mute pauses the session",
     description:
-      "Off: an AirPods stem press (or another headphone or lock-screen microphone mute) only mutes, as the Mute button does. On: it pauses the session, as the Pause button does, and the next press picks it up. While paused this way the microphone stays open but switched off, so the press can reach Voice Pilot; nothing you say is sent. For now only bb shell's development builds pass the press to Voice Pilot.",
+      "Off: an AirPods stem press (or another headphone or lock-screen microphone mute) only mutes, as the Mute button does. On: it pauses the session, as the Pause button does, and the next press picks it up. While paused this way the microphone stays open but switched off, so the press can reach Voice Pilot; nothing you say is sent.",
     default: false,
   },
   instructions: {

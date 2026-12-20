@@ -243,13 +243,9 @@ function isSecretRecord(record: Record<string, unknown>): boolean {
 
 const CREDENTIAL_KEY = new RegExp(String.raw`^(?:${CREDENTIAL_HEADER_NAME})$`, "iu");
 
-/**
- * Every value in `value` replaced, whatever its JSON type: what a secret-named key holds, a list of cookies or a
- * nested object alike. A number goes too: a numeric `password` or PIN once came through verbatim (astra review 2,
- * pass 1, finding 7). Only null, which holds nothing, stays.
- */
+/** Every string in `value` replaced: what a secret-named key holds, a list of cookies or a nested object alike. */
 function redactAll(value: unknown): unknown {
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return "[redacted]";
+  if (typeof value === "string") return "[redacted]";
   if (Array.isArray(value)) return value.map(redactAll);
   if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key), redactAll(item)]));
   return value;
@@ -310,9 +306,7 @@ export class DebugLog {
 
   add(kind: DebugKind, title: string, text?: string): void {
     this.seq += 1;
-    // A title is scrubbed as a text is, JSON in it included, before it is cut: a free-text answer in a title once kept a
-    // numeric password its text had lost (astra review 2, pass 2, finding 7).
-    const entry: DebugEntry = { seq: this.seq, at: this.now(), kind, title: scrub(scrubEmbedded(title)).slice(0, 300) };
+    const entry: DebugEntry = { seq: this.seq, at: this.now(), kind, title: scrub(title).slice(0, 300) };
     if (text !== undefined && text !== "") {
       const clean = scrubText(text);
       entry.text = clean.length > DEBUG_MAX_TEXT ? `${clean.slice(0, DEBUG_MAX_TEXT)}… (${clean.length - DEBUG_MAX_TEXT} more characters cut)` : clean;

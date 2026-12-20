@@ -8,10 +8,6 @@ import { sessionHandlers } from "./rpc";
 const APP = { experimental_caller: { kind: "client" } } as never;
 const PLUGIN = { experimental_caller: { kind: "plugin", pluginId: "not-allowed" } } as never;
 
-/** Whether the fake session is paused with no call, for `session.alive`. */
-const serverPaused = { value: false };
-const serverPausedFor = { value: null as "away" | "interruption" | "user" | null };
-
 function setup() {
   const calls: string[] = [];
   const sessions = {
@@ -25,21 +21,19 @@ function setup() {
       return { answerSdp: "answer" };
     },
     end: async () => void calls.push("end"),
-    pause: async (_id: string, reason: string, _pauseId?: string, kind?: string, cue?: boolean, intent?: number) => {
-      calls.push(`pause ${reason}${kind === undefined || kind === "away" ? "" : ` (${kind})`}${cue === true ? " with its cue" : ""}${intent === undefined ? "" : ` #${intent}`}`);
+    pause: async (_id: string, reason: string, _pauseId?: string, kind?: string, cue?: boolean) => {
+      calls.push(`pause ${reason}${kind === undefined || kind === "away" ? "" : ` (${kind})`}${cue === true ? " with its cue" : ""}`);
       return true;
     },
     report: (_id: string, title: string, facts: Record<string, unknown>) => void calls.push(`report ${title} ${JSON.stringify(facts)}`),
-    resume: async (_id: string, sdp: string, threadId?: string | null, intent?: number) => {
-      calls.push(`resume ${sdp}${threadId === undefined ? "" : ` on ${threadId}`}${intent === undefined ? "" : ` #${intent}`}`);
+    resume: async (_id: string, sdp: string) => {
+      calls.push(`resume ${sdp}`);
       return { answerSdp: "answer again" };
     },
     alive: (_id: string, threadId?: string | null) => {
       calls.push(`alive ${threadId}`);
       return true;
     },
-    paused: () => serverPaused.value,
-    pausedFor: () => serverPausedFor.value,
     focus: (_id: string, threadId: string | null) => void calls.push(`focus ${threadId}`),
     current: () => {
       calls.push("current");
@@ -104,7 +98,7 @@ describe("the session RPCs", () => {
   it("serve bb's app, with the thread on its screen", async () => {
     const { calls, handlers } = setup();
     expect(await handlers["session.start"]({ sdp: "v=0 offer", threadId: "thr_a" }, APP)).toEqual({ sessionId: "vp_1", answerSdp: "answer" });
-    expect(await handlers["session.alive"]({ sessionId: "vp_1", threadId: "thr_b" }, APP)).toEqual({ live: true, paused: false });
+    expect(await handlers["session.alive"]({ sessionId: "vp_1", threadId: "thr_b" }, APP)).toEqual({ live: true });
     expect(await handlers["session.focus"]({ sessionId: "vp_1", threadId: null }, APP)).toBeNull();
     expect(await handlers["debug.log"]({ afterSeq: 3 }, APP)).toMatchObject({ sessionId: "vp_1" });
     expect(await handlers["debug.log"]({ afterSeq: 0, sessionId: "vp_0" }, APP)).toMatchObject({ sessionId: "vp_0" });
@@ -142,25 +136,6 @@ describe("the session RPCs", () => {
     expect(await handlers["session.pause"]({ sessionId: "vp_1", reason: "bb left the screen" }, APP)).toEqual({ paused: true });
     expect(await handlers["session.resume"]({ sessionId: "vp_1", sdp: "v=0 offer 2" }, APP)).toEqual({ answerSdp: "answer again" });
     expect(calls).toEqual(["pause bb left the screen", "resume v=0 offer 2"]);
-  });
-
-  // Astra review 2, pass 1, findings 1 and 6.
-  it("take the thread on screen with a resume, and say whether the session is paused here", async () => {
-    const { calls, handlers } = setup();
-    await handlers["session.resume"]({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: "thr_b" }, APP);
-    expect(calls).toEqual(["resume v=0 offer 2 on thr_b"]);
-    serverPaused.value = true;
-    expect(await handlers["session.alive"]({ sessionId: "vp_1" }, APP)).toEqual({ live: true, paused: true });
-    // Why it is paused (astra review 2, pass 2, finding 22), and a rollback that names its call (finding 5).
-    serverPausedFor.value = "away";
-    expect(await handlers["session.alive"]({ sessionId: "vp_1" }, APP)).toEqual({ live: true, paused: true, pausedFor: "away" });
-    serverPaused.value = false;
-    serverPausedFor.value = null;
-    // Each pause and resume goes with its number in the window's order (astra review 2, pass 3, finding 30).
-    await handlers["session.pause"]({ sessionId: "vp_1", reason: "the device could not connect", kind: "user", intent: 3 }, APP);
-    expect(calls.at(-1)).toBe("pause the device could not connect (user) #3");
-    await handlers["session.resume"]({ sessionId: "vp_1", sdp: "v=0 offer 3", threadId: null, intent: 4 }, APP);
-    expect(calls.at(-1)).toBe("resume v=0 offer 3 on null #4");
   });
 
   it("pause for the user's Pause and for an interruption, the older app's word for it included", async () => {

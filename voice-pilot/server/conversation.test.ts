@@ -23,39 +23,13 @@ describe("the conversation a new call is given", () => {
     ]);
   });
 
-  it("leaves out empty words, and cuts a tool's very long answer and says so", () => {
+  it("leaves out empty words and cuts a very long turn", () => {
     const conversation = new Conversation();
     conversation.add({ kind: "user", text: "   " });
-    conversation.add({ kind: "tool", name: "read_reply", args: "{}", output: "x".repeat(TURN_CHARS + 50) });
-    const { items, cut } = conversation.history();
+    conversation.add({ kind: "voice", text: "x".repeat(TURN_CHARS + 50) });
+    const { items } = conversation.history();
     expect(items).toHaveLength(1);
-    expect(items[0]?.content[0]?.text).toContain(`${"x".repeat(TURN_CHARS)}…`);
-    expect(cut).toBe(true);
-  });
-
-  // Astra review 2, pass 1, finding 17: a long dictation lost its end (the correction) at 4,000 characters,
-  // with the budget far from full, and the replay said nothing was cut.
-  it("keeps a long turn whole while the budget has room, its end included", () => {
-    const conversation = new Conversation();
-    const dictation = `${"Rename the login tests and move them. ".repeat(150)}Actually, no: keep their names and only move them.`;
-    expect(dictation.length).toBeGreaterThan(TURN_CHARS + 1_000);
-    conversation.add({ kind: "user", text: dictation });
-    const { items, cut } = conversation.history();
-    expect(items[0]?.content[0]?.text).toBe(dictation);
-    expect(cut).toBe(false);
-  });
-
-  it("cuts a turn longer than the whole budget in the middle, keeping its end, and says so", () => {
-    const conversation = new Conversation();
-    const huge = `START ${"w".repeat(HISTORY_CHARS * 2)} keep only the last one.`;
-    conversation.add({ kind: "user", text: huge });
-    const { items, cut } = conversation.history();
-    const text = items[0]?.content[0]?.text ?? "";
-    expect(text.length).toBeLessThanOrEqual(HISTORY_CHARS);
-    expect(text.startsWith("START ")).toBe(true);
-    expect(text.endsWith("keep only the last one.")).toBe(true);
-    expect(text).toContain("characters left out");
-    expect(cut).toBe(true);
+    expect(items[0]?.content[0]?.text).toBe(`${"x".repeat(TURN_CHARS)}…`);
   });
 
   it("keeps the newest turns that fit, oldest first, and says when older ones were left out", () => {
@@ -66,27 +40,6 @@ describe("the conversation a new call is given", () => {
     const texts = items.map((item) => item.content[0]?.text ?? "");
     expect(texts.join("").length).toBeLessThanOrEqual(HISTORY_CHARS);
     expect(texts.map((text) => Number(text.split(" ")[0]))).toEqual([10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
-  });
-
-  // Astra review 2, pass 2, finding 17: the budget counted raw fields, so eight long tool answers, with each one's
-  // framing, came to more than it. It counts the text the call is given, cut-off notes included.
-  it("keeps what the call is given within the budget, tool framing and cut-off notes included", () => {
-    const conversation = new Conversation();
-    for (let turn = 0; turn < 8; turn += 1) conversation.add({ kind: "tool", name: "read_reply", args: `{"thread_id":"thr_${turn}"}`, output: "x".repeat(3_950) });
-    const tools = conversation.history();
-    expect(tools.items.map((item) => item.content[0]?.text ?? "").join("").length).toBeLessThanOrEqual(HISTORY_CHARS);
-    expect(tools.cut).toBe(true);
-    const spoken = new Conversation();
-    for (let turn = 0; turn < 8; turn += 1) {
-      const ref = spoken.add({ kind: "voice", text: "v".repeat(3_950) });
-      if (ref !== null) spoken.interrupted(ref);
-    }
-    expect(spoken.history().items.map((item) => item.content[0]?.text ?? "").join("").length).toBeLessThanOrEqual(HISTORY_CHARS);
-    // A turn as long as words are kept still fits with its note.
-    const long = new Conversation();
-    const ref = long.add({ kind: "voice", text: "v".repeat(HISTORY_CHARS * 2) });
-    if (ref !== null) long.interrupted(ref);
-    expect(long.history().items).toHaveLength(2);
   });
 
   it("forgets the oldest turns of a long session, and says so even when the rest fits", () => {

@@ -16,26 +16,10 @@ export interface Leg {
   send(event: Record<string, unknown>): boolean;
   /** Hears every event on the data channel until the returned function is called. */
   watch(listener: (event: RealtimeEvent) => void): () => void;
-  /**
-   * Whether the microphone's audio goes out on this leg. A renewal's new leg starts without it and takes it at the
-   * switch, so the two calls never hear the same words (astra review 2, pass 5, finding 42).
-   */
-  useMicrophone(on: boolean): Promise<void>;
   /** The connection's statistics, for the debug log; empty when they cannot be read. */
   stats(): Promise<RTCStatsReport | null>;
-  /** How the play of the reply's stream went, once the leg attached it to the audio element. */
-  playback(): LegPlayback;
   close(): void;
 }
-
-/**
- * The audio element's play of the stream the leg attached: `played` is null until the track came, then whether it
- * played; `refused` names why it did not (`NotAllowedError` off the screen, say).
- */
-export type LegPlayback = { played: boolean | null; refused: string | null };
-
-/** How long a leg may take to connect before it counts as failed. */
-export const CONNECT_TIMEOUT_MS = 20_000;
 
 /** A server event from the data channel. */
 export type RealtimeEvent = { type: string; [key: string]: unknown };
@@ -45,12 +29,9 @@ export async function openLeg(options: {
   audio: HTMLAudioElement;
   onSpeaking(state: Partial<SpeakingState>): void;
   onFailed(): void;
-  /** False: the leg starts without the microphone's audio (`useMicrophone`). */
-  microphone?: boolean;
 }): Promise<Leg> {
   const pc = new RTCPeerConnection();
-  const senders = options.stream.getAudioTracks().map((track) => ({ track, sender: pc.addTrack(track, options.stream) }));
-  if (options.microphone === false) await Promise.all(senders.map(({ sender }) => sender.replaceTrack(null)));
+  for (const track of options.stream.getAudioTracks()) pc.addTrack(track, options.stream);
   const channel = pc.createDataChannel("oai-events");
   const listeners = new Set<(event: RealtimeEvent) => void>();
   channel.onmessage = (message) => {
@@ -68,67 +49,29 @@ export async function openLeg(options: {
     if (type === "output_audio_buffer.started") options.onSpeaking({ voice: true });
     if (type === "output_audio_buffer.stopped" || type === "output_audio_buffer.cleared") options.onSpeaking({ voice: false });
   };
-  const playback: LegPlayback = { played: null, refused: null };
   pc.ontrack = (event) => {
     options.audio.srcObject = event.streams[0] ?? new MediaStream([event.track]);
-    // Kept for the debug log: a resume in the background once got its track and then was refused playback,
-    // and nothing said so (astra review 2, pass 1, finding 13).
-    options.audio.play().then(
-      () => {
-        playback.played = true;
-        playback.refused = null;
-      },
-      (error: unknown) => {
-        playback.played = false;
-        const name = (error as { name?: unknown } | null)?.name;
-        playback.refused = typeof name === "string" ? name.slice(0, 60) : "Error";
-      },
-    );
+    void options.audio.play().catch(() => undefined);
   };
   let failed = false;
   const waiters: { resolve(): void; reject(error: Error): void }[] = [];
-  const failure = () => new Error("The audio connection to OpenAI failed.");
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "connected") for (const waiter of waiters.splice(0)) waiter.resolve();
     if ((pc.connectionState === "failed" || pc.connectionState === "closed") && !failed) {
       failed = true;
-      for (const waiter of waiters.splice(0)) waiter.reject(failure());
+      for (const waiter of waiters.splice(0)) waiter.reject(new Error("The audio connection to OpenAI failed."));
       options.onFailed();
     }
-  };
-  /**
-   * Settles once the peer connects or fails, and within `CONNECT_TIMEOUT_MS`. A peer that failed before anyone
-   * waited had drained an empty list, and the wait never settled: a resume stayed on "Coming back…" (astra review 2,
-   * pass 2, finding 28).
-   */
-  const connected = (): Promise<void> => {
-    if (pc.connectionState === "connected") return Promise.resolve();
-    if (failed || pc.connectionState === "failed" || pc.connectionState === "closed") return Promise.reject(failure());
-    return new Promise((resolve, reject) => {
-      const waiter = {
-        resolve: () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        reject: (error: Error) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      };
-      const timer = setTimeout(() => {
-        const at = waiters.indexOf(waiter);
-        if (at >= 0) waiters.splice(at, 1);
-        reject(new Error(`The audio connection to OpenAI did not connect within ${CONNECT_TIMEOUT_MS / 1000} s.`));
-      }, CONNECT_TIMEOUT_MS);
-      waiters.push(waiter);
-    });
   };
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
   return {
     offer: offer.sdp ?? "",
     accept: (answerSdp) => pc.setRemoteDescription({ type: "answer", sdp: answerSdp }),
-    connected,
+    connected: () =>
+      pc.connectionState === "connected"
+        ? Promise.resolve()
+        : new Promise((resolve, reject) => waiters.push({ resolve, reject })),
     send: (event) => {
       if (channel.readyState !== "open") return false;
       try {
@@ -142,14 +85,9 @@ export async function openLeg(options: {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    useMicrophone: async (on) => {
-      await Promise.all(senders.map(({ track, sender }) => sender.replaceTrack(on ? track : null)));
-    },
     stats: () => pc.getStats().catch(() => null),
-    playback: () => ({ ...playback }),
     close: () => {
       failed = true;
-      for (const waiter of waiters.splice(0)) waiter.reject(new Error("The audio connection was closed."));
       listeners.clear();
       pc.onconnectionstatechange = null;
       channel.close();

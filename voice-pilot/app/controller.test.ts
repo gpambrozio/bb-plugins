@@ -1,29 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const legs: FakeLeg[] = [];
-/** The next legs made fail to connect, when set: SDP or ICE failing after the server made the call. */
-const nextLeg = { fail: null as Error | null, connecting: null as Promise<void> | null };
 const platform = { value: "desktop" };
 
 class FakeLeg {
   offer = `v=0 offer ${legs.length + 1}`;
   closed = false;
-  fail: Error | null = nextLeg.fail;
+  fail: Error | null = null;
   /** Whether its data channel is open: closed unless a test opens it, so only the cue's tests see it used. */
   channelOpen = false;
   readonly sent: Record<string, unknown>[] = [];
   private readonly listeners = new Set<(event: { type: string; [key: string]: unknown }) => void>();
   statsReport: unknown = null;
-  /** Whether the microphone's audio goes out on it. */
-  microphone = true;
-  async useMicrophone(on: boolean): Promise<void> {
-    this.microphone = on;
-  }
-  /** How the leg's own play of its stream went. */
-  playbackState: { played: boolean | null; refused: string | null } = { played: null, refused: null };
-  playback() {
-    return { ...this.playbackState };
-  }
   send(event: Record<string, unknown>): boolean {
     if (!this.channelOpen || this.closed) return false;
     this.sent.push(event);
@@ -46,32 +34,24 @@ class FakeLeg {
   async accept(): Promise<void> {
     if (this.fail !== null) throw this.fail;
   }
-  /** What `connected` waits for first, when a test holds it. */
-  connecting: Promise<void> | null = nextLeg.connecting;
   async connected(): Promise<void> {
-    await this.connecting;
     if (this.fail !== null) throw this.fail;
   }
   close(): void {
     this.closed = true;
   }
-  /** The peer failed, as WebRTC reports it. */
-  onFailed: () => void = () => undefined;
 }
 
 vi.mock("./webrtc", () => ({
-  openLeg: async (options: { onFailed(): void; microphone?: boolean }) => {
+  openLeg: async () => {
     const leg = new FakeLeg();
-    leg.onFailed = options.onFailed;
-    leg.microphone = options.microphone !== false;
     legs.push(leg);
     return leg;
   },
 }));
 vi.mock("./platform", async (original) => ({ ...(await original<typeof import("./platform")>()), voicePlatform: () => platform.value }));
 
-const { ALIVE_EVERY_MS } = await import("../shared/channel");
-const { CALL_AUDIO_REPORT_MS, MIC_MUTED_PAUSE_MS, PAUSE_CUE_INSTRUCTIONS, PAUSE_CUE_MAX_MS, PAUSE_CUE_TAIL_MS, SHELL_TITLE_MAX, VoiceController, legAudioStats, shellTitle } = await import("./controller");
+const { CALL_AUDIO_REPORT_MS, MIC_MUTED_PAUSE_MS, PAUSE_CUE_INSTRUCTIONS, PAUSE_CUE_MAX_MS, PAUSE_CUE_TAIL_MS, VoiceController, legAudioStats } = await import("./controller");
 
 class FakeTrack {
   stopped = false;
@@ -116,8 +96,7 @@ function fakeRpc() {
   const calls: { method: string; input: Record<string, unknown> }[] = [];
   let sessions = 0;
   const renewFails = { value: false };
-  const resume: { fail: Error | null; live: boolean; paused?: boolean; pausedFor?: "away" | "interruption" | "user" } = { fail: null, live: true };
-  let resumes = 0;
+  const resume: { fail: Error | null; live: boolean } = { fail: null, live: true };
   const rpc = {
     call: async (method: string, input: Record<string, unknown>) => {
       calls.push({ method, input });
@@ -128,12 +107,9 @@ function fakeRpc() {
       if (method === "session.renew") return { answerSdp: "renewal answer" };
       if (method === "session.resume") {
         if (resume.fail !== null) throw resume.fail;
-        resumes += 1;
-        return { answerSdp: "resume answer", callRef: `call_${resumes}` };
+        return { answerSdp: "resume answer" };
       }
-      if (method === "session.alive") {
-        return { live: resume.live, ...(resume.paused === undefined ? {} : { paused: resume.paused }), ...(resume.pausedFor === undefined ? {} : { pausedFor: resume.pausedFor }) };
-      }
+      if (method === "session.alive") return { live: resume.live };
       return null;
     },
   };
@@ -162,8 +138,6 @@ const page = {
 
 beforeEach(() => {
   legs.length = 0;
-  nextLeg.fail = null;
-  nextLeg.connecting = null;
   platform.value = "desktop";
   page.visibilityState = "visible";
   page.listeners.clear();
@@ -305,7 +279,7 @@ describe("the voice controller", () => {
 
   it("opens what the voice asks for, from this window, and keeps what it opened for the session card", async () => {
     const asks = pendingMicrophone();
-    const { rpc, calls } = fakeRpc();
+    const { rpc } = fakeRpc();
     const voice = new VoiceController();
     const threads: string[] = [];
     const urls: string[] = [];
@@ -313,23 +287,16 @@ describe("the voice controller", () => {
     voice.talk();
     asks[0]?.resolve(fakeStream().stream);
     await flush();
-    voice.onSignal({ sessionId: "vp_1", type: "open-link", url: "https://github.com/acme/web/pull/20", label: "github.com/acme/web/pull/20", openId: "open_1" });
+    voice.onSignal({ sessionId: "vp_1", type: "open-link", url: "https://github.com/acme/web/pull/20", label: "github.com/acme/web/pull/20" });
     expect(urls).toEqual(["https://github.com/acme/web/pull/20"]);
     expect(voice.snapshot.opened).toEqual({ label: "github.com/acme/web/pull/20", ok: true });
-    voice.onSignal({ sessionId: "vp_1", type: "open-link", url: "https://example.com/blocked", label: "example.com/blocked", openId: "open_2" });
+    voice.onSignal({ sessionId: "vp_1", type: "open-link", url: "https://example.com/blocked", label: "example.com/blocked" });
     expect(voice.snapshot.opened).toEqual({ label: "example.com/blocked", ok: false });
-    // The server hears how each went, and the voice says it opened only then (astra review 2, pass 2, finding 27).
-    expect(calls.filter((call) => call.method === "session.opened").map((call) => call.input)).toEqual([
-      { sessionId: "vp_1", openId: "open_1", ok: true },
-      { sessionId: "vp_1", openId: "open_2", ok: false },
-    ]);
-    voice.onSignal({ sessionId: "vp_1", type: "open", threadId: "thr_a", label: "Fix the login test", openId: "open_9" });
+    voice.onSignal({ sessionId: "vp_1", type: "open", threadId: "thr_a", label: "Fix the login test" });
     expect(threads).toEqual(["thr_a"]);
     expect(voice.snapshot.opened).toEqual({ label: "Fix the login test", ok: true });
-    // A thread shown is answered too (astra review 2, pass 3, finding 27).
-    expect(calls.filter((call) => call.method === "session.opened").at(-1)?.input).toEqual({ sessionId: "vp_1", openId: "open_9", ok: true });
     // Another session's signal opens nothing here.
-    voice.onSignal({ sessionId: "vp_other", type: "open-link", url: "https://example.com/x", label: "example.com/x", openId: "open_3" });
+    voice.onSignal({ sessionId: "vp_other", type: "open-link", url: "https://example.com/x", label: "example.com/x" });
     expect(urls).toHaveLength(2);
     await voice.end("ended by you");
     expect(voice.snapshot.opened).toBeNull();
@@ -349,34 +316,6 @@ describe("the voice controller", () => {
     expect(legs[0]?.closed).toBe(true);
     expect(legs[1]?.closed).toBe(false);
     expect(voice.snapshot.phase).toBe("live");
-    await voice.end("ended by you");
-  });
-
-  // Astra review 2, pass 5, finding 42: both legs sent the microphone until the switch, so one sentence reached both
-  // calls and was answered twice. The new leg takes the microphone only at the switch.
-  it("gives a renewal's new leg the microphone only at the switch", async () => {
-    const { rpc: base } = fakeRpc();
-    let release = () => undefined as void;
-    const rpc = {
-      call: async (method: string, input: Record<string, unknown>) => {
-        if (method === "session.renewed") await new Promise<void>((resolve) => (release = resolve));
-        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
-      },
-    };
-    const asks = pendingMicrophone();
-    const voice = new VoiceController();
-    voice.attach(rpc as never);
-    voice.talk();
-    asks[0]?.resolve(fakeStream().stream);
-    await flush();
-    voice.onSignal({ sessionId: "vp_1", type: "renew" });
-    await flush();
-    expect(legs[1]?.microphone).toBe(false);
-    expect(legs[0]?.closed).toBe(false);
-    release();
-    await flush();
-    expect(legs[0]?.closed).toBe(true);
-    expect(legs[1]?.microphone).toBe(true);
     await voice.end("ended by you");
   });
 
@@ -510,9 +449,9 @@ describe("the window's screen", () => {
     expect(calls.find((call) => call.method === "session.start")?.input).toMatchObject({ threadId: "thr_a" });
     voice.focus("thr_b");
     voice.focus("thr_b");
-    expect(calls.filter((call) => call.method === "session.focus").map((call) => call.input)).toEqual([{ sessionId: "vp_1", threadId: "thr_b", focusSeq: 2 }]);
-    voice.onSignal({ sessionId: "vp_1", type: "open", threadId: "thr_c", openId: "open_1" });
-    voice.onSignal({ sessionId: "vp_other", type: "open", threadId: "thr_d", openId: "open_2" });
+    expect(calls.filter((call) => call.method === "session.focus").map((call) => call.input)).toEqual([{ sessionId: "vp_1", threadId: "thr_b" }]);
+    voice.onSignal({ sessionId: "vp_1", type: "open", threadId: "thr_c" });
+    voice.onSignal({ sessionId: "vp_other", type: "open", threadId: "thr_d" });
     expect(shown).toEqual(["thr_c"]);
     await voice.end("ended by you");
   });
@@ -580,7 +519,7 @@ describe("bb's mobile app leaving the screen", () => {
     asks[0]?.resolve(fakeStream().stream);
     await flush();
     expect(voice.snapshot.phase).toBe("paused");
-    expect(calls.filter((call) => call.method === "session.pause")).toEqual([{ method: "session.pause", input: { sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away", intent: 1 } }]);
+    expect(calls.filter((call) => call.method === "session.pause")).toEqual([{ method: "session.pause", input: { sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away" } }]);
   });
 
   // Astra review pass 3, finding 22: the server's answer to the app's own pause came after bb was back, and
@@ -596,7 +535,7 @@ describe("bb's mobile app leaving the screen", () => {
     await flush();
     expect(voice.snapshot.phase).toBe("live");
     // A pause the server made on its own still pauses.
-    voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "the user paused", kind: "user" });
+    voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "the connection to OpenAI was lost" });
     expect(voice.snapshot.phase).toBe("paused");
   });
 
@@ -609,13 +548,13 @@ describe("bb's mobile app leaving the screen", () => {
     expect(voice.active).toBe(true);
     expect(tracks[0]?.stopped).toBe(true);
     expect(legs[0]?.closed).toBe(true);
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away", intent: 1 });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away" });
     expect(calls.some((call) => call.method === "session.end")).toBe(false);
 
     page.show("visible");
     await flush();
     expect(voice.snapshot.phase).toBe("live");
-    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: null, intent: 2, focusSeq: 0 });
+    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2" });
     // A new microphone stream, muted as it was.
     expect(tracks).toHaveLength(2);
     expect(tracks[1]?.enabled).toBe(false);
@@ -651,7 +590,7 @@ describe("bb's mobile app leaving the screen", () => {
 
   it("follows the server when it paused the session, and ends a paused one on End", async () => {
     const { voice, calls } = await live("mobile");
-    voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "paused by you", kind: "user" });
+    voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "the app stopped answering" });
     expect(voice.snapshot.phase).toBe("paused");
     expect(calls.some((call) => call.method === "session.pause")).toBe(false);
     voice.toggle();
@@ -701,9 +640,6 @@ function fakeWindow(globals: Record<string, unknown> = {}) {
       for (const listener of listeners.get("bbshell:audio-interruption") ?? []) listener({ detail: { ended } } as unknown as Event);
     },
     listening: (type: string) => listeners.get(type)?.size ?? 0,
-    fire(type: string, event: Record<string, unknown>) {
-      for (const listener of listeners.get(type) ?? []) listener(event as unknown as Event);
-    },
   };
   vi.stubGlobal("window", target);
   return target;
@@ -788,12 +724,11 @@ describe("an interruption taking the microphone", () => {
       reason: "a call or another app took the microphone",
       pauseId: "pause_1",
       kind: "interruption",
-      intent: 1,
     });
     page.show("visible");
     await flush();
     expect(voice.snapshot.phase).toBe("live");
-    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2", threadId: null, intent: 2, focusSeq: 0 });
+    expect(calls.find((call) => call.method === "session.resume")?.input).toEqual({ sessionId: "vp_1", sdp: "v=0 offer 2" });
     // The new microphone is watched in turn.
     expect(tracks[1]?.watched).toBe(3);
     await voice.end("ended by you");
@@ -903,7 +838,7 @@ describe("without bb shell: bb's own iOS app and browsers", () => {
     page.show("hidden");
     await flush();
     expect(voice.snapshot.phase).toBe("paused");
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away", intent: 1 });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "bb left the screen", pauseId: "pause_1", kind: "away" });
     // An interruption's end picks up only a pause for an interruption.
     window.interruption(true);
     await flush();
@@ -965,7 +900,7 @@ describe("the Pause button", () => {
     voice.pauseByUser();
     expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user" });
     expect(tracks[0]?.stopped).toBe(true);
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused by you", pauseId: "pause_1", kind: "user", intent: 1 });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused by you", pauseId: "pause_1", kind: "user" });
     // Leaving the screen and coming back does not undo the user's own pause.
     page.show("hidden");
     page.show("visible");
@@ -1185,7 +1120,7 @@ describe("the setting: a headphone mute press pauses the session", () => {
     press(media, false);
     tracks[0]?.fire("mute");
     expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user", muted: false });
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused from your headphones", pauseId: "pause_1", kind: "user", intent: 1 });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused from your headphones", pauseId: "pause_1", kind: "user" });
     expect(legs[0]?.closed).toBe(true);
     expect(tracks[0]).toMatchObject({ stopped: false, enabled: false });
     // The shell keeps the capture's mute, so the next press is an unmute.
@@ -1248,35 +1183,6 @@ describe("the setting: a headphone mute press pauses the session", () => {
     press(media, true);
     expect(voice.snapshot).toMatchObject({ phase: "live", muted: false });
     await voice.end("ended by you");
-  });
-
-  // Astra review 2, pass 2, finding 29: a press pause holds the microphone; the plugin turned off while the server's
-  // End was missed left it held, with its heartbeat and handlers, until the page closed.
-  it("lets a held microphone, the heartbeat and the headphone handlers go once the overlay is removed for good", async () => {
-    bbShell();
-    const media = fakeMediaSession(WEBKIT);
-    const { voice, calls, tracks } = await liveIn("mobile", media);
-    const unmount = voice.mounted();
-    voice.setPressPauses(true);
-    press(media, false);
-    expect(tracks[0]).toMatchObject({ stopped: false, enabled: false });
-    // Unmounted and mounted again at once, as React checks effects: nothing goes.
-    unmount();
-    const again = voice.mounted();
-    vi.advanceTimersByTime(0);
-    expect(tracks[0]?.stopped).toBe(false);
-    expect(voice.snapshot.phase).toBe("paused");
-    again();
-    vi.advanceTimersByTime(0);
-    await flush();
-    expect(tracks[0]?.stopped).toBe(true);
-    expect(voice.snapshot.phase).toBe("idle");
-    expect(media.handlers.get("togglemicrophone") ?? null).toBeNull();
-    expect(calls.filter((call) => call.method === "session.end").map((call) => call.input)).toEqual([{ sessionId: "vp_1", reason: "Voice Pilot stopped in the window holding the call" }]);
-    const beats = asks(calls, "session.alive");
-    vi.advanceTimersByTime(10 * 60_000);
-    await flush();
-    expect(asks(calls, "session.alive")).toBe(beats);
   });
 
   it("on, Resume on the card picks a press pause up on the held microphone, and the shell's unmute echo changes nothing", async () => {
@@ -1427,7 +1333,7 @@ describe("the voice's \"Pausing\" as the user pauses", () => {
     ]);
     expect(PAUSE_CUE_INSTRUCTIONS).toContain('exactly one word, "Pausing"');
     // The server keeps the call up for it, and the session is paused there as here.
-    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused by you", pauseId: "pause_1", kind: "user", intent: 1, cue: true });
+    expect(calls.find((call) => call.method === "session.pause")?.input).toEqual({ sessionId: "vp_1", reason: "paused by you", pauseId: "pause_1", kind: "user", cue: true });
     expect(leg.closed).toBe(false);
 
     // The end of what was cut is not the cue's.
@@ -1617,698 +1523,5 @@ describe("the window's audio, reported a few seconds into a call", () => {
   it("reads only audio from the statistics, and nothing when there are none", () => {
     expect(legAudioStats(null)).toEqual({ stats: null });
     expect(legAudioStats(new Map([["a", { type: "outbound-rtp", kind: "audio", packetsSent: Number.NaN }]]) as unknown as RTCStatsReport)).toEqual({ outPackets: null });
-  });
-});
-
-describe("astra review 2, pass 1", () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  // Finding 1: the thread on screen changed while paused, and the resumed call's first tool used the old one.
-  it("tells the server the thread on screen while paused, and with the resume's offer", async () => {
-    const { voice, calls } = await liveIn("desktop");
-    voice.focus("thr_a");
-    voice.pauseByUser();
-    voice.focus("thr_b");
-    expect(calls.filter((call) => call.method === "session.focus").map((call) => call.input.threadId)).toEqual(["thr_a", "thr_b"]);
-    await voice.resume();
-    await flush();
-    expect(calls.find((call) => call.method === "session.resume")?.input).toMatchObject({ threadId: "thr_b" });
-    await voice.end("ended by you");
-  });
-
-  /** A Talk whose start the test releases, with every microphone answered at once. */
-  async function connecting() {
-    platform.value = "desktop";
-    const tracks: FakeTrack[] = [];
-    vi.stubGlobal("navigator", {
-      mediaDevices: {
-        getUserMedia: async () => {
-          const { track, stream } = fakeStream();
-          tracks.push(track);
-          return stream;
-        },
-      },
-    });
-    const { rpc: base, calls } = fakeRpc();
-    let release = () => undefined as void;
-    const rpc = {
-      call: async (method: string, input: Record<string, unknown>) => {
-        if (method === "session.start") await new Promise<void>((resolve) => (release = resolve));
-        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
-      },
-    };
-    const voice = new VoiceController();
-    voice.attach(rpc as never);
-    voice.talk();
-    await flush();
-    expect(voice.snapshot.phase).toBe("connecting");
-    return { voice, calls, tracks, release: async () => (release(), await flush()) };
-  }
-
-  // Finding 4: the microphone lost while the start was on its way was dropped, and the session went live and deaf.
-  it("pauses, once the call is up, for a microphone that ended while it was being made", async () => {
-    const { voice, calls, tracks, release } = await connecting();
-    (tracks[0] as unknown as { readyState: string }).readyState = "ended";
-    tracks[0]?.fire("ended");
-    await release();
-    expect(voice.snapshot.phase).toBe("paused");
-    expect(voice.snapshot.pausedBy).toBe("interruption");
-    expect(calls.find((call) => call.method === "session.pause")?.input).toMatchObject({ sessionId: "vp_1", reason: "the microphone stopped", kind: "interruption" });
-    await voice.end("ended by you");
-  });
-
-  it("pauses, once the call is up, for a microphone the system kept muted while it was being made", async () => {
-    const { voice, calls, tracks, release } = await connecting();
-    tracks[0]?.fire("mute");
-    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS);
-    expect(voice.snapshot.phase).toBe("connecting");
-    await release();
-    expect(voice.snapshot.phase).toBe("paused");
-    expect(calls.find((call) => call.method === "session.pause")?.input).toMatchObject({ reason: "a call or another app took the microphone", kind: "interruption" });
-    await voice.end("ended by you");
-  });
-
-  // Finding 5: the server made the resumed call and the device could not connect; the server kept it live.
-  it("puts the session back to paused on the server when the device cannot connect to the resumed call", async () => {
-    const { voice, calls } = await liveIn("desktop");
-    voice.pauseByUser();
-    nextLeg.fail = new Error("ICE failed");
-    await voice.resume();
-    await flush();
-    expect(voice.snapshot.phase).toBe("paused");
-    expect(voice.snapshot.pausedBy).toBe("user");
-    expect(voice.snapshot.note).toContain("Tap Resume to try again");
-    const pauses = calls.filter((call) => call.method === "session.pause").map((call) => call.input);
-    expect(pauses).toHaveLength(2);
-    expect(pauses[1]).toMatchObject({ sessionId: "vp_1", kind: "user", reason: "the device could not connect to the new call" });
-    // The server's answer to that pause is this window's own: it changes nothing.
-    voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "x", pauseId: pauses[1]?.pauseId as string });
-    expect(voice.snapshot.note).toContain("Tap Resume to try again");
-    nextLeg.fail = null;
-    await voice.end("ended by you");
-  });
-
-  it("does not tell the server of a pause when the resume never reached it", async () => {
-    const { voice, calls, resume } = await liveIn("desktop");
-    voice.pauseByUser();
-    resume.fail = new Error("bb is unreachable");
-    await voice.resume();
-    await flush();
-    expect(voice.snapshot.phase).toBe("paused");
-    expect(calls.filter((call) => call.method === "session.pause")).toHaveLength(1);
-    await voice.end("ended by you");
-  });
-
-  // Finding 6: a pause or an end the window missed left the two apart.
-  it("pauses a live window the server paused while the signal was lost", async () => {
-    const { voice, calls, resume } = await liveIn("mobile");
-    resume.paused = true;
-    resume.pausedFor = "user";
-    vi.advanceTimersByTime(ALIVE_EVERY_MS);
-    await flush();
-    expect(voice.snapshot.phase).toBe("paused");
-    expect(voice.snapshot.pausedBy).toBe("user");
-    expect(calls.some((call) => call.method === "session.pause")).toBe(false);
-    resume.paused = undefined;
-    resume.pausedFor = undefined;
-    await voice.end("ended by you");
-  });
-
-  it("ends a press-paused window, and lets its held microphone go, when the server ended the session meanwhile", async () => {
-    const shell = bbShell();
-    const media = fakeMediaSession(["play", "pause", "hangup", "togglemicrophone"]);
-    const { voice, tracks, resume } = await liveIn("mobile", media);
-    voice.setPressPauses(true);
-    media.handlers.get("togglemicrophone")?.({ action: "togglemicrophone", isActivating: false });
-    expect(voice.snapshot.phase).toBe("paused");
-    expect(tracks[0]?.stopped).toBe(false);
-    resume.live = false;
-    vi.advanceTimersByTime(ALIVE_EVERY_MS);
-    await flush();
-    expect(voice.snapshot.phase).toBe("idle");
-    expect(tracks[0]?.stopped).toBe(true);
-    expect(shell.told.at(-1)).toMatchObject({ state: "ended" });
-  });
-
-  it("asks where the session stands on coming back to the screen, and pauses the server again when it missed the pause", async () => {
-    const { voice, calls, resume } = await liveIn("desktop");
-    voice.pauseByUser();
-    resume.paused = false;
-    const asked = calls.filter((call) => call.method === "session.alive").length;
-    page.show("visible");
-    await flush();
-    expect(calls.filter((call) => call.method === "session.alive").length).toBe(asked + 1);
-    expect(calls.filter((call) => call.method === "session.pause")).toHaveLength(2);
-    expect(calls.filter((call) => call.method === "session.pause")[1]?.input).toMatchObject({ kind: "user" });
-    expect(voice.snapshot.phase).toBe("paused");
-    resume.paused = undefined;
-    await voice.end("ended by you");
-  });
-
-  // Finding 11: a long title made the shell refuse the whole report; a page restored from the back-forward cache
-  // was never told again.
-  it("bounds the title the shell is told, and tells the shell again when the page comes back from the cache", async () => {
-    expect(shellTitle("x".repeat(300))).toHaveLength(SHELL_TITLE_MAX);
-    expect(shellTitle(null)).toBe("Voice Pilot");
-    expect(shellTitle("  ")).toBe("Voice Pilot");
-    const shell = bbShell();
-    const { voice } = await liveIn("mobile");
-    voice.focus("thr_a");
-    voice.titled("thr_a", "t".repeat(500));
-    expect(String(shell.told.at(-1)?.title).length).toBeLessThanOrEqual(SHELL_TITLE_MAX);
-    const told = shell.told.length;
-    shell.window.fire("pageshow", { persisted: false });
-    expect(shell.told).toHaveLength(told);
-    shell.window.fire("pageshow", { persisted: true });
-    expect(shell.told).toHaveLength(told + 1);
-    expect(shell.told.at(-1)).toEqual(shell.told.at(-2));
-    await voice.end("ended by you");
-    expect(shell.window.listening("pageshow")).toBe(0);
-  });
-
-  // Finding 12: the end of an interruption, off the screen, started a call that could not be heard there.
-  it("waits for the screen to pick up an interrupted session where nothing keeps audio going off it", async () => {
-    const window = fakeWindow({});
-    const { voice, calls, tracks } = await liveIn("mobile");
-    tracks[0]?.fire("ended");
-    expect(voice.snapshot.phase).toBe("paused");
-    page.visibilityState = "hidden";
-    window.interruption(true);
-    await flush();
-    expect(voice.snapshot.phase).toBe("paused");
-    expect(calls.some((call) => call.method === "session.resume")).toBe(false);
-    page.show("visible");
-    await flush();
-    expect(voice.snapshot.phase).toBe("live");
-    await voice.end("ended by you");
-  });
-
-  // Finding 13: the play that mattered, of the stream the leg attached, went unreported, and renewals not at all.
-  it("reports the leg's own play of its stream, and a renewal's leg", async () => {
-    const { voice, calls } = await liveIn("desktop");
-    (legs[0] as FakeLeg).playbackState = { played: false, refused: "NotAllowedError" };
-    vi.advanceTimersByTime(CALL_AUDIO_REPORT_MS);
-    await flush();
-    const reports = () => calls.filter((call) => call.method === "session.report" && call.input.what === "call-audio").map((call) => call.input.facts as Record<string, unknown>);
-    expect(reports()[0]).toMatchObject({ why: "start", trackPlayed: false, trackPlayRefused: "NotAllowedError" });
-    voice.onSignal({ sessionId: "vp_1", type: "renew" });
-    await flush();
-    (legs[1] as FakeLeg).playbackState = { played: true, refused: null };
-    vi.advanceTimersByTime(CALL_AUDIO_REPORT_MS);
-    await flush();
-    expect(reports()[1]).toMatchObject({ why: "renew", trackPlayed: true, trackPlayRefused: null });
-    await voice.end("ended by you");
-  });
-});
-
-describe("astra review 2, pass 2", () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-    nextLeg.fail = null;
-  });
-
-  /** A live session whose RPCs `held` wait for the test to answer them. */
-  async function liveHeld(client: "mobile" | "desktop", held: string[]) {
-    const harness = await liveIn(client);
-    const waiting = new Map<string, () => void>();
-    const base = harness.rpc as unknown as { call(method: string, input: Record<string, unknown>): Promise<unknown> };
-    const call = base.call;
-    base.call = async (method, input) => {
-      if (held.includes(method)) await new Promise<void>((resolve) => waiting.set(method, resolve));
-      return call(method, input);
-    };
-    return { ...harness, answer: async (method: string) => (waiting.get(method)?.(), await flush()) };
-  }
-
-  // Findings 5 and 30 (pass 3): a pause that reached the server after a later Resume's call connected hung that call
-  // up. Every pause and resume goes with its number, in the order this window asked, rollbacks and retries included.
-  it("numbers every pause and resume it asks for, the rollback of a failed resume included", async () => {
-    const { voice, calls } = await liveIn("desktop");
-    voice.pauseByUser();
-    nextLeg.fail = new Error("ICE failed");
-    await voice.resume();
-    await flush();
-    nextLeg.fail = null;
-    await voice.resume();
-    await flush();
-    expect(voice.snapshot.phase).toBe("live");
-    const asked = calls.filter((call) => call.method === "session.pause" || call.method === "session.resume").map((call) => [call.method, call.input.intent, call.input.reason ?? null]);
-    expect(asked).toEqual([
-      ["session.pause", 1, "paused by you"],
-      ["session.resume", 2, null],
-      ["session.pause", 3, "the device could not connect to the new call"],
-      ["session.resume", 4, null],
-    ]);
-    await voice.end("ended by you");
-  });
-
-  // Finding 6: a heartbeat sent live, answered "paused" after a pause and a resume had brought the window back to
-  // live, closed the resume's new leg.
-  it("ignores a heartbeat's answer from before a pause and a resume", async () => {
-    const { voice, calls, resume, answer } = await liveHeld("mobile", ["session.alive"]);
-    // A heartbeat goes out live, and its answer is slow.
-    vi.advanceTimersByTime(ALIVE_EVERY_MS);
-    await flush();
-    // Meanwhile a pause and a resume: the window is live again, on a new leg.
-    voice.pauseByUser();
-    await voice.resume();
-    await flush();
-    expect(voice.snapshot.phase).toBe("live");
-    calls.splice(0);
-    // The old answer comes: the server had the session paused when it read it.
-    resume.paused = true;
-    resume.pausedFor = "user";
-    await answer("session.alive");
-    expect(voice.snapshot.phase).toBe("live");
-    expect(legs.at(-1)?.closed).toBe(false);
-    expect(calls.filter((call) => call.method === "session.pause")).toEqual([]);
-    resume.paused = undefined;
-    resume.pausedFor = undefined;
-    await voice.end("ended by you");
-  });
-
-  // Finding 20: a thread opened while the start was on its way reached the server only at the next heartbeat.
-  it("tells the server the thread on screen once the start answers, before the call is live", async () => {
-    platform.value = "desktop";
-    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => fakeStream().stream } });
-    const { rpc: base, calls } = fakeRpc();
-    let release = () => undefined as void;
-    let liveAtFocus: string | null = null;
-    const voice = new VoiceController();
-    const rpc = {
-      call: async (method: string, input: Record<string, unknown>) => {
-        if (method === "session.start") await new Promise<void>((resolve) => (release = resolve));
-        if (method === "session.focus") liveAtFocus = voice.snapshot.phase;
-        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
-      },
-    };
-    voice.attach(rpc as never);
-    voice.focus("thr_a");
-    voice.talk();
-    await flush();
-    voice.focus("thr_b");
-    expect(calls.filter((call) => call.method === "session.focus")).toEqual([]);
-    release();
-    await flush();
-    expect(voice.snapshot.phase).toBe("live");
-    expect(calls.find((call) => call.method === "session.start")?.input).toMatchObject({ threadId: "thr_a" });
-    expect(calls.filter((call) => call.method === "session.focus").map((call) => call.input)).toEqual([{ sessionId: "vp_1", threadId: "thr_b", focusSeq: 2 }]);
-    expect(liveAtFocus).toBe("connecting");
-    await voice.end("ended by you");
-  });
-
-  // Finding 21: a microphone another app muted for three seconds during a slow start, and released before it ended,
-  // still paused the session once live.
-  it("stays live when the microphone the system muted during the start is back before the call is up", async () => {
-    platform.value = "desktop";
-    const tracks: FakeTrack[] = [];
-    vi.stubGlobal("navigator", {
-      mediaDevices: {
-        getUserMedia: async () => {
-          const { track, stream } = fakeStream();
-          tracks.push(track);
-          return stream;
-        },
-      },
-    });
-    const { rpc: base, calls } = fakeRpc();
-    let release = () => undefined as void;
-    const rpc = {
-      call: async (method: string, input: Record<string, unknown>) => {
-        if (method === "session.start") await new Promise<void>((resolve) => (release = resolve));
-        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
-      },
-    };
-    const voice = new VoiceController();
-    voice.attach(rpc as never);
-    voice.talk();
-    await flush();
-    tracks[0]?.fire("mute");
-    vi.advanceTimersByTime(MIC_MUTED_PAUSE_MS);
-    tracks[0]?.fire("unmute");
-    release();
-    await flush();
-    expect(voice.snapshot.phase).toBe("live");
-    expect(calls.filter((call) => call.method === "session.pause")).toEqual([]);
-    await voice.end("ended by you");
-  });
-
-  // Finding 22: back on the screen, the window learned the server had paused it for its absence and stopped there:
-  // the visibility event that would have picked it up had already run.
-  it("picks a session the server paused for its absence up on the same return, and leaves the user's own pause", async () => {
-    const away = await liveIn("mobile");
-    away.resume.paused = true;
-    away.resume.pausedFor = "away";
-    page.show("visible");
-    await flush();
-    expect(away.voice.snapshot.phase).toBe("live");
-    expect(away.calls.filter((call) => call.method === "session.resume")).toHaveLength(1);
-    expect(away.calls.filter((call) => call.method === "session.pause")).toEqual([]);
-    away.resume.paused = undefined;
-    away.resume.pausedFor = undefined;
-    await away.voice.end("ended by you");
-
-    const own = await liveIn("mobile");
-    own.resume.paused = true;
-    own.resume.pausedFor = "user";
-    page.show("visible");
-    await flush();
-    expect(own.voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user" });
-    expect(own.calls.filter((call) => call.method === "session.resume")).toEqual([]);
-    own.resume.paused = undefined;
-    own.resume.pausedFor = undefined;
-    await own.voice.end("ended by you");
-  });
-});
-
-describe("astra review 2, pass 3", () => {
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-    nextLeg.fail = null;
-  });
-
-  // Finding 22: the server's absence pause, broadcast as the phone came back, paused the window after its visibility
-  // event had run, and its heartbeat's answer was set aside; the phone stayed paused on screen.
-  it("picks up an absence pause the server broadcasts while the window is on screen, and leaves the user's own", async () => {
-    const away = await liveIn("mobile");
-    away.voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "the app stopped answering", kind: "away" });
-    await flush();
-    expect(away.voice.snapshot.phase).toBe("live");
-    expect(away.calls.filter((call) => call.method === "session.resume")).toHaveLength(1);
-    await away.voice.end("ended by you");
-
-    const own = await liveIn("mobile");
-    own.voice.onSignal({ sessionId: "vp_1", type: "state", state: "paused", reason: "paused by you", kind: "user" });
-    await flush();
-    expect(own.voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "user" });
-    expect(own.calls.filter((call) => call.method === "session.resume")).toEqual([]);
-    await own.voice.end("ended by you");
-  });
-
-  // Finding 20: when telling the server about a thread opened during the start failed, the call went live on the
-  // thread of before.
-  it("does not go live when the server cannot be told the thread on screen, and offers Talk again", async () => {
-    platform.value = "desktop";
-    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => fakeStream().stream } });
-    const { rpc: base, calls } = fakeRpc();
-    let release = () => undefined as void;
-    const rpc = {
-      call: async (method: string, input: Record<string, unknown>) => {
-        if (method === "session.start") await new Promise<void>((resolve) => (release = resolve));
-        if (method === "session.focus") throw new Error("bb is unreachable");
-        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
-      },
-    };
-    const voice = new VoiceController();
-    voice.attach(rpc as never);
-    voice.focus("thr_a");
-    voice.talk();
-    await flush();
-    voice.focus("thr_b");
-    release();
-    await flush();
-    expect(voice.snapshot.phase).toBe("idle");
-    expect(voice.snapshot.note).toContain("which thread is on screen");
-    expect(calls.find((call) => call.method === "session.end")?.input).toMatchObject({ sessionId: "vp_1" });
-    expect(legs.at(-1)?.closed).toBe(true);
-  });
-
-  // Finding 32: a phone call can mute the microphone and fail the peer together; within the three-second mute wait,
-  // the failure ended the session, with nothing left to pick up.
-  it("pauses for the interruption, not ends, when the peer fails while the system holds the microphone", async () => {
-    const { voice, calls, tracks } = await liveIn("mobile");
-    tracks[0]?.fire("mute");
-    legs[0]?.onFailed();
-    await flush();
-    expect(voice.snapshot).toMatchObject({ phase: "paused", pausedBy: "interruption" });
-    expect(calls.some((call) => call.method === "session.end")).toBe(false);
-    expect(calls.find((call) => call.method === "session.pause")?.input).toMatchObject({ kind: "interruption" });
-    await voice.end("ended by you");
-    // With the microphone working, a failed peer still ends it.
-    const plain = await liveIn("desktop");
-    legs.at(-1)?.onFailed();
-    await flush();
-    expect(plain.voice.snapshot.phase).toBe("idle");
-    expect(plain.calls.find((call) => call.method === "session.end")?.input).toMatchObject({ reason: "the audio connection dropped" });
-  });
-});
-
-describe("astra review 2, pass 4", () => {
-  // Finding 20: the card waited for the server to have the thread on screen, but the microphone was on as soon as the
-  // leg connected, so "stop this thread", said while a Talk connected after a move to another thread, stopped the
-  // thread of before. The same on Resume.
-  it("keeps the microphone off until the server has the thread on screen, at Talk and at Resume", async () => {
-    platform.value = "desktop";
-    const tracks: FakeTrack[] = [];
-    vi.stubGlobal("navigator", {
-      mediaDevices: {
-        getUserMedia: async () => {
-          const { track, stream } = fakeStream();
-          tracks.push(track);
-          return stream;
-        },
-      },
-    });
-    const { rpc: base } = fakeRpc();
-    let startGate: (() => void) | null = null;
-    let focusGate: (() => void) | null = null;
-    const resumeGate: { hold: boolean; release?: () => void } = { hold: false };
-    const rpc = {
-      call: async (method: string, input: Record<string, unknown>) => {
-        if (method === "session.start") await new Promise<void>((resolve) => (startGate = resolve));
-        if (method === "session.focus") await new Promise<void>((resolve) => (focusGate = resolve));
-        if (method === "session.resume" && resumeGate.hold) await new Promise<void>((resolve) => (resumeGate.release = resolve));
-        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
-      },
-    };
-    const voice = new VoiceController();
-    voice.attach(rpc as never);
-    voice.focus("thr_a");
-    voice.talk();
-    await flush();
-    voice.focus("thr_b");
-    (startGate as (() => void) | null)?.();
-    await flush();
-    // Connected, the server not yet told about B: nothing the user says reaches the call.
-    expect(voice.snapshot.phase).toBe("connecting");
-    expect(focusGate).not.toBeNull();
-    expect(tracks[0]?.enabled).toBe(false);
-    // Unmuting meanwhile does not switch it on early.
-    voice.toggleMute();
-    voice.toggleMute();
-    expect(tracks[0]?.enabled).toBe(false);
-    (focusGate as (() => void) | null)?.();
-    await flush();
-    expect(voice.snapshot.phase).toBe("live");
-    expect(tracks[0]?.enabled).toBe(true);
-
-    voice.pauseByUser();
-    focusGate = null;
-    resumeGate.hold = true;
-    const resuming = voice.resume();
-    await flush();
-    voice.focus("thr_c");
-    resumeGate.release?.();
-    await flush();
-    expect(voice.snapshot.phase).toBe("resuming");
-    expect(tracks).toHaveLength(2);
-    expect(tracks[1]?.enabled).toBe(false);
-    (focusGate as (() => void) | null)?.();
-    await flush();
-    expect(voice.snapshot.phase).toBe("live");
-    expect(tracks[1]?.enabled).toBe(true);
-    await resuming;
-    await voice.end("ended by you");
-  });
-
-  // Pass 5, finding 40: once live, a move to another thread whose report failed left the microphone on, and "stop this
-  // thread" stopped the thread of before. The microphone is off until the server has the new thread, by its report or
-  // the next heartbeat, and an older report does not undo that.
-  it("switches the microphone off on a move until the server has the new thread, then on again", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    try {
-      platform.value = "desktop";
-      const tracks: FakeTrack[] = [];
-      vi.stubGlobal("navigator", {
-        mediaDevices: {
-          getUserMedia: async () => {
-            const { track, stream } = fakeStream();
-            tracks.push(track);
-            return stream;
-          },
-        },
-      });
-      const { rpc: base, calls } = fakeRpc();
-      const failing = { focus: false };
-      const rpc = {
-        call: async (method: string, input: Record<string, unknown>) => {
-          if (method === "session.focus" && failing.focus) {
-            calls.push({ method, input });
-            throw new Error("bb is unreachable");
-          }
-          return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
-        },
-      };
-      const voice = new VoiceController();
-      voice.attach(rpc as never);
-      voice.focus("thr_a");
-      voice.talk();
-      await flush();
-      expect(voice.snapshot.phase).toBe("live");
-      expect(tracks[0]?.enabled).toBe(true);
-      failing.focus = true;
-      voice.focus("thr_b");
-      await flush();
-      expect(voice.snapshot.phase).toBe("live");
-      expect(tracks[0]?.enabled).toBe(false);
-      // The heartbeat carries the move, and its answer switches the microphone back on.
-      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS);
-      await flush();
-      expect(calls.filter((call) => call.method === "session.alive").at(-1)?.input).toMatchObject({ threadId: "thr_b", focusSeq: 2 });
-      expect(tracks[0]?.enabled).toBe(true);
-      await voice.end("ended by you");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  // Pass 5, finding 41: a Resume overtaken by a newer one took the newer one's hold off its microphone, and the newer
-  // one went live, unmuted, with its microphone switched off.
-  it("lets an overtaken Resume leave the newer one's microphone alone", async () => {
-    const { voice, calls } = await liveIn("mobile");
-    const asks = pendingMicrophone();
-    voice.pauseByUser();
-    const first = voice.resume();
-    await flush();
-    voice.pause("bb left the screen");
-    const second = voice.resume();
-    await flush();
-    // The older microphone comes just after the newer one, while the newer Resume is still connecting.
-    const newer = fakeStream();
-    const older = fakeStream();
-    asks[1]?.resolve(newer.stream);
-    asks[0]?.resolve(older.stream);
-    await Promise.all([first, second]);
-    await flush();
-    expect(voice.snapshot).toMatchObject({ phase: "live", muted: false });
-    expect(newer.track.enabled).toBe(true);
-    expect(older.track.stopped).toBe(true);
-    expect(calls.filter((call) => call.method === "session.resume")).toHaveLength(1);
-    await voice.end("ended by you");
-  });
-});
-
-describe("astra review 2, pass 6", () => {
-  /** A controller whose rpc runs `hook` first, for each call. */
-  function withRpc(hook: (method: string, input: Record<string, unknown>) => Promise<void> | void) {
-    platform.value = "desktop";
-    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => fakeStream().stream } });
-    const { rpc: base, calls } = fakeRpc();
-    const rpc = {
-      call: async (method: string, input: Record<string, unknown>) => {
-        await hook(method, input);
-        return (base as { call(method: string, input: Record<string, unknown>): Promise<unknown> }).call(method, input);
-      },
-    };
-    const voice = new VoiceController();
-    voice.attach(rpc as never);
-    return { voice, calls };
-  }
-
-  // Finding 47: a Talk ended while it asked the server which thread is on screen kept asking for ever: bb answers for
-  // a session it no longer has, and the controller, no longer holding it, let each answer go.
-  it("stops asking which thread is on screen once the Talk that asked has ended", async () => {
-    let startGate = () => undefined as void;
-    const focusGates: (() => void)[] = [];
-    const { voice, calls } = withRpc(async (method) => {
-      if (method === "session.start") await new Promise<void>((resolve) => (startGate = resolve));
-      if (method === "session.focus") await new Promise<void>((resolve) => focusGates.push(resolve));
-    });
-    voice.focus("thr_a");
-    voice.talk();
-    await flush();
-    voice.focus("thr_b");
-    startGate();
-    await flush();
-    expect(focusGates).toHaveLength(1);
-    await voice.end("ended by you");
-    for (let answer = 0; answer < 3; answer += 1) {
-      focusGates.at(-1)?.();
-      await flush();
-    }
-    expect(calls.filter((call) => call.method === "session.focus")).toHaveLength(1);
-    expect(voice.snapshot.phase).toBe("idle");
-  });
-
-  // Finding 48: A, then B, then A again while Talk connected; the server had the newest, A, and the report of B failing
-  // late still ended the Talk.
-  it("goes live when an older report of the thread on screen fails after a newer one was taken", async () => {
-    let startGate = () => undefined as void;
-    let failB = () => undefined as void;
-    const { voice } = withRpc(async (method, input) => {
-      if (method === "session.start") await new Promise<void>((resolve) => (startGate = resolve));
-      if (method === "session.focus" && input.threadId === "thr_b") {
-        await new Promise<void>((resolve) => (failB = resolve));
-        throw new Error("bb is unreachable");
-      }
-    });
-    voice.focus("thr_a");
-    voice.talk();
-    await flush();
-    voice.focus("thr_b");
-    startGate();
-    await flush();
-    voice.focus("thr_a");
-    await flush();
-    failB();
-    await flush();
-    expect(voice.snapshot.phase).toBe("live");
-    expect(voice.snapshot.note ?? "").not.toContain("which thread is on screen");
-    await voice.end("ended by you");
-  });
-
-  // Pass 7, finding 48: a move after the session was made and before its leg connected sent the same report twice,
-  // from the move and from the start; the move's was taken, and the start's failing ended the Talk all the same.
-  it("goes live when a report the server already took fails the second time it is sent", async () => {
-    let connect = () => undefined as void;
-    nextLeg.connecting = new Promise<void>((resolve) => (connect = resolve));
-    let reports = 0;
-    let takeFirst = () => undefined as void;
-    let failSecond = () => undefined as void;
-    const { voice, calls } = withRpc(async (method) => {
-      if (method !== "session.focus") return;
-      const report = ++reports;
-      if (report === 1) await new Promise<void>((resolve) => (takeFirst = resolve));
-      if (report === 2) {
-        await new Promise<void>((resolve) => (failSecond = resolve));
-        throw new Error("bb is unreachable");
-      }
-    });
-    voice.focus("thr_a");
-    voice.talk();
-    await flush();
-    voice.focus("thr_b");
-    await flush();
-    connect();
-    await flush();
-    expect(reports).toBe(2);
-    takeFirst();
-    await flush();
-    failSecond();
-    await flush();
-    expect(voice.snapshot.phase).toBe("live");
-    expect(calls.some((call) => call.method === "session.end")).toBe(false);
-    await voice.end("ended by you");
   });
 });

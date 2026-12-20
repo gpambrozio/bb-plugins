@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { DEBUG_MAX_ENTRIES, DEBUG_MAX_TEXT, type DebugEntry, DebugLog, scrub, scrubText } from "./debug-log";
+import { DEBUG_MAX_ENTRIES, DEBUG_MAX_TEXT, DebugLog, scrub, scrubText } from "./debug-log";
 
 describe("the debug log", () => {
   it("numbers and times each entry, in order", () => {
@@ -75,29 +75,6 @@ describe("the debug log", () => {
   // Astra review pass 5, finding 26: a quoted Set-Cookie value ended the header's match at its first quote, and a
   // JSON "Cookie" field was no secret-named field. A credential header's value is taken whole, quoted or not, and
   // anything under a credential-named key goes, whatever it holds.
-  it("keeps no value under a secret-named key, whatever its JSON type (astra review 2, pass 1, finding 7)", () => {
-    const structured = scrubText(JSON.stringify({ user: "sam", password: 482915, db_password: 7731, api_key: 90210123, token: true, secret: null, card: { passwd: 4417 } }));
-    for (const value of ["482915", "7731", "90210123", "4417"]) expect(structured).not.toContain(value);
-    expect(JSON.parse(structured)).toMatchObject({ user: "sam", password: "[redacted]", token: "[redacted]", secret: null });
-    // Inside a reply's text, as a tool's answer carries it.
-    const embedded = scrubText(`Here is the config: {"password": 482915, "port": 8080}`);
-    expect(embedded).not.toContain("482915");
-    expect(embedded).toContain("8080");
-  });
-
-  it("keeps no value under a secret-named key in an entry's title either (astra review 2, pass 2, finding 7)", () => {
-    const kept: DebugEntry[] = [];
-    const sink = { begin: () => {}, append: (_id: string, entry: DebugEntry) => kept.push(entry), drop: () => {}, end: () => {} };
-    const log = new DebugLog("s", 0, () => 0, sink);
-    const answer = `"{"password": 482915, "port": 8080}"`;
-    log.add("question", `Answered "Fix the login test": ${answer}`, answer);
-    const [entry] = log.page(0).entries;
-    expect(entry?.title).not.toContain("482915");
-    expect(entry?.title).toContain("8080");
-    expect(entry?.text).not.toContain("482915");
-    expect(kept[0]?.title).not.toContain("482915");
-  });
-
   it("keeps no cookie, quoted or not, in text or under a key of structured data", () => {
     expect(scrub('Set-Cookie: "session=c00k1e-a; Path=/; HttpOnly"')).toBe("Set-Cookie: [redacted]");
     expect(scrub("set-cookie: 'sid=c00k1e-b'")).toBe("set-cookie: [redacted]");

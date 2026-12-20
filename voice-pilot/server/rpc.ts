@@ -74,7 +74,7 @@ const REPORT_TITLES = {
 } as const;
 
 export function sessionHandlers(
-  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "report" | "alive" | "paused" | "pausedFor" | "muted" | "opened" | "focus" | "current" | "debugPage" | "debugSessions">,
+  sessions: Pick<VoiceSessions, "start" | "renew" | "renewed" | "end" | "pause" | "resume" | "report" | "alive" | "muted" | "focus" | "current" | "debugPage" | "debugSessions">,
   hooks: HooksRpcPort,
 ): Omit<ExperimentalPluginRpcHandlersWithContext<typeof rpcContract>, PromptMethods> {
   return {
@@ -100,40 +100,32 @@ export function sessionHandlers(
       await sessions.end(sessionId, reason);
       return null;
     },
-    "session.pause": async ({ sessionId, reason, pauseId, kind, interruption, cue, intent }, ctx) => {
+    "session.pause": async ({ sessionId, reason, pauseId, kind, interruption, cue }, ctx) => {
       requireApp(ctx?.experimental_caller);
       // `interruption` is the app's older word for an interruption's pause, from before `kind`.
-      return { paused: await sessions.pause(sessionId, reason, pauseId, kind ?? (interruption === true ? "interruption" : "away"), cue === true, intent) };
+      return { paused: await sessions.pause(sessionId, reason, pauseId, kind ?? (interruption === true ? "interruption" : "away"), cue === true) };
     },
     "session.report": async ({ sessionId, what, facts }, ctx) => {
       requireApp(ctx?.experimental_caller);
       sessions.report(sessionId, REPORT_TITLES[what], facts);
       return null;
     },
-    "session.resume": async ({ sessionId, sdp, threadId, intent, focusSeq }, ctx) => {
+    "session.resume": async ({ sessionId, sdp }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      return sessions.resume(sessionId, sdp, threadId, intent, focusSeq);
+      return sessions.resume(sessionId, sdp);
     },
-    "session.alive": async ({ sessionId, threadId, muted, focusSeq }, ctx) => {
+    "session.alive": async ({ sessionId, threadId, muted }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      const live = sessions.alive(sessionId, threadId, muted, focusSeq);
-      if (!live) return { live };
-      const pausedFor = sessions.pausedFor(sessionId);
-      return { live, paused: sessions.paused(sessionId), ...(pausedFor === null ? {} : { pausedFor }) };
+      return { live: sessions.alive(sessionId, threadId, muted) };
     },
     "session.muted": async ({ sessionId, muted }, ctx) => {
       requireApp(ctx?.experimental_caller);
       sessions.muted(sessionId, muted);
       return null;
     },
-    "session.opened": async ({ sessionId, openId, ok }, ctx) => {
+    "session.focus": async ({ sessionId, threadId }, ctx) => {
       requireApp(ctx?.experimental_caller);
-      sessions.opened(sessionId, openId, ok);
-      return null;
-    },
-    "session.focus": async ({ sessionId, threadId, focusSeq }, ctx) => {
-      requireApp(ctx?.experimental_caller);
-      sessions.focus(sessionId, threadId, focusSeq);
+      sessions.focus(sessionId, threadId);
       return null;
     },
     "session.current": async (_input, ctx) => {

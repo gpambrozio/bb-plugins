@@ -180,19 +180,10 @@ export interface ReplyLink {
   text?: string;
 }
 
-/**
- * A URL as compared with another, parsed: the scheme and host in lower case and an empty path as "/", and the
- * path, query and fragment exactly as written. Lower-casing up to the first slash once took a root URL's query
- * with it, and trimming every trailing slash merged distinct routes, so two different links became one number
- * (astra review 2, pass 1, finding 10).
- */
+/** A URL as compared with another: no trailing slash, the scheme and host in lower case. */
 function comparable(url: string): string {
-  const trimmed = url.trim();
-  try {
-    return new URL(trimmed).href;
-  } catch {
-    return trimmed;
-  }
+  const trimmed = url.trim().replace(/\/+$/u, "");
+  return trimmed.replace(/^[a-z]+:\/\/[^/]+/iu, (head) => head.toLowerCase());
 }
 
 /** Numbers each distinct link once, for a whole session: "[link N]" in the text. */
@@ -253,26 +244,6 @@ const THREAD_MENTION = /@thread:(thr_[A-Za-z0-9]+)(?:#msg=(\d+))?/gu;
 /** A thread mention (`@thread:thr_…`) as a link: bb opens it as the thread. */
 export function threadLink(threadId: string, message?: string): string {
   return `bb:thread/${threadId}${message === undefined ? "" : `#msg=${message}`}`;
-}
-
-/** The most a link's `linkBrief` takes. */
-export const LINK_BRIEF_MAX = 80;
-
-/**
- * Where a link goes, in brief, for the voice to name it by ("the login pull request"): its site and path, never the
- * whole address, which stays in the session's `LinkList` for `open_link` to open by number. Four links with long
- * download addresses once made one tool result too large to page (astra review 2, pass 3, finding 35).
- */
-export function linkBrief(url: string): string {
-  if (url.startsWith("bb:thread/")) return "a bb thread";
-  let where = url;
-  try {
-    const parsed = new URL(url);
-    if (parsed.host !== "") where = `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`;
-  } catch {
-    // Named as it is written, cut short.
-  }
-  return where.length > LINK_BRIEF_MAX ? `${where.slice(0, LINK_BRIEF_MAX - 1)}…` : where;
 }
 
 /** Plain text with its URLs and thread mentions replaced by numbered links. */

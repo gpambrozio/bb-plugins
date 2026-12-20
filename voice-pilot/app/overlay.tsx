@@ -260,8 +260,6 @@ export function VoicePill() {
       ),
     [rpc, machine, navigate],
   );
-  // Removed for good, the controller lets its call and microphone go (`VoiceController.mounted`).
-  useEffect(() => voice.mounted(), []);
   useEffect(() => voice.setPressPauses(pressPauses), [pressPauses]);
   useEffect(() => {
     voice.focus(threadId ?? null);

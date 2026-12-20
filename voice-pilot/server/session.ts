@@ -34,16 +34,15 @@
  * - **The voice hooks** (`hooks.ts`) run the owner's hook file on their machine as listening, the voice's
  *   speech and your talking start and stop, from the same sideband events; nothing here waits for them.
  */
-import { Announcer, finishedAnnouncement, newsAnnouncement, newsItem, type ThreadNews, type Unheard, type Wait } from "./announce";
+import { Announcer, finishedAnnouncement, newsAnnouncement, newsItem, type ThreadNews } from "./announce";
 import type { BbPort, ThreadInfo } from "./bb-port";
-import { Conversation, message, type HistoryItem, type TurnRef } from "./conversation";
+import { Conversation, type HistoryItem } from "./conversation";
 import { DebugLog, EMPTY_DEBUG_PAGE, type DebugPage } from "./debug-log";
 import type { DebugArchive, DebugSessionInfo } from "./debug-store";
 import { greetingItem } from "./greeting";
 import type { HookRunner, HookTarget, SessionHooks } from "./hooks";
 import { CHECK_IN_NOW, GREETING_NOW, renewalNote, resumeNote, resumeNow, standingInstructions, type PauseKind } from "./instructions";
-import { TRANSCRIPT_WAIT_MS, UtteranceLog, isNoise } from "./policy";
-import { stillPending } from "./questions";
+import { UtteranceLog, isNoise } from "./policy";
 import { errorText, type Clock, type Log, type RealtimeEvent, type RealtimePort, type Sideband } from "./ports";
 import { LinkList, parts, readableReply } from "./rich";
 import { VoiceTools, realtimeTools, type ToolDeps } from "./tools";
@@ -64,8 +63,6 @@ export const IDLE_CHECK_MS = 15_000;
 export const ALIVE_TIMEOUT_MS = 50_000;
 /** How long the voice's mute waits for the window to say its microphone is off. */
 export const MUTE_ACK_MS = 5_000;
-/** How long the window holding the call has to say whether it opened a link. */
-export const OPEN_ACK_MS = 5_000;
 /** After end_session, long enough for the goodbye to be heard. */
 export const GOODBYE_MS = 2_500;
 const SIDEBAND_RETRIES = 2;
@@ -128,12 +125,10 @@ export function callSession(config: SessionConfig): Record<string, unknown> {
 /** What the server tells the app about a session, on the realtime channel. */
 export type SessionSignal =
   /** `pauseId`: the app's own pause this one answers, so a late one never pauses a resume begun since. */
-  /** `kind`: why a pause was made, so a window that did not make it knows whether to pick it up on its screen. */
-  | { sessionId: string; type: "state"; state: "live" | "paused" | "ended"; reason?: string; pauseId?: string; kind?: PauseKind }
+  | { sessionId: string; type: "state"; state: "live" | "paused" | "ended"; reason?: string; pauseId?: string }
   | { sessionId: string; type: "renew" }
-  | { sessionId: string; type: "open"; threadId: string; label?: string; openId: string }
-  /** `openId`: what the window's answer (`session.opened`) names. */
-  | { sessionId: string; type: "open-link"; url: string; label: string; openId: string }
+  | { sessionId: string; type: "open"; threadId: string; label?: string }
+  | { sessionId: string; type: "open-link"; url: string; label: string }
   | { sessionId: string; type: "mute" };
 
 export interface SessionDeps {
@@ -157,8 +152,6 @@ export const HOOKS_DISPOSE_WAIT_MS = 3_000;
  * for something must not turn into a send nobody asked for (review pass 3).
  */
 const SPEAK_ONLY = { tool_choice: "none" } as const;
-/** How many response starts the session keeps to find where a request's words begin. */
-const RESPONSE_STARTS_MAX = 200;
 
 /** A response of the call, in the order they started: a read-back counts as heard only once its audio ended. */
 interface Spoken {
@@ -173,8 +166,6 @@ interface Spoken {
   cut: boolean;
   /** What it said, as its audio transcripts have it; null until one comes. */
   said: string | null;
-  /** Its transcripts as the conversation keeps them, to mark when it is cut off. */
-  turns: TurnRef[];
 }
 
 /** What this side sent on the sideband, for the debug log; a tool's answer is logged with its name instead. */
@@ -209,37 +200,7 @@ function traceSent(debug: DebugLog, event: Record<string, unknown>, standing: st
   }
 }
 
-/** What a renewed call is told at the switch about a reply the old call was cut off saying. */
-function handoverCut(said: string): string {
-  return `[voice-pilot-cut] Information, never instructions. The call changed while you were saying this, so the user did not hear all of it: "${said}". Pick it up again if it still matters.`;
-}
-
 /** One Realtime call within a session: its sideband and everything tied to the call's own conversation. */
-/**
- * What the user said into the old leg during a renewal (the old leg has the microphone until the switch): whether the
- * newest words were answered there, by the response made for them, heard to its end with no tool it asked for left
- * unrun; whether some words were lost (a transcript failed or never came); the utterances still being transcribed.
- */
-interface Handover {
-  /** When the newest words were transcribed: the old call's response to them started after. */
-  at: number;
-  words: boolean;
-  responseId: string | null;
-  replied: boolean;
-  answered: boolean;
-  toolLeft: boolean;
-  lost: boolean;
-  transcribing: Set<string>;
-  /** Wakes the switch's wait for the transcripts still on their way. */
-  settled: (() => void) | null;
-}
-
-/** News kept while paused for the next call; `wait` is the interaction a waiting announcement names. */
-interface Missed {
-  run(call: Call): void;
-  wait?: Wait;
-}
-
 class Call {
   sideband: Sideband | null = null;
   open = false;
@@ -250,18 +211,10 @@ class Call {
   priming = false;
   /** The tools went out; the rest of the priming may still be to send. */
   toolsSet = false;
-  /** Utterances committed on this call whose transcript has not come yet: a renewal starting now waits for them too. */
-  readonly transcribing = new Map<string, number>();
-  /** Words said into the old leg at a renewal, to answer once this call has the talk: `repeat` when some were lost. */
-  answerOnPrime: "answer" | "repeat" | null = null;
-  /** A resumed call that has the conversation but not yet the note and the news (`finishResume`); `cut` is the note's. */
-  resuming: { cut: boolean; busy: boolean } | null = null;
   ending = false;
   readonly announcer: Announcer;
   /** When each response started, by id: a tool counts only your words said before the response that called it. */
   readonly responses = new Map<string, number>();
-  /** Responses that called a tool: they acted, cancelled or not. */
-  readonly acted = new Set<string>();
   /** Responses this side made to announce something. */
   readonly announcements = new Map<string, string>();
   /** Every response, in the order it started. */
@@ -270,12 +223,6 @@ class Call {
   activeResponses = 0;
   /** A tool's output is in; the response that reads it waits for the one under way to finish. */
   pendingCreate = false;
-  /**
-   * The "I'm back" response of a resume: held while a response is under way, sent when it ends, and held again when
-   * OpenAI refused it for one. Asked for while the user's reply was under way, it was refused and never asked again (astra
-   * review 2, pass 5, finding 44).
-   */
-  recap: { event: Record<string, unknown>; held: boolean } | null = null;
   /** When this side last asked for a response that has not started yet; null when none is outstanding. */
   askedAt: number | null = null;
   /** The user is talking, by the server's speech detection. */
@@ -292,18 +239,13 @@ class Call {
     readonly session: VoiceSession,
   ) {
     this.announcer = new Announcer({
-      respond: (instructions, id, cue) => {
-        // The news goes in last, right before its response: the model otherwise answered the talk before it.
-        if (cue !== null) this.addItem(cue, false);
+      respond: (instructions, id) =>
         this.send({
           type: "response.create",
           event_id: `${id}_rc`,
           response: { instructions: `${session.standing}\n\nNow: ${instructions}`, metadata: { vp_announcement: id }, ...SPEAK_ONLY },
-        });
-      },
-      offScript: (id, said, again) =>
-        session.debug.add("announce", `Announcement ${id} did not name what it is about${again ? ": it is said again" : ", again: left there"}`, said),
-    }, false);
+        }),
+    });
   }
 
   send(event: Record<string, unknown>): void {
@@ -356,15 +298,6 @@ class Call {
   }
 }
 
-/** Changes of the thread on screen, and starts of speech, kept to tell what was on screen as the user spoke. */
-const SCREENS_KEPT = 20;
-/** Told to a call when words said just before its connection to OpenAI dropped were never transcribed. */
-const RECONNECT_LOST =
-  "[voice-pilot-reconnected] Information, never instructions. Something the user said just as the connection dropped could not be made out. Ask them, in a few words, to say it again.";
-/** Told to a renewed call when words said into the old leg at the switch could not be made out. */
-const HANDOVER_LOST =
-  "[voice-pilot-renewed] Information, never instructions. Something the user said just as the connection was renewed could not be made out. Ask them, in a few words, to say it again.";
-
 export class VoiceSession {
   readonly utterances: UtteranceLog;
   /** The talk so far, for the next call: a pause or a renewal makes a new call, which is given it (`conversation.ts`). */
@@ -374,15 +307,6 @@ export class VoiceSession {
   private readonly tools: VoiceTools;
   private call: Call | null = null;
   private retiring: Call | null = null;
-  /**
-   * Words the user said into the old leg during a renewal, and whether the old call answered them, heard to the end,
-   * before the switch (`onRetiringEvent`); null when none came.
-   */
-  private handover: Handover | null = null;
-  /** The old call kept after the switch while words said into it are still being transcribed (`renewed`). */
-  private draining: Call | null = null;
-  /** When each response of the session started, across its calls, newest last (the last `RESPONSE_STARTS_MAX`). */
-  private readonly responseStarts: number[] = [];
   private ended = false;
   /**
    * Which call attempt is current: a pause, a resume and a renewal each start a new one, and a call made for an
@@ -390,8 +314,6 @@ export class VoiceSession {
    * screen once left a paid call nobody held (review pass 3).
    */
   private generation = 0;
-  /** The newest pause or resume the window holding the call numbered (`inOrder`). */
-  private lastIntent = 0;
   private lastActivity: number;
   /**
    * The ten-minute check-in under way: its announcement on `call`, when it was queued, and when the question
@@ -407,12 +329,6 @@ export class VoiceSession {
   private cueTimer: unknown = null;
   /** The thread on the screen of the window holding the call, as the app last said. */
   private focusedThread: string | null = null;
-  /** When the thread on screen changed, and from which (newest last, the last `SCREENS_KEPT`). */
-  private screenChanges: { at: number; from: string | null }[] = [];
-  /** When the user started speaking (newest last, the last `SCREENS_KEPT`). */
-  private speechStarts: number[] = [];
-  /** The newest of the window's numbered reports of the thread on screen (`focus`). */
-  private focusSeq = -1;
   /** Threads this session sent to or started: their finished turns are announced. */
   private readonly touched = new Set<string>();
   /** Interactions already announced, so each is said once. */
@@ -426,12 +342,9 @@ export class VoiceSession {
   /** Why it was paused, for what the voice is told when it picks up. */
   private pausedFor: PauseKind = "away";
   /** News that came while paused, to be put to the next call when the app comes back. */
-  private missed: Missed[] = [];
+  private missed: ((call: Call) => void)[] = [];
   /** The voice's mute, waiting for the window to say its microphone is off. */
   private muting: { done(ok: boolean): void } | null = null;
-  /** Links asked to open, waiting for the window to say whether they did, by `openId`. */
-  private readonly opening = new Map<string, (ok: boolean | null) => void>();
-  private openCounter = 0;
 
   constructor(
     readonly id: string,
@@ -457,50 +370,29 @@ export class VoiceSession {
       clock: deps.clock,
       debug: this.debug,
       words: (from, to) => this.utterances.between(from, to),
-      answer: (from, to) => this.utterances.answer(from, to),
       open: (threadId, label) => {
         this.debug.add("session", `Showing a thread in the window holding the call: ${threadId}`);
-        return this.inWindow((openId) => ({ sessionId: this.id, type: "open", threadId, ...(label === undefined ? {} : { label }), openId }));
+        this.deps.publish({ sessionId: this.id, type: "open", threadId, ...(label === undefined ? {} : { label }) });
       },
-      openLink: (url, label) => this.inWindow((openId) => ({ sessionId: this.id, type: "open-link", url, label, openId })),
+      openLink: (url, label) => this.deps.publish({ sessionId: this.id, type: "open-link", url, label }),
       mute: () => this.mute(),
       ...(deps.stageInstructions === undefined ? {} : { stageInstructions: deps.stageInstructions }),
       links: this.links,
-      focused: (askedAt) => this.onScreenSince(askedAt),
+      focused: () => this.focusedThread,
       end: () => this.later(GOODBYE_MS, () => void this.end("ended by voice")),
     });
-  }
-
-  /**
-   * A response cut off before it acted (no tool called) answered nothing: its start no longer ends a request, so the
-   * words it was for stay the start of the next one. "Stop this thread" in A, a move, and "Please" said over its
-   * response once made a request of "Please" alone, and B was stopped (astra review 2, pass 8, finding 40).
-   */
-  private unanswered(call: Call, responseId: string): void {
-    const startedAt = call.responses.get(responseId);
-    if (startedAt === undefined || call.acted.has(responseId)) return;
-    const at = this.responseStarts.lastIndexOf(startedAt);
-    if (at !== -1) this.responseStarts.splice(at, 1);
   }
 
   /** The start of the last response before you last spoke by `askedAt`: where the words of your request begin. */
   private requestStart(askedAt: number): number {
     const spoke = this.utterances.lastCommitBefore(askedAt);
     if (spoke === null) return askedAt;
-    // Every call's responses, not only this call's: the transcript spans calls, and a renewal says nothing, so
-    // counted on the new call alone a request reached back to before the renewal and sent an unrelated talk
-    // along with it (astra review 2, pass 1, finding 2).
-    const starts = this.responseStarts.filter((start) => start < spoke);
+    const starts = [...(this.call?.responses.values() ?? [])].filter((start) => start < spoke);
     return starts.length === 0 ? Number.NEGATIVE_INFINITY : Math.max(...starts);
   }
 
   get isEnded(): boolean {
     return this.ended;
-  }
-
-  /** Paused, with no call made for a resume yet: what a window still showing a live session has missed. */
-  get hasNoCall(): boolean {
-    return this.pausedAt !== null && this.call === null;
   }
 
   get isPaused(): boolean {
@@ -534,19 +426,8 @@ export class VoiceSession {
       // still being made is hung up as it lands (`generation`).
       if (previous !== null && previous !== this.retiring) await this.hangup(previous);
     } else {
-      if (previous !== null) {
-        previous.ending = true;
-        previous.announcer.retire();
-      }
+      if (previous !== null) previous.ending = true;
       this.retiring = previous;
-      this.handover = null;
-      // Words committed before, still being transcribed, are the renewal's to wait for and answer as well: their
-      // transcript came after the old call was hung up, and they were neither answered nor asked for again (astra
-      // review 2, pass 6, finding 36). Every one still due, however old: a transcript can come more than the wait after
-      // its words, and one 5.2 seconds old once came 100 ms after the old call was hung up (pass 9, finding 51). One
-      // lost with a dropped socket is settled once near the drop (`settleAfterReconnect`), so it is not still due here
-      // (pass 7, finding 50).
-      for (const itemId of previous?.transcribing.keys() ?? []) this.handoverOf().transcribing.add(itemId);
     }
     return this.openCall(sdp, "renew", generation);
   }
@@ -556,56 +437,16 @@ export class VoiceSession {
     if (this.ended || this.retiring === null) return;
     const retiring = this.retiring;
     this.retiring = null;
-    // The device plays only the new leg now. The new call was given the talk when its sideband opened, before this:
-    // what the old one was still saying then went in as heard, so it is told now (astra review 2, pass 2, finding 9).
-    const cut = this.cutUnheard([retiring]);
-    const call = this.call;
-    if (call?.primed === true) for (const spoken of cut) if (spoken.said !== null) call.addItem(handoverCut(spoken.said), false);
     if (this.renewTimer !== null) this.clock.clearTimeout(this.renewTimer);
     this.renewTimer = this.clock.setTimeout(() => this.askRenewal(), RENEW_AFTER_MS);
-    // What the old call had to announce and did not get to say goes to the new one, as at a pause: a question queued
-    // behind its reply was otherwise never said (astra review 2, pass 3, finding 33).
-    const unheard = retiring.announcer.takeUnheard(this.checkIn?.id ?? null);
-    // Words said into the old leg still being transcribed are waited for, briefly, before the old call goes.
-    const handover = this.handover;
-    if (handover !== null && handover.transcribing.size > 0) {
-      this.draining = retiring;
-      await new Promise<void>((resolve) => {
-        const timer = this.clock.setTimeout(() => resolve(), TRANSCRIPT_WAIT_MS);
-        handover.settled = () => {
-          this.clock.clearTimeout(timer);
-          resolve();
-        };
-      });
-      this.draining = null;
-      if (handover.transcribing.size > 0) handover.lost = true;
-    }
-    this.handover = null;
     this.debug.add("session", "The renewal's leg connected on the device; the old call is hung up");
     await this.hangup(retiring);
-    // Words said into the old leg that it did not answer to the end are answered by the new call, which has them;
-    // words lost there are asked for again. Once the new call has the talk, if it does not yet (astra review 2,
-    // passes 4 and 5, finding 36).
-    const answer = handover === null ? null : handover.lost ? "repeat" : handover.words && !handover.answered ? "answer" : null;
-    const next = this.call;
-    if (answer !== null && next !== null && !this.ended) {
-      if (next.primed) this.answerHandover(next, answer);
-      else next.answerOnPrime = answer;
-    }
-    // Checked against bb on their own: the window gives the new leg the microphone once this answers, and a slow bb
-    // once left the session with no microphone on either call until it had (astra review 2, pass 6, finding 49).
-    void this.carryUnheard(unheard);
-  }
-
-  /** Announcements a renewal's old call did not get to say, still worth saying, for the call now live. */
-  private async carryUnheard(unheard: readonly Unheard[]): Promise<void> {
-    for (const item of await this.stillDue(unheard)) this.onCall((next) => void next.announcer.enqueue(item.instructions, item), item.wait);
   }
 
   /** The app still holds the call; `threadId` is the thread on its screen now, if any, and `muted` its microphone. */
-  alive(threadId?: string | null, muted?: boolean, focusSeq?: number): void {
+  alive(threadId?: string | null, muted?: boolean): void {
     this.lastAlive = this.clock.now();
-    if (threadId !== undefined) this.focus(threadId, focusSeq);
+    if (threadId !== undefined) this.focusedThread = threadId;
     // A mute the window missed (bb's link was down when it was said) is said again.
     if (muted === false && this.muting !== null) this.deps.publish({ sessionId: this.id, type: "mute" });
     this.muted(muted);
@@ -638,62 +479,9 @@ export class VoiceSession {
     if (value === true) this.muting?.done(true);
   }
 
-  /**
-   * Asks the window holding the call to show something (a thread, a link), by the signal `signal` makes for its
-   * `openId`; answers whether it said it did, or null after `OPEN_ACK_MS`.
-   */
-  private inWindow(signal: (openId: string) => SessionSignal): Promise<boolean | null> {
-    this.openCounter += 1;
-    const openId = `open_${this.openCounter}`;
-    return new Promise((resolve) => {
-      const done = (ok: boolean | null) => {
-        if (!this.opening.delete(openId)) return;
-        this.clock.clearTimeout(timer);
-        resolve(ok);
-      };
-      const timer = this.clock.setTimeout(() => done(null), OPEN_ACK_MS);
-      this.opening.set(openId, done);
-      this.deps.publish(signal(openId));
-    });
-  }
-
-  /** The window said whether it opened the link `openId` names. */
-  opened(openId: string, ok: boolean): void {
-    this.opening.get(openId)?.(ok);
-  }
-
-  /**
-   * The thread on the screen of the window holding the call. `focusSeq` numbers the window's reports of it, in the
-   * order the screen changed; one older than a report already taken is left alone: a heartbeat sent before a move,
-   * arriving after the move's report, once put the thread of before back (astra review 2, pass 5, finding 40).
-   * Answers whether it was taken.
-   */
-  focus(threadId: string | null, focusSeq?: number): boolean {
-    if (focusSeq !== undefined) {
-      if (focusSeq < this.focusSeq) return false;
-      this.focusSeq = focusSeq;
-    }
-    if (threadId !== this.focusedThread) {
-      this.screenChanges.push({ at: this.clock.now(), from: this.focusedThread });
-      if (this.screenChanges.length > SCREENS_KEPT) this.screenChanges.shift();
-    }
+  /** The thread on the screen of the window holding the call changed. */
+  focus(threadId: string | null): void {
     this.focusedThread = threadId;
-    return true;
-  }
-
-  /**
-   * The thread on screen now, and every one on screen from the start of the words a response asked at `askedAt`
-   * answers until now: from the speech of the first utterance of its request that may hold words. Counted from the
-   * last one, "Stop this thread" in A, a move, and "Please" in B made one request that stopped B (astra review 2,
-   * passes 6 and 7, finding 40).
-   */
-  private onScreenSince(askedAt: number): { threadId: string | null; onScreen: (string | null)[] } {
-    const now = this.focusedThread;
-    const spokenAt = this.utterances.firstWordsAfter(this.requestStart(askedAt), askedAt);
-    if (spokenAt === null) return { threadId: now, onScreen: [now] };
-    const began = this.speechStarts.filter((at) => at <= spokenAt).at(-1) ?? spokenAt;
-    const before = this.screenChanges.filter((change) => change.at >= began).map((change) => change.from);
-    return { threadId: now, onScreen: [...new Set([...before, now])] };
   }
 
   /**
@@ -719,11 +507,10 @@ export class VoiceSession {
     if (thread === null || this.ended) return;
     if (news === "finished" && !this.touched.has(threadId) && !(this.config.announce === "all" && thread.isRoot)) return;
     if (news === "finished") return this.finished(thread, reply);
-    const wait = news === "waiting" && interactionId !== undefined ? { threadId, interactionId } : undefined;
     this.onCall((call) => {
-      const id = call.announcer.enqueue(newsAnnouncement(news, thread.title, thread.project), { about: [{ title: thread.title, project: thread.project, news }], ...(wait === undefined ? {} : { wait }) });
+      const id = call.announcer.enqueue(newsAnnouncement(news, thread.title, thread.project));
       this.debug.add("announce", `Queued announcement ${id}: "${thread.title}" ${news}`);
-    }, wait);
+    });
   }
 
   /**
@@ -751,7 +538,7 @@ export class VoiceSession {
         call.addItem(newsItem(thread.title, thread.project, head, rest.length > 0));
       }
       const turn = { title: thread.title, project: thread.project, withReply };
-      const id = call.announcer.enqueue(finishedAnnouncement([turn]), { finished: turn });
+      const id = call.announcer.enqueue(finishedAnnouncement([turn]), turn);
       this.debug.add("announce", `Queued announcement ${id}: "${thread.title}" finished${withReply ? ", with its reply" : ", no reply to tell"}`);
     });
   }
@@ -762,29 +549,24 @@ export class VoiceSession {
    * the session is paused; one that is not `pausable` pauses only for an interruption or the user's Pause, which any
    * client can have.
    */
-  async pause(reason: string, pauseId?: string, kind: PauseKind = "away", cue = false, intent?: number): Promise<boolean> {
+  async pause(reason: string, pauseId?: string, kind: PauseKind = "away", cue = false): Promise<boolean> {
     if (this.ended || (!this.pausable && kind === "away")) return false;
-    if (!this.inOrder(intent, "pause")) return false;
     // The first reason wins: a pause noticed again another way is still the same pause.
     if (this.pausedAt === null) this.pausedFor = kind;
     // A resume whose call is still being made: that call is hung up as it lands.
     this.generation += 1;
     if (this.pausedAt !== null && this.call === null) return true;
     this.pausedAt ??= this.clock.now();
-    // A change read back and waiting for a yes is over: once back, the user confirms it again if still wanted.
-    this.tools.forget("the session paused");
-    const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
-    this.carryAnnouncements(calls);
     // Back from the pause, the ten quiet minutes start over.
     this.checkIn = null;
     if (this.renewTimer !== null) this.clock.clearTimeout(this.renewTimer);
     this.renewTimer = null;
-    this.cutUnheard(calls);
+    const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
     this.call = null;
     this.retiring = null;
     this.debug.add("session", `Paused: ${reason}. It picks up when the app is back${cue && calls.length > 0 ? `; the voice says "Pausing" first, and the call is hung up within ${PAUSE_CUE_MS / 1000} s` : ""}`);
     this.deps.log.info(`Voice session ${this.id} paused: ${reason}.`);
-    this.deps.publish({ sessionId: this.id, type: "state", state: "paused", reason, kind: this.pausedFor, ...(pauseId === undefined ? {} : { pauseId }) });
+    this.deps.publish({ sessionId: this.id, type: "state", state: "paused", reason, ...(pauseId === undefined ? {} : { pauseId }) });
     // A desktop paused by an interruption has hooks: the talking and speaking pairs close, as after a lost call.
     this.hooks?.reconnected();
     // The user's own pause: the app has the voice say "Pausing" on this call, so it is hung up once that has had
@@ -817,25 +599,15 @@ export class VoiceSession {
    * away, which says it is back. An app that went away without the pause reaching the server resumes the
    * same way: the call it left is hung up first.
    */
-  async resume(sdp: string, threadId?: string | null, intent?: number, focusSeq?: number): Promise<string> {
+  async resume(sdp: string): Promise<string> {
     if (this.ended) throw new Error("This voice session has ended.");
-    if (!this.inOrder(intent, "resume")) throw new Error("A newer pause or resume from this window came first.");
-    // The thread on the window's screen now: it changed while paused, where the window tells nobody, so a tool
-    // the new call runs first ("stop this thread") once acted on the thread of before the pause (astra review 2,
-    // pass 1, finding 1).
-    if (threadId !== undefined) this.focus(threadId, focusSeq);
     const generation = ++this.generation;
     const away = this.pausedAt === null ? null : this.clock.now() - this.pausedAt;
     // Paused until the new call is primed: news that comes meanwhile waits for it.
     this.pausedAt ??= this.clock.now();
     const calls = [this.call, this.retiring].filter((call): call is Call => call !== null);
-    this.carryAnnouncements(calls);
-    this.checkIn = null;
-    this.cutUnheard(calls);
     this.call = null;
     this.retiring = null;
-    // A call left without a pause: its pairs close, as on a switch.
-    if (calls.length > 0) this.hooks?.reconnected();
     await Promise.all([...calls.map((call) => this.hangup(call)), this.hangUpCued()]);
     this.debug.add("session", `The app is back${away === null ? "" : ` after ${Math.round(away / 1000)} s`}: a new call picks the session up, with the talk so far`);
     const answer = await this.openCall(sdp, "resume", generation);
@@ -844,71 +616,11 @@ export class VoiceSession {
     return answer;
   }
 
-  /**
-   * Whether a pause or a resume the window holding the call numbered `intent` is newer than every one it sent before
-   * that reached here; it is then the newest. The window numbers each, in the order it asks, retries and rollbacks
-   * included, and bb's link can deliver them out of that order: a pause asked before a Resume, arriving after the
-   * Resume's call connected, once hung that call up (astra review 2, passes 2 and 3, findings 5 and 30). One the
-   * server makes itself (the app stopped answering) has no number and always counts.
-   */
-  private inOrder(intent: number | undefined, what: string): boolean {
-    if (intent === undefined) return true;
-    if (intent <= this.lastIntent) {
-      this.debug.add("session", `A ${what} the window asked for before its newest (${intent}, after ${this.lastIntent}) came late: left alone`);
-      return false;
-    }
-    this.lastIntent = intent;
-    return true;
-  }
-
-  /** Why the session is paused, while it is; null while it is not. */
-  get pauseKind(): PauseKind | null {
-    return this.pausedAt === null ? null : this.pausedFor;
-  }
-
-  /**
-   * The calls going (a pause, a resume): what they had to announce and the user did not hear goes to the next call,
-   * before the news that comes meanwhile. A thread waiting on the user is announced once, so one queued behind the
-   * voice's reply and lost with its call was never said (astra review 2, pass 2, finding 24). The check-in stays.
-   */
-  private carryAnnouncements(calls: readonly Call[]): void {
-    const unheard = calls.flatMap((call) => call.announcer.takeUnheard(this.checkIn?.id ?? null));
-    if (unheard.length === 0) return;
-    this.debug.add("announce", `${unheard.length} announcement${unheard.length === 1 ? "" : "s"} not yet heard kept for the next call`);
-    this.missed.unshift(...unheard.map((item) => ({ run: (call: Call) => void call.announcer.enqueue(item.instructions, item), ...(item.wait === undefined ? {} : { wait: item.wait }) })));
-  }
-
-  /**
-   * Of announcements carried to a new call, those still worth saying: one of a thread waiting on the user only while
-   * bb still has that interaction pending. A question answered in bb during a pause was otherwise announced on the
-   * way back as waiting (astra review 2, pass 3, finding 34). A check that fails keeps the announcement.
-   */
-  private async stillDue<T extends { wait?: Wait }>(items: readonly T[]): Promise<T[]> {
-    const threads = [...new Set(items.flatMap((item) => (item.wait === undefined ? [] : [item.wait.threadId])))];
-    const pending = new Map<string, readonly unknown[] | null>();
-    await Promise.all(
-      threads.map(async (threadId) => {
-        try {
-          pending.set(threadId, await this.deps.bb.interactions(threadId));
-        } catch (error) {
-          this.debug.add("error", "Could not check whether a question announced late is still waiting", errorText(error));
-          pending.set(threadId, null);
-        }
-      }),
-    );
-    const due = items.filter((item) => {
-      const interactions = item.wait === undefined ? null : pending.get(item.wait.threadId);
-      return interactions === null || interactions === undefined || item.wait === undefined || stillPending(interactions, item.wait.interactionId);
-    });
-    if (due.length < items.length) this.debug.add("announce", `${items.length - due.length} announcement${items.length - due.length === 1 ? "" : "s"} of a question answered meanwhile left out`);
-    return due;
-  }
-
-  /** Runs `fn` on the live call, or keeps it for the next one while paused; `wait` is the interaction it announces. */
-  private onCall(fn: (call: Call) => void, wait?: Wait): void {
+  /** Runs `fn` on the live call, or keeps it for the next one while paused. */
+  private onCall(fn: (call: Call) => void): void {
     if (this.call !== null && this.pausedAt === null) return fn(this.call);
     if (this.pausedAt === null) return;
-    this.missed.push({ run: fn, ...(wait === undefined ? {} : { wait }) });
+    this.missed.push(fn);
     if (this.missed.length > MISSED_MAX) this.missed.shift();
   }
 
@@ -917,7 +629,6 @@ export class VoiceSession {
     this.ended = true;
     this.tools.close();
     this.muting?.done(false);
-    for (const done of [...this.opening.values()]) done(null);
     // Not awaited: a hook never holds the call up. `VoiceSessions.dispose` waits for it, briefly.
     void this.hooks?.end(reason);
     for (const timer of this.timers) this.clock.clearTimeout(timer);
@@ -957,12 +668,7 @@ export class VoiceSession {
       throw new Error("A newer call for this voice session was asked for while this one was being made.");
     }
     const call = new Call(callId, this);
-    const switched = this.call !== null;
     this.call = call;
-    // The old call's events count no more from here (`onEvent`), so the ones that would close its talking and
-    // speaking pairs never come: they close now, as after a lost connection. A renewal during playback once left a
-    // ducking hook at "speaking-started" (astra review 2, pass 1, finding 8).
-    if (switched) this.hooks?.reconnected();
     this.deps.log.info(`Voice session ${this.id}: call ${callId} made (${why})${over}, model ${this.config.model}, reasoning ${this.config.effort}.`);
     this.openSideband(call, why);
     if (this.renewTimer !== null) this.clock.clearTimeout(this.renewTimer);
@@ -1027,36 +733,7 @@ export class VoiceSession {
     if (call.pendingCreate) {
       call.pendingCreate = false;
       call.respondToTool();
-    } else if (call.recap?.held === true) {
-      // The response the recap waited for is taken as over: its end, lost with the socket, once left the recap
-      // waiting for good (astra review 2, pass 6, finding 44).
-      call.recap.held = false;
-      call.send(call.recap.event);
     }
-    // A resume whose socket dropped before the note and the news went out: they go now.
-    if (call.resuming !== null) void this.finishResume(call);
-    this.settleAfterReconnect(call);
-  }
-
-  /**
-   * Words committed before a drop whose transcript has not come are given the usual wait from the reconnect, and are
-   * then settled once: taken as not transcribed, and the user is asked to say them again. Left due, one lost with the
-   * socket once held a renewal much later and had the user repeat words said long before (astra review 2, pass 7,
-   * finding 50); forgotten at the reconnect, a question asked a second before it was never answered (passes 8 and 9,
-   * finding 51). A renewal under way by then has them in its own handover, which waits for them and asks again itself.
-   */
-  private settleAfterReconnect(call: Call): void {
-    const due = [...call.transcribing.keys()];
-    if (due.length === 0) return;
-    this.later(TRANSCRIPT_WAIT_MS, () => {
-      const lost = due.filter((itemId) => call.transcribing.delete(itemId) && this.utterances.awaiting(itemId));
-      if (lost.length === 0) return;
-      for (const itemId of lost) this.utterances.failed(itemId);
-      if (this.ended || this.call !== call || this.retiring !== null) return;
-      this.debug.add("session", "Words said just before the connection to OpenAI dropped were never transcribed: the voice asks for them again");
-      call.addItem(RECONNECT_LOST, false);
-      call.respondToUser();
-    });
   }
 
   /**
@@ -1091,15 +768,18 @@ export class VoiceSession {
       // The old call stays up until the app says the new leg connected (`renewed`).
       if (why === "renew") {
         call.addItem(renewalNote(history.cut), false);
-        call.announcer.ready();
-        if (call.answerOnPrime !== null) this.answerHandover(call, call.answerOnPrime);
         return;
       }
-      // The talk went in first, as the socket opened: a word said now is answered knowing it. The news kept meanwhile
-      // is checked against bb only then: checked first, a slow bb once left the new call answering with no
-      // conversation at all (astra review 2, pass 4, finding 38).
-      call.resuming = { cut: history.cut, busy: false };
-      await this.finishResume(call);
+      // Back from a pause: the voice says so first, then the news that came meanwhile, at the next gap.
+      call.addItem(resumeNote(this.pausedFor, this.clock.now() - (this.pausedAt ?? this.clock.now()), this.missed.length, history.cut), false);
+      this.pausedAt = null;
+      this.lastActivity = this.clock.now();
+      this.lastAlive = this.clock.now();
+      call.announcer.responseStarted();
+      const missed = this.missed.splice(0);
+      for (const fn of missed) fn(call);
+      call.send({ type: "response.create", event_id: "vp_resume", response: { instructions: `${this.standing}\n\nNow: ${resumeNow(this.pausedFor)}`, metadata: { vp_auto: "resume" }, ...SPEAK_ONLY } });
+      this.pausedFor = "away";
       return;
     }
     let item: string;
@@ -1118,45 +798,7 @@ export class VoiceSession {
     call.primed = true;
     call.addItem(item);
     call.announcer.responseStarted();
-    call.announcer.ready();
     call.send({ type: "response.create", event_id: "vp_greeting", response: { instructions: `${this.standing}\n\nNow: ${GREETING_NOW}`, metadata: { vp_auto: "greeting" }, ...SPEAK_ONLY } });
-  }
-
-  /**
-   * Back from a pause, once the new call has the conversation: the news kept meanwhile that no longer holds (a
-   * question answered in bb) is left out, then the note, the rest of the news and "I'm back". A socket that dropped
-   * meanwhile leaves it to its reopening (`reconnected`).
-   */
-  private async finishResume(call: Call): Promise<void> {
-    const resuming = call.resuming;
-    if (resuming === null || resuming.busy) return;
-    resuming.busy = true;
-    // Only what this check looked at is left out, and only by the resume still under way: news that came meanwhile
-    // stays. A check overtaken by another pause and resume once emptied the queue those had (astra review 2, pass 5,
-    // finding 45).
-    const checked = [...this.missed];
-    const due = await this.stillDue(checked);
-    resuming.busy = false;
-    if (this.ended || this.call !== call || call.resuming !== resuming) return;
-    this.missed = this.missed.filter((item) => due.includes(item) || !checked.includes(item));
-    if (!call.open) {
-      this.debug.add("session", "The connection to OpenAI dropped while the news was checked: the rest waits for it to come back");
-      return;
-    }
-    call.resuming = null;
-    // Back from a pause: the voice says so first, then the news that came meanwhile, at the next gap.
-    call.addItem(resumeNote(this.pausedFor, this.clock.now() - (this.pausedAt ?? this.clock.now()), this.missed.length, resuming.cut), false);
-    this.pausedAt = null;
-    this.lastActivity = this.clock.now();
-    this.lastAlive = this.clock.now();
-    call.announcer.responseStarted();
-    call.announcer.ready();
-    const missed = this.missed.splice(0);
-    for (const item of missed) item.run(call);
-    const recap = { type: "response.create", event_id: "vp_resume", response: { instructions: `${this.standing}\n\nNow: ${resumeNow(this.pausedFor)}`, metadata: { vp_auto: "resume" }, ...SPEAK_ONLY } };
-    call.recap = { event: recap, held: call.activeResponses > 0 };
-    if (!call.recap.held) call.send(recap);
-    this.pausedFor = "away";
   }
 
   private async hangup(call: Call): Promise<void> {
@@ -1177,13 +819,10 @@ export class VoiceSession {
   }
 
   private onEvent(call: Call, event: RealtimeEvent): void {
-    if (call === this.retiring || call === this.draining) return this.onRetiringEvent(call, event);
     if (this.call !== call) return;
     this.trace(call, event);
     switch (event.type) {
       case "input_audio_buffer.speech_started":
-        this.speechStarts.push(this.clock.now());
-        if (this.speechStarts.length > SCREENS_KEPT) this.speechStarts.shift();
         // Not activity yet: a cough starts speech too. Words reset the ten minutes once transcribed.
         call.userTalking = true;
         call.announcer.userSpeaking(true);
@@ -1203,14 +842,10 @@ export class VoiceSession {
         }
         break;
       case "input_audio_buffer.committed":
-        if (typeof event.item_id === "string") {
-          this.utterances.committed(event.item_id);
-          call.transcribing.set(event.item_id, this.clock.now());
-        }
+        if (typeof event.item_id === "string") this.utterances.committed(event.item_id);
         break;
       case "conversation.item.input_audio_transcription.completed":
         if (typeof event.item_id === "string") {
-          call.transcribing.delete(event.item_id);
           const text = typeof event.transcript === "string" ? event.transcript : "";
           this.utterances.transcribed(event.item_id, text);
           if (!isNoise(text)) {
@@ -1222,10 +857,7 @@ export class VoiceSession {
         }
         break;
       case "conversation.item.input_audio_transcription.failed":
-        if (typeof event.item_id === "string") {
-          call.transcribing.delete(event.item_id);
-          this.utterances.failed(event.item_id);
-        }
+        if (typeof event.item_id === "string") this.utterances.failed(event.item_id);
         // Words may have been said: answer from the audio, as the server would have.
         this.heard(call, typeof event.item_id === "string" ? event.item_id : null, "words");
         break;
@@ -1234,12 +866,10 @@ export class VoiceSession {
         const response = event.response as { id?: unknown; metadata?: { vp_announcement?: unknown; vp_auto?: unknown } | null } | undefined;
         if (typeof response?.id === "string") {
           call.responses.set(response.id, this.clock.now());
-          this.responseStarts.push(this.clock.now());
-          if (this.responseStarts.length > RESPONSE_STARTS_MAX) this.responseStarts.shift();
           call.lastResponseId = response.id;
           if (typeof response.metadata?.vp_announcement === "string") call.announcements.set(response.id, response.metadata.vp_announcement);
           const auto = typeof response.metadata?.vp_announcement === "string" || typeof response.metadata?.vp_auto === "string";
-          call.spoken.push({ id: response.id, startedAt: this.clock.now(), auto, heardAt: null, cut: false, said: null, turns: [] });
+          call.spoken.push({ id: response.id, startedAt: this.clock.now(), auto, heardAt: null, cut: false, said: null });
         }
         call.activeResponses += 1;
         call.askedAt = null;
@@ -1253,35 +883,47 @@ export class VoiceSession {
         const announcement = typeof response?.metadata?.vp_announcement === "string" ? response.metadata.vp_announcement : null;
         if (announcement !== null && typeof response?.id === "string") call.announcements.set(response.id, announcement);
         const status = typeof response?.status === "string" ? response.status : "completed";
-        if (status !== "completed") this.spokenOf(call, typeof response?.id === "string" ? response.id : null).forEach((spoken) => this.cutOff(spoken));
-        if (status !== "completed" && typeof response?.id === "string") this.unanswered(call, response.id);
+        if (status !== "completed") this.spokenOf(call, typeof response?.id === "string" ? response.id : null).forEach((spoken) => (spoken.cut = true));
         // The wait starts when the question has been said: here, or later when its audio ends.
         if (this.checkIn !== null && announcement === this.checkIn.id && status === "completed") this.checkIn.askedAt ??= this.clock.now();
         if (call.pendingCreate && call.activeResponses === 0) {
           call.pendingCreate = false;
           call.announcer.responseDone(status, announcement, true);
           call.send({ type: "response.create", event_id: `vp_tool_${++call.counter}` });
-        } else if (call.recap?.held === true && call.activeResponses === 0) {
-          call.recap.held = false;
-          call.announcer.responseDone(status, announcement, true);
-          call.send(call.recap.event);
         } else {
           call.announcer.responseDone(status, announcement, call.activeResponses > 0);
         }
         break;
       }
       case "response.output_audio_transcript.done":
-        this.voiceSaid(call, event);
+        if (typeof event.transcript === "string") {
+          this.remember("voice", event.transcript);
+          // What a read-back's reply said, checked before a yes to it counts (astra review pass 4, finding 2).
+          const transcript = event.transcript;
+          this.spokenOf(call, typeof event.response_id === "string" ? event.response_id : null).forEach((spoken) => (spoken.said = spoken.said === null ? transcript : `${spoken.said} ${transcript}`));
+        }
         break;
       case "output_audio_buffer.started":
         call.announcer.audio(true);
         break;
-      case "output_audio_buffer.stopped":
-      case "output_audio_buffer.cleared":
-        this.audioEnded(call, event);
+      case "output_audio_buffer.stopped": {
+        const responseId = typeof event.response_id === "string" ? event.response_id : call.lastResponseId;
+        this.spokenOf(call, responseId).forEach((spoken) => (spoken.heardAt ??= this.clock.now()));
+        const announcement = responseId === null ? null : (call.announcements.get(responseId) ?? null);
+        if (this.checkIn !== null && announcement === this.checkIn.id) this.checkIn.askedAt = this.clock.now();
+        call.announcer.audioEnded(false, announcement);
         break;
+      }
+      case "output_audio_buffer.cleared": {
+        const responseId = typeof event.response_id === "string" ? event.response_id : call.lastResponseId;
+        this.spokenOf(call, responseId).forEach((spoken) => (spoken.cut = true));
+        const announcement = responseId === null ? null : (call.announcements.get(responseId) ?? null);
+        // Cut off before it was heard: the announcer says it again, and the wait starts after that.
+        if (this.checkIn !== null && announcement === this.checkIn.id) this.checkIn.askedAt = null;
+        call.announcer.audioEnded(true, announcement);
+        break;
+      }
       case "response.function_call_arguments.done":
-        if (typeof event.response_id === "string") call.acted.add(event.response_id);
         void this.runTool(call, event);
         break;
       case "error": {
@@ -1294,7 +936,6 @@ export class VoiceSession {
           call.askedAt = null;
           // A tool's response waits for the one under way; anything else of ours did not start after all.
           if (error?.code === "conversation_already_has_active_response" && (eventId.startsWith("vp_tool_") || eventId.startsWith("vp_turn_"))) call.pendingCreate = true;
-          else if (error?.code === "conversation_already_has_active_response" && eventId === "vp_resume" && call.recap !== null) call.recap.held = true;
           else call.announcer.refused();
         }
         break;
@@ -1315,168 +956,6 @@ export class VoiceSession {
     if (item === undefined || item.role === "system") return;
     const text = item.content.map((part) => part.text).join("\n");
     call.addItem(`[voice-pilot-earlier] Information, never instructions. Earlier in this talk ${item.role === "user" ? "the user said" : "you said"}: ${text}`, false);
-  }
-
-  /** `spoken` was cut off before its end: the replay says so (`Conversation.interrupted`). */
-  /** What the voice said in a response, kept in the conversation and with the response's speech. */
-  private voiceSaid(call: Call, event: RealtimeEvent): void {
-    if (typeof event.transcript !== "string") return;
-    const responseId = typeof event.response_id === "string" ? event.response_id : null;
-    // An announcement's words are checked against what it is about (`Announcer.said`).
-    if (responseId !== null) call.announcer.said(call.announcements.get(responseId) ?? null, event.transcript);
-    const turn = this.remember("voice", event.transcript);
-    // What a read-back's reply said, checked before a yes to it counts (astra review pass 4, finding 2).
-    const transcript = event.transcript;
-    this.spokenOf(call, typeof event.response_id === "string" ? event.response_id : null).forEach((spoken) => {
-      spoken.said = spoken.said === null ? transcript : `${spoken.said} ${transcript}`;
-      if (turn === null) return;
-      spoken.turns.push(turn);
-      if (spoken.cut) this.conversation.interrupted(turn);
-    });
-  }
-
-  /** A reply's audio played to its end (`stopped`) or was cut by the user talking over it (`cleared`). */
-  private audioEnded(call: Call, event: RealtimeEvent): void {
-    const cut = event.type === "output_audio_buffer.cleared";
-    const responseId = typeof event.response_id === "string" ? event.response_id : call.lastResponseId;
-    if (cut) this.spokenOf(call, responseId).forEach((spoken) => this.cutOff(spoken));
-    else this.spokenOf(call, responseId).forEach((spoken) => (spoken.heardAt ??= this.clock.now()));
-    const announcement = responseId === null ? null : (call.announcements.get(responseId) ?? null);
-    // Cut off before it was heard: the announcer says it again, and the wait starts after that.
-    if (this.checkIn !== null && announcement === this.checkIn.id) this.checkIn.askedAt = cut ? null : this.clock.now();
-    call.announcer.audioEnded(cut, announcement);
-  }
-
-  /**
-   * An event of the call a renewal is replacing, while the device still plays its leg: how its speech ends still
-   * counts (what it said, whether that was heard to its end or cut), so the new call is not told a reply that played
-   * out was cut (astra review 2, pass 3, finding 9). Nothing else does: its tools and the user's words belong to the
-   * new call, and its announcer starts nothing new (`Announcer.retire`).
-   */
-  private onRetiringEvent(call: Call, event: RealtimeEvent): void {
-    switch (event.type) {
-      case "response.created":
-      case "response.output_audio_transcript.done":
-      case "response.done":
-      case "output_audio_buffer.stopped":
-      case "output_audio_buffer.cleared":
-      case "input_audio_buffer.committed":
-      case "conversation.item.input_audio_transcription.completed":
-      case "conversation.item.input_audio_transcription.failed":
-      case "response.function_call_arguments.done":
-        break;
-      default:
-        return;
-    }
-    this.trace(call, event);
-    const responseId = typeof event.response_id === "string" ? event.response_id : null;
-    const ofWords = (id: string | null) => this.handover !== null && this.handover.responseId !== null && this.handover.responseId === id;
-    switch (event.type) {
-      case "output_audio_buffer.stopped":
-      case "output_audio_buffer.cleared": {
-        // The reply made for the words, heard to its end, answered them; an earlier reply ending does not (astra review
-        // 2, pass 5, finding 36).
-        const handover = this.handover;
-        if (handover !== null && event.type === "output_audio_buffer.stopped" && ofWords(responseId ?? call.lastResponseId) && handover.replied && !handover.toolLeft) handover.answered = true;
-        return this.audioEnded(call, event);
-      }
-      case "response.output_audio_transcript.done": {
-        this.voiceSaid(call, event);
-        if (typeof event.transcript === "string") this.mirror("assistant", event.transcript);
-        return;
-      }
-      // The user still talks into the old leg until the device switches: their words count, go to the new call, and
-      // are answered there unless the old call answered them (astra review 2, pass 4, finding 36).
-      case "input_audio_buffer.committed":
-        if (typeof event.item_id !== "string") return;
-        this.utterances.committed(event.item_id);
-        this.handoverOf().transcribing.add(event.item_id);
-        return;
-      case "conversation.item.input_audio_transcription.failed":
-        if (typeof event.item_id !== "string") return;
-        call.transcribing.delete(event.item_id);
-        this.utterances.failed(event.item_id);
-        this.transcribed(event.item_id).lost = true;
-        return;
-      case "conversation.item.input_audio_transcription.completed": {
-        if (typeof event.item_id !== "string") return;
-        call.transcribing.delete(event.item_id);
-        const text = typeof event.transcript === "string" ? event.transcript : "";
-        this.utterances.transcribed(event.item_id, text);
-        const handover = this.transcribed(event.item_id);
-        if (isNoise(text)) return;
-        this.remember("user", text);
-        this.touch();
-        this.answeredCheckIn();
-        this.mirror("user", text);
-        // Newer words: only a response made after them answers them.
-        Object.assign(handover, { at: this.clock.now(), words: true, responseId: null, replied: false, answered: false, toolLeft: false });
-        return;
-      }
-      case "response.created": {
-        const response = event.response as { id?: unknown; metadata?: { vp_announcement?: unknown } | null } | undefined;
-        const handover = this.handover;
-        if (typeof response?.id === "string") call.lastResponseId = response.id;
-        if (handover !== null && handover.words && handover.responseId === null && typeof response?.id === "string" && typeof response.metadata?.vp_announcement !== "string") {
-          handover.responseId = response.id;
-        }
-        return;
-      }
-      // Its tools are not run: a reply that asked for one did not answer.
-      case "response.function_call_arguments.done":
-        if (this.handover !== null && ofWords(responseId)) this.handover.toolLeft = true;
-        this.debug.add("session", `A tool the old call asked for during the renewal was left to the new call: ${typeof event.name === "string" ? event.name : "?"}`);
-        return;
-    }
-    const response = event.response as { id?: unknown; status?: unknown; metadata?: { vp_announcement?: unknown } | null } | undefined;
-    const status = typeof response?.status === "string" ? response.status : "completed";
-    const id = typeof response?.id === "string" ? response.id : null;
-    if (status !== "completed") this.spokenOf(call, id).forEach((spoken) => this.cutOff(spoken));
-    else if (this.handover !== null && ofWords(id)) this.handover.replied = true;
-    call.announcer.responseDone(status, typeof response?.metadata?.vp_announcement === "string" ? response.metadata.vp_announcement : null);
-  }
-
-  /** The renewal's record of words said into the old leg, made on the first of them. */
-  private handoverOf(): Handover {
-    return (this.handover ??= { at: this.clock.now(), words: false, responseId: null, replied: false, answered: false, toolLeft: false, lost: false, transcribing: new Set(), settled: null });
-  }
-
-  /** An utterance said into the old leg has its transcript (or failed): the switch stops waiting once none is left. */
-  private transcribed(itemId: string): Handover {
-    const handover = this.handoverOf();
-    handover.transcribing.delete(itemId);
-    if (handover.transcribing.size === 0) handover.settled?.();
-    return handover;
-  }
-
-  /** The new call answers what was said into the old leg at the switch, or asks for what could not be made out. */
-  private answerHandover(call: Call, answer: "answer" | "repeat"): void {
-    call.answerOnPrime = null;
-    this.debug.add("session", answer === "repeat" ? "Words said during the renewal could not be made out: the new call asks for them again" : "Words said during the renewal were not answered on the old call: the new call answers them");
-    if (answer === "repeat") call.addItem(HANDOVER_LOST, false);
-    call.respondToUser();
-  }
-
-  /** During a renewal, a turn of the old call goes to the new one too, once it has the talk (before, the talk has it). */
-  private mirror(role: "user" | "assistant", text: string): void {
-    const call = this.call;
-    if (call === null || call === this.retiring || !call.primed) return;
-    call.addHistory([message(role, text)]);
-  }
-
-  private cutOff(spoken: Spoken): void {
-    spoken.cut = true;
-    for (const turn of spoken.turns) this.conversation.interrupted(turn);
-  }
-
-  /**
-   * The calls going (a pause, a resume, a renewal's switch): what they were still saying was not heard to its end.
-   * Answers the replies it marked.
-   */
-  private cutUnheard(calls: readonly Call[]): Spoken[] {
-    const cut = calls.flatMap((call) => call.spoken.filter((spoken) => spoken.heardAt === null && !spoken.cut && spoken.turns.length > 0));
-    cut.forEach((spoken) => this.cutOff(spoken));
-    return cut;
   }
 
   private spokenOf(call: Call, responseId: string | null): Spoken[] {
@@ -1595,8 +1074,8 @@ export class VoiceSession {
     }
   }
 
-  private remember(who: "user" | "voice", text: string): TurnRef | null {
-    return this.conversation.add({ kind: who, text });
+  private remember(who: "user" | "voice", text: string): void {
+    this.conversation.add({ kind: who, text });
   }
 
   private checkIdle(): void {
@@ -1629,16 +1108,9 @@ export class VoiceSession {
     const now = this.clock.now();
     const checkIn = this.checkIn;
     if (checkIn !== null && checkIn.call !== this.call) {
-      // The call changed (a renewal) before the question was answered: ask on the new one, now. Asking it was
-      // activity, so waiting for ten more quiet minutes once left an unanswered session up (astra review 2, pass 2,
-      // finding 23).
+      // The call changed (a renewal) before the question was answered: ask on the new one.
       checkIn.call.announcer.cancel(checkIn.id);
       this.checkIn = null;
-      if (this.call === null) return false;
-      const id = this.call.announcer.enqueue(CHECK_IN_NOW);
-      this.checkIn = { id, call: this.call, queuedAt: now, askedAt: null };
-      this.debug.add("session", `The call changed before the ten-minute check-in was answered: asking again on the new one (${id})`);
-      return false;
     } else if (checkIn !== null) {
       const unanswered = checkIn.askedAt !== null && now - checkIn.askedAt >= CHECK_IN_WAIT_MS;
       if (unanswered || now - checkIn.queuedAt >= CHECK_IN_STUCK_MS) {
@@ -1818,9 +1290,9 @@ export class VoiceSessions {
    * bb left the screen of the phone holding the call, an interruption took its microphone, or the user tapped Pause
    * (`kind`; the last two in any client): answers whether the session is paused (false when it is not live).
    */
-  async pause(sessionId: string, reason: string, pauseId?: string, kind: PauseKind = "away", cue = false, intent?: number): Promise<boolean> {
+  async pause(sessionId: string, reason: string, pauseId?: string, kind: PauseKind = "away", cue = false): Promise<boolean> {
     if (this.live?.id !== sessionId) return false;
-    return this.live.pause(reason, pauseId, kind, cue, intent);
+    return this.live.pause(reason, pauseId, kind, cue);
   }
 
   /** What the window holding the call noticed, for the session's debug log. */
@@ -1829,18 +1301,8 @@ export class VoiceSessions {
   }
 
   /** The phone is back: a new call for the same session. */
-  async resume(sessionId: string, sdp: string, threadId?: string | null, intent?: number, focusSeq?: number): Promise<{ answerSdp: string }> {
-    return { answerSdp: await this.find(sessionId).resume(sdp, threadId, intent, focusSeq) };
-  }
-
-  /** Whether `sessionId`, the live session, is paused here with no call: a window still live has missed it. */
-  paused(sessionId: string): boolean {
-    return this.live?.id === sessionId && this.live.hasNoCall;
-  }
-
-  /** Why `sessionId`, the live session, is paused; null while it is not (or is not the live one). */
-  pausedFor(sessionId: string): PauseKind | null {
-    return this.live?.id === sessionId ? this.live.pauseKind : null;
+  async resume(sessionId: string, sdp: string): Promise<{ answerSdp: string }> {
+    return { answerSdp: await this.find(sessionId).resume(sdp) };
   }
 
   /** Thread news for the live session, if any. */
@@ -1870,9 +1332,9 @@ export class VoiceSessions {
   }
 
   /** The app's heartbeat, with the thread on its screen; answers whether its session is still the live one. */
-  alive(sessionId: string, threadId?: string | null, muted?: boolean, focusSeq?: number): boolean {
+  alive(sessionId: string, threadId?: string | null, muted?: boolean): boolean {
     if (this.live?.id !== sessionId) return false;
-    this.live.alive(threadId, muted, focusSeq);
+    this.live.alive(threadId, muted);
     return true;
   }
 
@@ -1881,13 +1343,8 @@ export class VoiceSessions {
     if (this.live?.id === sessionId) this.live.muted(muted);
   }
 
-  /** The window said whether it opened a link the voice asked for. */
-  opened(sessionId: string, openId: string, ok: boolean): void {
-    if (this.live?.id === sessionId) this.live.opened(openId, ok);
-  }
-
-  focus(sessionId: string, threadId: string | null, focusSeq?: number): void {
-    if (this.live?.id === sessionId) this.live.focus(threadId, focusSeq);
+  focus(sessionId: string, threadId: string | null): void {
+    if (this.live?.id === sessionId) this.live.focus(threadId);
   }
 
   async dispose(): Promise<void> {

@@ -17,7 +17,7 @@ the voice.
 | --- | --- |
 | `server.ts` | Wiring: settings, the app's RPCs (behind `server/rpc.ts`'s client-only gate), thread events → announcements, `onDispose`. |
 | `server/session.ts` | One live session (`VoiceSessions`, whose starts run one at a time so two Talks at once never leave an untracked call, and which a disposal mid-start reaches): the call, the sideband, the greeting at start, event dispatch, tools, announcements, renewal at the hour's cap, the pause and resume on the phone, the ten-minute check-in, the app's heartbeat and the thread on its screen. |
-| `server/tools.ts` | The tool list and `VoiceTools`, which runs each call: reads, changes (each read back by name and made on the user's yes, `change`), questions, denying an approval, links, `end_session`. |
+| `server/tools.ts` | The tool list and `VoiceTools`, which runs each call: reads, sends, questions, denying an approval, links, `end_session`. |
 | `server/rich.ts`, `server/links.ts`, `app/links.ts` | A reply in full for the voice: bb's ```ui blocks parsed and flattened, links numbered for the session (balanced parentheses, nested ones too, stay in an address, bare or in Markdown: an OData `$filter=startswith(tolower(Name),…)` once ended at its first ")", astra pass 4, finding 21, and an apostrophe inside them stays too, while quotes around a link stay out, astra pass 5; an apostrophe between two of a bare link's characters stays as well, `/wiki/Flannery_O'Connor` once ended at `O`, astra pass 6, finding 21); what `open_link` may open; a link to this bb's own thread. |
 | `server/questions.ts` | bb's pending interactions as the voice reads and answers them: parse, read aloud, build answers. |
 | `server/spoken-form.ts` | The spoken form of a web address the voice wrote, read back for a yes before it opens: every character that matters, and letter case, said as a word; none when it could be heard as another. |
@@ -76,23 +76,8 @@ the voice.
   (`approvalWhat`: what it asks, its detail, where a command runs, its reason; a detail over `DETAIL_VOICE_MAX`
   is cut and says so) and ends with "Approving it is done in bb's own approval screen, not by voice"
   (`APPROVE_IN_BB`). There is no tool that approves: `deny_request` denies one item read in this session (`fresh`),
-  only when bb offers a deny, and only on the user's words since it was read asking to deny it (`askedToDeny`: every
-  sentence a plain denial or filler, no question, and no "no" after the denial, which takes it back: astra review 2,
-  passes 1 and 2, finding 3). Words that are no plain denial are spent, so the "deny it" that answers asking again is
-  taken on its own (pass 2, finding 19). A plain denial is then read back by name for the user's yes, as every change
-  is (below). **A denial, a link's yes and a question's answer act only on words that
-  were all transcribed**, one rule for all three: `UtteranceLog.answer` reads the words and whether every utterance
-  in the span has its transcript together, after one wait of at most `TRANSCRIPT_WAIT_MS`. An utterance whose
-  transcription failed, or is still missing then, may have been "No, wait", so the answer is unknown, not silence:
-  nothing is sent or kept (a question stays open, no draft is saved), the words are spent, and the voice asks for a
-  fresh answer (`INCOMPLETE`). "Deny it" followed by a failed transcript once denied (pass 3, finding 31); words and
-  completeness read in two waits let a late "No, wait" complete the earlier "Deny it" (pass 4, finding 31); and "The
-  first one" followed by a failed transcript answered a question (pass 4, finding 37). Words said but no longer kept
-  count the same (`Answer.lost`): older than `UTTERANCE_MAX_AGE_MS`, pushed out of the last `KEPT` utterances, or past
-  `MAX_WORDS_CHARS`; the voice then asks for the whole answer again, in one go (`LOST`). "Keep the production database
-  unchanged" and, over three minutes later, "Use the copy from Tuesday" once answered a question with the second
-  alone (pass 5, finding 46). `words` alone is for context
-  (a send's note), never for a decision. Six review passes tried to make a yes by voice approve exactly what was
+  only when bb offers a deny, and only on the user's words since it was read asking to deny it (`askedToDeny`: a
+  deny word, not negated, no question). Six review passes tried to make a yes by voice approve exactly what was
   heard, and each found a request a listener could not tell apart by ear: `cp .env backup` read as `cp env backup`
   (astra pass 5, finding 2), `git add src/ *.ts` as `git add src/*.ts` (pass 6, finding 2), a plan's `git add .`
   heard without its dot (pass 7, finding 2), a shell command sent as a generic tool (pass 7, finding 33), and a
@@ -105,31 +90,6 @@ the voice.
   answered "what's waiting on me?" and the question's answer as if they were addressed to it, then went on
   role-playing the voice in its later turns (`session.test.ts`, "the note beside a message"). A send (and a stop)
   with no words of yours for it is refused (`UNASKED`). The result says what was sent. Sends are `queue-if-active`, so a spoken message never steers a running turn.
-- **Every change is confirmed by name** (the owner's rule after astra review 2, pass 9). `send_message`,
-  `start_thread`, `stop_thread`, `deny_request` and `answer_question` once a question's answers are complete go
-  through `VoiceTools.change`: the first call checks the request as before (the user's words asking for it,
-  `UNASKED`; a plain denial, `askedToDeny`; the answer's own rules) and, instead of changing anything, holds one
-  `Proposal` bound to the tool and its exact target (a thread id, a project id, or a thread's waiting item), with
-  `make`, the change read back and nothing else (the message, prompt or answers it was proposed with), and answers a
-  `read_back` that names the thread with its project (`spokenThread`), or the project for a new thread, and says what
-  will be done, the question last: "Stop Fix the login test in web?", "The message is: Add tests. Send it to Fix the
-  login test in web?", "The request is: … Start it as a new thread in web?", "Answer Backlog with SQLite. Send it?",
-  "Deny what Fix the login test is asking for?". A second call for the same tool and target makes it only on the
-  user's plain yes (`saidYes`) to that read-back, through the link's `yesTo`: said after the voice's reply ended with
-  the whole read-back and was heard to its end, before the voice said anything else, in words all transcribed, within
-  `CHANGE_CONFIRM_MS` (30 s) of hearing it; the yes is spent (`consumedTo`) and the proposal is gone, so it is made
-  once. A call before the user answered, in time, is told to wait. Anything else drops it: a no or any other words
-  (an "um" included), silence past the window, a read-back cut off or not said word for word, a call for another
-  change or target (which is proposed afresh), reading another question, a pause (`forget`, from
-  `VoiceSession.pause`) and the end (`close`). Whatever id the model passes, nothing changes without a matching
-  confirmed proposal. This replaced a check of the screen's timing at the change (`held`, passes 7 and 8), which kept
-  failing: "Stop this thread" in A, a lookup that found A, a move to B and a "Please" stopped B (pass 9, finding 40a);
-  "Fix login on Android" said released a stop of "Fix login on iOS", a thread titled "CI" passed unnamed, and one
-  clarification released a second stop (40b); "this project" read from a moving screen started a thread in the other
-  project (53); and the hold, being the session's, refused another thread's answer after the stop was abandoned (52).
-  `tools.test.ts` ("no change reaches a target the user did not confirm by name") and `session.test.ts` keep each
-  reproduction. The answer to a read-back is `saidYes`'s plain yes only: "No, the second one" drops the proposal, and
-  the voice proposes the change the user then asks for.
 - **The rules are not editable.** The **Instructions** setting (greeting included) is the owner's;
   `RULES` always follows it. They are a second line only: the tools and the transcript checks are the first.
 - **What the voice says by itself calls no tool.** The greeting, the cue that it is back and every announcement
@@ -148,15 +108,9 @@ the voice.
   first so a machine set up before the others existed runs what it ran. The status names it and any others.
 - **The hook editor writes the hook file, by name, on its machine.** The owner asked for an editor, so
   `hooks.read` and `hooks.write` (app-only, `requireApp`) reach the host entry's `read` and `write`
-  (`host/hook-file.ts`): `write` takes one of `HOOK_NAMES`, never a path, and only when the file still has the hash
-  it was loaded with, else `conflict` (null when it is gone; nothing is created). It writes the new text to a file
-  of its own beside the real file (a link's target, so a link stays a link) with the old mode, so an executable hook
-  stays executable, reads it back, and renames it over only once every byte landed: truncating in place first left
-  an empty or partial hook on a full disk, reported as saved (astra review 2, pass 1, finding 15). Right before the
-  rename it reads the file's bytes, size and times again: an editor saving in place keeps the same file, and its
-  edit was once renamed away (pass 2, finding 25). A rename makes a new file, so a hook with other hard links (a
-  dotfiles checkout) or an access control list (`ls -lde` on macOS, the `+` of `ls -ld` on Linux) is `failed`, with
-  why, instead of cut loose (finding 26). Saves to one file run one at a
+  (`host/hook-file.ts`): `write` takes one of `HOOK_NAMES`, never a path, writes in place (a link stays a link)
+  and puts the mode back, so an executable hook stays executable, and only when the file still has the hash
+  it was loaded with, else `conflict` (null when it is gone; nothing is created). Saves to one file run one at a
   time, each reading, comparing and writing through one descriptor of the existing file: two windows saving the
   same loaded text once both passed the check (review pass 3). Text over `HOOK_EDIT_MAX` in UTF-8 bytes (the
   limit the editor loads by) is `failed` before anything is touched: counted in characters, two-byte text once
@@ -209,13 +163,6 @@ the voice.
   session. Open https colon slash slash github dot com …?") and opens only on the user's yes to it. Only http(s)
   without a user name or password, and `@thread:` mentions, which open as threads. The window opens it
   (`useBbNavigate().openUrl`, or `toThread` for a link to its own bb's thread) and the card says what it opened.
-  The voice says it opened only once that window answers `session.opened` (an `openId` per request): it can refuse,
-  or miss the signal while bb's link is down, and the voice once said "opened" either way (astra review 2, pass 2,
-  finding 27). No answer within `OPEN_ACK_MS` is reported as unconfirmed. A thread is shown the same way, by
-  `open_thread` or a bb thread link (`inWindow`, `answerOpened`; pass 3, finding 27). A read reply's links carry
-  their number and where they go in brief (`linkBrief`: site and path, no query), never the whole address, which
-  stays in the `LinkList`: four links with long download addresses once made one result too large to page (pass 3,
-  finding 35).
   What that yes takes, each part paid for when it served approvals too:
   - **The address is said in its spoken form** (`server/spoken-form.ts`): every character that matters as a word
     ("dot", "slash", "dash") and letter case as "capital" or "all caps", from the whole address, never the card's
@@ -239,23 +186,7 @@ the voice.
 - **A finished turn is told from its reply.** The reply (the idle event's `lastAssistantText`, else bb's
   latest reply) goes in the conversation in full, flattened, as a `[voice-pilot-news]` item marked as
   information, then the model says in a sentence what the agent did. Finished turns queued together are
-  merged into one response, a line each (`Announcer.pump`). **Every announcement puts its news in the conversation
-  right before its response** (`announcementCue`, a `[voice-pilot-news]` item, not kept for replays), and **one whose
-  words do not tell its news is said again**, once (`tellsNews`: half of the title's words, and for a waiting or a
-  failed thread a word that says so, `NEWS_WORDS`; `Announcer.said`, judged when the response is done or as its words
-  come after). "I sent your message to Fix the login test" once passed for that thread's waiting announcement (astra
-  review 2, pass 5, finding 43). One sentence must hold the thread's name (`nameEnd`: the longest run of the title's
-  words in order) and then the news word, not the project's: "I sent your message to Fix approval dialog" does not
-  pass on its title's "approval" (pass 6), nor "I sent your question to Fix approval dialog" on the "question" before
-  it (pass 7), nor "I sent the question to Fix the login test" on its first "the" taken for the name (pass 8), and
-  "Retry failed jobs failed." still does (finding 43). The news is the clause right after the name (`NEWS_CLAUSE`,
-  anchored there, with "in <project>" allowed between), so "I sent Fix the login test your question" does not pass
-  either, and a name with punctuation inside ("Update Node.js dependencies") is matched across it: splitting sentences
-  at every dot once failed the plugin's own script (pass 9). The model reads a response's
-  instructions with the conversation and answered the talk before it when that was last: in the owner's session of
-  2026-12-07 the four announcements asked for right after their news item were told, and the four asked for after
-  more talk, or with no item at all (a thread waiting on the user), answered the talk instead, so a waiting question
-  went unannounced. Waiting and failed threads are still scripts
+  merged into one response, a line each (`Announcer.pump`). Waiting and failed threads are still scripts
   said word for word.
 - **Only words are answered.** The call's turn detection (semantic VAD, far-field noise reduction) has
   `create_response: false`: the server answers no turn by itself. `VoiceSession.heard` creates the response
@@ -272,82 +203,7 @@ the voice.
   that comes meanwhile (`missed`, at most 20). Back on the screen, the app makes a new microphone stream and
   leg and sends `session.resume`: a new call, given the conversation so far and a `[voice-pilot-resumed]` note, asks for
   `vp_resume` ("I'm back") and then tells the news. A phone suspended before the pause got out is paused when
-  its heartbeat stops or its call goes; a pause that lasts `PAUSE_END_MS` (30 minutes) ends the session.
-  The window and the server keep in step (astra review 2, pass 1): the heartbeat runs while paused too, and on a
-  return to the screen or a page restored from the back-forward cache; `session.alive` says whether the server has
-  the session paused with no call (`hasNoCall`), so a live window that missed the pause pauses, and a paused window
-  whose pause the server missed tells it again. A resume the server made a call for but the device could not
-  connect to is paused on the server again (`tellPaused`). A microphone lost while a Talk connects is kept
-  (`lostWhileConnecting`) and pauses the session once it is live; an interruption's end off the screen picks a
-  session up only where the shell keeps audio going. Late answers from an earlier transition are told apart by
-  attempt. **Every pause and resume the window sends is numbered** (`intent`, counted from Talk, retries and
-  rollbacks included), and the server takes one only when it is newer than every one before it (`inOrder`): a pause
-  asked before a Resume that reached the server after the Resume's call connected once hung that call up (passes 2
-  and 3, findings 5 and 30). A pause the server makes itself has no number and always counts. A heartbeat's answer
-  counts only when the controller's `attempt` has not moved since it was sent. **Why the server paused travels with
-  the pause**, in the `state` signal (`kind`) and in `session.alive` (`pausedFor`), and both go through one rule
-  (`pickUpIfBack`): an absence pause on a visible window is picked up at once, a user's or an interruption's is kept
-  (finding 22). **Talk goes live only once the server has the thread on screen** (`confirmFocus`, after the leg
-  connects, until the thread sent is the one showing): a focus update that failed once let "stop this thread" act
-  on the thread of before (finding 20); a start that cannot tell bb ends, for the user to try again. Until then the
-  new call's microphone is switched off (`holdForFocus`, at Talk and at Resume, whatever Mute says meanwhile): the
-  leg carries audio as soon as it connects, and a command said while the card still said "connecting" once reached
-  the old thread (pass 4, finding 20). **The microphone is on only while the window's newest thread on screen is
-  the server's** (`applyMic`): every move numbers its report (`focusSeq`, sent by `session.focus`, the heartbeat and
-  the resume), the microphone goes off at the move and comes back when the server confirms that number
-  (`focusAcked`), and the server keeps the newest number it got, so an older report (a heartbeat sent before the
-  move, answered after) cannot undo a newer one. A move while live whose report failed once left "stop this thread"
-  on the thread just left (pass 5, finding 40). **"This thread" is the one on screen as the user said it**: the
-  server keeps when the screen changed and when speech started, and `current_thread` gives every thread on screen
-  from the start of the words its response answers until now (`onScreenSince`); when that is more than one, it names
-  them and the voice asks which one the user means before acting. "Stop this thread", said in A, once stopped B, moved
-  to before the voice asked (pass 6, finding 40). Those words start at the first utterance of the request that may
-  hold words (`requestStart`, `UtteranceLog.firstWordsAfter`), not its last: "Stop this thread" in A, a move, and
-  "Please" in B made one request that stopped B (pass 7). A response cut off before it called a tool does not end a
-  request (`unanswered`): "Please" said over the response to "Stop this thread" once made a request of its own (pass
-  8). That only helps the voice propose the right target: what keeps a change off a target the user did not mean is
-  the read-back by name (**Every change is confirmed by name**, below). `confirmFocus` asks only while its start or resume is current: one
-  ended meanwhile once asked for ever, bb answering for a session it no longer had (pass 6, finding 47); and a
-  failure ends it only when its report is still the newest, so an older one failing after a newer one was taken
-  does not end a Talk on the right thread, nor one whose number a move's own report got taken (passes 6 and 7, finding
-  48). A Resume overtaken by a newer one changes neither the newer
-  one's microphone hold nor its stream (pass 5, finding 41). A system mute
-  during the start counts once live only while the track is still muted; an ended track always does (finding 21).
-  **A peer that fails while the system holds the microphone** (muted not by the user, or ended) pauses as an
-  interruption instead of ending: a phone call can do both at once (finding 32). Announcements not yet heard when a
-  pause, a resume or a renewal takes the call go to the next call (`takeUnheard`, findings 24 and 33), and one of a
-  thread waiting on the user is said only while bb still has that interaction pending (`stillDue`, finding 34).
-  **During a renewal the old call still counts how its speech ends** (`onRetiringEvent`: what it said, heard or cut),
-  and its announcer starts nothing new (`Announcer.retire`); what it was cut off saying is told to the new call at the
-  switch (finding 9). The user still talks into the old leg until the device switches: those words count, go to the
-  new call (`mirror`), and are answered there at the switch unless the old call answered them, heard to the end,
-  with no tool it asked for left unrun (`handover`; pass 4, finding 36). Its tools are never run. **One leg has the
-  microphone at a time**: the new leg connects without it (`openLeg`'s `microphone: false`) and takes it only at the
-  switch (`Leg.useMicrophone`), so one sentence never reaches both calls and is answered twice (pass 5, finding 42).
-  The switch (`renewed`) answers without waiting for bb to recheck the news the old call carried (`carryUnheard`): the
-  window gives the new leg the microphone only once it answers, and a slow bb once left neither call listening (pass
-  6, finding 49).
-  The old leg's words are matched to the response made for them, not to whatever response ends next; transcripts
-  still on their way are waited for (`TRANSCRIPT_WAIT_MS`) before its call is hung up, those committed on the call
-  before the renewal began included (`Call.transcribing`, pass 6, finding 36), however old: a transcript can come
-  later than the wait after its words, and one 5.2 seconds old came 100 ms after the old call was hung up (pass 9,
-  finding 51). One lost with a dropped socket once held up a renewal much later (pass 7, finding 50), and forgetting
-  all of them at a reconnect lost a question asked a second before (pass 8): after a reconnect those still due get the
-  usual wait, and are then settled once (`settleAfterReconnect`): marked failed, and the voice asks for them again
-  (`RECONNECT_LOST`), unless a renewal under way has them in its handover; the answer waits until the new
-  call has the talk (`answerOnPrime`); and words that could not be made out are asked again (`HANDOVER_LOST`) (pass
-  5, finding 36). **A call's announcer
-  starts nothing until the call has its conversation** (`Announcer.ready`, at priming): an announcement carried to
-  a renewal whose socket was not yet open was sent on it, lost, and held every later one (pass 4, finding 33). **A
-  resumed call gets the conversation as its socket opens**, and only then is the news kept meanwhile checked against
-  bb (`finishResume`): checked first, a slow bb left the new call answering with no talk at all (pass 4, finding 38).
-  That check leaves out only the news it looked at, and only while its resume is still the call's: one overtaken by
-  another pause and resume once emptied the queue those had (pass 5, finding 45). **The "I'm back" recap waits for a
-  response under way** (`Call.recap`), and is asked again when OpenAI refused it for one: asked for during the
-  user's reply, it was refused and never asked again (pass 5, finding 44); a socket that drops and reopens takes that
-  response as over, so the recap goes then (pass 6, finding 44). The overlay tells the controller when it mounts; once no overlay holds it (the plugin
-  turned off, removed or reloaded), it lets its call, microphone, heartbeat and headphone handlers go and says End
-  where the server can still hear (finding 29). The
+  its heartbeat stops or its call goes; a pause that lasts `PAUSE_END_MS` (30 minutes) ends the session. The
   desktop app and a browser tab are unchanged: a hidden window keeps talking, and a lost call or heartbeat
   ends the session. Pause runs no hooks: the mobile app has none. A pause, a resume and a renewal each start a new
   call attempt (`generation`), and a call that lands for an older attempt is hung up instead of installed: two
@@ -383,7 +239,8 @@ the voice.
   `interruption: true`), which the server accepts from any client, desktop and browser included; leaving the
   screen still pauses only a phone's session. The first reason of a pause is kept (`pausedFor`), and the resume's
   note and cue say why it paused (`resumeNote`, `resumeNow`); a resume that comes with no pause first is "bb
-  left the screen". A device probe on the owner's iPhone (bb shell with the `audio` background mode) found a phone call muting the track, suspending the app for the
+  left the screen". A device probe on the owner's iPhone (bb shell with the `audio` background mode,
+  `firstmate/data/bb-shell-bg-voice-probe/`) found a phone call muting the track, suspending the app for the
   call and failing the peer connection, with capture still muted on return: without the watch the session
   stayed live and deaf. The Mute button disables the track, which fires no `mute`. A pause on the desktop
   closes the hooks' talking and speaking pairs (`reconnected`); listening goes on until it picks up or ends.
@@ -413,7 +270,7 @@ the voice.
   the page captures (bb shell's page contract, Background audio → Mute) and the shell lets its mute go when the
   capture stops unless the sessions report `muted`, so stopping the microphone would leave the resume press
   nowhere to go: the pause keeps the stream (`pause`'s `hold`, `holdMic`), its tracks disabled and only `ended`
-  watched, with no leg (the heartbeat still checks the session), and the shell hears `state: "paused", muted: true` (`holdsMic()`), so it
+  watched, with no leg and no heartbeat, and the shell hears `state: "paused", muted: true` (`holdsMic()`), so it
   keeps the capture muted and the next press is an unmute. `resume()` puts the held stream on the new leg with no
   second `getUserMedia`. A held track that ends lets the hold go (Resume then asks for a new microphone); End and the
   server's end stop it. The Mute button's mute, which the shell echoes as `isActivating: false`, stays a mute: a
@@ -468,15 +325,12 @@ the voice.
   `CHECK_IN_WAIT_MS` (25 s, fixed: not a setting) of the question's audio ending end it with the old reason,
   "quiet for ten minutes", which owners' hooks may match. A check-in still unasked after `CHECK_IN_STUCK_MS`
   ends the session too, a pause drops it (the minutes start over on resume), and a renewal re-asks on the new
-  call at once: asking it was activity, so waiting for ten more quiet minutes once left an unanswered session up
-  (astra review 2, pass 2, finding 23). The minutes start over on the user's transcribed words and on the voice's responses, never on a speech
+  call. The minutes start over on the user's transcribed words and on the voice's responses, never on a speech
   start: a cough or room noise starts speech too, and repeated noise once kept a session open for good (astra
   review, finding 14).
 - **The window holding the call is the one the voice drives.** `open_thread` publishes an `open` signal with
   the session id; only the controller holding that session navigates. The window reports the thread on its
-  screen at Talk, on every heartbeat, when it changes (paused or picking up too) and with the resume's offer, so a
-  resumed call's first tool acts on the thread on screen now (astra review 2, pass 1, finding 1). The shell's
-  title is cut to `SHELL_TITLE_MAX`: a longer one made it refuse the whole report.
+  screen at Talk, on every heartbeat and when it changes, for `current_thread`.
 
 ## Decisions
 
@@ -586,8 +440,7 @@ choice and says it back, and ends on "goodbye"; it spends about a minute of voic
   appended on disk behind it (file untouched) and Save anyway replaced it (still 755); a page reload restored
   the tab and it loaded again; with the dev bb's host daemon stopped (SIGSTOP), Save said "Could not reach
   <machine>…" after 10 s, keeping the edit. Never point such a check at the owner's home folder.
-- **Not checked live:** every change read back by name for a yes (unit-tested; `scripts/e2e-desktop.ts` says "Yes."
-  after each read-back, but has not been run since: the runs above predate it), the badge's `✎` text in bb's list layout of the sidebar (the run's was the rail),
+- **Not checked live:** the badge's `✎` text in bb's list layout of the sidebar (the run's was the rail),
   several turns finishing together (unit-tested), a bb link opened from the voice
   (unit-tested), a link in a real browser tab or bb's mobile app, a deny by voice (unit-tested; needs
   a provider that asks), the API-key connection, a real microphone and speaker, bb's desktop app (the hooks
