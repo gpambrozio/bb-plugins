@@ -144,6 +144,14 @@ words, for every thread Herald announces:
   send, Herald gives every level back, says so on the page, and takes no thread over until you switch
   the setting off and on again or Herald reloads. The notification that failed is tried again for a few
   minutes, and the ones Herald already owed still go out: bb had held them back.
+- **With the bb shell iPhone app.** The app's bridge plugin sends the phone its own alerts, with a Reply
+  button. With bridge 0.9.6 or newer, Herald hands it each sentence it notifies with for a finished or a
+  failed turn, and the alert shows that instead of the agent's words. There is nothing to set up, and
+  without the bridge nothing changes (one line in Herald's log says none was found). Questions and
+  permission requests keep the app's own words. A turn Herald does not notify gets the agent's words too,
+  up to 45 seconds late on a thread bb shows as Muted, since the bridge waits that long for a sentence: a
+  turn you had the model keep quiet or write down unspoken, for one. So does a sentence that takes longer
+  than that to write. To keep such turns off the phone, use the bridge's own alert settings.
 - **With FirstMate Crew.** FirstMate Crew can send the first mate's own notifications for its thread
   too. If you use both, set the first mate's thread to *Silent* in Herald's thread menu, and wait until
   bb no longer shows it as Muted, *before* turning on FirstMate Crew's notifications, so only one of them

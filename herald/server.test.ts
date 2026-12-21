@@ -109,6 +109,9 @@ function pushStubs() {
   const levels = new Map<string, string>();
   const sent: Array<{ title: string; body?: string; threadId?: string }> = [];
   const state = { available: true };
+  /** The phone app's bridge: what it was handed, and how it answers; absent by default, as on most servers. */
+  const alertTexts: unknown[] = [];
+  const bridge: { answer: () => Promise<unknown> } = { answer: () => Promise.reject(new Error("Plugin not found")) };
   const stubs = {
     experimental_discoverRpc: async () =>
       state.available
@@ -125,7 +128,11 @@ function pushStubs() {
           ]
         : [],
     getSettings: async () => ({ ok: true as const, schema: {}, values: { defaultLevel: "all", childLevel: "input-only" } }),
-    callRpc: async ({ method, input }: { method: string; input?: unknown }) => {
+    callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input?: unknown }) => {
+      if (pluginId === "bb-shell-bridge" && method === "alerts.text") {
+        alertTexts.push(input);
+        return bridge.answer();
+      }
       const args = input as { threadIds?: string[]; threadId?: string; level?: string; title?: string; body?: string };
       switch (method) {
         case "threadNotifications.list":
@@ -149,7 +156,7 @@ function pushStubs() {
       }
     },
   };
-  return { levels, sent, state, stubs };
+  return { levels, sent, state, alertTexts, bridge, stubs };
 }
 
 async function settle(): Promise<void> {
@@ -771,6 +778,23 @@ describe("herald server", () => {
       await settle();
       expect(push.sent).toEqual([{ title: "Login fix · Shop", body: "Login fix finished. I fixed auth.ts.", threadId: USER_THREAD.id }]);
       expect(await harness.callRpc("push.status", {})).toEqual({ state: "on", message: null });
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      ["answers", async () => ({ accepted: true })],
+      ["is missing", () => Promise.reject(new Error("Plugin not found"))],
+      ["hangs", () => new Promise(() => {})],
+    ])("hands the turn's sentence to the phone app's bridge, and sends its notification all the same when the bridge %s", async (_how, answer) => {
+      const { harness, push } = await loadPushing();
+      push.bridge.answer = answer;
+      await harness.emitThreadEvent("thread.active", { thread: USER_THREAD });
+      await settle();
+      await harness.emitThreadEvent("thread.idle", { thread: USER_THREAD, lastAssistantText: "I fixed auth.ts." });
+      await settle();
+      const sentence = "Login fix finished. I fixed auth.ts.";
+      expect(push.alertTexts).toEqual([{ threadId: USER_THREAD.id, kind: "turn-finished", body: sentence }]);
+      expect(push.sent).toEqual([{ title: "Login fix · Shop", body: sentence, threadId: USER_THREAD.id }]);
+      expect(push.levels.get(USER_THREAD.id)).toBe("muted");
     });
 
     it("gives the level back when the switch goes off, and when the thread is set to Silent", async () => {

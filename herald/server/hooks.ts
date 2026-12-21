@@ -67,6 +67,11 @@ export interface HookDeps {
   remember: (threadId: string, item: HistoryItem) => void;
   /** Absent in tests that are not about notifications. */
   push?: PushHooks;
+  /**
+   * Hands the sentence Herald notifies with to the phone app's own alerts
+   * (`alert-text.ts`). Returns at once and never throws.
+   */
+  supplyAlertText?: (threadId: string, reason: AttentionReason, sentence: string) => void;
   log: Log;
   now?: () => Date;
 }
@@ -204,7 +209,7 @@ export function createHooks(deps: HookDeps): Hooks {
    * Whoever takes one from here sends it: the sentence when it comes, or the
    * plain one on unload.
    */
-  const owedPushes = new Map<string, { owes: Promise<boolean>; subject: PushSubject; fallback: string }>();
+  const owedPushes = new Map<string, { owes: Promise<boolean>; subject: PushSubject; fallback: string; token: number }>();
   /** Each thread's finished turns no landed sentence has covered yet (`carry.ts`). */
   const carried = new CarriedUpdates();
   /**
@@ -233,6 +238,8 @@ export function createHooks(deps: HookDeps): Hooks {
    */
   const arrivals = new Map<number, { subject: PushSubject; fallback: string; event: PushEvent; settled: boolean }>();
   let arrivalCounter = 0;
+  /** Each thread's newest arrival, until a new turn starts or the thread goes. */
+  const newestArrival = new Map<string, number>();
 
   function arrive(thread: ThreadDto, at: number, what: { reason: AttentionReason; headline: string; detail: string | null; requestId: string | null }): number {
     arrivalCounter += 1;
@@ -246,6 +253,7 @@ export function createHooks(deps: HookDeps): Hooks {
     };
     const fallback = fallbackSpeech({ ...subject, headline: what.headline, detail: what.detail });
     arrivals.set(arrivalCounter, { subject, fallback, event: { reason: what.reason, at }, settled: false });
+    newestArrival.set(thread.id, arrivalCounter);
     return arrivalCounter;
   }
 
@@ -270,11 +278,19 @@ export function createHooks(deps: HookDeps): Hooks {
     return work;
   }
 
-  function pushWhen(owes: Promise<boolean>, subject: PushSubject, sentence: string): void {
+  /**
+   * Sends the event's notification if Herald owes it, and supplies the same
+   * sentence to the phone app's alert — only while the event (`token`, its
+   * arrival) is still the thread's newest: the bridge knows a text by its
+   * thread alone, so a late one would show on the next turn's alert.
+   */
+  function pushWhen(owes: Promise<boolean>, subject: PushSubject, sentence: string, token: number): void {
     void tracked(
       pushesRunning,
       owes.then(async (yes) => {
-        if (yes) await deps.push?.send(subject, sentence);
+        if (!yes) return;
+        if (newestArrival.get(subject.threadId) === token) deps.supplyAlertText?.(subject.threadId, subject.reason, sentence);
+        await deps.push?.send(subject, sentence);
       }),
     );
   }
@@ -301,7 +317,7 @@ export function createHooks(deps: HookDeps): Hooks {
     if (owed === undefined) return;
     owedPushes.delete(eventId);
     if (sentence === null) void tracked(pushesRunning, owed.owes.then(() => undefined));
-    else pushWhen(owed.owes, owed.subject, sentence);
+    else pushWhen(owed.owes, owed.subject, sentence, owed.token);
   }
 
   /**
@@ -340,6 +356,7 @@ export function createHooks(deps: HookDeps): Hooks {
   /** The thread unmistakably moved on: a new turn, or gone for good. */
   function movedOn(threadId: string): void {
     generations.set(threadId, generationOf(threadId) + 1);
+    newestArrival.delete(threadId);
   }
 
   function isRepeatIdle(threadId: string): boolean {
@@ -403,7 +420,7 @@ export function createHooks(deps: HookDeps): Hooks {
     if (settledOnUnload(recording.token)) return;
     const base = baseOf(recording);
     // Settled only: an event a newer one replaced takes no level, so it cannot re-take a thread given back meanwhile.
-    pushWhen(decidePush(recording.thread, { reason: recording.reason, at: recording.at }, recording.config, recording.choice, false), base, fallbackSpeech(base));
+    pushWhen(decidePush(recording.thread, { reason: recording.reason, at: recording.at }, recording.config, recording.choice, false), base, fallbackSpeech(base), recording.token);
   }
 
   /** Whether a tool writes this event's sentence, as its lookups say. */
@@ -446,7 +463,7 @@ export function createHooks(deps: HookDeps): Hooks {
       deps.store.upsert({ ...base, summary: { status: "off", fallback } });
       deps.publish();
       remember(base, fallback);
-      pushWhen(owes, base, fallback);
+      pushWhen(owes, base, fallback, recording.token);
       return;
     }
     if (config.sentence === null) {
@@ -455,7 +472,7 @@ export function createHooks(deps: HookDeps): Hooks {
       deps.store.upsert({ ...base, summary: { status: "ready", text: fallback } });
       deps.publish();
       remember(base, fallback);
-      pushWhen(owes, base, fallback);
+      pushWhen(owes, base, fallback, recording.token);
       return;
     }
     // Listed at once with the plain sentence as its stand-in; the tool's
@@ -477,7 +494,7 @@ export function createHooks(deps: HookDeps): Hooks {
         owesAny = Promise.all([owedBefore.owes, owes]).then(([before, mine]) => before || mine);
       }
     }
-    owedPushes.set(base.eventId, { owes: owesAny, subject: base, fallback });
+    owedPushes.set(base.eventId, { owes: owesAny, subject: base, fallback, token: recording.token });
     const controller = new AbortController();
     const run = writeSentence(config.sentence, base, recording, controller.signal, overtaken?.done ?? null);
     const written = run.then(({ outcome }) => outcome);
@@ -850,10 +867,10 @@ export function createHooks(deps: HookDeps): Hooks {
       // storage and calls, and there may be no next instance (a disable, a
       // removal). So each such event is decided now, from the records as
       // they stand — no level changes — and sent with the plain sentence.
-      for (const arrival of arrivals.values()) {
+      for (const [token, arrival] of arrivals) {
         if (arrival.settled || deps.push === undefined) continue;
         arrival.settled = true;
-        pushWhen(deps.push.decide(arrival.subject.threadId, () => Promise.resolve("silent"), arrival.event, false), arrival.subject, arrival.fallback);
+        pushWhen(deps.push.decide(arrival.subject.threadId, () => Promise.resolve("silent"), arrival.event, false), arrival.subject, arrival.fallback, token);
       }
       for (const [eventId, { fallback }] of [...owedPushes]) sendOwed(eventId, fallback);
       // Their own window: the lookups may have used all of the first.

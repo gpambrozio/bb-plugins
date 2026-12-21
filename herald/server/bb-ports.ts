@@ -23,6 +23,7 @@ import {
 import { MessageSeqSchema } from "../shared/herald";
 import { CHOICE_METADATA_KEY, ownChoiceOf, type ThreadChoice } from "../shared/thread-choice";
 import type { EventsPort, LivenessPort, Log, NamesPort, PushPort, ThreadChoicesPort, TimelineMark, TimelineMessage, TimelinePort } from "./ports";
+import type { AlertTextPort } from "./alert-text";
 import { lastPrompt, TURN_REQUEST_EVENT_TYPES, turnRequest } from "./timeline";
 
 /** How long a project's name or an environment's folder is trusted; both change rarely. */
@@ -320,4 +321,19 @@ export function bbPush(sdk: PluginBbSdk, log: Log): PushPort {
       if (channels.length === 0) log.info(`The notification for ${threadId} reached no channel: none is on in bb's Push notifications.`);
     },
   };
+}
+
+/**
+ * The bb shell app's bridge plugin (gpambrozio/bb-shell-ios), as of 0.9.6.
+ * Its answer, whether an alert will show the text, changes nothing here.
+ */
+export function bbAlertText(sdk: PluginBbSdk): AlertTextPort {
+  return (text, signal) =>
+    sdk.plugins.callRpc({
+      pluginId: "bb-shell-bridge",
+      method: "alerts.text",
+      input: { ...text },
+      outputSchema: z.object({ accepted: z.boolean() }),
+      signal,
+    });
 }

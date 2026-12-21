@@ -67,7 +67,7 @@ function fakePush(): FakePush {
   return fake;
 }
 
-function setup(options: { config?: HeraldConfig; choice?: ChoiceInputs; write?: HookDeps["writeSentence"]; push?: PushHooks } = {}) {
+function setup(options: { config?: HeraldConfig; choice?: ChoiceInputs; write?: HookDeps["writeSentence"]; push?: PushHooks; supplyAlertText?: HookDeps["supplyAlertText"] } = {}) {
   answered = false;
   const push = fakePush();
   const store = new AttentionStore(null, recordingLog());
@@ -81,6 +81,7 @@ function setup(options: { config?: HeraldConfig; choice?: ChoiceInputs; write?: 
     writeSentence: options.write ?? (() => Promise.reject(new Error("no tool"))),
     remember: vi.fn(),
     push: options.push ?? push,
+    supplyAlertText: options.supplyAlertText,
   });
   return { hooks, store, push };
 }
@@ -419,6 +420,104 @@ describe("hooks with push notifications", () => {
       w.unspoken("Login fix needs you.");
       await settle();
       expect(real.sent).toEqual([{ threadId: "t1", body: "Login fix needs you." }]);
+    });
+  });
+
+  describe("supplying the phone app's alert text", () => {
+    const MODEL: HeraldConfig = { ...CONFIG, sentence: { command: "my-llm", prompt: "x", reply: "claude-json" } };
+
+    function supplying(config: HeraldConfig = CONFIG) {
+      const supplied: Array<[threadId: string, reason: AttentionReason, sentence: string]> = [];
+      const w = heldWriter();
+      const run = setup({ config, write: w.write, supplyAlertText: (...args) => void supplied.push(args) });
+      return { ...run, w, supplied };
+    }
+
+    it("supplies the sentence it notifies with, once per event, for a finished and a failed turn", async () => {
+      const { hooks, push, w, supplied } = supplying(MODEL);
+      await hooks.idle(thread(), "I fixed auth.ts.");
+      await settle();
+      expect(supplied).toEqual([]);
+      w.release("Login is fixed.");
+      await settle();
+      hooks.active(thread());
+      await failed(hooks, thread());
+      await settle();
+      w.fail();
+      await settle();
+      expect(supplied).toEqual([
+        ["t1", "finished", "Login is fixed."],
+        ["t1", "error", "Login fix stopped with an error. Out of credits"],
+      ]);
+      expect(push.sent.map((s) => s.sentence)).toEqual(supplied.map(([, , sentence]) => sentence));
+    });
+
+    it("supplies nothing for a turn the tool kept quiet or wrote down unspoken", async () => {
+      for (const quiet of ["silence", "unspoken"] as const) {
+        const { hooks, w, supplied } = supplying(MODEL);
+        await hooks.idle(thread(), "Captain, shipshape.");
+        await settle();
+        w[quiet]("A worker is on it." as never);
+        await settle();
+        expect(supplied, quiet).toEqual([]);
+      }
+    });
+
+    it("supplies nothing Herald does not notify", async () => {
+      const { hooks, push, supplied } = supplying();
+      push.owes = false;
+      await hooks.idle(thread(), "Done.");
+      await settle();
+      expect(supplied).toEqual([]);
+    });
+
+    it("supplies one text for two turns when the second overtakes the first's sentence", async () => {
+      const { hooks, w, supplied } = supplying(MODEL);
+      await hooks.idle(thread(), "Review done.");
+      await settle();
+      hooks.active(thread());
+      await hooks.idle(thread(), "Tests pass.");
+      await settle();
+      w.fail(0);
+      await settle();
+      w.release("Reviewed, and tests pass.", 1);
+      await settle();
+      expect(supplied).toEqual([["t1", "finished", "Reviewed, and tests pass."]]);
+    });
+
+    it("supplies no text of an earlier turn once a new one started: the newer turn's alert would show it", async () => {
+      const { hooks, push, w, supplied } = supplying(MODEL);
+      await hooks.idle(thread(), "Done.");
+      await settle();
+      hooks.active(thread());
+      w.release("Login is fixed.");
+      await settle();
+      // The takeover still hears of it, and judges news itself.
+      expect(push.sent.map((s) => s.sentence)).toEqual(["Login is fixed."]);
+      expect(supplied).toEqual([]);
+    });
+
+    it("supplies no text of a turn whose lookups finished after a newer one ended", async () => {
+      const { hooks, supplied } = supplying();
+      let release: () => void = () => {};
+      holdNextContext = new Promise((resolve) => (release = resolve));
+      const first = hooks.idle(thread(), "First.");
+      hooks.active(thread());
+      await hooks.idle(thread(), "Second.");
+      release();
+      await first;
+      await settle();
+      expect(supplied).toEqual([["t1", "finished", "Login fix finished. Second."]]);
+    });
+
+    it("supplies the plain sentence on unload, with the notification it owes", async () => {
+      const { hooks, w, supplied } = supplying(MODEL);
+      await hooks.idle(thread(), "Done.");
+      await settle();
+      await hooks.dispose();
+      w.release("Late.");
+      await settle();
+      expect(supplied).toEqual([["t1", "finished", "Login fix finished. Done."]]);
     });
   });
 

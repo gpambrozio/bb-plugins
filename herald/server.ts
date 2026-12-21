@@ -27,7 +27,8 @@ import { customCommandSeed, sentenceSettingsOf, SETTINGS } from "./shared/settin
 import { MUTE_CHANNEL } from "./shared/mute";
 import { CHOICES_CHANNEL, effectiveChoice, type ChoiceOption } from "./shared/thread-choice";
 import { ClosedThreadError, heraldCli, UnknownThreadError, type ThreadChoiceReport } from "./server/cli";
-import { bbEvents, bbLiveness, bbNames, bbPush, bbThreadChoices, bbTimeline } from "./server/bb-ports";
+import { AlertTexts } from "./server/alert-text";
+import { bbAlertText, bbEvents, bbLiveness, bbNames, bbPush, bbThreadChoices, bbTimeline } from "./server/bb-ports";
 import { SentenceHistory } from "./server/history";
 import { createHooks, type HeraldConfig } from "./server/hooks";
 import { kvBackend } from "./server/kv-backend";
@@ -392,6 +393,7 @@ export default async function plugin(bb: BbPluginApi) {
     }),
   );
 
+  const alertTexts = new AlertTexts((text, signal) => bbAlertText(bb.sdk)(text, signal), bb.log);
   const hooks = createHooks({
     store,
     readConfig,
@@ -408,6 +410,7 @@ export default async function plugin(bb: BbPluginApi) {
     writeSentence: (command, prompt, reply, signal) => writer.write(command, prompt, reply, signal),
     remember,
     push,
+    supplyAlertText: (threadId, reason, sentence) => alertTexts.supply(threadId, reason, sentence),
     log: bb.log,
   });
 
@@ -536,6 +539,7 @@ export default async function plugin(bb: BbPluginApi) {
     // level Herald muted is given back — bb has no separate hook for a
     // disable or a removal, and a reload takes them over again lazily.
     await owedPushes;
+    alertTexts.close();
     await push.close();
     await store.shutdown();
     await placement.dispose();
