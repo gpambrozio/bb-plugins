@@ -1,25 +1,35 @@
 /**
- * Herald's sentence handed to the phone app's alerts: which events carry one,
- * and a missing, failing or hanging bridge that costs a log line and no more.
+ * Herald's word on the phone app's alerts: which events get its sentence, a
+ * quiet turn's skip, and a missing, failing or hanging bridge that costs a log line and no more.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ALERT_TEXT_TIMEOUT_MS, AlertTexts, type AlertText } from "./alert-text";
+import { PHONE_ALERTS_TIMEOUT_MS, PhoneAlerts, type AlertText } from "./phone-alerts";
 import { recordingLog, settle } from "./testing/fixtures";
 
 const SENTENCE = "Login fix is done: a secret-sounding sentence.";
 
-function setup(answer: (text: AlertText, signal: AbortSignal) => Promise<unknown>) {
+function setup(answer: (text: AlertText, signal: AbortSignal) => Promise<unknown>, answerSkip: () => Promise<unknown> = async () => ({ skipped: true })) {
   const calls: AlertText[] = [];
+  const skips: string[] = [];
   const log = recordingLog();
-  const alerts = new AlertTexts((text, signal) => {
-    calls.push(text);
-    return answer(text, signal);
-  }, log);
-  return { alerts, calls, log };
+  const alerts = new PhoneAlerts(
+    {
+      text(text, signal) {
+        calls.push(text);
+        return answer(text, signal);
+      },
+      skip(threadId) {
+        skips.push(threadId);
+        return answerSkip();
+      },
+    },
+    log,
+  );
+  return { alerts, calls, skips, log };
 }
 
-describe("AlertTexts", () => {
+describe("PhoneAlerts", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
@@ -67,8 +77,32 @@ describe("AlertTexts", () => {
     vi.useFakeTimers();
     const { alerts, log } = setup(() => new Promise(() => {}));
     alerts.supply("t1", "finished", SENTENCE);
-    await vi.advanceTimersByTimeAsync(ALERT_TEXT_TIMEOUT_MS + 1);
+    await vi.advanceTimersByTimeAsync(PHONE_ALERTS_TIMEOUT_MS + 1);
     expect(log.lines).toEqual([expect.stringMatching(/^info: .*no answer/)]);
+  });
+
+  it("skips a finished turn's alert once, and says nothing when that works", async () => {
+    const { alerts, calls, skips, log } = setup(async () => ({ accepted: true }));
+    alerts.skipFinished("t1");
+    await settle();
+    expect(skips).toEqual(["t1"]);
+    expect(calls).toEqual([]);
+    expect(log.lines).toEqual([]);
+  });
+
+  it("logs a bridge too old to skip once, though it takes every sentence in between", async () => {
+    const { alerts, skips, log } = setup(
+      async () => ({ accepted: true }),
+      () => Promise.reject(Object.assign(new Error("No such method"), { status: 404 })),
+    );
+    for (let i = 0; i < 3; i += 1) {
+      alerts.skipFinished("t1");
+      await settle();
+      alerts.supply("t1", "finished", SENTENCE);
+      await settle();
+    }
+    expect(skips).toHaveLength(3);
+    expect(log.lines).toEqual([expect.stringMatching(/^info: .*skip.*HTTP 404/)]);
   });
 
   it("says nothing about a call that fails after Herald unloaded", async () => {

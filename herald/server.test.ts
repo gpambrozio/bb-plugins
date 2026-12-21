@@ -111,6 +111,7 @@ function pushStubs() {
   const state = { available: true };
   /** The phone app's bridge: what it was handed, and how it answers; absent by default, as on most servers. */
   const alertTexts: unknown[] = [];
+  const alertSkips: unknown[] = [];
   const bridge: { answer: () => Promise<unknown> } = { answer: () => Promise.reject(new Error("Plugin not found")) };
   const stubs = {
     experimental_discoverRpc: async () =>
@@ -131,6 +132,10 @@ function pushStubs() {
     callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input?: unknown }) => {
       if (pluginId === "bb-shell-bridge" && method === "alerts.text") {
         alertTexts.push(input);
+        return bridge.answer();
+      }
+      if (pluginId === "bb-shell-bridge" && method === "alerts.skip") {
+        alertSkips.push(input);
         return bridge.answer();
       }
       const args = input as { threadIds?: string[]; threadId?: string; level?: string; title?: string; body?: string };
@@ -156,7 +161,7 @@ function pushStubs() {
       }
     },
   };
-  return { levels, sent, state, alertTexts, bridge, stubs };
+  return { levels, sent, state, alertTexts, alertSkips, bridge, stubs };
 }
 
 async function settle(): Promise<void> {
@@ -795,6 +800,18 @@ describe("herald server", () => {
       expect(push.alertTexts).toEqual([{ threadId: USER_THREAD.id, kind: "turn-finished", body: sentence }]);
       expect(push.sent).toEqual([{ title: "Login fix · Shop", body: sentence, threadId: USER_THREAD.id }]);
       expect(push.levels.get(USER_THREAD.id)).toBe("muted");
+    });
+
+    it("has the phone app's bridge skip a turn the tool answered with nothing, and lets it be when the bridge is missing", async () => {
+      const { harness, push } = await loadPushing({ writeWithModel: true });
+      await harness.callRpc("config.set", { sentenceTool: "custom", sentenceCommand: `"${process.execPath}" -e "process.exit(0)"` });
+      await harness.emitThreadEvent("thread.active", { thread: USER_THREAD });
+      await harness.emitThreadEvent("thread.idle", { thread: USER_THREAD, lastAssistantText: "Captain, shipshape." });
+      await vi.waitFor(() => expect(push.alertSkips).toEqual([{ threadId: USER_THREAD.id, kind: "turn-finished" }]));
+      await settle();
+      expect(push.alertTexts).toEqual([]);
+      expect(push.sent).toEqual([]);
+      expect(entriesOf(await harness.callRpc("list", {}))[0]?.summary.status).toBe("quiet");
     });
 
     it("gives the level back when the switch goes off, and when the thread is set to Silent", async () => {

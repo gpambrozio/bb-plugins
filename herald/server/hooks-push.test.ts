@@ -67,7 +67,7 @@ function fakePush(): FakePush {
   return fake;
 }
 
-function setup(options: { config?: HeraldConfig; choice?: ChoiceInputs; write?: HookDeps["writeSentence"]; push?: PushHooks; supplyAlertText?: HookDeps["supplyAlertText"] } = {}) {
+function setup(options: { config?: HeraldConfig; choice?: ChoiceInputs; write?: HookDeps["writeSentence"]; push?: PushHooks; phoneAlerts?: HookDeps["phoneAlerts"] } = {}) {
   answered = false;
   const push = fakePush();
   const store = new AttentionStore(null, recordingLog());
@@ -81,7 +81,7 @@ function setup(options: { config?: HeraldConfig; choice?: ChoiceInputs; write?: 
     writeSentence: options.write ?? (() => Promise.reject(new Error("no tool"))),
     remember: vi.fn(),
     push: options.push ?? push,
-    supplyAlertText: options.supplyAlertText,
+    phoneAlerts: options.phoneAlerts,
   });
   return { hooks, store, push };
 }
@@ -423,14 +423,16 @@ describe("hooks with push notifications", () => {
     });
   });
 
-  describe("supplying the phone app's alert text", () => {
+  describe("the phone app's alerts", () => {
     const MODEL: HeraldConfig = { ...CONFIG, sentence: { command: "my-llm", prompt: "x", reply: "claude-json" } };
 
     function supplying(config: HeraldConfig = CONFIG) {
       const supplied: Array<[threadId: string, reason: AttentionReason, sentence: string]> = [];
+      const skipped: string[] = [];
       const w = heldWriter();
-      const run = setup({ config, write: w.write, supplyAlertText: (...args) => void supplied.push(args) });
-      return { ...run, w, supplied };
+      const phoneAlerts = { supply: (...args: (typeof supplied)[number]) => void supplied.push(args), skipFinished: (threadId: string) => void skipped.push(threadId) };
+      const run = setup({ config, write: w.write, phoneAlerts });
+      return { ...run, w, supplied, skipped };
     }
 
     it("supplies the sentence it notifies with, once per event, for a finished and a failed turn", async () => {
@@ -452,15 +454,97 @@ describe("hooks with push notifications", () => {
       expect(push.sent.map((s) => s.sentence)).toEqual(supplied.map(([, , sentence]) => sentence));
     });
 
-    it("supplies nothing for a turn the tool kept quiet or wrote down unspoken", async () => {
-      for (const quiet of ["silence", "unspoken"] as const) {
-        const { hooks, w, supplied } = supplying(MODEL);
+    const QUIET: Array<{ name: string; answer: (w: ReturnType<typeof heldWriter>) => void }> = [
+      { name: "a null summary", answer: (w) => w.silence() },
+      { name: "speak: false", answer: (w) => w.unspoken("A worker is on it.") },
+    ];
+
+    describe.each(QUIET)("when the tool keeps a turn quiet with $name", ({ answer }) => {
+      it("skips the finished turn's alert once, as soon as it is decided, and supplies no text", async () => {
+        const { hooks, w, supplied, skipped } = supplying(MODEL);
         await hooks.idle(thread(), "Captain, shipshape.");
         await settle();
-        w[quiet]("A worker is on it." as never);
+        expect(skipped).toEqual([]);
+        answer(w);
         await settle();
-        expect(supplied, quiet).toEqual([]);
-      }
+        await hooks.dispose();
+        expect(skipped).toEqual(["t1"]);
+        expect(supplied).toEqual([]);
+      });
+
+      it("skips nothing while the push switch is off", async () => {
+        const { hooks, w, skipped } = supplying({ ...MODEL, push: false });
+        await hooks.idle(thread(), "Captain, shipshape.");
+        await settle();
+        answer(w);
+        await settle();
+        expect(skipped).toEqual([]);
+      });
+
+      it("skips it on a thread whose finished turns bb would not notify: the phone app has its own settings", async () => {
+        const { hooks, push, w, skipped } = supplying(MODEL);
+        push.owes = false;
+        await hooks.idle(thread(), "Captain, shipshape.");
+        await settle();
+        answer(w);
+        await settle();
+        expect(skipped).toEqual(["t1"]);
+      });
+
+      it("never skips a failed turn, a question, a plan or a permission", async () => {
+        const waiting: Array<(hooks: ReturnType<typeof setup>["hooks"]) => Promise<void>> = [
+          (hooks) => failed(hooks, thread()),
+          (hooks) => hooks.interactionPending(thread(), question()),
+          (hooks) => hooks.interactionPending(thread(), planApproval("1. Add a test.")),
+          (hooks) => hooks.interactionPending(thread(), commandApproval("npm test")),
+        ];
+        for (const fire of waiting) {
+          const { hooks, push, w, skipped } = supplying(MODEL);
+          await fire(hooks);
+          await settle();
+          answer(w);
+          await settle();
+          expect(push.sent).toHaveLength(1);
+          expect(skipped).toEqual([]);
+        }
+      });
+
+      it("skips nothing for an older turn once a new one started, or a newer event came", async () => {
+        const moves: Array<(hooks: ReturnType<typeof setup>["hooks"]) => unknown> = [
+          (hooks) => hooks.active(thread()),
+          (hooks) => hooks.interactionPending(thread(), question()),
+        ];
+        for (const move of moves) {
+          const { hooks, w, skipped } = supplying(MODEL);
+          await hooks.idle(thread(), "Captain, shipshape.");
+          await settle();
+          await move(hooks);
+          answer(w);
+          await settle();
+          expect(skipped).toEqual([]);
+        }
+      });
+
+      it("skips nothing when its answer comes after Herald unloaded with the plain sentence", async () => {
+        const { hooks, w, supplied, skipped } = supplying(MODEL);
+        await hooks.idle(thread(), "Done.");
+        await settle();
+        await hooks.dispose();
+        answer(w);
+        await settle();
+        expect(supplied).toEqual([["t1", "finished", "Login fix finished. Done."]]);
+        expect(skipped).toEqual([]);
+      });
+    });
+
+    it("skips nothing when the tool fails or times out: the plain sentence goes", async () => {
+      const { hooks, w, supplied, skipped } = supplying(MODEL);
+      await hooks.idle(thread(), "Done.");
+      await settle();
+      w.fail();
+      await settle();
+      expect(supplied).toEqual([["t1", "finished", "Login fix finished. Done."]]);
+      expect(skipped).toEqual([]);
     });
 
     it("supplies nothing Herald does not notify", async () => {

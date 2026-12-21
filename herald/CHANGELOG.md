@@ -13,7 +13,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   notifications* on, the alert the app shows for a finished or failed turn, the one with Reply, now says
   Herald's sentence instead of the agent's raw words. It needs the app's own bridge plugin, 0.9.6 or
   newer, on your bb; without it nothing changes, and there is nothing to set up in Herald. Questions and
-  permission requests keep the app's own words, and a turn you had the model keep quiet sends no sentence.
+  permission requests keep the app's own words.
+- **A turn you had the model keep quiet sends no alert to the bb shell app either.** With the same switch on
+  and bridge 0.9.7 or newer, a finished turn the model answered with nothing, or asked not to speak, no
+  longer reaches the phone. A failed turn, a question or a permission request always does, and so does a
+  turn whose sentence failed or took too long.
 
 ## 0.14.0
 

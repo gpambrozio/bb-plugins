@@ -148,10 +148,11 @@ words, for every thread Herald announces:
   button. With bridge 0.9.6 or newer, Herald hands it each sentence it notifies with for a finished or a
   failed turn, and the alert shows that instead of the agent's words. There is nothing to set up, and
   without the bridge nothing changes (one line in Herald's log says none was found). Questions and
-  permission requests keep the app's own words. A turn Herald does not notify gets the agent's words too,
-  up to 45 seconds late on a thread bb shows as Muted, since the bridge waits that long for a sentence: a
-  turn you had the model keep quiet or write down unspoken, for one. So does a sentence that takes longer
-  than that to write. To keep such turns off the phone, use the bridge's own alert settings.
+  permission requests keep the app's own words. With bridge 0.9.7 or newer, a finished
+  turn you had the model keep quiet or write down unspoken sends the phone no alert; an older bridge still
+  shows the agent's words for it. On a thread bb shows as Muted the bridge waits up to 45 seconds for
+  Herald, then alerts with the agent's words: that is what you get when a sentence takes longer than that
+  to write, and for a turn Herald does not notify for any other reason, such as a worker thread's.
 - **With FirstMate Crew.** FirstMate Crew can send the first mate's own notifications for its thread
   too. If you use both, set the first mate's thread to *Silent* in Herald's thread menu, and wait until
   bb no longer shows it as Muted, *before* turning on FirstMate Crew's notifications, so only one of them

@@ -20,6 +20,7 @@ import { choiceAllows, effectiveChoice, NO_CHOICE, type ChoiceInputs, type Threa
 import { CarriedUpdates, combinedOutput, type Carried } from "./carry";
 import { fillTemplate, splitCommandLine } from "./command-line";
 import type { EventsPort, Interaction, Log, ThreadDto } from "./ports";
+import type { PhoneAlerts } from "./phone-alerts";
 import type { PushEvent, PushSubject } from "./push";
 import type { AttentionStore } from "./store";
 import { describeInteraction, displayName, fallbackSpeech, firstWords, preview } from "./timeline";
@@ -67,11 +68,8 @@ export interface HookDeps {
   remember: (threadId: string, item: HistoryItem) => void;
   /** Absent in tests that are not about notifications. */
   push?: PushHooks;
-  /**
-   * Hands the sentence Herald notifies with to the phone app's own alerts
-   * (`alert-text.ts`). Returns at once and never throws.
-   */
-  supplyAlertText?: (threadId: string, reason: AttentionReason, sentence: string) => void;
+  /** The phone app's own alerts: given the sentence Herald notifies with, or told to skip a turn kept quiet. */
+  phoneAlerts?: Pick<PhoneAlerts, "supply" | "skipFinished">;
   log: Log;
   now?: () => Date;
 }
@@ -209,7 +207,7 @@ export function createHooks(deps: HookDeps): Hooks {
    * Whoever takes one from here sends it: the sentence when it comes, or the
    * plain one on unload.
    */
-  const owedPushes = new Map<string, { owes: Promise<boolean>; subject: PushSubject; fallback: string; token: number }>();
+  const owedPushes = new Map<string, { owes: Promise<boolean>; subject: PushSubject; fallback: string; token: number; pushOn: boolean }>();
   /** Each thread's finished turns no landed sentence has covered yet (`carry.ts`). */
   const carried = new CarriedUpdates();
   /**
@@ -289,7 +287,7 @@ export function createHooks(deps: HookDeps): Hooks {
       pushesRunning,
       owes.then(async (yes) => {
         if (!yes) return;
-        if (newestArrival.get(subject.threadId) === token) deps.supplyAlertText?.(subject.threadId, subject.reason, sentence);
+        if (newestArrival.get(subject.threadId) === token) deps.phoneAlerts?.supply(subject.threadId, subject.reason, sentence);
         await deps.push?.send(subject, sentence);
       }),
     );
@@ -309,15 +307,23 @@ export function createHooks(deps: HookDeps): Hooks {
 
   /**
    * Settles a written event's notification: `sentence` goes out if Herald
-   * owes it, and null sends nothing — a finished turn the tool kept silent.
-   * The decision is still waited for, so an unload drains it like any other.
+   * owes it, and null sends nothing — a finished turn the tool kept quiet,
+   * whose alert on the phone app is skipped too, with the push switch on and
+   * the turn still the thread's newest event (see `pushWhen`). That needs no
+   * notification owed: the phone app alerts by settings of its own. The
+   * decision is still waited for, so an unload drains it like any other.
    */
   function sendOwed(eventId: string, sentence: string | null): void {
     const owed = owedPushes.get(eventId);
     if (owed === undefined) return;
     owedPushes.delete(eventId);
-    if (sentence === null) void tracked(pushesRunning, owed.owes.then(() => undefined));
-    else pushWhen(owed.owes, owed.subject, sentence, owed.token);
+    if (sentence !== null) {
+      pushWhen(owed.owes, owed.subject, sentence, owed.token);
+      return;
+    }
+    const { threadId } = owed.subject;
+    if (owed.pushOn && newestArrival.get(threadId) === owed.token) deps.phoneAlerts?.skipFinished(threadId);
+    void tracked(pushesRunning, owed.owes.then(() => undefined));
   }
 
   /**
@@ -494,7 +500,7 @@ export function createHooks(deps: HookDeps): Hooks {
         owesAny = Promise.all([owedBefore.owes, owes]).then(([before, mine]) => before || mine);
       }
     }
-    owedPushes.set(base.eventId, { owes: owesAny, subject: base, fallback, token: recording.token });
+    owedPushes.set(base.eventId, { owes: owesAny, subject: base, fallback, token: recording.token, pushOn: config.push });
     const controller = new AbortController();
     const run = writeSentence(config.sentence, base, recording, controller.signal, overtaken?.done ?? null);
     const written = run.then(({ outcome }) => outcome);
