@@ -21,12 +21,12 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import path from "node:path";
 
 import { MAX_EDIT_TEXT } from "../shared/types";
-import { stampTime } from "./snapshot";
 import { guardCommand, ruleSpelling, type WorkspaceOptions } from "./workspace";
+import { prospectivePath } from "./workspace-root";
 
 /** Where the agent writes the texts it hands to `bb dream edit-file`; removed once the dry run is applied or discarded. */
 const DRAFTS = "drafts";
-/** The hook's policy. Written first, so its presence says that Dream made the folder. */
+/** The hook's policy. Written first, and naming the dry run and the folder, so it says that Dream made it. */
 const POLICY = "policy.json";
 
 function entry(target: string): Stats | null {
@@ -67,6 +67,19 @@ function writePrivate(file: string, value: unknown): void {
   renameSync(temporary, file);
 }
 
+/** The policy Dream wrote for this very folder and dry run, or null when what is there is not one. */
+function policyOf(workspace: string, project: string, stamp: string): Record<string, unknown> | null {
+  const file = path.join(workspace, POLICY);
+  const stats = entry(file);
+  if (stats === null || !stats.isFile() || stats.nlink > 1) return null;
+  try {
+    const policy = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown> | null;
+    return policy?.project === project && policy.stamp === stamp && policy.workspace === workspace ? policy : null;
+  } catch {
+    return null;
+  }
+}
+
 function overlaps(one: string, other: string): boolean {
   const inside = (parent: string, child: string) => {
     const relative = path.relative(parent, child);
@@ -89,13 +102,16 @@ export interface TweakWorkspaceOptions extends Pick<WorkspaceOptions, "guardPath
 
 /** Makes the folder ready, keeping what is in it: the thread may be reopened. Throws rather than follow a link. */
 export function writeTweakWorkspace(options: TweakWorkspaceOptions): { workspace: string; draftsDir: string } {
-  const workspace = ownFolder(options.root, ["tweaks", options.project, options.stamp], true) as string;
-  if (overlaps(workspace, options.memoryDir)) throw new Error(`${workspace} is in the project's memory folder, so Dream does not use it`);
+  const { project, stamp } = options;
+  const parts = ["tweaks", project, stamp];
+  // Before anything is made: even an empty folder would be a change to the memory.
+  if (overlaps(path.join(prospectivePath(options.root), ...parts), options.memoryDir)) throw new Error(`${path.join(options.root, ...parts)} is in the project's memory folder, so Dream does not use it`);
+  const workspace = ownFolder(options.root, parts, true) as string;
   const policy = path.join(workspace, POLICY);
-  if (entry(policy)?.isFile() !== true && readdirSync(workspace).length > 0) throw new Error(`${workspace} holds files Dream did not make, so it does not use it`);
+  if (readdirSync(workspace).length > 0 && policyOf(workspace, project, stamp) === null) throw new Error(`${workspace} holds files Dream did not make, so it does not use it`);
   const draftsDir = path.join(workspace, DRAFTS);
   const readable = [workspace, ...options.readable];
-  writePrivate(policy, { stamp: options.stamp, readable, draftsDir });
+  writePrivate(policy, { project, stamp, workspace, readable, draftsDir });
   ownFolder(workspace, [DRAFTS], true);
   const settings = path.join(ownFolder(workspace, [".claude"], true) as string, "settings.json");
   writePrivate(settings, {
@@ -139,30 +155,25 @@ export function readDraft(root: string, project: string, stamp: string, file: st
 }
 
 /**
- * Removes the drafts of the project's dry runs, which hold memory text; answers why some are left, for
- * the log, and never throws. A folder that is not as Dream made it is left alone.
+ * Ends the work of the threads of the project's finished dry runs: withdraws the leave to write drafts,
+ * so that a turn still running makes no new ones without asking, then removes the drafts, which hold
+ * memory text. Run whenever a thread is opened or a dry run ends, so what fails once is tried again. Answers why
+ * some are left, for the log, and never throws. A folder that is not as Dream made it is left alone.
  */
-export function clearDrafts(root: string, project: string): string[] {
-  const problems: string[] = [];
-  const attempt = (work: () => void) => {
+export function retireTweaks(root: string, project: string, finished: readonly string[]): string[] {
+  return finished.flatMap((stamp) => {
     try {
-      work();
+      const workspace = ownFolder(root, ["tweaks", project, stamp], false);
+      if (workspace === null) return [];
+      const policy = policyOf(workspace, project, stamp);
+      if (policy === null) throw new Error(`${workspace} is not as Dream made it for that dry run`);
+      if (policy.draftsDir !== null) writePrivate(path.join(workspace, POLICY), { ...policy, draftsDir: null });
+      const drafts = ownFolder(workspace, [DRAFTS], false);
+      // Removes a link inside it as a link, never what it leads to.
+      if (drafts !== null) rmSync(drafts, { recursive: true, force: true });
+      return [];
     } catch (error) {
-      problems.push(`Could not remove a dry run's drafts (${error instanceof Error ? error.message : String(error)}).`);
-    }
-  };
-  attempt(() => {
-    const parent = ownFolder(root, ["tweaks", project], false);
-    if (parent === null) return;
-    for (const stamp of readdirSync(parent).filter((name) => stampTime(name) !== null)) {
-      attempt(() => {
-        const workspace = ownFolder(parent, [stamp], false);
-        if (workspace === null || entry(path.join(workspace, POLICY))?.isFile() !== true) return;
-        const drafts = ownFolder(workspace, [DRAFTS], false);
-        // Removes a link inside it as a link, never what it leads to.
-        if (drafts !== null) rmSync(drafts, { recursive: true, force: true });
-      });
+      return [`Could not remove the drafts of the dry run ${stamp} (${error instanceof Error ? error.message : String(error)}).`];
     }
   });
-  return problems;
 }

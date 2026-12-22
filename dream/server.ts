@@ -15,7 +15,7 @@ import { isClock } from "./shared/window";
 import { dreamCli } from "./server/cli";
 import { archivedWith } from "./server/dependents";
 import { createDreamService, type DreamConfig, type ThreadState } from "./server/service";
-import { findTweakThreads, openDreamThreads, TWEAK_METADATA_KEY, type TweakThreadsApi } from "./server/tweak";
+import { findTweakThreads, openDreamThreads, TWEAK_GUARD, TWEAK_METADATA_KEY, type TweakThreadsApi } from "./server/tweak";
 
 export type { RpcContract } from "./shared/contract";
 
@@ -261,6 +261,14 @@ export default async function plugin(bb: BbPluginApi) {
       },
       listOpen: () => openDreamThreads(tweakThreads),
       findTweaks: (projectId, stamp) => findTweakThreads(tweakThreads, projectId, stamp),
+      // Not its permission mode: Full is the owner's own switch.
+      guarded: async (threadId, hostId, workspace) => {
+        const { providerId, environmentId } = await bb.sdk.threads.get({ threadId });
+        if (providerId !== CLAUDE_CODE || environmentId === null) return false;
+        const environment = await bb.sdk.environments.get({ environmentId });
+        const { dreamTweakGuard } = await bb.sdk.threads.getPluginMetadata({ threadId });
+        return environment.hostId === hostId && environment.path === workspace && dreamTweakGuard === TWEAK_GUARD.dreamTweakGuard;
+      },
       archivedWith: async (threadId) => (await archivedWith(bb.sdk.threads, threadId, isNotFound)).length,
       claudeCodeProblem: async (hostId) => {
         const state = (await bb.sdk.system.providerStates({ hostId })).providers.find((entry) => entry.providerId === CLAUDE_CODE);
@@ -297,7 +305,7 @@ export default async function plugin(bb: BbPluginApi) {
           reasoningLevel: request.reasoningLevel,
           permissionMode: "accept-edits",
           environment: { type: "host", hostId: request.hostId, workspace: { type: "unmanaged", path: request.workspace } },
-          pluginMetadata: { [TWEAK_METADATA_KEY]: request.stamp },
+          pluginMetadata: { [TWEAK_METADATA_KEY]: request.stamp, ...TWEAK_GUARD },
         });
         return thread.id;
       },

@@ -1,7 +1,7 @@
 // The tool limits a dream is held to, checked on every build (`npm test` in CI) against the guard
 // itself, both as a module and run as Claude Code runs a PreToolUse hook.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -262,20 +262,20 @@ describe("a thread that tweaks a dry run", () => {
     expect(tweak("Read", { file_path: path.join(memory, "MEMORY.md") })).toBe("allow");
     expect(tweak("Grep", { pattern: "make", path: memory })).toBe("allow");
     expect(tweak("Glob", { pattern: "**/*.md", path: memory })).toBe("allow");
-    expect(tweak("Write", { file_path: path.join(workspace, "drafts", "build.md") })).toBe("allow");
+    mkdirSync(path.join(workspace, "drafts"), { recursive: true });
+    writeFileSync(path.join(workspace, "drafts", "old.md"), "a draft\n");
+    for (const name of ["build.md", "old.md", "topic/new.md"]) {
+      expect(tweak("Write", { file_path: path.join(workspace, "drafts", name) }), name).toBe("allow");
+      expect(tweak("Edit", { file_path: path.join(workspace, "drafts", name) }), name).toBe("allow");
+    }
     for (const command of [
       "bb dream proposal proj_app 20261117T010500000Z",
-      "bb dream proposal --file='it'\\''s.md' proj_app 20261117T010500000Z | head -40",
+      "bb dream proposal --file='it'\\''s.md' proj_app 20261117T010500000Z",
       "bb dream edit-file --file-version none --from=drafts/build.md -- proj_app 20261117T010500000Z build.md",
       "bb dream delete-file --file-version none -- proj_app 20261117T010500000Z '-weekly.md' && bb dream proposal proj_app",
       "bb dream revert-file --file-version none -- proj_app 20261117T010500000Z build.md",
-      `ls -la ${"MEMORY"}`,
-      `grep -rniE "old.*staging|jest" ${"MEMORY"} --exclude-dir=node_modules`,
-      `find ${"MEMORY"} -name "*.md" -not -path "*/.git/*"`,
-      `tar -tzf ${"BACKUP"}`,
-      `tar -xOzf ${"BACKUP"} ./old.md`,
     ]) {
-      expect(shell(command.replace("MEMORY", memory).replace("BACKUP", path.join(root, "backups", "a.tar.gz"))), command).toBe("allow");
+      expect(shell(command), command).toBe("allow");
     }
   });
 
@@ -315,9 +315,33 @@ describe("a thread that tweaks a dry run", () => {
     expect(tweak("Glob", { pattern: "../../**", path: memory })).toBe("ask");
     expect(tweak("Grep", { pattern: "x", path: "/" })).toBe("ask");
     expect(tweak("Bash", { command: "ls", run_in_background: true })).toBe("ask");
-    for (const command of ["cat /etc/hosts", "cat ../outside/x", `cat ${memory}/*/x`, "grep -f/etc/hosts x", "grep x /etc/hosts", "grep '/etc/*' x", "grep --file=/etc/hosts x", "tail -f x.md", "ls ~"]) expect(shell(command), command).toBe("ask");
-    expect(shell("cat hosts", "/etc")).toBe("ask");
+    // No other shell command is judged, however harmless it looks.
+    for (const command of [`ls ${memory}`, `cat ${memory}/MEMORY.md`, `find -L ${memory}`, `grep -RS x ${memory}`, "bb dream proposal proj_app | head -40", "bb dream proposal proj_app; ls"]) expect(shell(command), command).toBe("ask");
     for (const tool of ["WebFetch", "Task", "mcp__bb__spawn", "Skill"]) expect(tweak(tool, {})).toBe("ask");
+  });
+
+  it("asks before a read that a link or a step up takes elsewhere", () => {
+    // `memory/escape` leads to `outside`, whose parent is not the memory.
+    writeFileSync(path.join(root, "outside", "sentinel.md"), "elsewhere\n");
+    for (const file of [path.join(memory, "escape", "sentinel.md"), `${memory}/escape/../sentinel.md`, `${memory}/agents/../MEMORY.md`, "MEMORY.md"]) expect(tweak("Read", { file_path: file }), file).toBe("ask");
+    for (const place of [{ path: path.join(memory, "escape") }, { path: `${memory}/escape/..` }]) {
+      expect(tweak("Grep", { pattern: "x", ...place })).toBe("ask");
+      expect(tweak("Glob", { pattern: "*", ...place })).toBe("ask");
+    }
+    expect(tweak("Glob", { pattern: "escape/*.md", path: memory })).toBe("ask");
+  });
+
+  it("asks before writing a draft that is another file too, or once the dry run is done", () => {
+    const drafts = path.join(workspace, "drafts");
+    mkdirSync(drafts, { recursive: true });
+    const other = path.join(root, "outside", "linked.md");
+    writeFileSync(other, "memory\n");
+    linkSync(other, path.join(drafts, "hard.md"));
+    symlinkSync(other, path.join(drafts, "soft.md"));
+    symlinkSync(path.join(root, "nowhere.md"), path.join(drafts, "dangling.md"));
+    for (const tool of ["Write", "Edit"]) for (const name of ["hard.md", "soft.md", "dangling.md", ".", "../drafts/new.md"]) expect(tweak(tool, { file_path: `${drafts}/${name}` }), name).toBe("ask");
+    const done = decideTweak({ tool_name: "Write", tool_input: { file_path: path.join(drafts, "late.md") }, cwd: workspace }, { ...policy(), draftsDir: null });
+    expect(done.decision).toBe("ask");
   });
 
   it("answers as Claude Code runs it, and blocks without a policy", () => {

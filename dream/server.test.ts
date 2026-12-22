@@ -83,7 +83,8 @@ async function start(change: (targetDir: string, runId: string) => void = dreame
 
   const threads = new Map<string, FakeThread>();
   const stopped: string[] = [];
-  const faults = { archive: false, get: false };
+  const faults = { archive: false, get: false, listed: undefined as (() => void) | undefined };
+  const workspaceOf = (threadId: string) => (threads.get(threadId)?.args as { environment: { workspace: { path: string } } } | undefined)?.environment.workspace.path ?? root;
   /** The project's own defaults, which its new threads start with; null when it has none. */
   const projectDefaults = { value: { providerId: "claude-code", model: "claude-sonnet-5-6", reasoningLevel: "low", permissionMode: "full" } as Record<string, string> | null };
   const claude = { status: "ready" as string | null };
@@ -98,7 +99,7 @@ async function start(change: (targetDir: string, runId: string) => void = dreame
     apply: (input: { project: ProjectInput; stamp?: string; backupsToKeep: number; revision?: number }) => host.apply(input.project, input.stamp, input.backupsToKeep, input.revision),
     discard: (input: { project: ProjectInput; stamp?: string }) => host.discard(input.project, input.stamp),
   };
-  const row = (thread: FakeThread) => makeThreadResponse({ id: thread.id, projectId: thread.projectId, createdAt: thread.createdAt, status: thread.status, environmentId: "env_1", originPluginId: "dream", archivedAt: thread.archived ? 1 : null, ...thread.links });
+  const row = (thread: FakeThread) => makeThreadResponse({ id: thread.id, projectId: thread.projectId, createdAt: thread.createdAt, status: thread.status, environmentId: `env_${thread.id}`, providerId: String(thread.args?.providerId ?? "claude-code"), originPluginId: "dream", archivedAt: thread.archived ? 1 : null, ...thread.links });
   const { bb, harness } = createFakePluginHost({
     pluginId: "dream",
     agentSkillIds: ["dream", "dream-plugin"],
@@ -110,7 +111,7 @@ async function start(change: (targetDir: string, runId: string) => void = dreame
       },
       hosts: { list: async () => [{ id: "host_1", name: "Studio" }, { id: "host_2", name: "Laptop" }] as never },
       projects: { defaultExecutionOptions: async () => projectDefaults.value as never, list: async () => [{ id: "proj_app", name: "app", kind: "standard", sources: [{ hostId: "host_1", path: checkout }] }] as never },
-      environments: { get: async () => ({ hostId: "host_1" }) as never },
+      environments: { get: async ({ environmentId }: { environmentId: string }) => ({ hostId: "host_1", path: workspaceOf(environmentId.slice("env_".length)) }) as never },
       // Another machine has another file at the same path.
       files: { read: async ({ path: file, hostId }: { path: string; hostId?: string }) => ({ content: hostId === "host_1" ? readFileSync(file, "utf8") : `from ${hostId}\n`, contentEncoding: "utf8" }) as never },
       threads: {
@@ -119,7 +120,12 @@ async function start(change: (targetDir: string, runId: string) => void = dreame
           threads.set(id, { id, projectId: args.projectId, createdAt: threads.size, archived: false, status: "active", metadata: args.pluginMetadata ?? {}, args: args as never });
           return row(threads.get(id) as FakeThread);
         },
-        list: async () => [...threads.values()].filter((thread) => !thread.archived).map(row) as never,
+        // As bb pages: a list that changes between two pages hides the row that moved up.
+        list: async ({ limit, offset = 0 }: { limit?: number; offset?: number } = {}) => {
+          const rows = [...threads.values()].filter((thread) => !thread.archived).map(row);
+          faults.listed?.();
+          return (limit === undefined ? rows : rows.slice(offset, offset + limit)) as never;
+        },
         experimental_listPluginMetadata: async ({ threadIds }: { threadIds: readonly string[] }) =>
           ({ threads: threadIds.map((threadId) => ({ threadId, metadata: threads.get(threadId)?.metadata ?? {} })) }) as never,
         getPluginMetadata: async ({ threadId }: { threadId: string }) => (threads.get(threadId)?.metadata ?? {}) as never,
@@ -150,7 +156,6 @@ async function start(change: (targetDir: string, runId: string) => void = dreame
   await plugin(bb);
   const tweak = async (of = stamp) => ((await harness.callRpc("tweak", { projectId: "proj_app", stamp: of })) as { threadId: string }).threadId;
   const proposal = async () => (await harness.callRpc("proposal", { projectId: "proj_app", stamp })) as ProposalDiff;
-  const workspaceOf = (threadId: string) => (threads.get(threadId)?.args as { environment: { workspace: { path: string } } } | undefined)?.environment.workspace.path ?? root;
   const cli = (argv: string[], threadId?: string) => harness.runCli(argv, { cwd: threadId === undefined ? root : workspaceOf(threadId), ...(threadId === undefined ? {} : { threadId }) });
   /** Writes a draft as the thread's agent would; answers the path it passes. */
   const draft = (threadId: string, name: string, text: string) => (write(path.join(workspaceOf(threadId), "drafts", name), text), path.join("drafts", name));
@@ -424,6 +429,33 @@ describe("what a tweak thread is held to", () => {
     expect(context.threads.size).toBe(0);
   });
 
+  it("goes on only in a thread this version guards, and says to archive any other", async () => {
+    const context = await start();
+    const id = await context.tweak();
+    const thread = context.threads.get(id) as FakeThread;
+    const { args, metadata } = thread;
+    // The owner may have switched it to Full: that is theirs to do.
+    thread.args = { ...args, permissionMode: "full" };
+    expect(await context.tweak()).toBe(id);
+    const elsewhere = { ...args, environment: { workspace: { path: path.dirname(context.workspaceOf(id)) } } };
+    for (const change of [{ args: { ...args, providerId: "codex" } }, { args: elsewhere }, { metadata: { [TWEAK_METADATA_KEY]: context.stamp } }]) {
+      Object.assign(thread, { args, metadata }, change);
+      await expect(context.tweak()).rejects.toThrow(/archive it, then press the button again/);
+    }
+    Object.assign(thread, { args, metadata });
+    // Hooks turned off since, for everyone or in this folder alone.
+    for (const settings of [path.join(root, "home", ".claude", "settings.json"), path.join(context.workspaceOf(id), ".claude", "settings.local.json")]) {
+      write(settings, '{"disableAllHooks": true}\n');
+      await expect(context.tweak()).rejects.toThrow(/would not run the hook .* disableAllHooks/);
+      rmSync(settings);
+    }
+    expect(await context.tweak()).toBe(id);
+    thread.archived = true;
+    write(path.join(context.workspaceOf(id), ".claude", "settings.local.json"), '{"disableAllHooks": true}\n');
+    await expect(context.tweak()).rejects.toThrow(/would not run the hook/);
+    expect(context.threads.size).toBe(1);
+  });
+
   it("runs the guard on every tool call, blocking when it cannot run", async () => {
     const context = await start();
     const workspace = context.workspaceOf(await context.tweak());
@@ -517,6 +549,9 @@ describe("what a tweak thread is held to", () => {
       expect(await context.cli(["delete-file", "--file-version", "none", "--", "app", context.stamp, name], thread)).toMatchObject({ exitCode: 0 });
     }
     expect((await context.cli(["proposal", "app"], thread)).stdout).toContain("two\\x{a}lines.md — added");
+    const unknown = await context.cli(["proposal", "--file=no\nsuch.md", "app"], thread);
+    expect(unknown.exitCode).not.toBe(0);
+    expect(`${unknown.stdout}${unknown.stderr}`.trim()).toMatch(/^[^\n]*no\\x\{a\}such\.md[^\n]*two\\x\{a\}lines\.md[^\n]*$/);
   });
 });
 
@@ -593,6 +628,32 @@ describe("the tweak thread once its dry run is done", () => {
     context.threads.set("thr_hidden", { id: "thr_hidden", projectId: "proj_app", createdAt: 9, archived: false, status: "idle", metadata: {}, links: of });
     await context.harness.callRpc("discard", { projectId: "proj_app", stamp: context.stamp });
     expect(context.open()).toEqual([thread, "thr_hidden"]);
+  });
+
+  it("stays open for a child past a page of threads, while others come and go", async () => {
+    const context = await start();
+    const add = (id: string, links = {}) => context.threads.set(id, { id, projectId: "proj_app", createdAt: 9, archived: false, status: "idle", metadata: {}, links });
+    for (let index = 0; index < 199; index++) add(`thr_a${index}`);
+    const thread = await context.tweak();
+    add("thr_child", { parentThreadId: thread });
+    for (let index = 0; index < 4; index++) add(`thr_b${index}`);
+    let next = 0;
+    context.faults.listed = () => void ((context.threads.get(`thr_a${next++}`) as FakeThread).archived = true);
+    await context.harness.callRpc("discard", { projectId: "proj_app", stamp: context.stamp });
+    expect(context.open()).toContain(thread);
+    expect(context.open()).toContain("thr_child");
+  });
+
+  it("stays open for a side chat opened while bb was being asked", async () => {
+    const context = await start();
+    const thread = await context.tweak();
+    let asked = 0;
+    context.faults.listed = () => {
+      // The first list finds the thread itself; the second is the first look for what hangs on it.
+      if (++asked === 2) context.threads.set("thr_side", { id: "thr_side", projectId: "proj_app", createdAt: 9, archived: false, status: "idle", metadata: {}, links: { lifecycleOwnerThreadId: thread, visibility: "hidden" } });
+    };
+    await context.harness.callRpc("discard", { projectId: "proj_app", stamp: context.stamp });
+    expect(context.open()).toEqual([thread, "thr_side"]);
   });
 
   it("stays open when bb cannot say what hangs on it", async () => {

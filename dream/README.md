@@ -164,15 +164,25 @@ as bb does.
   bb dream status [--json]
   bb dream run <project> [--dry-run]
   bb dream stop
-  bb dream proposal <project> [time] [--file <file>]
-  bb dream edit-file <project> <time> <file> --file-version <version> --from <path>
-  bb dream delete-file <project> <time> <file> --file-version <version>
-  bb dream revert-file <project> <time> <file> --file-version <version>
+  bb dream proposal [--file=<file>] <project> [time]
+  bb dream edit-file --file-version <version> --from=<path> [--machine <name>] -- <project> <time> <file>
+  bb dream delete-file --file-version <version> -- <project> <time> <file>
+  bb dream revert-file --file-version <version> -- <project> <time> <file>
   bb dream apply <project> [time]
   bb dream discard <project> [time]
   bb dream restore <project> [time]
   bb dream backups <project>
   bb dream history [project] [--limit n]
+  ```
+
+  To change one file of a waiting dry run from a shell, read it first: the output names the version the next
+  command needs (`none` until the file is first changed). Outside a bb thread, `--machine` says which
+  machine the new text is on. The `--` is for file names that start with a dash.
+
+  ```bash
+  bb dream proposal --file='build.md' 'Acme Web'
+  bb dream edit-file --file-version none --from="$HOME/build.md" --machine 'Studio Mac' -- 'Acme Web' 20261117T010500000Z 'build.md'
+  bb dream delete-file --file-version none -- 'Acme Web' 20261117T010500000Z 'old-notes.md'
   ```
 
 Dreams run on one machine, chosen in the settings (the bb server's machine to start with), for the
@@ -215,8 +225,8 @@ that file meanwhile, you see its version before you replace it.
 
 | | In the thread |
 | --- | --- |
-| Reading the proposal, the memory, its backups, the project's sessions and the checkout; writing drafts; `bb dream proposal`, `edit-file`, `delete-file`, `revert-file` | Without asking |
-| Anything else, such as another command, a write in the memory folder, or Apply by another route | **Asks you**, even if your own settings allow it |
+| Its file-reading and search tools on the proposal, the memory, its backups, the project's sessions and the checkout; writing new or plain files among its drafts; the commands `bb dream proposal`, `edit-file`, `delete-file` and `revert-file` | Without asking |
+| Anything else, such as any other shell command (even `ls`), a write in the memory folder, or Apply by another route | **Asks you**, even if your own settings allow it |
 | Every other `bb dream` command, `apply`, `discard` and `restore` included | Refused by Dream |
 
 The asking is Claude Code's, through a hook in the thread's folder, which is why the thread always runs on
@@ -225,7 +235,8 @@ asked any more**, so the agent could then apply through bb or write in the memor
 instructions tell it not to.
 
 If Claude Code is not installed or not signed in on the dream machine, or your settings turn its hooks off,
-no thread opens, and Dream says why.
+no thread opens, and Dream says why. An open thread that was not started with these limits is not gone on
+in either: Dream asks you to archive it and press the button again.
 
 ## Where its files are
 
@@ -236,9 +247,15 @@ The folder each dream thread runs in is in your cache folder instead
 (`~/Library/Caches/bb-dream/workspaces/` on macOS, `~/.cache/bb-dream/workspaces/` on Linux), because bb
 does not let a thread run inside its own data folder, and so is the copy of each project's code a dream
 reads (`bb-dream/code/<project id>/tree-<commit>/` beside it, only the newest kept) and the folder a thread
-that tweaks a dry run works in (`bb-dream/tweaks/<project id>/<time>/`; its drafts are deleted when the dry run is
-applied or discarded). Nothing is written in `~/.claude` except the
+that tweaks a dry run works in (`bb-dream/tweaks/<project id>/<time>/`; when the dry run is
+applied or discarded, writing drafts needs your leave and the ones there are deleted, unless the folder is not
+as Dream made it, which its log then says). Nothing is written in `~/.claude` except the
 memory folders themselves and Claude Code's own transcripts of the dream threads and of the threads that tweak a dry run.
+
+If you tried 0.3.0 before its release, its first builds kept drafts, which are copies of memory text, in
+`bb-dream/tweaks/<project id>/drafts/`, with no time in the path. Dream leaves that folder alone. Once no
+*Tweak dream:* thread from then is open, look at what is in it, then delete that `drafts` folder and the
+`.claude` folder beside it yourself; leave the folders named by a time.
 
 ## Going back to 0.2.0
 

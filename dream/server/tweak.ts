@@ -12,6 +12,11 @@ import { proposalWarnings, type ProposalWarning } from "../shared/warnings";
 
 /** Marks a tweak thread; its value is the dry run's stamp. */
 export const TWEAK_METADATA_KEY = "dreamTweakStamp";
+/**
+ * Marks a thread started with the guard this version relies on (guard/guard.mjs, `--tweak`). Change the
+ * value when a thread started before is no longer safe to go on in.
+ */
+export const TWEAK_GUARD = { dreamTweakGuard: 1 } as const;
 /** Threads bb answers metadata for in one call. */
 const METADATA_BATCH = 200;
 /** Session folders the brief names, the one used last first; a project of many worktrees has hundreds. */
@@ -115,10 +120,10 @@ Where to look for a cause, all of it to read only:
 - \`bb dream proposal --file='<file>' ${projectId} ${stamp}\` for a file the dream changed. A file it deleted shows its old text there.
 - The memory now: ${proposal.target === undefined ? "the project's memory folder" : quoted(proposal.target)}
 - The memory as the dream left it, without the changes made in review: ${quoted(sources.dreamCopy)}
-- Older copies of the memory: ${quoted(sources.backupsDir)}, \`<stamp>.tar.gz\` files, if there are any. \`tar -tzf\` lists one and \`tar -xOzf <archive> './<file>'\` prints a file from it; unpack nothing.
-- The project's sessions, long \`.jsonl\` files to search rather than read: ${folders.length === 0 ? "none" : `${folders.map(quoted).join(", ")}${more > 0 ? `, and ${more} older folders beside them` : ""}`}
+- Older copies of the memory: ${quoted(sources.backupsDir)}, \`<stamp>.tar.gz\` files, if there are any. Reading one takes the shell, so ask the owner in your first message if you need it.
+- The project's sessions, long \`.jsonl\` files to search with Grep rather than read: ${folders.length === 0 ? "none" : `${folders.map(quoted).join(", ")}${more > 0 ? `, and ${more} older folders beside them` : ""}`}
 
-For a broken link (\`broken-links\`: \`file\` holds \`link\`), find out what it pointed at, whether the dream or a change made in review deleted, merged or renamed that memory or it was already missing before the dream, whether the link itself is newer than the dry run (made ${when(proposal.createdAt)}, so compare the times of the files in the memory now), and where the content is now. A \`[[name]]\` link names a memory by its file name or by the \`name:\` at its top, so a changed \`name:\` breaks it too. The usual fixes are to point the link at the memory that holds the content now, to remove the link, or to bring the file back: \`edit-file\` with its old text, or \`revert-file\` if it was deleted in review. When the file holding the link is not in the proposal, you cannot change the link itself: say so. Bringing back a file the dream deleted still clears the warning; otherwise say what the owner can do instead.
+For a broken link (\`broken-links\`: \`file\` holds \`link\`), find out what it pointed at, whether the dream or a change made in review deleted, merged or renamed that memory or it was already missing before the dream, whether the link itself is newer than the dry run (a file in the memory now that the dream's copy lacks and the dream did not delete was written since), and where the content is now. A \`[[name]]\` link names a memory by its file name or by the \`name:\` at its top, so a changed \`name:\` breaks it too. The usual fixes are to point the link at the memory that holds the content now, to remove the link, or to bring the file back: \`edit-file\` with its old text, or \`revert-file\` if it was deleted in review. When the file holding the link is not in the proposal, you cannot change the link itself: say so. Bringing back a file the dream deleted still clears the warning; otherwise say what the owner can do instead.
 
 For \`memory-changed\`, find out what changed in those files since the dry run. The fix is normally the owner's: discard this dry run and dream again. While that warning stands nothing in this proposal can be applied, the fixes to its other warnings included; say so.
 
@@ -178,7 +183,7 @@ Give file names exactly as listed, options first and \`--\` before the names as 
 
 Only the files listed above can be tweaked. If the owner wants something else in the memory changed, say that this proposal cannot carry it. When you delete or rewrite a file, keep the links to it and its line in MEMORY.md right, as far as those files are in the proposal; the command's answer lists the warnings the proposal then has. To check a memory against the code, read the checkout.
 
-These run at once: the four commands above, your file-reading and search tools and plain \`ls\`, \`grep\`, \`cat\`, \`head\`, \`find\` and \`tar\` commands on the folders named here, without redirections or unquoted wildcards, and writing drafts. Anything else, \`git\` included, stops until the owner allows it, so use nothing else before your first message.
+These run at once: the four commands above, each on its own with nothing piped or redirected; your Read, Glob and Grep tools on the folders named here; and writing drafts. Any other shell command, even \`ls\`, \`cat\` or \`grep\`, stops until the owner allows it, so look at files with Read, Glob and Grep only, and use nothing else before your first message.
 
 # What is not yours to do
 

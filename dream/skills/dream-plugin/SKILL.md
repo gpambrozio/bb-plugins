@@ -55,8 +55,8 @@ instructions.
 
 A thread the user opened with *Tweak in a thread* on the Dream page is for this only: it explains
 the dry run's warnings first and changes nothing until the user asks. It is held to that one dry run: only
-the four commands above work there, drafts for `--from` come from its own drafts folder, and every other
-`bb dream` command is refused. Never apply or discard by another route either; anything outside the work
+the four commands above work there, any other shell command asks the user first, drafts for `--from` come
+from its own drafts folder, and every other `bb dream` command is refused. Never apply or discard by another route either; anything outside the work
 is put to the user. The user presses Apply or Discard on the Dream page. Either way of finishing the dry
 run, there or with `bb dream`, archives that thread, unless other threads hang on it.
 

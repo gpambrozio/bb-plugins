@@ -60,13 +60,11 @@ const TAIL_FOLLOW = /^(-[a-zA-Z]*[fF]|--follow.*|--retry)$/;
 /**
  * Splits a command line into the simple commands it runs, each a list of words, or returns why it
  * is refused. Commands may be joined by `|`, `||`, `&&` or `;`; each is checked on its own.
- * Quoting follows the shell; anything that expands, redirects or runs in the background is refused, but
- * for a wildcard outside quotes, which is only reported (`wildcard`).
+ * Quoting follows the shell; anything that expands, redirects or runs in the background is refused.
  */
 export function tokenize(command) {
   const segments = [[]];
   let word = null;
-  let wildcard = false;
   let i = 0;
   const push = () => {
     if (word !== null) segments[segments.length - 1].push(word);
@@ -136,13 +134,12 @@ export function tokenize(command) {
     if ("&<>`$(){}\n\r#".includes(c)) {
       return { error: `the shell operator ${JSON.stringify(c)}` };
     }
-    if ("*?[]~".includes(c)) wildcard = true;
     word = (word ?? "") + c;
     i += 1;
   }
   push();
   if (segments.some((segment) => segment.length === 0)) return { error: "an empty command" };
-  return wildcard ? { segments, wildcard } : { segments };
+  return { segments };
 }
 
 /**
@@ -284,8 +281,9 @@ export function decide(input, policy) {
 /** The `bb dream` commands a tweak thread runs without asking; the server holds each to the thread's own dry run. */
 const TWEAK_COMMANDS = ["proposal", "edit-file", "delete-file", "revert-file"];
 
-/** Whether `target`, with its symlinks resolved, is one of `folders` or inside one. */
+/** Whether `target` is one of `folders` or inside one, once every link on the way is resolved. */
 function insideAny(target, folders) {
+  if (typeof target !== "string" || !path.isAbsolute(target) || climbs(target)) return false;
   let resolved;
   try {
     resolved = realTarget(target);
@@ -298,61 +296,64 @@ function insideAny(target, folders) {
   });
 }
 
-/** Whether one simple command only reads, and only in the folders the policy names. */
-function readsInScope(words, cwd, readable) {
-  const [name, ...args] = words;
-  if (name === "tar") {
-    // Listing an archive, or printing files from it to the terminal; never unpacking.
-    const [mode, archive, ...members] = args;
-    if (mode !== "-tzf" && mode !== "-xOzf") return false;
-    return archive !== undefined && !archive.startsWith("-") && insideAny(path.resolve(cwd, archive), readable) && members.every((member) => !member.startsWith("-"));
-  }
-  if (!READ_ONLY_COMMANDS.includes(name)) return false;
-  if (name === "find" && args.some((arg) => FIND_WRITING.has(arg))) return false;
-  if (name === "tail" && args.some((arg) => TAIL_FOLLOW.test(arg))) return false;
-  // What grep looks for names no file.
-  const sought = name === "grep" ? args.findIndex((arg) => !arg.startsWith("-")) : -1;
-  // Every other word that could name a file must name one in scope; a number or a pattern resolves in `cwd`.
-  return args.every((arg, index) => {
-    if (index === sought && !arg.includes("/")) return true;
-    return arg.startsWith("-") ? !arg.includes("/") : insideAny(path.resolve(cwd, arg), readable);
-  });
+/** Whether a path or pattern goes up a folder: after a link, that leads somewhere its text does not say. */
+function climbs(text) {
+  return text.split(/[\\/]/).includes("..");
 }
 
-function tweakCommandAllowed(command, cwd, readable) {
-  if (typeof command !== "string" || !insideAny(cwd, readable)) return false;
-  const parsed = tokenize(command.trim());
-  // The shell expands a wildcard after this check, so it could reach through a link.
-  if (parsed.error || parsed.wildcard) return false;
-  return parsed.segments.every(
-    (words) => (words[0] === "bb" && words[1] === "dream" && TWEAK_COMMANDS.includes(words[2])) || readsInScope(words, cwd, readable),
-  );
+/** Whether `file` is a new or plain file in `draftsDir`, with no link on the way and no second name on disk. */
+function isDraft(file, draftsDir) {
+  if (typeof draftsDir !== "string" || typeof file !== "string" || !path.isAbsolute(file) || climbs(file)) return false;
+  const relative = path.relative(draftsDir, file);
+  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) return false;
+  const parts = relative.split(path.sep);
+  let current = draftsDir;
+  try {
+    for (const part of parts) {
+      if (!lstatSync(current).isDirectory()) return false;
+      current = path.join(current, part);
+    }
+    const stats = lstatSync(current);
+    return stats.isFile() && stats.nlink === 1;
+  } catch (error) {
+    return error?.code === "ENOENT" && current !== draftsDir;
+  }
+}
+
+/** Whether a command line runs nothing but `bb dream` proposal commands. */
+function isTweakCommand(command) {
+  if (typeof command !== "string") return false;
+  const { segments } = tokenize(command.trim());
+  return segments !== undefined && segments.every((words) => words[0] === "bb" && words[1] === "dream" && TWEAK_COMMANDS.includes(words[2]));
 }
 
 /**
- * The decision for one tool call of a tweak thread: `allow` for reads in the folders the policy names,
- * writes in its drafts folder and the `bb dream` proposal commands; `ask` for everything else, which
- * puts the call to the owner even where their own settings would allow it. Claude Code only asks in a
+ * The decision for one tool call of a tweak thread: `allow` for Read, Glob and Grep in the folders the
+ * policy names, writes of plain files in its drafts folder and the `bb dream` proposal commands; `ask`
+ * for everything else, which puts the call to the owner even where their own settings would allow it. No
+ * other shell command is judged: what one reads depends on more than its words. Claude Code only asks in a
  * permission mode that asks, so the thread starts in accept-edits (see server.ts, `spawnTweak`).
- * `policy` is `{ readable: string[], draftsDir }`, absolute real paths.
+ * `policy` is `{ readable: string[], draftsDir }`, absolute real paths; `draftsDir` is null once the dry
+ * run was applied or discarded.
  */
 export function decideTweak(input, policy) {
   const { readable, draftsDir } = policy ?? {};
-  if (!Array.isArray(readable) || typeof draftsDir !== "string" || !path.isAbsolute(draftsDir)) {
+  if (!Array.isArray(readable) || (draftsDir !== null && typeof draftsDir !== "string")) {
     return { decision: "deny", reason: "The Dream guard has no folders to hold this thread to." };
   }
   const tool = input?.tool_name;
   const args = input?.tool_input ?? {};
-  const cwd = typeof input?.cwd === "string" && path.isAbsolute(input.cwd) ? input.cwd : "/";
-  const inside = (target, folders) => typeof target === "string" && insideAny(path.resolve(cwd, target), folders);
   let allowed = false;
-  if (tool === "Read") allowed = inside(args.file_path, readable);
+  if (tool === "Read") allowed = insideAny(args.file_path, readable);
   if (tool === "Glob" || tool === "Grep") {
-    const pattern = tool === "Glob" ? String(args.pattern ?? "") : String(args.glob ?? "");
-    allowed = inside(args.path ?? cwd, readable) && !path.isAbsolute(pattern) && !pattern.split(/[\\/]/).includes("..");
+    const base = args.path ?? input?.cwd;
+    const pattern = String((tool === "Glob" ? args.pattern : args.glob) ?? "");
+    // The part before any wildcard names a folder, which may be a link.
+    const start = typeof base === "string" ? path.join(base, pattern.split(/[*?[{]/)[0]) : "";
+    allowed = insideAny(base, readable) && !path.isAbsolute(pattern) && !climbs(pattern) && insideAny(start, readable);
   }
-  if (WRITE_TOOLS.includes(tool)) allowed = typeof args.file_path === "string" && inside(args.file_path, [draftsDir]);
-  if (tool === "Bash") allowed = args.run_in_background !== true && args.dangerouslyDisableSandbox !== true && tweakCommandAllowed(args.command, cwd, readable);
+  if (WRITE_TOOLS.includes(tool)) allowed = isDraft(args.file_path, draftsDir);
+  if (tool === "Bash") allowed = args.run_in_background !== true && args.dangerouslyDisableSandbox !== true && isTweakCommand(args.command);
   return allowed
     ? { decision: "allow", reason: "Part of looking at or tweaking the dry run." }
     : { decision: "ask", reason: "Not part of tweaking this dry run, so it is for you to allow." };

@@ -275,6 +275,7 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
       claudeCodeProblem: async () => null,
       projectModel: async () => null,
       findTweaks: async () => [],
+      guarded: async () => true,
       archivedWith: async () => 0,
       spawnTweak: async () => {
         throw new Error("covered by server.test.ts");

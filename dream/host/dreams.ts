@@ -49,7 +49,7 @@ import {
   type DreamState,
 } from "./state";
 import { checkoutFolders, checkoutSlugs, listSessions, listTranscriptFolders, parseWorktreeFolder, sessionTitle, type SessionFile, type WorktreeFolder } from "./transcripts";
-import { clearDrafts, readDraft, writeTweakWorkspace } from "./tweak-workspace";
+import { readDraft, retireTweaks, writeTweakWorkspace } from "./tweak-workspace";
 import { armPolicy, CANARY_FILE, STARTUP_MEMORY, writeAtomic, writeWorkspace } from "./workspace";
 import { bbDataRoot, insideBbData } from "./workspace-root";
 
@@ -308,6 +308,12 @@ export function createDreams(options: DreamsOptions) {
       if (error instanceof DreamRefusal) throw error;
       throw new DreamRefusal("no-workspace", `${error instanceof Error ? error.message : String(error)}.`);
     }
+  }
+
+  /** `retireTweaks` for every dry run of the project known to be applied or discarded. */
+  function retireFinished(project: ProjectInput): string[] {
+    const finished = listProposals(paths.proposals(project.projectId)).filter((proposal) => proposal.status === "applied" || proposal.status === "discarded");
+    return retireTweaks(paths.cache, paths.folder(project.projectId), finished.map((proposal) => proposal.stamp));
   }
 
   /** What a tweak thread may read to find where a warning comes from. */
@@ -683,7 +689,7 @@ export function createDreams(options: DreamsOptions) {
           own.inPlace = true;
           own.lastDreamAt = Math.max(own.lastDreamAt ?? 0, proposal.createdAt);
           save(state);
-          warnings.push(...clearDrafts(paths.cache, paths.folder(project.projectId)));
+          warnings.push(...retireFinished(project));
           const dryRun = { createdAt: proposal.createdAt, summary: proposal.summary, changes: proposal.changes ?? emptyChanges() };
           return { stamp: proposal.stamp, changes, backup: backupStamp, edited: plan.edited, removed: plan.removed, danglingLinks: links, warnings, dryRun };
         } catch (error) {
@@ -704,7 +710,7 @@ export function createDreams(options: DreamsOptions) {
         // they are, so the next dream is given every session since the last real one.
         const cleanup = discardProposal(proposal);
         if (cleanup !== null) warnings.push(cleanup);
-        warnings.push(...clearDrafts(paths.cache, paths.folder(project.projectId)));
+        warnings.push(...retireFinished(project));
         return { stamp: proposal.stamp, warnings };
       });
     },
@@ -773,8 +779,8 @@ export function createDreams(options: DreamsOptions) {
         const { nodePath, electron } = options;
         const folder = own(() => writeTweakWorkspace({ root, project: paths.folder(project.projectId), stamp: proposal.stamp, memoryDir: proposal.target, readable, guardPath, nodePath, electron }));
         // What would keep Claude Code from running the hook that holds the thread to those limits.
-        const guardBlockers = hookBlockers({ home: options.home, env: options.env, managedDirs: options.managedDirs });
-        return { ...folder, proposal, sources, guardBlockers };
+        const guardBlockers = hookBlockers({ home: options.home, env: options.env, managedDirs: options.managedDirs, workspace: folder.workspace });
+        return { ...folder, warnings: retireFinished(project), proposal, sources, guardBlockers };
       });
     },
 

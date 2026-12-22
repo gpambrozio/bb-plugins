@@ -414,11 +414,13 @@ export function resolveMemory(options: ResolveMemoryOptions): ResolvedMemory {
  * could not read either. MDM and server-managed policy are not visible here; the startup canary
  * catches those. Empty when nothing is in the way.
  */
-export function hookBlockers(options: Pick<ResolveMemoryOptions, "home" | "env" | "managedDirs">): string[] {
+export function hookBlockers(options: Pick<ResolveMemoryOptions, "home" | "env" | "managedDirs"> & { workspace?: string }): string[] {
   const reasons: string[] = [];
   const user = readSettingsFile(path.join(claudeConfigDir(options.home, options.env), "settings.json"));
   const managed = policyFiles(options.managedDirs);
-  for (const file of [user, ...managed]) {
+  // Dream writes no local settings in a thread's folder, but Claude Code or the owner may.
+  const local = options.workspace === undefined ? [] : [readSettingsFile(path.join(options.workspace, ".claude", "settings.local.json"))];
+  for (const file of [user, ...local, ...managed]) {
     if (file.error) reasons.push(`${file.error}, so whether it turns hooks off cannot be known`);
     if (file.values?.disableAllHooks === true) reasons.push(`${file.file} sets disableAllHooks`);
   }

@@ -278,11 +278,16 @@ agent's tweaks too, and there is no second way in.
   draft.
 - **No step below the cache root is ever a link** (`ownFolder`): checked when the folder is readied, a draft is
   read and the drafts are removed. Before that, a link there led the settings file into the memory, and the
-  clean-up removed the memory's own `drafts/`. A folder without Dream's `policy.json` is not Dream's: it is
-  neither used nor cleaned. An unsafe clean-up is skipped with a warning, never a failed Apply.
+  clean-up removed the memory's own `drafts/`. Overlap with the memory is checked before anything is made. A
+  folder whose `policy.json` does not name this project, stamp and path is not Dream's: it is neither used nor
+  cleaned. An unsafe clean-up is skipped with a warning, never a failed Apply.
+- **A finished dry run's thread loses its drafts** (`retireTweaks`): first the policy's `draftsDir` becomes null, so
+  a turn still running (bb ends it 30 seconds after the archive) has to ask to write one, then `drafts/` goes.
+  Only stamps whose proposal is applied or discarded are looked at, whenever a thread opens or a dry run ends.
 - **What it may do without asking** is `decideTweak` in `guard/guard.mjs`, run by the folder's PreToolUse hook:
-  reads in `tweakSources` and the checkout, writes in `drafts/`, the four `bb dream` commands; everything else
-  answers `ask`. Checked live (bb 0.52): `ask` wins over the user's own `Bash(*)` allow rule in accept-edits, and
+  Read, Glob and Grep in `tweakSources` and the checkout, by the path once links are resolved; writes of new or
+  plain, singly linked files in `drafts/`; the four `bb dream` commands. Everything else answers `ask`. Do not
+  judge other shell commands there: what `find -L`, `grep -R` or `cat link/../x` reads is not in their words. Checked live (bb 0.52): `ask` wins over the user's own `Bash(*)` allow rule in accept-edits, and
   is **ignored in full**. Hence `permissionMode: "accept-edits"` in `spawnTweak`, whatever the project's is. The
   look before the first message must stay within that list, or the greeting waits at a prompt; the brief
   names it. Claude Code's REPL tool is not hooked itself, but every command and file call in it is.
@@ -292,7 +297,10 @@ agent's tweaks too, and there is no second way in.
   and reasoning are the project's defaults when those are Claude Code's, else the ones chosen for dreams. A
   plugin's spawn never changes the project's defaults (bb 0.52, `shouldRememberProjectExecutionDefaults`).
   `openTweak` refuses when bb says Claude Code is missing, signed out or too old on the dream machine
-  (`system.providerStates`; `unknown` goes ahead), or when `hookBlockers` sees its hooks off. The README's table
+  (`system.providerStates`; `unknown` goes ahead), or when `hookBlockers` sees its hooks off, the thread folder's
+  own `settings.local.json` included. An open thread is reused only if this version guards it (`guarded`: Claude
+  Code, that folder, and the `TWEAK_GUARD` mark set at spawn); its permission mode is not looked at, since Full is
+  the owner's own switch. The README's table
   says what is enforced; keep it true.
 - **The CLI holds a tweak thread to its own dry run** (`dryRunOf`): the four commands work for the project and
   stamp in its metadata only, which is also the default, and are refused once that dry run is done; every
@@ -305,7 +313,8 @@ agent's tweaks too, and there is no second way in.
   discarded, in the service, so the page and the CLI share it, and before `publish`. It never throws: the memory
   changed already, so a failure is only logged. `threads.archive` takes a thread's children, side chats
   and hidden forks along, so a thread with any is left open (`server/dependents.ts`; bb's own cascade list
-  leaves the hidden ones out), and so is one bb cannot answer for. It waits for a thread still being opened. Nothing else ends
+  leaves the hidden ones out), and so is one bb cannot answer for. The live threads are read in one answer, since
+  pages shift when a thread is archived meanwhile, and asked for twice, the second time right before the archive. It waits for a thread still being opened. Nothing else ends
   a waiting dry run: a new dream is refused while one waits.
 - **bb closes the thread's pane, not Dream.** bb's split view drops a pane whose thread was archived while it
   showed (`PaneStaleWatcher`, read in bb 0.49 to 0.52, checked live in 0.52), whoever archived it. The SDK has
@@ -313,8 +322,9 @@ agent's tweaks too, and there is no second way in.
 - **`--file-version` is required** for the agent, though the page may leave it out for an older server: a
   save that names no version would write over what the owner did since the agent read the file.
 - **The view follows changes made elsewhere**: it reads again on `DREAM_CHANGED`, after a reconnect, on focus and
-  every 30 seconds (a session saving memory announces nothing). `show` drops an answer with an older revision,
-  or with the same one asked for earlier, since the memory changes without a revision, and an open editor keeps its text and
+  every 30 seconds (a session saving memory announces nothing). `show` drops an answer about another dry
+  run than the one on screen, one with an older revision, or the same one asked for before the last answer (a
+  failure counts), since the memory changes without a revision, and an open editor keeps its text and
   asks before replacing the other version. *Tweak in a thread* is off while an editor is open, since on a
   phone the thread takes the page's place.
 - **The dry run shown is in the route** (`/plugins/dream/dream/<project id>`): opening a thread beside the

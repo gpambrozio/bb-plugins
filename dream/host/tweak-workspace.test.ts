@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { clearDrafts, readDraft, writeTweakWorkspace } from "./tweak-workspace";
+import { readDraft, retireTweaks, writeTweakWorkspace } from "./tweak-workspace";
 
 const STAMP = "20261117T010500000Z";
 let base: string;
@@ -54,7 +54,7 @@ describe("a tweak thread's folder", () => {
   it("is refused in the memory folder itself, and where files Dream did not make are", () => {
     root = memory;
     expect(prepare).toThrow(/in the project's memory folder/);
-    rmSync(path.join(memory, "tweaks"), { recursive: true });
+    // Not even an empty folder is made there.
     untouched();
     root = path.join(base, "cache", "bb-dream");
     mkdirSync(workspace, { recursive: true });
@@ -80,10 +80,10 @@ describe("cleaning up drafts", () => {
     prepare();
     writeFileSync(path.join(workspace, "drafts", "build.md"), "a draft\n");
     symlinkSync(path.join(memory, "drafts"), path.join(workspace, "drafts", "link"));
-    expect(clearDrafts(root, "proj_app")).toEqual([]);
+    expect(retireTweaks(root, "proj_app", [STAMP])).toEqual([]);
     expect(readdirSync(workspace).sort()).toEqual([".claude", "policy.json"]);
     untouched();
-    expect(clearDrafts(root, "proj_never_opened")).toEqual([]);
+    expect(retireTweaks(root, "proj_never_opened", [STAMP])).toEqual([]);
   });
 
   it.each(["tweaks", "tweaks/proj_app", `tweaks/proj_app/${STAMP}`, `tweaks/proj_app/${STAMP}/drafts`])("leaves everything alone, and says so, once %s leads elsewhere", (level) => {
@@ -91,15 +91,37 @@ describe("cleaning up drafts", () => {
     // What the clean-up would find there if it followed the link.
     const copy = path.join(memory, "..", "memory");
     link(path.join(root, level));
-    expect(clearDrafts(root, "proj_app").join(" ")).toMatch(/Could not remove .*not a plain folder/);
+    expect(retireTweaks(root, "proj_app", [STAMP]).join(" ")).toMatch(/Could not remove .*not a plain folder/);
     expect(readFileSync(path.join(copy, "drafts", "unrelated.md"), "utf8")).toBe("keep me\n");
   });
 
-  it("leaves a folder Dream did not make", () => {
+  it.each([
+    ["no policy", null],
+    ["an empty one", {}],
+    ["another dry run's", { stamp: "20261118T010500000Z" }],
+    ["another project's", { project: "proj_web" }],
+    ["one copied from another folder", { workspace: "/elsewhere" }],
+  ])("leaves a folder with %s, says so, and does not adopt it", (_what, change) => {
     mkdirSync(path.join(workspace, "drafts"), { recursive: true });
     writeFileSync(path.join(workspace, "drafts", "mine.md"), "mine\n");
-    clearDrafts(root, "proj_app");
+    if (change !== null) writeFileSync(path.join(workspace, "policy.json"), JSON.stringify(Object.keys(change).length === 0 ? {} : { project: "proj_app", stamp: STAMP, workspace, draftsDir: null, ...change }));
+    expect(retireTweaks(root, "proj_app", [STAMP])).toEqual([expect.stringContaining("not as Dream made it")]);
+    expect(prepare).toThrow(/files Dream did not make/);
     expect(existsSync(path.join(workspace, "drafts", "mine.md"))).toBe(true);
+  });
+
+  it("looks only at dry runs known to be done, and withdraws the leave to write before removing drafts", () => {
+    const { draftsDir } = prepare();
+    writeFileSync(path.join(draftsDir, "build.md"), "a draft\n");
+    expect(retireTweaks(root, "proj_app", ["20261118T010500000Z"])).toEqual([]);
+    expect(existsSync(path.join(draftsDir, "build.md"))).toBe(true);
+    retireTweaks(root, "proj_app", [STAMP]);
+    expect(JSON.parse(readFileSync(path.join(workspace, "policy.json"), "utf8"))).toMatchObject({ draftsDir: null });
+    // What a write already on its way left is removed the next time.
+    mkdirSync(draftsDir);
+    writeFileSync(path.join(draftsDir, "late.md"), "late\n");
+    expect(retireTweaks(root, "proj_app", [STAMP])).toEqual([]);
+    expect(existsSync(draftsDir)).toBe(false);
   });
 
   it("refuses a draft once its folder leads elsewhere", () => {

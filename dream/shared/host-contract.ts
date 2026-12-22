@@ -73,7 +73,7 @@ export const hostContract = defineRpcContract({
   /** Readies the folder a thread that tweaks a waiting dry run works in, and answers it with the proposal. */
   prepareTweak: {
     input: z.object({ project: ProjectInputSchema, stamp: z.string().min(1) }),
-    output: z.object({ workspace: z.string(), draftsDir: z.string(), proposal: ProposalDiffSchema, sources: TweakSourcesSchema, guardBlockers: z.array(z.string()) }),
+    output: z.object({ workspace: z.string(), draftsDir: z.string(), proposal: ProposalDiffSchema, sources: TweakSourcesSchema, guardBlockers: z.array(z.string()), warnings: z.array(z.string()) }),
   },
   /** A draft of the waiting dry run's thread: only a plain file in that dry run's drafts folder. */
   readDraft: {

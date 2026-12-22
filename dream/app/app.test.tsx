@@ -472,6 +472,62 @@ describe("editing a dry run before applying it", () => {
     expect(screen.queryByText("late trouble")).toBeNull();
   });
 
+  /** A server whose answers wait, in the order asked, until the test lets each go. */
+  function held(fake: ReturnType<typeof server>) {
+    const proposal = fake.rpc.proposal;
+    const waiting: Array<(outcome?: Error) => void> = [];
+    const rpc = {
+      ...fake.rpc,
+      proposal: async (input: Parameters<typeof proposal>[0]) => {
+        // Answered as the server was when asked, however late.
+        const answer = await (async () => proposal(input))().catch((error: Error) => error);
+        const outcome = await new Promise<Error | undefined>((resolve) => waiting.push(resolve));
+        if (outcome ?? answer instanceof Error) throw outcome ?? answer;
+        return answer as Awaited<ReturnType<typeof proposal>>;
+      },
+    };
+    return { rpc, waiting };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it("keeps the dry run it shows, and the text being typed, when an answer about an earlier one arrives late", async () => {
+    const fake = server();
+    const { rpc, waiting } = held(fake);
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "proj_app" }, { rpc });
+    await waitFor(() => expect(waiting).toHaveLength(1));
+    fake.replace();
+    fireEvent.focus(window);
+    await waitFor(() => expect(waiting).toHaveLength(2));
+    waiting[1]();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit MEMORY.md" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "half a sent" } });
+    waiting[0]();
+    await settle();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("half a sent");
+    expect(fake.loads).toEqual([undefined, undefined]);
+  });
+
+  it.each(["before", "after"])("says the dry run is gone when an older answer arrives %s that one", async (order) => {
+    const fake = server();
+    const { rpc, waiting } = held(fake);
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "proj_app" }, { rpc });
+    await waitFor(() => expect(waiting).toHaveLength(1));
+    waiting[0]();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit MEMORY.md" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "half a sent" } });
+    fireEvent.focus(window);
+    await waitFor(() => expect(waiting).toHaveLength(2));
+    fake.replace(); // Another window ends it.
+    fireEvent.focus(window);
+    await waitFor(() => expect(waiting).toHaveLength(3));
+    for (const index of order === "before" ? [1, 2] : [2, 1]) {
+      waiting[index]();
+      await settle();
+    }
+    expect(screen.getByText(/No dry run .* waits for app/)).toBeTruthy();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("half a sent");
+  });
+
   it("does not read the dry run again on the announcement of its own Apply, since it no longer waits", async () => {
     const fake = server();
     let finish: () => void = () => undefined;

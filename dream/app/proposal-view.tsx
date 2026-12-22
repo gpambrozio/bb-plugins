@@ -198,20 +198,27 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
 
   // Requests are numbered as they are sent, since answers to reads and saves can arrive out of order.
   const sent = useRef(0);
-  const shown = useRef<{ stamp: string; revision: number; request: number } | null>(null);
+  // The newest request answered, and the newest that failed.
+  const settled = useRef(0);
+  const failed = useRef(0);
+  const shownRevision = useRef(0);
 
   /**
-   * Shows `next` unless a later one is on screen: a later revision, or the same one asked for later, since
-   * the memory it is measured against changes without a revision.
+   * Shows `next`, unless it is another dry run than the one on screen, or older: a lower revision, or the
+   * same one asked for before the last answer, since the memory it is measured against changes without a
+   * revision. A failure asked for later stays on screen.
    */
   const show = useCallback((next: ProposalDiff, request: number) => {
-    const before = shown.current;
     const revision = next.revision ?? 0;
-    if (before !== null && before.stamp === next.stamp && (revision < before.revision || (revision === before.revision && request < before.request))) return;
-    shown.current = { stamp: next.stamp, revision, request };
+    if (stamp.current !== null) {
+      if (next.stamp !== stamp.current || revision < shownRevision.current) return;
+      if (revision === shownRevision.current && request < settled.current) return;
+    } else if (request < settled.current) return;
+    settled.current = Math.max(settled.current, request);
+    shownRevision.current = revision;
     stamp.current = next.stamp;
     setProposal(next);
-    setError(null);
+    if (request > failed.current) setError(null);
   }, []);
 
   const load = useCallback(() => {
@@ -220,7 +227,9 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
       .call("proposal", stamp.current === null ? { projectId } : { projectId, stamp: stamp.current })
       .then((next) => show(next, request))
       .catch((caught: unknown) => {
-        if (request === sent.current) setError(errorText(caught));
+        if (request < settled.current) return;
+        settled.current = failed.current = request;
+        setError(errorText(caught));
       });
   }, [rpc, projectId, show]);
 

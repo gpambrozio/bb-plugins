@@ -18,8 +18,6 @@ interface LinkedRow {
   deletedAt: number | null;
 }
 
-const THREAD_PAGE = 200;
-
 /** The threads whose archive takes this one along. */
 function linksOf(row: LinkedRow): string[] {
   return [row.parentThreadId, row.lifecycleOwnerThreadId, row.visibility === "hidden" ? row.sourceThreadId : null].filter((link): link is string => link !== null && link !== row.id);
@@ -33,11 +31,8 @@ export async function archivedWith(threads: Threads, root: string, isNotFound: (
     links.set(row.id, row.deletedAt === null ? linksOf(row) : []);
     if (row.archivedAt === null && row.deletedAt === null) live.add(row.id);
   };
-  for (let offset = 0; ; offset += THREAD_PAGE) {
-    const page = await threads.list({ archived: false, includeHidden: true, limit: THREAD_PAGE, offset });
-    page.forEach(add);
-    if (page.length < THREAD_PAGE) break;
-  }
+  // In one answer, not pages: a thread archived between two pages moves the rest up, and hides one.
+  (await threads.list({ archived: false, includeHidden: true })).forEach(add);
   for (;;) {
     const unknown = [...new Set([...links.values()].flat())].filter((id) => id !== root && !links.has(id));
     if (unknown.length === 0) break;

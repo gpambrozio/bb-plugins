@@ -25,7 +25,7 @@ async function guarded<T>(work: () => Promise<T>): Promise<T> {
     return await work();
   } catch (error) {
     if (error instanceof PluginCliError) throw error;
-    throw new PluginCliError(reason(error), { code: error instanceof DreamError ? "refused" : "failed" });
+    throw new PluginCliError(printable(reason(error)), { code: error instanceof DreamError ? "refused" : "failed" });
   }
 }
 

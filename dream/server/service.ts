@@ -110,7 +110,7 @@ export interface HostPort {
   backups(hostId: string, input: { project: ProjectInput }): Promise<{ backups: Array<{ stamp: string; size: number }>; proposals: ProjectStatus["pendingProposal"][] }>;
   proposalDiff(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<ProposalDiff>;
   editProposal(hostId: string, input: { project: ProjectInput; stamp: string; path: string; edit: FileEdit | null; version?: string }): Promise<ProposalDiff>;
-  prepareTweak(hostId: string, input: { project: ProjectInput; stamp: string }): Promise<{ workspace: string; draftsDir: string; proposal: ProposalDiff; sources: TweakSources; guardBlockers: string[] }>;
+  prepareTweak(hostId: string, input: { project: ProjectInput; stamp: string }): Promise<{ workspace: string; draftsDir: string; proposal: ProposalDiff; sources: TweakSources; guardBlockers: string[]; warnings: string[] }>;
   readDraft(hostId: string, input: { project: ProjectInput; stamp: string; path: string }): Promise<string>;
   activeRuns(hostId: string): Promise<{ runs: Array<{ runId: string; projectId: string; startedAt: number }> }>;
   waiting(hostId: string): Promise<{ proposals: WaitingProposal[] }>;
@@ -168,6 +168,8 @@ export interface DreamPorts {
     listOpen(): Promise<string[]>;
     /** The open tweak threads of the project's dry run `stamp`, newest first; mostly one or none. */
     findTweaks(projectId: string, stamp: string): Promise<string[]>;
+    /** Whether the thread is one this version guards: started by it on Claude Code, in `workspace` on the machine. */
+    guarded(threadId: string, hostId: string, workspace: string): Promise<boolean>;
     /** How many other threads bb would archive with this one (its children, say). */
     archivedWith(threadId: string): Promise<number>;
     /** Why Claude Code cannot run on the machine, in a few words, or null when bb knows of nothing. */
@@ -765,15 +767,19 @@ export function createDreamService(ports: DreamPorts) {
   async function openTweak(projectId: string, stamp: string): Promise<{ threadId: string }> {
     const { hostId, project } = await checkoutOf(projectId);
     // Also for a thread that exists: it refuses a dry run no longer waiting, and restores a cleaned cache folder.
-    const { workspace, draftsDir, proposal, sources, guardBlockers } = await ports.host.prepareTweak(hostId, { project, stamp });
+    const { workspace, draftsDir, proposal, sources, guardBlockers, warnings } = await ports.host.prepareTweak(hostId, { project, stamp });
+    for (const warning of warnings) ports.log.warn(warning);
+    if (guardBlockers.length > 0) {
+      throw new DreamError(`Claude Code would not run the hook that holds this thread to its dry run, so Dream does not open it: ${guardBlockers.join("; ")}.`);
+    }
     const [existing] = await ports.threads.findTweaks(projectId, stamp);
-    if (existing !== undefined) return { threadId: existing };
+    if (existing !== undefined) {
+      if (await ports.threads.guarded(existing, hostId, workspace)) return { threadId: existing };
+      throw new DreamError("The open thread of this dry run was not started with this version's limits: archive it, then press the button again.");
+    }
     // Always Claude Code, whatever the project's threads use: only it runs the hook that asks the owner.
     const problem = await ports.threads.claudeCodeProblem(hostId);
     if (problem !== null) throw new DreamError(`This thread runs on Claude Code, which ${problem} on the dream machine.`);
-    if (guardBlockers.length > 0) {
-      throw new DreamError(`Claude Code would not run the hook that holds this thread to its dry run, so Dream does not open one: ${guardBlockers.join("; ")}.`);
-    }
     const { model, reasoningLevel } = (await ports.threads.projectModel(projectId)) ?? (await ports.config()).choices;
     const about = { projectId, projectName: project.name, checkout: project.checkout, draftsDir, proposal, sources };
     const threadId = await ports.threads.spawnTweak({
@@ -799,7 +805,8 @@ export function createDreamService(ports: DreamPorts) {
       // One being opened at this moment has no thread to find yet.
       await tweaking.get(`${projectId}/${stamp}`)?.catch(() => undefined);
       for (const threadId of await ports.threads.findTweaks(projectId, stamp)) {
-        const others = await ports.threads.archivedWith(threadId);
+        // Asked again right before the archive: the first answer can take a while, and one may have come up since.
+        const others = (await ports.threads.archivedWith(threadId)) || (await ports.threads.archivedWith(threadId));
         if (others > 0) {
           ports.log.info(`Left thread ${threadId} of the dry run ${stamp} open: archiving it would archive ${others} other ${others === 1 ? "thread" : "threads"} with it.`);
           continue;
