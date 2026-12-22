@@ -551,17 +551,20 @@ that plugin's README, "Supplying an alert's text" (gpambrozio/bb-shell-ios). `pu
 alert at the one place a quiet turn's is let go. What must stay true:
 
 - **A text is exactly what Herald notifies.** Same decision (`owes`), same sentence, for `finished` and
-  `error` only. Nothing for a thread bb would not have notified, or once the push switch is off and the
-  levels are given back. Until then (three quiet seconds, or longer when a give-back fails) bb is still muted,
-  so Herald still owes the notification, and the text goes with it. The bridge does
+  `error` only. Nothing for a thread bb would not have notified. The bridge does
   not know why nothing came: on a thread whose bb level is muted it waits 45 s, then shows the agent's own
   words. It has its own setting for child threads, so a child Herald muted whose finished turns bb would not
   notify is alerted late and unsummarised, unless the tool kept the turn quiet.
 - **A skip is only the tool's own choice of silence**: a finished turn that lands `quiet` or `written`, with
   the push switch on as the turn ended. It does not ask `owes`, since the phone app alerts by its own
-  settings, not bb's level, so unlike a text it stops with the switch at once. A tool that failed or timed
+  settings, not bb's level. A tool that failed or timed
   out, a failed turn, a question and an approval are never skipped: `pushSentence` answers null for none of
   them.
+- **Both are decided as the turn ends, not as the sentence lands.** A skip follows the switch as Herald read
+  it for that turn; a text follows the notification owed then. So switching off does not recall what is under
+  way: a turn whose sentence is still being written gets its text or its skip, even once the levels are given
+  back. A turn that ends after the switch-off is never skipped, and gets a text only if bb was still muted for
+  it (the give-back waits for three quiet seconds, or longer when it fails).
 - **The mute is part of the contract.** The bridge waits for a slow sentence only where bb's own push for
   the event is silenced on the thread or above it, which `server/push.ts` does. Change the muting and
   model-written sentences come too late for the alert, which otherwise goes after two seconds.
@@ -569,9 +572,12 @@ alert at the one place a quiet turn's is let go. What must stay true:
   thread, kind and time, so an earlier turn's sentence landing after a newer turn ended would show on the
   newer one's alert. A new turn, a newer event or an archive therefore drops it, and a skip likewise; the notification
   still goes to `push.send`, which judges news itself.
-- **Neither, once Herald unloads** (`isAlertOf`). bb hands no events to a plugin being turned off or removed,
-  though its calls work until its drain ends (bb 0.52), so it cannot tell whether the turn is still the
-  newest. The notifications it owes still go out; the phone's alert falls back to the agent's words.
+- **Neither, once Herald may be missing events** (`tellPhone`). To turn a plugin off or remove it, bb 0.52
+  first stops its events, then waits for its host workers (Herald's after-speaking hook may take three
+  seconds), and only then runs its dispose hook; its calls work throughout. So before each call Herald calls
+  its own `registered` RPC, which bb finds in the list it delivers events from: no answer, no call. From the
+  dispose hook on, it makes none. The notifications it owes still go out; the phone's alert falls back to
+  the agent's words.
 - **A late call needs no cutoff.** The bridge waits its 45 s after gathering events for two, so the plain
   sentence of a writer that ran out its own 45 s can still be in time. Once the alert has gone, bridge 0.9.7
   ignores a text or a skip and does not keep it for the next turn.

@@ -328,9 +328,11 @@ export function bbPush(sdk: PluginBbSdk, log: Log): PushPort {
  * Its answers, whether an alert will show the text or was dropped, change
  * nothing here.
  */
-export function bbPhoneAlerts(sdk: PluginBbSdk): PhoneAlertsPort {
+export function bbPhoneAlerts(sdk: PluginBbSdk, ownId: string): PhoneAlertsPort {
   const pluginId = "bb-shell-bridge";
   return {
+    // Herald's own RPC: bb finds it in the same list it delivers events from.
+    registered: () => sdk.plugins.callRpc({ pluginId: ownId, method: "registered", input: {}, outputSchema: z.null() }),
     text: (text, signal) =>
       sdk.plugins.callRpc({ pluginId, method: "alerts.text", input: { ...text }, outputSchema: z.object({ accepted: z.boolean() }), signal }),
     skip: (threadId, signal) =>

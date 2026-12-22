@@ -109,6 +109,8 @@ function pushStubs() {
   const levels = new Map<string, string>();
   const sent: Array<{ title: string; body?: string; threadId?: string }> = [];
   const state = { available: true };
+  /** Whether bb still finds Herald among its plugins; it stops before Herald's dispose runs. */
+  const herald = { registered: true };
   /** The phone app's bridge: what it was handed, and how it answers; absent by default, as on most servers. */
   const alertTexts: unknown[] = [];
   const alertSkips: unknown[] = [];
@@ -130,6 +132,10 @@ function pushStubs() {
         : [],
     getSettings: async () => ({ ok: true as const, schema: {}, values: { defaultLevel: "all", childLevel: "input-only" } }),
     callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input?: unknown }) => {
+      if (pluginId === "herald" && method === "registered") {
+        if (!herald.registered) throw new Error("Plugin not running");
+        return null;
+      }
       if (pluginId === "bb-shell-bridge" && method === "alerts.text") {
         alertTexts.push(input);
         return bridge.answer();
@@ -161,7 +167,7 @@ function pushStubs() {
       }
     },
   };
-  return { levels, sent, state, alertTexts, alertSkips, bridge, stubs };
+  return { levels, sent, state, herald, alertTexts, alertSkips, bridge, stubs };
 }
 
 async function settle(): Promise<void> {
@@ -812,6 +818,19 @@ describe("herald server", () => {
       expect(push.alertTexts).toEqual([]);
       expect(push.sent).toEqual([]);
       expect(entriesOf(await harness.callRpc("list", {}))[0]?.summary.status).toBe("quiet");
+    });
+
+    it("tells the phone app's bridge nothing once bb has unregistered Herald, while its host clean-up still runs", async () => {
+      const { harness, push } = await loadPushing();
+      expect(await harness.callRpc("registered", {})).toBeNull();
+      await harness.emitThreadEvent("thread.active", { thread: USER_THREAD });
+      await settle();
+      push.herald.registered = false;
+      await harness.emitThreadEvent("thread.idle", { thread: USER_THREAD, lastAssistantText: "I fixed auth.ts." });
+      await settle();
+      await harness.lifecycle.dispose();
+      expect(push.sent).toHaveLength(1);
+      expect(push.alertTexts).toEqual([]);
     });
 
     it("gives the level back when the switch goes off, and when the thread is set to Silent", async () => {

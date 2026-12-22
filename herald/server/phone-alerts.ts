@@ -22,6 +22,8 @@ export interface AlertText {
 
 /** The bridge's calls; each rejects when there is no bridge, or it is off or too old. */
 export interface PhoneAlertsPort {
+  /** Resolves while bb still hands this copy of Herald thread events; rejects once it is being turned off or removed. */
+  registered(): Promise<unknown>;
   text(text: AlertText, signal: AbortSignal): Promise<unknown>;
   /** Drops the alert still waiting for the thread's finished turn. */
   skip(threadId: string, signal: AbortSignal): Promise<unknown>;
@@ -51,6 +53,14 @@ export class PhoneAlerts {
     private readonly port: PhoneAlertsPort,
     private readonly log: Log,
   ) {}
+
+  /** Whether Herald still hears of new turns, and so knows which one an alert is about. Never rejects. */
+  hearsEvents(): Promise<boolean> {
+    return this.port.registered().then(
+      () => true,
+      () => false,
+    );
+  }
 
   /** Returns at once and never throws. Questions and approvals are the bridge's own. */
   supply(threadId: string, reason: AttentionReason, sentence: string): void {

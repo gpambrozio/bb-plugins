@@ -430,9 +430,11 @@ describe("hooks with push notifications", () => {
       const supplied: Array<[threadId: string, reason: AttentionReason, sentence: string]> = [];
       const skipped: string[] = [];
       const w = heldWriter();
-      const phoneAlerts = { supply: (...args: (typeof supplied)[number]) => void supplied.push(args), skipFinished: (threadId: string) => void skipped.push(threadId) };
+      /** Whether bb still has this Herald registered, as its call to itself finds out. */
+      const registration = { check: () => Promise.resolve(true) };
+      const phoneAlerts = { supply: (...args: (typeof supplied)[number]) => void supplied.push(args), skipFinished: (threadId: string) => void skipped.push(threadId), hearsEvents: () => registration.check() };
       const run = setup({ config, write: w.write, phoneAlerts });
-      return { ...run, w, supplied, skipped };
+      return { ...run, w, supplied, skipped, registration };
     }
 
     it("supplies the sentence it notifies with, once per event, for a finished and a failed turn", async () => {
@@ -705,6 +707,81 @@ describe("hooks with push notifications", () => {
       });
     });
 
+    // bb takes a plugin it turns off or removes out of its event delivery, then waits
+    // for its host workers to stop, and only then runs its dispose hook: here a newer
+    // turn starts and ends in that wait, and Herald hears nothing of it.
+    it.each<[string, (w: ReturnType<typeof heldWriter>) => void]>([
+      ["a sentence", (w) => w.release("Login is fixed.")],
+      ["a null summary", (w) => w.silence()],
+      ["speak: false", (w) => w.unspoken("A worker is on it.")],
+      ["a failure", (w) => w.fail()],
+    ])("tells the bridge nothing when the tool answers with %s after bb unregistered Herald, before its dispose", async (what, answer) => {
+      const { hooks, push, w, supplied, skipped, registration } = supplying(MODEL);
+      await hooks.idle(thread(), "Done.");
+      await settle();
+      registration.check = () => Promise.resolve(false);
+      answer(w);
+      await settle();
+      await hooks.dispose();
+      expect(supplied).toEqual([]);
+      expect(skipped).toEqual([]);
+      // What it notifies itself does not depend on it.
+      expect(push.sent.map((s) => s.sentence)).toEqual(what === "a sentence" ? ["Login is fixed."] : what === "a failure" ? ["Login fix finished. Done."] : []);
+    });
+
+    it("tells the bridge nothing of a turn when a new one starts while it checks, and never holds the notification up", async () => {
+      const { hooks, push, supplied, registration } = supplying();
+      let answer: (registered: boolean) => void = () => {};
+      registration.check = () => new Promise((resolve) => (answer = resolve));
+      await hooks.idle(thread(), "Done.");
+      await settle();
+      expect(push.sent).toHaveLength(1);
+      hooks.active(thread());
+      answer(true);
+      await settle();
+      expect(supplied).toEqual([]);
+    });
+
+    it("finishes, after a switch-off and the give-back, what it owed for turns that ended with the switch on", async () => {
+      vi.useFakeTimers();
+      try {
+        const config = { ...MODEL };
+        const enabled = { value: true };
+        const real = realPush(new Set(), { value: false }, { enabled });
+        const supplied: Array<[string, string]> = [];
+        const skipped: string[] = [];
+        const w = heldWriter();
+        const { hooks } = setup({
+          config,
+          write: w.write,
+          push: real.push,
+          phoneAlerts: {
+            supply: (threadId, _reason, sentence) => void supplied.push([threadId, sentence]),
+            skipFinished: (threadId) => void skipped.push(threadId),
+            hearsEvents: async () => true,
+          },
+        });
+        for (const id of ["quiet", "spoken"]) {
+          hooks.active(thread({ id }));
+          await vi.advanceTimersByTimeAsync(0);
+          expect(real.own.get(id)).toBe("muted");
+          await hooks.idle(thread({ id }), "Done.");
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        enabled.value = config.push = false;
+        void real.push.switchedOff();
+        await vi.advanceTimersByTimeAsync(RELEASE_QUIET_MS + 1);
+        expect(real.own.size).toBe(0);
+        w.silence(0);
+        w.release("Login is fixed.", 1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(skipped).toEqual(["quiet"]);
+        expect(supplied).toEqual([["spoken", "Login is fixed."]]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("after the push switch goes off, still supplies the text of a turn bb is muted for, and skips no quiet one", async () => {
       const config = { ...MODEL };
       const enabled = { value: true };
@@ -716,7 +793,7 @@ describe("hooks with push notifications", () => {
         config,
         write: w.write,
         push: real.push,
-        phoneAlerts: { supply: (_threadId, _reason, sentence) => void supplied.push(sentence), skipFinished: (threadId) => void skipped.push(threadId) },
+        phoneAlerts: { supply: (_threadId, _reason, sentence) => void supplied.push(sentence), skipFinished: (threadId) => void skipped.push(threadId), hearsEvents: async () => true },
       });
       for (const answer of [() => w.release("Login is fixed."), () => w.silence()]) {
         enabled.value = config.push = true;

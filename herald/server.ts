@@ -395,8 +395,9 @@ export default async function plugin(bb: BbPluginApi) {
 
   const phoneAlerts = new PhoneAlerts(
     {
-      text: (text, signal) => bbPhoneAlerts(bb.sdk).text(text, signal),
-      skip: (threadId, signal) => bbPhoneAlerts(bb.sdk).skip(threadId, signal),
+      registered: async () => bbPhoneAlerts(bb.sdk, bb.pluginId).registered(),
+      text: (text, signal) => bbPhoneAlerts(bb.sdk, bb.pluginId).text(text, signal),
+      skip: (threadId, signal) => bbPhoneAlerts(bb.sdk, bb.pluginId).skip(threadId, signal),
     },
     bb.log,
   );
@@ -517,6 +518,7 @@ export default async function plugin(bb: BbPluginApi) {
     "hooks.begin": ({ hostId, runId }, ctx) => speechHooks.begin(hostId, runId, callerSignal(ctx)),
     "hooks.renew": async ({ hostId, runId }) => ({ open: await speechHooks.renew(hostId, runId) }),
     "hooks.end": ({ hostId, runId }) => speechHooks.end(hostId, runId),
+    registered: () => null,
     log: ({ level, message }) => {
       bb.log[level](`app: ${message}`);
       return null;

@@ -15,6 +15,7 @@ function setup(answer: (text: AlertText, signal: AbortSignal) => Promise<unknown
   const log = recordingLog();
   const alerts = new PhoneAlerts(
     {
+      registered: async () => null,
       text(text, signal) {
         calls.push(text);
         return answer(text, signal);

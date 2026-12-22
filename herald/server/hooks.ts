@@ -69,7 +69,7 @@ export interface HookDeps {
   /** Absent in tests that are not about notifications. */
   push?: PushHooks;
   /** The phone app's own alerts: given the sentence Herald notifies with, or told to skip a turn kept quiet. */
-  phoneAlerts?: Pick<PhoneAlerts, "supply" | "skipFinished">;
+  phoneAlerts?: Pick<PhoneAlerts, "supply" | "skipFinished" | "hearsEvents">;
   log: Log;
   now?: () => Date;
 }
@@ -277,14 +277,20 @@ export function createHooks(deps: HookDeps): Hooks {
   }
 
   /**
-   * Whether what Herald tells the bridge of the thread now is still about the
-   * event that arrived as `token`. The bridge knows a text or a skip by its
-   * thread alone, so one for an older event would change the next turn's
-   * alert. Once Herald unloads it cannot know: bb hands no more events to a
-   * plugin being turned off or removed, whose calls work until its drain ends.
+   * Tells the bridge something of the event that arrived as `token`, only
+   * while that is the thread's newest: the bridge knows a text or a skip by
+   * its thread alone, so one for an older event would change the next turn's
+   * alert. bb stops handing events to a plugin it turns off or removes before
+   * the plugin hears of it, so Herald first checks that it still gets them.
+   * Returns at once.
    */
-  function isAlertOf(threadId: string, token: number): boolean {
-    return !disposed && newestArrival.get(threadId) === token;
+  function tellPhone(threadId: string, token: number, tell: (alerts: NonNullable<HookDeps["phoneAlerts"]>) => void): void {
+    const alerts = deps.phoneAlerts;
+    const isNewest = () => !disposed && newestArrival.get(threadId) === token;
+    if (alerts === undefined || !isNewest()) return;
+    void alerts.hearsEvents().then((hears) => {
+      if (hears && isNewest()) tell(alerts);
+    });
   }
 
   /**
@@ -296,7 +302,7 @@ export function createHooks(deps: HookDeps): Hooks {
       pushesRunning,
       owes.then(async (yes) => {
         if (!yes) return;
-        if (isAlertOf(subject.threadId, token)) deps.phoneAlerts?.supply(subject.threadId, subject.reason, sentence);
+        tellPhone(subject.threadId, token, (alerts) => alerts.supply(subject.threadId, subject.reason, sentence));
         await deps.push?.send(subject, sentence);
       }),
     );
@@ -318,7 +324,7 @@ export function createHooks(deps: HookDeps): Hooks {
    * Settles a written event's notification: `sentence` goes out if Herald
    * owes it, and null sends nothing — a finished turn the tool kept quiet,
    * whose alert on the phone app is skipped too, with the push switch on and
-   * the alert still this turn's (see `isAlertOf`). That needs no
+   * the alert still this turn's (see `tellPhone`). That needs no
    * notification owed: the phone app alerts by settings of its own. The
    * decision is still waited for, so an unload drains it like any other.
    */
@@ -331,7 +337,7 @@ export function createHooks(deps: HookDeps): Hooks {
       return;
     }
     const { threadId } = owed.subject;
-    if (owed.pushOn && isAlertOf(threadId, owed.token)) deps.phoneAlerts?.skipFinished(threadId);
+    if (owed.pushOn) tellPhone(threadId, owed.token, (alerts) => alerts.skipFinished(threadId));
     void tracked(pushesRunning, owed.owes.then(() => undefined));
   }
 
