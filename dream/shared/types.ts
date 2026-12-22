@@ -202,8 +202,8 @@ export type ProposalDiff = z.infer<typeof ProposalDiffSchema>;
 export const TweakSourcesSchema = z.object({
   /** The memory as the dream left it, the edits made since not included. */
   dreamCopy: z.string(),
-  /** Holds `<stamp>.tar.gz` archives of the memory; may not exist yet. */
-  backupsDir: z.string(),
+  /** Holds `<stamp>.tar.gz` archives of the memory; null when there are none it may look at. */
+  backupsDir: z.string().nullable(),
   /** The project's transcript folders that hold sessions, the one used last first. */
   sessionFolders: z.array(z.string()),
 });

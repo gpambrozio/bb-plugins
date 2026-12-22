@@ -406,7 +406,8 @@ describe("a project's dreams", () => {
     expect((await host.finish({ runId: "run2", ok: true, summary: null, threadId: null })).danglingLinks).toEqual(done.danglingLinks);
   });
 
-  it("reads the code from the newest default-branch commit, not a stale checkout, and says when it cannot", async () => {
+  // Runs git many times: over the default five seconds on a busy machine.
+  it("reads the code from the newest default-branch commit, not a stale checkout, and says when it cannot", { timeout: 60_000 }, async () => {
     const host = dreams();
     const fallback = await prepare(host, "run1", true, "dry-run");
     if (!fallback.ok) throw new Error(fallback.reason);

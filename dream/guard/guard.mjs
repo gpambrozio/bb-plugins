@@ -296,9 +296,9 @@ function insideAny(target, folders) {
   if (typeof target !== "string" || !path.isAbsolute(target) || climbs(target)) return false;
   const resolved = placeOnDisk(target);
   return folders.some((folder) => {
-    const place = placeOnDisk(folder);
-    if (resolved === null || place === null) return false;
-    const relative = path.relative(place, resolved);
+    // The policy holds real paths: one that leads elsewhere now was replaced since the thread started.
+    if (resolved === null || placeOnDisk(folder) !== folder) return false;
+    const relative = path.relative(folder, resolved);
     return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
   });
 }

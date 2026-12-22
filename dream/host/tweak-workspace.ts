@@ -88,6 +88,30 @@ function overlaps(one: string, other: string): boolean {
   return inside(one, other) || inside(other, one);
 }
 
+/** Where a folder is on disk now, as the guard resolves it again on each read; null when there is none. */
+function placeOf(folder: string): string | null {
+  try {
+    return realpathSync.native(folder);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The project's backups folder, for the thread to look in: only one that is there, with no link on the way
+ * from Dream's data folder `root`, and that has nothing to do with the memory. Null otherwise; never made.
+ */
+export function backupsFolder(root: string, project: string, memoryDir: string): string | null {
+  try {
+    const folder = ownFolder(root, ["backups", project], false);
+    const [place, memory] = [folder === null ? null : placeOf(folder), placeOf(memoryDir)];
+    return place === null || memory === null || overlaps(place, memory) ? null : place;
+  } catch {
+    // A link or something else in its place: the thread does without backups.
+    return null;
+  }
+}
+
 export interface TweakWorkspaceOptions extends Pick<WorkspaceOptions, "guardPath" | "nodePath" | "electron"> {
   /** The cache folder that holds `tweaks/`. */
   root: string;
@@ -96,7 +120,7 @@ export interface TweakWorkspaceOptions extends Pick<WorkspaceOptions, "guardPath
   stamp: string;
   /** The memory the dry run was made from; the workspace may have nothing to do with it. */
   memoryDir: string;
-  /** What the agent may read without asking, as real paths. */
+  /** What the agent may read without asking. Kept as real paths: the guard asks once one leads elsewhere. */
   readable: readonly string[];
 }
 
@@ -110,14 +134,15 @@ export function writeTweakWorkspace(options: TweakWorkspaceOptions): { workspace
   const policy = path.join(workspace, POLICY);
   if (readdirSync(workspace).length > 0 && policyOf(workspace, project, stamp) === null) throw new Error(`${workspace} holds files Dream did not make, so it does not use it`);
   const draftsDir = path.join(workspace, DRAFTS);
-  const readable = [workspace, ...options.readable];
+  const places = options.readable.map(placeOf).filter((place) => place !== null);
+  const readable = [placeOf(workspace) ?? workspace, ...places];
   writePrivate(policy, { project, stamp, workspace, readable, draftsDir });
   ownFolder(workspace, [DRAFTS], true);
   const settings = path.join(ownFolder(workspace, [".claude"], true) as string, "settings.json");
   writePrivate(settings, {
     autoMemoryEnabled: false,
     disableAllHooks: false,
-    permissions: { allow: options.readable.map((folder) => `Read(${ruleSpelling(folder)}/**)`) },
+    permissions: { allow: places.map((folder) => `Read(${ruleSpelling(folder)}/**)`) },
     hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: guardCommand(options, policy, "--tweak"), timeout: 30, onFailure: "block" }] }] },
   });
   return { workspace, draftsDir };

@@ -3,7 +3,7 @@
  * code over a temporary folder. bb's threads are a small fake that keeps what the server spawned. No
  * running bb, no agent, and made-up memory only.
  */
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createFakePluginHost, makePluginAgentConfigurationContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
@@ -465,6 +465,69 @@ describe("what a tweak thread is held to", () => {
     expect(JSON.parse(readFileSync(path.join(workspace, "policy.json"), "utf8"))).toMatchObject({ draftsDir: path.join(workspace, "drafts"), readable: expect.arrayContaining([workspace, checkout, memory]) as never });
   });
 
+  describe("and the memory's backups", () => {
+    const backups = (...parts: string[]) => path.join(root, "bbdata", "plugins", "dream", "host-data", "backups", ...parts);
+    /** Opens a thread; answers what its policy lets it read, and what it is told of the backups. */
+    async function opened(context: Awaited<ReturnType<typeof start>>) {
+      const id = await context.tweak();
+      const { readable } = JSON.parse(readFileSync(path.join(context.workspaceOf(id), "policy.json"), "utf8")) as { readable: string[] };
+      const brief = (context.threads.get(id)?.args as { input: Array<{ text: string }> }).input[1].text;
+      return { readable, told: /^- Older copies of the memory: .*$/m.exec(brief)?.[0] ?? "" };
+    }
+    const none = "- Older copies of the memory: there are no backups, so do not look for any.";
+    /** A dry run with a warning, so the brief says where to look. */
+    const broken = (targetDir: string) => rmSync(path.join(targetDir, "build.md"));
+
+    it("makes no folder when there is none, and says so", async () => {
+      const { readable, told } = await opened(await start(broken));
+      expect(told).toBe(none);
+      expect(readable).not.toContain(backups("proj_app"));
+      expect(existsSync(backups())).toBe(false);
+    });
+
+    it("may list a plain folder", async () => {
+      const context = await start(broken);
+      mkdirSync(backups("proj_app"), { recursive: true });
+      const { readable, told } = await opened(context);
+      expect(told).toContain(`${JSON.stringify(backups("proj_app"))}, `);
+      expect(told).toContain("ask the owner");
+      expect(readable).toContain(backups("proj_app"));
+    });
+
+    it.each(["the folder of all backups", "the project's folder"])("neither uses nor makes anything through a link at %s", async (level) => {
+      const context = await start(broken);
+      const link = level === "the project's folder" ? backups("proj_app") : backups();
+      const unrelated = path.join(root, "unrelated");
+      for (const target of [unrelated, memory]) {
+        mkdirSync(path.join(unrelated, "proj_app"), { recursive: true });
+        mkdirSync(path.dirname(link), { recursive: true });
+        symlinkSync(target, link);
+        const before = readdirSync(memory);
+        const { readable, told } = await opened(context);
+        expect(told).toBe(none);
+        for (const folder of readable) expect(folder.startsWith(unrelated)).toBe(false);
+        expect(readdirSync(memory)).toEqual(before);
+        for (const thread of context.threads.values()) thread.archived = true;
+        rmSync(link);
+      }
+    });
+
+    it("leaves them out when the memory folder holds them", async () => {
+      const parent = backups();
+      write(path.join(checkout, ".claude", "settings.local.json"), JSON.stringify({ autoMemoryDirectory: parent }));
+      write(path.join(parent, "MEMORY.md"), "- [Build](build.md) — make\n");
+      write(path.join(parent, "build.md"), "builds with make\n");
+      const context = await start(broken);
+      expect((await opened(context)).told).toBe(none);
+      expect(readdirSync(parent).sort()).toEqual(["MEMORY.md", "build.md"]);
+      for (const thread of context.threads.values()) thread.archived = true;
+      mkdirSync(backups("proj_app"));
+      const { readable, told } = await opened(context);
+      expect(told).toBe(none);
+      expect(readable).not.toContain(backups("proj_app"));
+    });
+  });
+
   it("takes a draft only from its own drafts folder, as a plain file", async () => {
     const context = await start();
     const thread = await context.tweak();
@@ -552,6 +615,28 @@ describe("what a tweak thread is held to", () => {
     const unknown = await context.cli(["proposal", "--file=no\nsuch.md", "app"], thread);
     expect(unknown.exitCode).not.toBe(0);
     expect(`${unknown.stdout}${unknown.stderr}`.trim()).toMatch(/^[^\n]*no\\x\{a\}such\.md[^\n]*two\\x\{a\}lines\.md[^\n]*$/);
+  });
+});
+
+describe("what `bb dream proposal` prints for people", () => {
+  it("spells out control characters and keeps line breaks and tabs, while JSON stays exact", async () => {
+    const esc = String.fromCharCode(27);
+    const log = `${esc}[31mred${esc}[0m\tdone\r\n50%\r100%\n`;
+    const context = await start((targetDir) => write(path.join(targetDir, "build.md"), log));
+    const file = await context.cli(["proposal", "--file=build.md", "app"]);
+    expect(file.stdout).toContain("+ \\x{1b}[31mred\\x{1b}[0m\tdone\\x{d}\n+ 50%\\x{d}100%\n");
+    expect(file.stdout).toContain("--- Its text after apply\n\\x{1b}[31mred");
+    const exact = JSON.parse((await context.cli(["proposal", "--file=build.md", "app", "--json"])).stdout) as { file: { result: string } };
+    expect(exact.file.result).toBe(log);
+
+    await context.host.discard(context.project, context.stamp);
+    const run = await context.host.prepare({ runId: "run4", project: context.project, mode: "dry-run", manual: true, thresholds: DEFAULT_THRESHOLDS, backupsToKeep: 20 });
+    if (!run.ok) throw new Error("no dry run");
+    write(path.join(run.targetDir, "build.md"), "x\n");
+    await context.host.finish({ runId: "run4", ok: true, summary: `Two\nlines, ${esc}[2Jone cleared`, threadId: null });
+    const whole = await context.cli(["proposal", "app"]);
+    expect(whole.stdout).toContain("  │ Two\n  │ lines, \\x{1b}[2Jone cleared\n");
+    expect(`${file.stdout}${whole.stdout}`).not.toMatch(/[^\P{Cc}\n\t]/u);
   });
 });
 

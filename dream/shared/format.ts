@@ -27,6 +27,11 @@ export function printable(text: string): string {
   return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (character) => `\\x{${character.codePointAt(0)?.toString(16)}}`);
 }
 
+/** `printable` for text of several lines: line breaks and tabs stay. */
+export function printableText(text: string): string {
+  return text.replace(/[^\P{Cc}\n\t]/gu, printable);
+}
+
 /** "2 links point at memory files that are gone", or null for none. */
 export function linksText(links: readonly DanglingLinkInfo[] | undefined): string | null {
   if (links === undefined || links.length === 0) return null;

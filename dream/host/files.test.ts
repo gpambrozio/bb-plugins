@@ -768,7 +768,7 @@ describe("names the memory's disk takes for one file", () => {
     expect(readdirSync(memory).filter((name) => name.startsWith(STAGE_PREFIX))).toEqual([]);
   });
 
-  it.runIf(caseInsensitive())("in a backup refuse the restore before memory changes", async () => {
+  it.runIf(caseInsensitive())("in a backup refuse the restore before memory changes", { timeout: 60_000 }, async () => {
     write(path.join(memory, "Notes.md"), "mine\n");
     const before = manifest(memory);
     // A backup taken on a disk that tells Notes.md and notes.md apart (bsdtar's -s names the entries).

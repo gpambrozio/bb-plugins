@@ -12,7 +12,7 @@ import type { Overview, RunRecord } from "../shared/contract-types";
 import { lineDiff } from "../shared/line-diff";
 import { MAX_EDIT_TEXT, type Changes, type FileEdit, type ProjectStatus, type ProposalDiff, type ProposalFile } from "../shared/types";
 import { stampTime } from "../host/snapshot";
-import { appliedText, changeText, linksText, printable, sinceText, totalChanges, when } from "../shared/format";
+import { appliedText, changeText, linksText, printable, printableText, sinceText, totalChanges, when } from "../shared/format";
 import { proposalWarnings, warningText } from "../shared/warnings";
 import { DreamError, type DreamService } from "./service";
 
@@ -123,12 +123,12 @@ function warningLines(proposal: ProposalDiff): string[] {
 }
 
 export function proposalText(project: string, proposal: ProposalDiff): string {
-  return [
-    `Dry run ${stampText(proposal.stamp)} of ${project} waits. ${wouldText(proposal.changes)}${proposal.target ? ` in ${proposal.target}` : ""}.`,
+  return printableText([
+    `Dry run ${stampText(proposal.stamp)} of ${printable(project)} waits. ${wouldText(proposal.changes)}${proposal.target ? ` in ${printable(proposal.target)}` : ""}.`,
     ...proposal.files.map((file) => `  ${printable(file.path)} — ${fileState(file)}`),
     ...warningLines(proposal),
     ...(proposal.summary ? ["The dream's summary:", ...proposal.summary.trim().split("\n").map((line) => `  │ ${line}`)] : []),
-  ].join("\n");
+  ].join("\n"));
 }
 
 export function proposalFileText(file: ProposalFile): string {
@@ -136,7 +136,7 @@ export function proposalFileText(file: ProposalFile): string {
   const rows = lineDiff(file.current, result).map((row) =>
     row.kind === "skip" ? `  … ${row.count} unchanged ${row.count === 1 ? "line" : "lines"}` : `${row.kind === "add" ? "+" : row.kind === "del" ? "-" : " "} ${row.text}`,
   );
-  return [
+  return printableText([
     `${printable(file.path)} — ${fileState(file)}`,
     ...(file.untouched ? ["Apply leaves it as it is in the memory now."] : []),
     ...(file.truncated ? ["It is too long to show in full: what follows is its beginning."] : []),
@@ -145,7 +145,7 @@ export function proposalFileText(file: ProposalFile): string {
     ...(rows.length > 0 ? rows : ["(no line changes)"]),
     "",
     ...(result === null ? ["--- After apply the file does not exist."] : ["--- Its text after apply", result.replace(/\n$/, "")]),
-  ].join("\n");
+  ].join("\n"));
 }
 
 function fileOf(proposal: ProposalDiff, path: string): ProposalFile {

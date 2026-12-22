@@ -200,7 +200,8 @@ that file meanwhile, you see its version before you replace it.
 
 - **Warnings come first.** When *View changes* shows a warning (a link to a memory file that would be gone,
   or a memory file changed since the dry run), the agent looks into it before its first message, reading the
-  proposal, the memory, its backups and the project's sessions as needed. The message says what is wrong,
+  proposal, the memory and the project's sessions as needed. It can see which backups there are, but asks you
+  before reading what is in one, so a cause that only a backup shows waits for your answer. The message says what is wrong,
   what caused it and which fix it recommends, or that it could not find the cause, and asks before changing
   anything. After a fix it says whether the warning cleared. A thread opened before a warning appeared does
   not start again: ask it to look, or archive it and press the button once more.
@@ -217,7 +218,7 @@ that file meanwhile, you see its version before you replace it.
   dreams in Dream's settings. It starts in *Accept edits*, never in the project's *Auto* or *Full*. It runs on
   the dream machine, in a folder of its own rather than the checkout, so its sessions never count toward the
   project's next dream. It can read the checkout, the
-  memory, its backups and the project's sessions.
+  memory and the project's sessions, and see which backups there are.
 - **Only files the dream changed** can be tweaked, and only in the dry run the thread was opened for. Brought
   back after that one was applied or discarded, it is refused.
 
@@ -225,8 +226,8 @@ that file meanwhile, you see its version before you replace it.
 
 | | In the thread |
 | --- | --- |
-| Its file-reading and search tools on the proposal, the memory, its backups, the project's sessions and the checkout; writing new or plain files among its drafts; the commands `bb dream proposal`, `edit-file`, `delete-file` and `revert-file` | Without asking |
-| Anything else, such as any other shell command (even `ls`), a write in the memory folder, or Apply by another route | **Asks you**, even if your own settings allow it |
+| Its file-reading and search tools on the proposal, the memory, the project's sessions and the checkout; listing the memory's backups; writing new or plain files among its drafts; the commands `bb dream proposal`, `edit-file`, `delete-file` and `revert-file` | Without asking |
+| Anything else, such as reading what is in a backup, any other shell command (even `ls`), a write in the memory folder, or Apply by another route | **Asks you**, even if your own settings allow it |
 | Every other `bb dream` command, `apply`, `discard` and `restore` included | Refused by Dream |
 
 The asking is Claude Code's, through a hook in the thread's folder, which is why the thread always runs on

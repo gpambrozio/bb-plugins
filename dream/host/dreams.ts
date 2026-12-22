@@ -49,7 +49,7 @@ import {
   type DreamState,
 } from "./state";
 import { checkoutFolders, checkoutSlugs, listSessions, listTranscriptFolders, parseWorktreeFolder, sessionTitle, type SessionFile, type WorktreeFolder } from "./transcripts";
-import { readDraft, retireTweaks, writeTweakWorkspace } from "./tweak-workspace";
+import { backupsFolder, readDraft, retireTweaks, writeTweakWorkspace } from "./tweak-workspace";
 import { armPolicy, CANARY_FILE, STARTUP_MEMORY, writeAtomic, writeWorkspace } from "./workspace";
 import { bbDataRoot, insideBbData } from "./workspace-root";
 
@@ -317,12 +317,12 @@ export function createDreams(options: DreamsOptions) {
   }
 
   /** What a tweak thread may read to find where a warning comes from. */
-  function tweakSources(project: ProjectInput, proposal: Proposal): TweakSources {
+  function tweakSources(project: ProjectInput, proposal: Proposal, memoryDir: string): TweakSources {
     const { sessions } = sessionsOf(project, listTranscriptFolders(projectsDir), load());
     const newestFirst = [...sessions].sort((a, b) => b.mtimeMs - a.mtimeMs);
     return {
       dreamCopy: realOrSelf(proposal.memoryDir),
-      backupsDir: realOrSelf(paths.backups(project.projectId)),
+      backupsDir: backupsFolder(paths.root, paths.folder(project.projectId), memoryDir),
       sessionFolders: [...new Set(newestFirst.map((session) => path.join(projectsDir, session.folder)))],
     };
   }
@@ -769,14 +769,13 @@ export function createDreams(options: DreamsOptions) {
     prepareTweak(project: ProjectInput, stamp: string) {
       return exclusive(() => {
         const proposal = describeWaiting(project, stamp);
-        const sources = tweakSources(project, waitingProposal(project, stamp));
+        const sources = tweakSources(project, waitingProposal(project, stamp), proposal.target);
         if (insideBbData(bbDataRoot(options.dataDir), paths.cache)) {
           throw new DreamRefusal("no-workspace", `bb refuses a thread workspace inside its own data folder, and ${paths.cache} is there.`);
         }
         writeAtomic(paths.guard, options.guardSource);
-        // Made if there is none yet: looking in a folder that is not there would stop to ask the owner.
-        mkdirSync(sources.backupsDir, { recursive: true });
-        const readable = [project.checkout, proposal.target, sources.dreamCopy, sources.backupsDir, ...sources.sessionFolders.map(realOrSelf)];
+        const backups = sources.backupsDir === null ? [] : [sources.backupsDir];
+        const readable = [project.checkout, proposal.target, sources.dreamCopy, ...backups, ...sources.sessionFolders];
         const { guard: guardPath, cache: root } = paths;
         const { nodePath, electron } = options;
         const folder = own(() => writeTweakWorkspace({ root, project: paths.folder(project.projectId), stamp: proposal.stamp, memoryDir: proposal.target, readable, guardPath, nodePath, electron }));

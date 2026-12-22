@@ -290,7 +290,10 @@ agent's tweaks too, and there is no second way in.
   judge other shell commands there: what `find -L`, `grep -R` or `cat link/../x` reads is not in their words.
   A command is matched whole against a short form (`TWEAK_COMMAND`): one command, plain or quoted arguments,
   nothing for the shell to expand. Paths are resolved with `realpathSync.native`: Node's own version drops a
-  `..` in a link's text too early. A path that does not resolve asks, so `prepareTweak` makes the backups folder. Checked live (bb 0.52): `ask` wins over the user's own `Bash(*)` allow rule in accept-edits, and
+  `..` in a link's text too early. A path that does not resolve asks, and so does a
+  folder of the policy that leads elsewhere than when the thread started. Opening a thread makes nothing outside
+  its own folder: with no backups folder, or one reached through a link or overlapping the memory
+  (`backupsFolder`), the brief says there are no backups. Checked live (bb 0.52): `ask` wins over the user's own `Bash(*)` allow rule in accept-edits, and
   is **ignored in full**. Hence `permissionMode: "accept-edits"` in `spawnTweak`, whatever the project's is. The
   look before the first message must stay within that list, or the greeting waits at a prompt; the brief
   names it. Claude Code's REPL tool is not hooked itself, but every command and file call in it is.

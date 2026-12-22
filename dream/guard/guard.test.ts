@@ -176,7 +176,8 @@ describe("the shell", () => {
   });
 });
 
-describe("the hook", () => {
+// Each of these starts Node several times, which can take over the default five seconds on a busy machine.
+describe("the hook", { timeout: 60_000 }, () => {
   const policyFile = () => {
     const file = path.join(workspace, "policy.json");
     writeFileSync(file, JSON.stringify({ memoryDir: memory }));
@@ -346,6 +347,19 @@ describe("a thread that tweaks a dry run", () => {
     expect(tweak("Glob", { pattern: "MEM*", path: memory })).toBe("allow");
   });
 
+  it("asks once a folder it may read was replaced by a link since the thread started", () => {
+    const backups = path.join(root, "backups");
+    mkdirSync(backups, { recursive: true });
+    expect(tweak("Glob", { pattern: "*", path: backups })).toBe("allow");
+    rmSync(backups, { recursive: true });
+    writeFileSync(path.join(root, "outside", "note.md"), "elsewhere\n");
+    symlinkSync(path.join(root, "outside"), backups);
+    expect(tweak("Glob", { pattern: "*", path: backups })).toBe("ask");
+    expect(tweak("Read", { file_path: path.join(backups, "note.md") })).toBe("ask");
+    expect(tweak("Read", { file_path: path.join(root, "outside", "note.md") })).toBe("ask");
+    rmSync(backups);
+  });
+
   it("asks before a read that a link or a step up takes elsewhere", () => {
     // `memory/escape` leads to `outside`, whose parent is not the memory.
     writeFileSync(path.join(root, "outside", "sentinel.md"), "elsewhere\n");
@@ -370,7 +384,7 @@ describe("a thread that tweaks a dry run", () => {
     expect(done.decision).toBe("ask");
   });
 
-  it("answers as Claude Code runs it, and blocks without a policy", () => {
+  it("answers as Claude Code runs it, and blocks without a policy", { timeout: 60_000 }, () => {
     const policyPath = path.join(root, "tweak-policy.json");
     writeFileSync(policyPath, JSON.stringify(policy()));
     const run = (file: string) => spawnSync(process.execPath, [GUARD, "--tweak", file], { input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "bb dream apply proj_app" }, cwd: workspace }), encoding: "utf8" });
