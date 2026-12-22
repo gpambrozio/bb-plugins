@@ -146,13 +146,15 @@ words, for every thread Herald announces:
   minutes, and the ones Herald already owed still go out: bb had held them back.
 - **With the bb shell iPhone app.** The app's bridge plugin sends the phone its own alerts, with a Reply
   button. With bridge 0.9.6 or newer, Herald hands it each sentence it notifies with for a finished or a
-  failed turn, and the alert shows that instead of the agent's words. There is nothing to set up, and
-  without the bridge nothing changes (one line in Herald's log says none was found). Questions and
-  permission requests keep the app's own words. With bridge 0.9.7 or newer, a finished
-  turn you had the model keep quiet or write down unspoken sends the phone no alert; an older bridge still
-  shows the agent's words for it. On a thread bb shows as Muted the bridge waits up to 45 seconds for
-  Herald, then alerts with the agent's words: that is what you get when a sentence takes longer than that
-  to write, and for a turn Herald does not notify for any other reason, such as a worker thread's.
+  failed turn, and an alert still waiting shows that instead of the agent's words. With bridge 0.9.7 or
+  newer, Herald also has it drop the waiting alert of a finished turn you had the model keep quiet or write
+  down unspoken; an older bridge shows the agent's words for it. An alert already sent cannot be changed or
+  taken back. The bridge waits about two seconds, and up to 45 more on a thread bb shows as Muted, then
+  alerts with the agent's words: that is what you get when a sentence, or the choice to stay quiet, takes
+  longer, when Herald reloads meanwhile, and for a turn Herald does not notify for any other reason, such
+  as a worker thread's. The bridge's own settings decide which alerts it sends and whether they show any
+  text. Questions and permission requests keep the app's own words. There is nothing to set up in Herald;
+  without the bridge nothing changes, and Herald's log says so once for a sentence and once for a quiet turn.
 - **With FirstMate Crew.** FirstMate Crew can send the first mate's own notifications for its thread
   too. If you use both, set the first mate's thread to *Silent* in Herald's thread menu, and wait until
   bb no longer shows it as Muted, *before* turning on FirstMate Crew's notifications, so only one of them
