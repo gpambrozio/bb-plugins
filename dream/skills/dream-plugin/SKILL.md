@@ -1,6 +1,6 @@
 ---
 name: dream-plugin
-description: Check or act on the Dream plugin's memory consolidation of Claude Code projects with `bb dream` — status, run a dream by hand, apply or discard a dry run, restore a memory backup. Use when the user asks about dreams, memory consolidation, or a project's Claude Code memory folder.
+description: Check or act on the Dream plugin's memory consolidation of Claude Code projects with `bb dream` — status, run a dream by hand, show, tweak, apply or discard a dry run, restore a memory backup. Use when the user asks about dreams, memory consolidation, or a project's Claude Code memory folder.
 ---
 # Dream plugin
 
@@ -20,6 +20,14 @@ that one memory folder. It runs on one machine, chosen in the plugin's settings.
   deletions the user made to its files on the Dream page (`bb dream status` says when there are some).
   Refused when a file it would change has changed since.
 - `bb dream discard <project> [time]` — drop a dry run's proposal.
+- `bb dream proposal <project> [time] [--file <file>]` — a waiting dry run: its files, the links that would
+  point at nothing, and the dream's summary; with `--file`, one file's version, its changes against the
+  memory now, and the text it will have once applied.
+- `bb dream edit-file <project> <time> <file> --file-version <version> --from <path>` — set the text that
+  file will have once applied, read from a file on your machine (at most 200,000 characters). `delete-file` makes it
+  not exist once applied, `revert-file` goes back to the dream's version; both take the same `<project>
+  <time> <file> --file-version <version>`. None of them touches the memory: the changes wait with the
+  dry run and show on the Dream page at once.
 - `bb dream restore <project> [time]` — put a backup's `.md` files back; the current ones are backed up
   first, so restoring the newest backup again undoes it.
 - `bb dream backups <project>` and `bb dream history [project] [--limit n]` — what there is to restore,
@@ -28,10 +36,22 @@ that one memory folder. It runs on one machine, chosen in the plugin's settings.
 `<project>` is the bb project's name or id. `[time]` is a stamp such as `20261117T010500000Z`, as
 `bb dream backups` lists them; the newest when left out.
 
+## Tweaking a waiting dry run
+
+Read the file first with `bb dream proposal … --file`: it prints the `<version>` the next command needs.
+A command is refused when the user, or anyone else, changed that file since; read it again and work
+their change in rather than writing over it. Only files the dream changed can be tweaked. After deleting
+or rewriting one, put right the links to it and its line in `MEMORY.md` (the answer lists links that
+would point at nothing).
+
+A thread the user opened with *Tweak in a thread* on the Dream page is for this only: it changes nothing
+until the user asks, and `apply`, `discard` and `restore` are refused there. The user presses Apply or
+Discard on the Dream page.
+
 ## Rules
 
-- Never start a dream, apply, discard or restore unless the user asked for that project. Status,
-  backups and history only read.
+- Never start a dream, tweak, apply, discard or restore unless the user asked for that project. Status,
+  proposal, backups and history only read.
 - A project's first dream is a dry run: it changes nothing until someone applies it. With the Always
   dry run setting on (`bb dream status` says), every dream is one. Say so when you report one.
 - The schedule is the user's to turn on, in Settings → Plugins → Dream. Do not change it.

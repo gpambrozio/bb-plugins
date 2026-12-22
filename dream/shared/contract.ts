@@ -36,6 +36,8 @@ export const rpcContract = defineRpcContract({
     input: ByProject.extend({ stamp: z.string().min(1), path: z.string().min(1), edit: FileEditSchema.nullable(), version: z.string().optional() }),
     output: ProposalDiffSchema,
   },
+  /** Opens a thread to tweak a waiting dry run in, or answers the one already open for it. */
+  tweak: { input: ByProject.extend({ stamp: z.string().min(1) }), output: z.object({ threadId: z.string() }) },
 });
 
 export type RpcContract = typeof rpcContract;

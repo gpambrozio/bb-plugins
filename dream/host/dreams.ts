@@ -49,6 +49,7 @@ import {
   type DreamState,
 } from "./state";
 import { checkoutFolders, checkoutSlugs, listSessions, listTranscriptFolders, parseWorktreeFolder, sessionTitle, type SessionFile, type WorktreeFolder } from "./transcripts";
+import { clearDrafts, writeTweakWorkspace } from "./tweak-workspace";
 import { armPolicy, CANARY_FILE, STARTUP_MEMORY, writeWorkspace } from "./workspace";
 import { bbDataRoot, insideBbData } from "./workspace-root";
 
@@ -661,6 +662,8 @@ export function createDreams(options: DreamsOptions) {
           own.inPlace = true;
           own.lastDreamAt = Math.max(own.lastDreamAt ?? 0, proposal.createdAt);
           save(state);
+          const drafts = clearDrafts(paths.tweaks(project.projectId));
+          if (drafts !== null) warnings.push(drafts);
           const dryRun = { createdAt: proposal.createdAt, summary: proposal.summary, changes: proposal.changes ?? emptyChanges() };
           return { stamp: proposal.stamp, changes, backup: backupStamp, edited: plan.edited, removed: plan.removed, danglingLinks: links, warnings, dryRun };
         } catch (error) {
@@ -681,6 +684,8 @@ export function createDreams(options: DreamsOptions) {
         // they are, so the next dream is given every session since the last real one.
         const cleanup = discardProposal(proposal);
         if (cleanup !== null) warnings.push(cleanup);
+        const drafts = clearDrafts(paths.tweaks(project.projectId));
+        if (drafts !== null) warnings.push(drafts);
         return { stamp: proposal.stamp, warnings };
       });
     },
@@ -722,9 +727,30 @@ export function createDreams(options: DreamsOptions) {
      */
     editProposal(project: ProjectInput, stamp: string, file: string, edit: FileEdit | null, version?: string) {
       return exclusive(() => {
-        const { proposal } = targetOf(project, waitingProposal(project, stamp));
+        const { proposal, memoryDir } = targetOf(project, waitingProposal(project, stamp));
+        // Whoever edits it saw only its beginning: saving that would lose the rest. The page keeps Edit off.
+        if (edit?.kind === "edited" && describeProposal(proposal, memoryDir).files.some((entry) => entry.path === file && entry.editTruncated)) {
+          throw new DreamRefusal("proposal-pending", `${file} is too long to show in full, so it can be deleted but not edited.`);
+        }
         setEdit(proposal, file, edit, version);
         return describeWaiting(project, stamp);
+      });
+    },
+
+    /**
+     * Readies the folder a thread that tweaks the waiting dry run `stamp` works in (host/tweak-workspace.ts),
+     * and answers it with the proposal. Refuses when that dry run no longer waits.
+     */
+    prepareTweak(project: ProjectInput, stamp: string) {
+      return exclusive(() => {
+        const proposal = describeWaiting(project, stamp);
+        const dir = paths.tweaks(project.projectId);
+        if (insideBbData(bbDataRoot(options.dataDir), dir)) {
+          throw new DreamRefusal("no-workspace", `bb refuses a thread workspace inside its own data folder, and ${dir} is there.`);
+        }
+        mkdirSync(dir, { recursive: true });
+        const workspace = realOrSelf(dir);
+        return { workspace, ...writeTweakWorkspace(workspace, realOrSelf(project.checkout)), proposal };
       });
     },
 

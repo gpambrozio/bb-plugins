@@ -20,6 +20,7 @@ every plugin shares; this file covers what is specific to `dream`.
 | `host/transcripts.ts` | Transcript folders and session files; titles from `ai-title` / `custom-title` lines. |
 | `host/lock.ts`, `host/snapshot.ts`, `host/proposals.ts`, `host/state.ts` | The `.consolidate-lock`, backups, dry runs (and the owner's edits to them) and `state.json`. |
 | `host/workspace.ts`, `guard/guard.mjs` | The dream thread's working directory, and the PreToolUse hook that limits its tools. |
+| `server/tweak.ts`, `host/tweak-workspace.ts`, `app/tweak.ts` | The thread an owner opens to tweak a waiting dry run: how it is found again and what it is told, the folder it runs in, and the button. |
 | `shared/gate.ts`, `shared/window.ts` | When a project is due, and the nightly window. Pure. |
 | `app/dream-page.tsx`, `app/proposal-view.tsx`, `app/settings-section.tsx` | The page, a dry run's proposal with its per-file Edit and Delete, and the machine and model choices. |
 
@@ -255,6 +256,40 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
 - The SDK's `renderSlot` rpc stubs refuse an input with a key whose value is `undefined` (strict JSON),
   so the app leaves `revision` and `version` out rather than sending them undefined.
 
+## Tweaking a dry run in a thread
+
+*Tweak in a thread* (the project card and the proposal view) opens a visible thread whose agent changes
+the waiting dry run through `bb dream proposal`, `edit-file`, `delete-file` and `revert-file`. They call
+the service the page calls (`proposal`, `editProposal`), so everything in the section above holds for the
+agent's tweaks too, and there is no second way in.
+
+- **bb is the record of the thread.** Its metadata (`TWEAK_METADATA_KEY`) holds the dry run's stamp, set
+  as it is spawned; `findTweakThread` reads the open threads each time, so an archived or deleted one is
+  never reused and nothing is kept in kv. Two presses at once share one spawn (`service.tweak`).
+- **A tweak thread is never an orphan.** Every place that stops "every open thread of this plugin" goes
+  through `openDreamThreads`, which leaves tweak threads out; without that the minute's `recover` stops and
+  archives the owner's conversation. If the metadata cannot be read the call throws, rather than guess.
+- **It runs in `<platform cache>/bb-dream/tweaks/<project id>/`, not in the checkout**
+  (`host/tweak-workspace.ts`). A Claude Code session there belongs to no project, so it never counts, whatever
+  becomes of the thread; one in the checkout would also load and save auto memory, in the very folder the
+  dry run is measured against. The folder's settings turn auto memory off and allow reading the checkout.
+  It is not a guard: the owner is in the thread, and bb's usual permissions apply.
+- **The spawn names no provider, model, reasoning or permission mode**, so bb uses the project's defaults:
+  what the last thread started in bb's app there used. A plugin's spawn never changes those defaults (bb
+  0.52, `shouldRememberProjectExecutionDefaults`).
+- **Apply, Discard and Restore stay the owner's**: the CLI refuses them when the calling thread is a tweak
+  thread. The thread id is what the caller's environment says, so this stops a mistake, not an attack.
+- **`--file-version` is required** for the agent, though the page may leave it out for an older server: a
+  save that names no version would write over what the owner did since the agent read the file.
+- **The view follows changes made elsewhere**: it reads again on `DREAM_CHANGED` and after a reconnect,
+  `show` drops an answer whose revision is older than the one shown, and an open editor keeps its text and
+  asks before replacing the other version. *Tweak in a thread* is off while an editor is open, since on a
+  phone the thread takes the page's place.
+- **The dry run shown is in the route** (`/plugins/dream/dream/<project id>`): opening a thread beside the
+  page mounts the page anew (bb 0.52), and state would send the owner back to the list.
+- The brief asks for the greeting as an ordinary message: an agent told by the user's own instructions to
+  use a question tool otherwise opens with a form and no summary.
+
 ## Dreams are sessions too
 
 A dream's transcript lands in `~/.claude/projects/<slug of its workspace>/`, which belongs to no project,
@@ -291,7 +326,7 @@ of the plugin carries it on; `loop` calls `recover` every minute, which drives i
   tick confirms it.
 - A run still **preparing or spawning** `START_GRACE_MS` after it began was left by a copy that went
   away: `recover` stops every open thread of this plugin (`threads.list` by `originPluginId`, hidden
-  included), and only once all are confirmed stopped ends the run as failed. With **no run in kv**, any
+  included, tweak threads left out), and only once all are confirmed stopped ends the run as failed. With **no run in kv**, any
   open thread of this plugin is an orphan and is stopped and archived the same way.
 - **The lock's PID is the host worker's.** After a successful dream it stays for the lock's hour, as
   native's does, so *other* processes see it held. The plugin itself treats a lock holding its own PID

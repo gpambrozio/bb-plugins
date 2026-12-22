@@ -24,7 +24,9 @@
  *
  * Only one dream runs at a time, across the whole plugin. A run left in preparing or spawning by a
  * copy that went away is ended after `START_GRACE_MS`, after stopping any thread of this plugin that
- * is still open; with no run in kv, any such thread is an orphan and is stopped too.
+ * is still open; with no run in kv, any such thread is an orphan and is stopped too. The threads the
+ * owner opens to tweak a dry run (`tweak`) are this plugin's as well, but never dreams, so none of this
+ * touches them.
  */
 import { randomBytes } from "node:crypto";
 
@@ -37,6 +39,7 @@ import { inWindow, windowClosesAt, windowOpensAt } from "../shared/window";
 import { createHistory, type KvLike } from "./history";
 import { checkoutsOn, findCheckout, mapWorktreeFolders, type BbProjectRow, type Checkout, type ThreadProjectLookup } from "./projects";
 import { renderPrompt } from "./prompt";
+import { tweakBrief, tweakMessage } from "./tweak";
 
 export { MAX_DREAM_MS } from "./limits";
 import { MAX_DREAM_MS } from "./limits";
@@ -106,6 +109,7 @@ export interface HostPort {
   backups(hostId: string, input: { project: ProjectInput }): Promise<{ backups: Array<{ stamp: string; size: number }>; proposals: ProjectStatus["pendingProposal"][] }>;
   proposalDiff(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<ProposalDiff>;
   editProposal(hostId: string, input: { project: ProjectInput; stamp: string; path: string; edit: FileEdit | null; version?: string }): Promise<ProposalDiff>;
+  prepareTweak(hostId: string, input: { project: ProjectInput; stamp: string }): Promise<{ workspace: string; draftsDir: string; proposal: ProposalDiff }>;
   activeRuns(hostId: string): Promise<{ runs: Array<{ runId: string; projectId: string; startedAt: number }> }>;
   waiting(hostId: string): Promise<{ proposals: WaitingProposal[] }>;
 }
@@ -119,6 +123,18 @@ export interface SpawnRequest {
   prompt: string;
   model: string;
   reasoningLevel: string;
+}
+
+/** A visible thread for the owner to tweak a waiting dry run in (server/tweak.ts). */
+export interface TweakRequest {
+  projectId: string;
+  projectName: string;
+  hostId: string;
+  workspace: string;
+  stamp: string;
+  /** The first message as the owner sees it, and what the agent alone is told with it. */
+  message: string;
+  brief: string;
 }
 
 export interface DreamPorts {
@@ -144,8 +160,11 @@ export interface DreamPorts {
     /** True when bb says the thread is not running (idle, failed, or gone). */
     stopped(threadId: string): Promise<boolean>;
     archive(threadId: string): Promise<void>;
-    /** This plugin's threads that are not archived. */
+    /** This plugin's dream threads that are not archived; never a tweak thread, which is the owner's. */
     listOpen(): Promise<string[]>;
+    /** The open tweak thread of the project's dry run `stamp`, if there is one. */
+    findTweak(projectId: string, stamp: string): Promise<string | null>;
+    spawnTweak(request: TweakRequest): Promise<string>;
   };
   kv: KvLike;
   notify(title: string, body: string): Promise<void>;
@@ -199,6 +218,8 @@ export function createDreamService(ports: DreamPorts) {
   let starting = false;
   /** Projects the sweep already tried in the window that is open now. */
   let attempted = new Set<string>();
+  /** Tweak threads being opened, by project and dry run, so two presses at once open one. */
+  const tweaking = new Map<string, Promise<{ threadId: string }>>();
   let disposed = false;
   const lifetime = new AbortController();
 
@@ -731,6 +752,25 @@ export function createDreamService(ports: DreamPorts) {
     return { hostId, project };
   }
 
+  async function openTweak(projectId: string, stamp: string): Promise<{ threadId: string }> {
+    const { hostId, project } = await checkoutOf(projectId);
+    // Also for a thread that exists: it refuses a dry run no longer waiting, and restores a cleaned cache folder.
+    const { workspace, draftsDir, proposal } = await ports.host.prepareTweak(hostId, { project, stamp });
+    const existing = await ports.threads.findTweak(projectId, stamp);
+    if (existing !== null) return { threadId: existing };
+    const about = { projectId, projectName: project.name, checkout: project.checkout, draftsDir, proposal };
+    const threadId = await ports.threads.spawnTweak({
+      projectId,
+      projectName: project.name,
+      hostId,
+      workspace,
+      stamp,
+      message: tweakMessage(about),
+      brief: tweakBrief(about),
+    });
+    return { threadId };
+  }
+
   return {
     history,
     begin,
@@ -928,6 +968,14 @@ export function createDreamService(ports: DreamPorts) {
       const result = await ports.host.editProposal(hostId, { project, stamp, path: file, edit, ...(version === undefined ? {} : { version }) });
       ports.publish();
       return result;
+    },
+
+    /** The thread to tweak a waiting dry run in: the one already open for it, else a new one. */
+    tweak(projectId: string, stamp: string): Promise<{ threadId: string }> {
+      const key = `${projectId}/${stamp}`;
+      const opening = tweaking.get(key) ?? openTweak(projectId, stamp).finally(() => tweaking.delete(key));
+      tweaking.set(key, opening);
+      return opening;
     },
 
     async backups(projectId: string) {

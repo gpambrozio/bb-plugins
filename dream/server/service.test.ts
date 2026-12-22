@@ -223,6 +223,9 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
         return { proposals: waiting };
       },
       proposalDiff: async () => ({ stamp: "", createdAt: 0, summary: null, changes: NO_CHANGES, files: [], danglingLinks: [] }),
+      prepareTweak: async () => {
+        throw new Error("covered by server.test.ts");
+      },
       editProposal: async (_hostId, input) => {
         edits.push({ projectId: input.project.projectId, stamp: input.stamp, path: input.path, edit: input.edit, ...(input.version === undefined ? {} : { version: input.version }) });
         return { stamp: input.stamp, createdAt: 0, summary: null, changes: NO_CHANGES, files: [], danglingLinks: [], revision: edits.length };
@@ -267,6 +270,10 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
         archived.push(threadId);
         const thread = threads.get(threadId);
         if (thread) thread.archived = true;
+      },
+      findTweak: async () => null,
+      spawnTweak: async () => {
+        throw new Error("covered by server.test.ts");
       },
       listOpen: async () => [...threads].filter(([, thread]) => !thread.archived).map(([id]) => id),
     },

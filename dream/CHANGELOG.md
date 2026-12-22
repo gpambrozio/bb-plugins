@@ -5,6 +5,29 @@ Notable changes to `dream`. The other plugins in this repository version separat
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.0
+
+### Added
+
+- **Tweak a dry run by talking to an agent.** A waiting dry run has a new button, *Tweak in a thread*, on
+  its project card and on *View changes*. It opens a bb thread beside the page, where the agent sums up what
+  the dream would change and asks what you want different. Ask in your own words, and each change shows on
+  the page at once. The agent cannot apply or discard the dry run: you still press *Apply* or *Discard*.
+- **The same thread each time.** Pressing the button again while the dry run waits goes back to its thread;
+  if you archived or deleted it, a new one starts. The thread uses the agent, model and permissions of a new
+  thread in that project, and does not count toward the project's next dream.
+- **New commands** to look at a waiting dry run and change it from a shell or an agent:
+  `bb dream proposal`, `edit-file`, `delete-file` and `revert-file`.
+
+### Changed
+
+- *View changes* updates by itself when the dry run is changed elsewhere, without losing the text you are
+  editing. If the file you are editing changed meanwhile, you see the other version before you replace it.
+- Files changed before applying are marked *Edited in review* and *Deleted in review*, since the change may
+  be yours or an agent's.
+- *View changes* has its own address, so reloading the page or going back returns to it.
+- A waiting dry run's text is no longer squeezed beside its buttons in a narrow window.
+
 ## 0.2.0
 
 ### Added

@@ -172,7 +172,7 @@ describe("the proposal view", () => {
 
   it("opens from the project, shows the counts and each file's diff, and applies from there", async () => {
     const applied: Array<string | undefined> = [];
-    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, {
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "proj_app" }, {
       rpc: stubs({
         overview: () => overview,
         history: () => [],
@@ -183,7 +183,6 @@ describe("the proposal view", () => {
         },
       }),
     });
-    fireEvent.click(await screen.findByRole("button", { name: "View changes" }));
     expect(await screen.findByText(/1 changed, 1 added, 0 deleted/)).toBeTruthy();
     const index = screen.getByRole("table", { name: "Changes to MEMORY.md" });
     expect(index.querySelector('[data-kind="del"]')?.textContent).toContain("— make");
@@ -195,11 +194,22 @@ describe("the proposal view", () => {
     await waitFor(() => expect(applied).toEqual(["20261117T010500000Z"]));
   });
 
+  it("keeps the dry run shown in the page's route, so opening a thread beside it does not lose the view", async () => {
+    const rpc = stubs({ overview: () => overview, history: () => [], proposal: () => diff(false) });
+    const list = renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, { rpc });
+    fireEvent.click(await screen.findByRole("button", { name: "View changes" }));
+    expect(list.navigateCalls).toEqual([{ method: "toPluginPanel", path: "dream", options: { subPath: "proj_app" } }]);
+    list.unmount();
+    const view = renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "proj_app" }, { rpc });
+    await screen.findByRole("table", { name: "Changes to MEMORY.md" });
+    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    expect(view.navigateCalls).toEqual([{ method: "toPluginPanel", path: "dream" }]);
+  });
+
   it("lists the links the proposal leaves pointing at memory files that would be gone", async () => {
-    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, {
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "proj_app" }, {
       rpc: stubs({ overview: () => overview, history: () => [], proposal: () => ({ ...diff(false), danglingLinks: [{ file: "ci.md", link: "[[old-build]]" }] }) }),
     });
-    fireEvent.click(await screen.findByRole("button", { name: "View changes" }));
     const warning = await screen.findByRole("status");
     expect(warning.textContent).toContain("1 link points at memory files that are gone");
     expect(warning.textContent).toContain("ci.md → [[old-build]]");
@@ -210,20 +220,18 @@ describe("the proposal view", () => {
       { path: "MEMORY.md", kind: "changed" as const, current: "a session's index\n", proposed: "- index\n", edit: "edited" as const, result: "a session's index\n", untouched: true, version: "v1", baseChanged: false, truncated: false, editTruncated: false },
       { path: "ci.md", kind: "added" as const, current: null, proposed: "x".repeat(50), edit: "deleted" as const, result: null, untouched: true, version: "v2", baseChanged: false, truncated: false, editTruncated: true },
     ];
-    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, {
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "proj_app" }, {
       rpc: stubs({ overview: () => overview, history: () => [], proposal: () => ({ ...diff(false), files }) }),
     });
-    fireEvent.click(await screen.findByRole("button", { name: "View changes" }));
     expect(await screen.findByText(/so Apply leaves it as it is in the memory now/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Edit MEMORY.md" }).hasAttribute("disabled")).toBe(false);
     expect(screen.getByRole("button", { name: "Edit ci.md" }).hasAttribute("disabled")).toBe(true);
   });
 
   it("says plainly when the memory changed since the dry run, and turns Apply off", async () => {
-    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, {
+    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "proj_app" }, {
       rpc: stubs({ overview: () => overview, history: () => [], proposal: () => diff(true) }),
     });
-    fireEvent.click(await screen.findByRole("button", { name: "View changes" }));
     expect((await screen.findByRole("alert")).textContent).toContain("The memory has changed since this dry run: MEMORY.md");
     expect(screen.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "Discard" }).hasAttribute("disabled")).toBe(false);
@@ -289,7 +297,7 @@ describe("editing a dry run before applying it", () => {
       editProposal: (input) => {
         sent.push({ stamp: input.stamp, version: input.version });
         if (input.stamp !== stamp) throw new Error(`No dry run ${input.stamp} waits for app.`);
-        if (input.version !== undefined && input.version !== versionOf(input.path)) throw new Error(`${input.path} was changed in another window since you opened it.`);
+        if (input.version !== undefined && input.version !== versionOf(input.path)) throw new Error(`${input.path} was changed elsewhere since you opened it.`);
         calls.push({ path: input.path, edit: input.edit });
         change(input.path, input.edit);
         return diff();
@@ -308,9 +316,9 @@ describe("editing a dry run before applying it", () => {
   }
 
   async function open(rpc: ReturnType<typeof server>["rpc"]) {
-    renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, { rpc });
-    fireEvent.click(await screen.findByRole("button", { name: "View changes" }));
+    const view = renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "proj_app" }, { rpc });
     await screen.findByRole("table", { name: "Changes to MEMORY.md" });
+    return view;
   }
 
   it("edits a file in place, shows the memory against the edit, goes back to the dream's version, and applies the revision shown", async () => {
@@ -322,16 +330,16 @@ describe("editing a dry run before applying it", () => {
     fireEvent.change(editor, { target: { value: "- [Build](build.md) — ninja, release mode\n" } });
     fireEvent.click(screen.getByRole("button", { name: "Save edit" }));
 
-    expect(await screen.findByText("Edited by you")).toBeTruthy();
+    expect(await screen.findByText("Edited in review")).toBeTruthy();
     expect(fake.calls).toEqual([{ path: "MEMORY.md", edit: { kind: "edited", text: "- [Build](build.md) — ninja, release mode\n" } }]);
     expect(screen.queryByRole("textbox")).toBeNull();
     const index = screen.getByRole("table", { name: "Changes to MEMORY.md" });
     expect(index.querySelector('[data-kind="del"]')?.textContent).toContain("— make");
     expect(Array.from(index.querySelectorAll('[data-kind="add"]')).map((row) => row.textContent)).toEqual(["+- [Build](build.md) — ninja, release mode"]);
-    expect(screen.getByText(/With your changes: 1 edited/)).toBeTruthy();
+    expect(screen.getByText(/Changed in review: 1 edited/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Use the dream's version of MEMORY.md" }));
-    await waitFor(() => expect(screen.queryByText("Edited by you")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Edited in review")).toBeNull());
     expect(fake.calls[1]).toEqual({ path: "MEMORY.md", edit: null });
     expect(screen.getByRole("table", { name: "Changes to MEMORY.md" }).textContent).toContain("[CI](ci.md)");
 
@@ -344,16 +352,16 @@ describe("editing a dry run before applying it", () => {
     await open(fake.rpc);
     expect(screen.queryByRole("status")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Delete ci.md" }));
-    expect(await screen.findByText("Deleted by you")).toBeTruthy();
+    expect(await screen.findByText("Deleted in review")).toBeTruthy();
     expect(fake.calls).toEqual([{ path: "ci.md", edit: { kind: "deleted" } }]);
-    expect(screen.getByText("You deleted this file: Apply will not add it.")).toBeTruthy();
+    expect(screen.getByText("Deleted in review: Apply will not add this file.")).toBeTruthy();
     expect(screen.getByText("This file will not be added.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Delete ci.md" })).toBeNull();
     expect(screen.getByRole("status").textContent).toContain("MEMORY.md → ci.md");
     expect(screen.getByText(/Would update 2 memory files/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Use the dream's version of ci.md" }));
-    await waitFor(() => expect(screen.queryByText("Deleted by you")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Deleted in review")).toBeNull());
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.getByRole("table", { name: "Changes to ci.md" }).textContent).toContain("ci runs nightly");
   });
@@ -372,14 +380,107 @@ describe("editing a dry run before applying it", () => {
     // Another window saves the same file first.
     fake.edit("MEMORY.md", { kind: "edited", text: "the other window's text\n" });
     fireEvent.click(screen.getByRole("button", { name: "Save edit" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("changed in another window since you opened it");
+    expect((await screen.findByRole("alert")).textContent).toContain("changed elsewhere since you opened it");
     expect((screen.getByRole("textbox", { name: "Text of MEMORY.md after Apply" }) as HTMLTextAreaElement).value).toBe("my draft\n");
     expect(screen.getByRole("table", { name: "Changes to MEMORY.md" }).textContent).toContain("the other window's text");
     expect(fake.calls).toEqual([]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Save edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Replace with my text" }));
     await waitFor(() => expect(fake.calls).toEqual([{ path: "MEMORY.md", edit: { kind: "edited", text: "my draft\n" } }]));
     expect(fake.sent.map((entry) => entry.version)).toEqual(["none", JSON.stringify({ kind: "edited", text: "the other window's text\n" })]);
+  });
+
+  it("shows an agent's tweaks as they are made, and keeps the text the owner is typing in another file and in the same one", async () => {
+    const fake = server();
+    const view = await open(fake.rpc);
+    fireEvent.click(screen.getByRole("button", { name: "Edit MEMORY.md" }));
+    const editor = () => screen.getByRole("textbox", { name: "Text of MEMORY.md after Apply" }) as HTMLTextAreaElement;
+    const typed = editor();
+    fireEvent.change(typed, { target: { value: "half a sen" } });
+
+    fake.edit("ci.md", { kind: "deleted" });
+    await view.emitRealtime(DREAM_CHANGED, { at: 1 });
+    expect(await screen.findByText("Deleted in review")).toBeTruthy();
+    expect(editor()).toBe(typed);
+    expect(typed.value).toBe("half a sen");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    fake.edit("MEMORY.md", { kind: "edited", text: "the agent's text\n" });
+    await view.emitRealtime(DREAM_CHANGED, { at: 2 });
+    expect((await screen.findByRole("alert")).textContent).toContain("by an agent");
+    expect(typed.value).toBe("half a sen");
+    expect(screen.getByRole("table", { name: "Changes to MEMORY.md" }).textContent).toContain("the agent's text");
+    // Saving now says that it replaces the agent's version.
+    expect(screen.queryByRole("button", { name: "Save edit" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Replace with my text" }));
+    await waitFor(() => expect(fake.calls).toEqual([{ path: "MEMORY.md", edit: { kind: "edited", text: "half a sen" } }]));
+  });
+
+  it("reads the proposal again after the realtime link was down, when announcements are lost", async () => {
+    const fake = server();
+    const view = await open(fake.rpc);
+    await view.setRealtimeConnectionState("reconnecting");
+    fake.edit("ci.md", { kind: "deleted" });
+    await view.setRealtimeConnectionState("connected");
+    expect(await screen.findByText("Deleted in review")).toBeTruthy();
+  });
+
+  it("never goes back to an older version of the proposal when answers arrive out of order", async () => {
+    const fake = server();
+    const answer = fake.rpc.proposal as (input: { projectId: string; stamp?: string }) => unknown;
+    let release = () => {};
+    let hold = false;
+    const view = await open({
+      ...fake.rpc,
+      proposal: ((input: { projectId: string; stamp?: string }) => {
+        const now = answer(input);
+        if (!hold) return now;
+        hold = false;
+        return new Promise((resolve) => (release = () => resolve(now)));
+      }) as never,
+    });
+    hold = true;
+    await view.emitRealtime(DREAM_CHANGED, { at: 1 });
+    fake.edit("ci.md", { kind: "deleted" });
+    await view.emitRealtime(DREAM_CHANGED, { at: 2 });
+    expect(await screen.findByText("Deleted in review")).toBeTruthy();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByText("Deleted in review")).toBeTruthy();
+  });
+
+  it("opens a thread on the dry run beside the page, from the card and from the view", async () => {
+    const asked: unknown[] = [];
+    const rpc = stubs({
+      ...server().rpc,
+      tweak: (input) => {
+        asked.push(input);
+        return { threadId: "thr_tweak" };
+      },
+    });
+    const view = renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "" }, { rpc });
+    fireEvent.click(await screen.findByRole("button", { name: "Tweak in a thread" }));
+    await waitFor(() => expect(view.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_tweak", options: { split: true } }]));
+    view.unmount();
+    const changes = await open(rpc);
+    fireEvent.click(screen.getByRole("button", { name: "Tweak in a thread" }));
+    await waitFor(() => expect(changes.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_tweak", options: { split: true } }]));
+    expect(asked).toEqual([1, 2].map(() => ({ projectId: "proj_app", stamp: base.stamp })));
+    // Opening a thread can take the page's place on a phone, and an unsaved text with it.
+    fireEvent.click(screen.getByRole("button", { name: "Edit ci.md" }));
+    expect(screen.getByRole("button", { name: "Tweak in a thread" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("keeps an unsaved text when the page's list comes back without the project", async () => {
+    let listed = true;
+    const view = await open(stubs({ ...server().rpc, overview: () => (listed ? overview : { ...overview, projects: [], error: "The dream machine is offline." }) }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit MEMORY.md" }));
+    const text = () => screen.getByRole("textbox", { name: "Text of MEMORY.md after Apply" }) as HTMLTextAreaElement;
+    fireEvent.change(text(), { target: { value: "unsaved\n" } });
+    listed = false;
+    await view.emitRealtime(DREAM_CHANGED, { at: 1 });
+    expect(await screen.findByText("The dream machine is offline.")).toBeTruthy();
+    expect(text().value).toBe("unsaved\n");
   });
 
   it("keeps Apply off while an editor is open, and says why", async () => {
@@ -388,7 +489,7 @@ describe("editing a dry run before applying it", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit MEMORY.md" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Text of MEMORY.md after Apply" }), { target: { value: "unsaved\n" } });
     expect(screen.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(true);
-    expect(screen.getByText("Save or cancel your edit to MEMORY.md before applying.")).toBeTruthy();
+    expect(screen.getByText("Save or cancel your edit to MEMORY.md before applying or opening a thread.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(false);
     expect(fake.calls).toEqual([]);

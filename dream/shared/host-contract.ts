@@ -69,6 +69,11 @@ export const hostContract = defineRpcContract({
     input: z.object({ project: ProjectInputSchema, stamp: z.string().min(1), path: z.string().min(1), edit: FileEditSchema.nullable(), version: z.string().optional() }),
     output: ProposalDiffSchema,
   },
+  /** Readies the folder a thread that tweaks a waiting dry run works in, and answers it with the proposal. */
+  prepareTweak: {
+    input: z.object({ project: ProjectInputSchema, stamp: z.string().min(1) }),
+    output: z.object({ workspace: z.string(), draftsDir: z.string(), proposal: ProposalDiffSchema }),
+  },
   /** Every project's dry run that waits to be applied or discarded. Reads one small file per proposal. */
   waiting: { input: z.object({}), output: z.object({ proposals: z.array(WaitingProposalSchema) }) },
   /** The runs this host still holds a lock for, so a reloaded server can finish them. */

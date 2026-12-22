@@ -375,7 +375,7 @@ export async function shoot({ shots, VARIANTS }) {
     const proposal = await openDream(shots, { ...variant, viewport: { width: 1280, height: 1100 } });
     await proposal.getByRole("button", { name: "View changes" }).click();
     await proposal.getByRole("table", { name: "Changes to build.md" }).waitFor();
-    await proposal.getByText("Edited by you").first().waitFor();
+    await proposal.getByText("Edited in review").first().waitFor();
     // The folder it applies to is the dev bb's long temporary one: shown as a user's would read.
     await proposal.getByText("Applies to the memory in").waitFor();
     await proposal.evaluate(() => {

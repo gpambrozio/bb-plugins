@@ -14,6 +14,7 @@ import { hostContract } from "./shared/host-contract";
 import { isClock } from "./shared/window";
 import { dreamCli } from "./server/cli";
 import { createDreamService, type DreamConfig, type ThreadState } from "./server/service";
+import { findTweakThread, openDreamThreads, TWEAK_METADATA_KEY, type TweakThreadsApi } from "./server/tweak";
 
 export type { RpcContract } from "./shared/contract";
 
@@ -41,6 +42,11 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
     }
     signal.addEventListener("abort", done, { once: true });
   });
+}
+
+/** `input` without its undefined keys (a `time` left out of a command, say), so a host call is plain JSON; the SDK's fake host refuses anything else. */
+function plain<T extends object>(input: T): T {
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)) as T;
 }
 
 function isNotFound(error: unknown): boolean {
@@ -139,6 +145,30 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  const tweakThreads: TweakThreadsApi = {
+    listOpen: () => bb.sdk.threads.list({ originPluginId: bb.pluginId, includeHidden: true, archived: false }),
+    metadata: async (threadIds) => (await bb.sdk.threads.experimental_listPluginMetadata({ threadIds })).threads,
+  };
+
+  /** Whether a `bb dream` caller is a tweak thread; false for a thread bb does not know. */
+  async function isTweakThread(threadId: string): Promise<boolean> {
+    try {
+      return typeof (await bb.sdk.threads.getPluginMetadata({ threadId }))[TWEAK_METADATA_KEY] === "string";
+    } catch (error) {
+      if (isNotFound(error)) return false;
+      throw error;
+    }
+  }
+
+  /** A UTF-8 text file on the machine the calling thread runs on (the bb server's, outside a thread). */
+  async function readText(path: string, threadId: string | undefined): Promise<string> {
+    const environmentId = threadId === undefined ? null : (await bb.sdk.threads.get({ threadId })).environmentId;
+    const hostId = environmentId === null ? null : (await bb.sdk.environments.get({ environmentId })).hostId;
+    const result = await bb.sdk.files.read({ path, ...(hostId === null ? {} : { hostId }) });
+    if (result.contentEncoding !== "utf8") throw new Error(`${path} is not UTF-8 text.`);
+    return result.content;
+  }
+
   const service = createDreamService({
     now: () => Date.now(),
     sleep,
@@ -165,12 +195,13 @@ export default async function plugin(bb: BbPluginApi) {
       prepare: (hostId, input) => host.call("prepare", input, { hostId }),
       checkCanary: (hostId, input) => host.call("checkCanary", input, { hostId }),
       finish: (hostId, input) => host.call("finish", input, { hostId }),
-      apply: (hostId, input) => host.call("apply", input, { hostId }),
-      discard: (hostId, input) => host.call("discard", input, { hostId }),
-      restore: (hostId, input) => host.call("restore", input, { hostId }),
+      apply: (hostId, input) => host.call("apply", plain(input), { hostId }),
+      discard: (hostId, input) => host.call("discard", plain(input), { hostId }),
+      restore: (hostId, input) => host.call("restore", plain(input), { hostId }),
       backups: (hostId, input) => host.call("backups", input, { hostId }),
-      proposalDiff: (hostId, input) => host.call("proposalDiff", input, { hostId }),
+      proposalDiff: (hostId, input) => host.call("proposalDiff", plain(input), { hostId }),
       editProposal: (hostId, input) => host.call("editProposal", input, { hostId }),
+      prepareTweak: (hostId, input) => host.call("prepareTweak", input, { hostId }),
       activeRuns: (hostId) => host.call("activeRuns", {}, { hostId }),
       waiting: (hostId) => host.call("waiting", {}, { hostId }),
     },
@@ -214,7 +245,24 @@ export default async function plugin(bb: BbPluginApi) {
       archive: async (threadId) => {
         await bb.sdk.threads.archive({ threadId });
       },
-      listOpen: async () => (await bb.sdk.threads.list({ originPluginId: bb.pluginId, includeHidden: true, archived: false })).map((thread) => thread.id),
+      listOpen: () => openDreamThreads(tweakThreads),
+      findTweak: (projectId, stamp) => findTweakThread(tweakThreads, projectId, stamp),
+      // No provider, model, reasoning or permission mode: bb takes the project's own defaults, as for any
+      // new thread there. The dream's model and its limits are for a thread nobody watches.
+      spawnTweak: async (request) => {
+        const thread = await bb.sdk.threads.spawn({
+          projectId: request.projectId,
+          title: `Tweak dream: ${request.projectName}`,
+          input: [
+            { type: "text", text: request.message, mentions: [] },
+            { type: "text", text: request.brief, visibility: "agent-only", mentions: [] },
+          ],
+          visibility: "visible",
+          environment: { type: "host", hostId: request.hostId, workspace: { type: "unmanaged", path: request.workspace } },
+          pluginMetadata: { [TWEAK_METADATA_KEY]: request.stamp },
+        });
+        return thread.id;
+      },
     },
     kv: bb.storage.kv,
     // Feature-detected: with Push notifications off, or on a bb without it, this throws and is logged.
@@ -252,6 +300,7 @@ export default async function plugin(bb: BbPluginApi) {
     restore: ({ projectId, stamp }) => service.restore(projectId, stamp),
     proposal: ({ projectId, stamp }) => service.proposal(projectId, stamp),
     editProposal: ({ projectId, stamp, path, edit, version }) => service.editProposal(projectId, stamp, path, edit, version),
+    tweak: ({ projectId, stamp }) => service.tweak(projectId, stamp),
     waiting: () => service.waiting(),
     backups: async ({ projectId }) => {
       const result = await service.backups(projectId);
@@ -259,7 +308,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
 
-  bb.cli.register(dreamCli(service));
+  bb.cli.register(dreamCli(service, { isTweakThread, readText }));
 
   // A dream thread gets no plugin tools and no skills; every other thread gets the operator skill.
   bb.agents.configure((context) => {

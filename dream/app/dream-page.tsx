@@ -21,6 +21,7 @@ import type { ProjectStatus } from "../shared/types";
 import { DanglingLinks } from "./dangling-links";
 import { openPluginSettings } from "./open-settings";
 import { ProposalView } from "./proposal-view";
+import { navigateToTweak, TWEAK_LABEL } from "./tweak";
 import { errorText, useDream } from "./use-dream";
 
 export const PANEL_PATH = "dream";
@@ -93,6 +94,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 
 function ProjectCard({ status, alwaysDryRun, busy, onChanged, onView }: { status: ProjectStatus; alwaysDryRun: boolean; busy: boolean; onChanged(): void; onView(): void }) {
   const rpc = useRpc<RpcContract>();
+  const navigate = useBbNavigate();
   const [working, setWorking] = useState(false);
   const { memory, gate } = status;
 
@@ -115,6 +117,18 @@ function ProjectCard({ status, alwaysDryRun, busy, onChanged, onView }: { status
       const started = await rpc.call("run", { projectId: status.projectId, dryRun });
       return `Started a ${started.mode === "dry-run" ? "dry run" : "dream"} of ${started.projectName}.`;
     });
+
+  async function tweak(stamp: string) {
+    setWorking(true);
+    try {
+      navigateToTweak(navigate, (await rpc.call("tweak", { projectId: status.projectId, stamp })).threadId);
+    } catch (error) {
+      toast.error(`Tweak: ${errorText(error)}`);
+      onChanged();
+    } finally {
+      setWorking(false);
+    }
+  }
 
   const index = memory.indexLines === null ? "no MEMORY.md" : `MEMORY.md ${memory.indexLines} lines`;
   const sessionsSince = `${gate.sessionsSince} on ${gate.daysSince} ${gate.daysSince === 1 ? "day" : "days"}`;
@@ -168,14 +182,18 @@ function ProjectCard({ status, alwaysDryRun, busy, onChanged, onView }: { status
       ) : null}
       {status.pendingProposal ? (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-warning px-3 py-2">
-          <span className="min-w-0 flex-1 text-sm">
+          <span className="min-w-0 grow basis-72 text-sm">
             Dry run from {when(status.pendingProposal.createdAt)}: would{" "}
             {status.pendingProposal.changes ? changeText(status.pendingProposal.changes, true).toLowerCase() : "change nothing"}
-            {status.pendingProposal.edits ? `, with your changes to ${status.pendingProposal.edits} ${status.pendingProposal.edits === 1 ? "file" : "files"}` : ""}.{" "}
+            {status.pendingProposal.edits ? `, with ${status.pendingProposal.edits} ${status.pendingProposal.edits === 1 ? "file" : "files"} changed in review` : ""}.{" "}
             <span className="font-mono text-xs text-muted-foreground">{status.pendingProposal.dir}</span>
           </span>
           <Button size="sm" variant="outline" onClick={onView}>
             View changes
+          </Button>
+          <Button size="sm" variant="outline" disabled={working} onClick={() => void tweak(status.pendingProposal?.stamp ?? "")}>
+            <Icon name="MessageSquare" />
+            {TWEAK_LABEL}
           </Button>
           <Button
             size="sm"
@@ -345,14 +363,18 @@ function ActiveBanner({ run, onChanged }: { run: RunRecord; onChanged(): void })
   );
 }
 
-export function DreamPage(_props: PluginNavPanelProps) {
+export function DreamPage({ subPath }: PluginNavPanelProps) {
+  const navigate = useBbNavigate();
   const { overview, runs, loading, error, refresh } = useDream();
   const [view, setView] = useState<"projects" | "history">("projects");
   const [filter, setFilter] = useState<ProjectFilter>("all");
-  const [viewing, setViewing] = useState<{ projectId: string; name: string } | null>(null);
   // The badge's own list of waiting dry runs, so "Dry run pending" counts what the badge counts.
   const waitingList = useWaiting();
   const waiting = useMemo(() => new Set((waitingList ?? []).map((proposal) => proposal.projectId)), [waitingList]);
+  // The project whose dry run shows is in the route (`…/dream/<project id>`), not in state: opening a thread
+  // beside the page mounts the page anew. It is not looked up in the overview, which can come back without
+  // the project (the machine went offline) while the owner is editing a file.
+  const viewing = subPath === "" ? null : { projectId: subPath, name: overview?.projects.find((status) => status.projectId === subPath)?.name ?? subPath };
   const shown = overview ? overview.projects.filter((status) => matchesFilter(status, filter, waiting)) : [];
   const busy = overview?.active !== null && overview?.active !== undefined;
 
@@ -388,7 +410,7 @@ export function DreamPage(_props: PluginNavPanelProps) {
       <div className="min-h-0 flex-1 overflow-y-auto">
         {loading && overview === null ? <p className="px-4 py-6 text-sm text-muted-foreground">Loading…</p> : null}
         {view === "projects" && overview && viewing ? (
-          <ProposalView projectId={viewing.projectId} projectName={viewing.name} busy={busy} onClose={() => setViewing(null)} onChanged={refresh} />
+          <ProposalView key={viewing.projectId} projectId={viewing.projectId} projectName={viewing.name} busy={busy} onClose={() => navigate.toPluginPanel(PANEL_PATH)} onChanged={refresh} />
         ) : null}
         {view === "projects" && overview && !viewing ? (
           overview.projects.length > 0 ? (
@@ -409,7 +431,7 @@ export function DreamPage(_props: PluginNavPanelProps) {
                       alwaysDryRun={overview.alwaysDryRun}
                       busy={busy}
                       onChanged={refresh}
-                      onView={() => setViewing({ projectId: status.projectId, name: status.name })}
+                      onView={() => navigate.toPluginPanel(PANEL_PATH, { subPath: status.projectId })}
                     />
                   ))}
                 </ul>

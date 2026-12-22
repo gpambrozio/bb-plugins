@@ -53,7 +53,7 @@ export function guardCommand(options: Pick<WorkspaceOptions, "nodePath" | "elect
 export const CANARY_FILE = ".dream-canary.md";
 
 /** Claude Code's spelling of an absolute path in a permission rule: `//` and the path. */
-function ruleSpelling(absolute: string): string {
+export function ruleSpelling(absolute: string): string {
   return `/${absolute.replace(/\\/g, "/")}`;
 }
 
@@ -77,7 +77,7 @@ export function workspaceSettings(options: WorkspaceOptions, policyPath: string)
   };
 }
 
-function writeAtomic(file: string, text: string): void {
+export function writeAtomic(file: string, text: string): void {
   mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.tmp-${process.pid}`;
   writeFileSync(temporary, text);
