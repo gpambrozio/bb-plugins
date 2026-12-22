@@ -412,7 +412,7 @@ describe("a dream", () => {
     ]);
     expect(runText(run)).toContain("! 1 link points at memory files that are gone: notes.md → [[old-build]]");
     const applied = { ...run, applied: { at: run.startedAt, changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, edited: ["b.md"], removed: ["c.md"] } };
-    expect(runText(applied)).toContain("; you edited b.md and removed c.md first");
+    expect(runText(applied)).toContain("; edited b.md and removed c.md in review first");
     // Applied with the owner's fix: the links are the ones the applied memory was left with.
     const fixed = { ...run, applied: { ...applied.applied, danglingLinks: [] } };
     expect(runText(fixed)).not.toContain("[[old-build]]");

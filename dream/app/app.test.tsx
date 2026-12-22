@@ -536,7 +536,7 @@ describe("editing a dry run before applying it", () => {
     fireEvent.click(await screen.findByRole("tab", { name: /History/ }));
     expect(screen.getByText("Applied")).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { expanded: false }));
-    expect(await screen.findByText(/updated 1 memory file; you edited build.md and removed ci.md first/)).toBeTruthy();
+    expect(await screen.findByText(/updated 1 memory file; edited build.md and removed ci.md in review first/)).toBeTruthy();
   });
 });
 

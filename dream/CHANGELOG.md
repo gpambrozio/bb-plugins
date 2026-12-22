@@ -23,8 +23,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - *View changes* updates by itself when the dry run is changed elsewhere, without losing the text you are
   editing. If the file you are editing changed meanwhile, you see the other version before you replace it.
-- Files changed before applying are marked *Edited in review* and *Deleted in review*, since the change may
-  be yours or an agent's.
+- Files changed before applying are marked *Edited in review* and *Deleted in review*, and the history words
+  it the same way, since the change may be yours or an agent's.
 - *View changes* has its own address, so reloading the page or going back returns to it.
 - A waiting dry run's text is no longer squeezed beside its buttons in a narrow window.
 

@@ -14,12 +14,12 @@ export function changeText(changes: Changes, conditional = false): string {
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
 
-/** "Applied 2026-11-17 09:00: updated 1 memory file; you edited b.md and removed c.md first". */
+/** "Applied 2026-11-17 09:00: updated 1 memory file; edited b.md and removed c.md in review first". */
 export function appliedText(applied: Applied): string {
-  const owner = [applied.edited.length > 0 ? `edited ${applied.edited.join(", ")}` : null, applied.removed.length > 0 ? `removed ${applied.removed.join(", ")}` : null].filter(
+  const reviewed = [applied.edited.length > 0 ? `edited ${applied.edited.join(", ")}` : null, applied.removed.length > 0 ? `removed ${applied.removed.join(", ")}` : null].filter(
     (part) => part !== null,
   );
-  return `Applied ${when(applied.at)}: ${changeText(applied.changes).toLowerCase()}${owner.length > 0 ? `; you ${owner.join(" and ")} first` : ""}`;
+  return `Applied ${when(applied.at)}: ${changeText(applied.changes).toLowerCase()}${reviewed.length > 0 ? `; ${reviewed.join(" and ")} in review first` : ""}`;
 }
 
 /** "2 links point at memory files that are gone", or null for none. */

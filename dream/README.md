@@ -152,7 +152,7 @@ as bb does.
   memory file it would add, change or delete as a diff against the memory now, with *Apply* and
   *Discard*, *Tweak in a thread*, and *Edit*, *Delete* and *Use the dream's version* on each file: the diff, the counts and the
   list of links left pointing at nothing then show what *Apply* will write; and the history of dreams
-  with their summaries, and which files you edited or deleted before applying.
+  with their summaries, and which files were edited or deleted before applying.
 - **Settings → Plugins → Dream**: the schedule, its window, the thresholds, backups, the
   notification and *Always dry run* (off: only a project's first dream is a dry run); and below them the dream machine and the model (bb's own model picker; Opus 5.5 at
   high reasoning to start with). The saved model and reasoning level are always shown as they are, and a
