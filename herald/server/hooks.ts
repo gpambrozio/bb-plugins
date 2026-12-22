@@ -277,17 +277,26 @@ export function createHooks(deps: HookDeps): Hooks {
   }
 
   /**
+   * Whether what Herald tells the bridge of the thread now is still about the
+   * event that arrived as `token`. The bridge knows a text or a skip by its
+   * thread alone, so one for an older event would change the next turn's
+   * alert. Once Herald unloads it cannot know: bb hands no more events to a
+   * plugin being turned off or removed, whose calls work until its drain ends.
+   */
+  function isAlertOf(threadId: string, token: number): boolean {
+    return !disposed && newestArrival.get(threadId) === token;
+  }
+
+  /**
    * Sends the event's notification if Herald owes it, and supplies the same
-   * sentence to the phone app's alert — only while the event (`token`, its
-   * arrival) is still the thread's newest: the bridge knows a text by its
-   * thread alone, so a late one would show on the next turn's alert.
+   * sentence to the phone app's alert, if it is still this event's.
    */
   function pushWhen(owes: Promise<boolean>, subject: PushSubject, sentence: string, token: number): void {
     void tracked(
       pushesRunning,
       owes.then(async (yes) => {
         if (!yes) return;
-        if (newestArrival.get(subject.threadId) === token) deps.phoneAlerts?.supply(subject.threadId, subject.reason, sentence);
+        if (isAlertOf(subject.threadId, token)) deps.phoneAlerts?.supply(subject.threadId, subject.reason, sentence);
         await deps.push?.send(subject, sentence);
       }),
     );
@@ -309,7 +318,7 @@ export function createHooks(deps: HookDeps): Hooks {
    * Settles a written event's notification: `sentence` goes out if Herald
    * owes it, and null sends nothing — a finished turn the tool kept quiet,
    * whose alert on the phone app is skipped too, with the push switch on and
-   * the turn still the thread's newest event (see `pushWhen`). That needs no
+   * the alert still this turn's (see `isAlertOf`). That needs no
    * notification owed: the phone app alerts by settings of its own. The
    * decision is still waited for, so an unload drains it like any other.
    */
@@ -322,7 +331,7 @@ export function createHooks(deps: HookDeps): Hooks {
       return;
     }
     const { threadId } = owed.subject;
-    if (owed.pushOn && newestArrival.get(threadId) === owed.token) deps.phoneAlerts?.skipFinished(threadId);
+    if (owed.pushOn && isAlertOf(threadId, owed.token)) deps.phoneAlerts?.skipFinished(threadId);
     void tracked(pushesRunning, owed.owes.then(() => undefined));
   }
 
@@ -750,7 +759,7 @@ export function createHooks(deps: HookDeps): Hooks {
           admit(stale, {
             thread,
             reason: "finished",
-            eventId: `${thread.id}:idle:${now().getTime()}`,
+            eventId: `${thread.id}:idle:${now().getTime()}:${token}`,
             requestId: null,
             headline: "Finished",
             detail: firstWords(output, 60),
@@ -791,7 +800,7 @@ export function createHooks(deps: HookDeps): Hooks {
           admit(stale, {
             thread,
             reason: "error",
-            eventId: `${thread.id}:failed:${now().getTime()}`,
+            eventId: `${thread.id}:failed:${now().getTime()}:${token}`,
             requestId: null,
             headline: error?.trim() || "The turn failed",
             detail: null,
