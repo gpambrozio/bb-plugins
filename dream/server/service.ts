@@ -34,7 +34,7 @@ import type { Choices, Outcome, Overview, RunRecord, Waiting, WaitingProposal } 
 import { dreamEligible } from "../shared/filters";
 import { changeText, linksText, totalChanges } from "../shared/format";
 import { mostOverdue, type Thresholds } from "../shared/gate";
-import type { ApplyResult, Changes, DanglingLinkInfo, FileEdit, Finished, Mode, Prepared, ProjectInput, ProjectStatus, ProposalDiff, RestoreResult } from "../shared/types";
+import type { ApplyResult, Changes, DanglingLinkInfo, FileEdit, Finished, Mode, Prepared, ProjectInput, ProjectStatus, ProposalDiff, RestoreResult, TweakSources } from "../shared/types";
 import { inWindow, windowClosesAt, windowOpensAt } from "../shared/window";
 import { createHistory, type KvLike } from "./history";
 import { checkoutsOn, findCheckout, mapWorktreeFolders, type BbProjectRow, type Checkout, type ThreadProjectLookup } from "./projects";
@@ -109,7 +109,7 @@ export interface HostPort {
   backups(hostId: string, input: { project: ProjectInput }): Promise<{ backups: Array<{ stamp: string; size: number }>; proposals: ProjectStatus["pendingProposal"][] }>;
   proposalDiff(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<ProposalDiff>;
   editProposal(hostId: string, input: { project: ProjectInput; stamp: string; path: string; edit: FileEdit | null; version?: string }): Promise<ProposalDiff>;
-  prepareTweak(hostId: string, input: { project: ProjectInput; stamp: string }): Promise<{ workspace: string; draftsDir: string; proposal: ProposalDiff }>;
+  prepareTweak(hostId: string, input: { project: ProjectInput; stamp: string }): Promise<{ workspace: string; draftsDir: string; proposal: ProposalDiff; sources: TweakSources }>;
   activeRuns(hostId: string): Promise<{ runs: Array<{ runId: string; projectId: string; startedAt: number }> }>;
   waiting(hostId: string): Promise<{ proposals: WaitingProposal[] }>;
 }
@@ -755,10 +755,10 @@ export function createDreamService(ports: DreamPorts) {
   async function openTweak(projectId: string, stamp: string): Promise<{ threadId: string }> {
     const { hostId, project } = await checkoutOf(projectId);
     // Also for a thread that exists: it refuses a dry run no longer waiting, and restores a cleaned cache folder.
-    const { workspace, draftsDir, proposal } = await ports.host.prepareTweak(hostId, { project, stamp });
+    const { workspace, draftsDir, proposal, sources } = await ports.host.prepareTweak(hostId, { project, stamp });
     const existing = await ports.threads.findTweak(projectId, stamp);
     if (existing !== null) return { threadId: existing };
-    const about = { projectId, projectName: project.name, checkout: project.checkout, draftsDir, proposal };
+    const about = { projectId, projectName: project.name, checkout: project.checkout, draftsDir, proposal, sources };
     const threadId = await ports.threads.spawnTweak({
       projectId,
       projectName: project.name,

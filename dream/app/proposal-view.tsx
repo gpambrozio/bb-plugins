@@ -34,6 +34,7 @@ import { editorStart } from "../shared/edit-start";
 import { changeText, when } from "../shared/format";
 import { lineDiff } from "../shared/line-diff";
 import type { FileEdit, ProposalDiff, ProposalFile } from "../shared/types";
+import { proposalWarnings, warningText } from "../shared/warnings";
 import { DanglingLinks } from "./dangling-links";
 import { navigateToTweak, TWEAK_LABEL } from "./tweak";
 import { errorText } from "./use-dream";
@@ -284,7 +285,8 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
     }
   }
 
-  const stale = proposal?.files.filter((file) => file.baseChanged).map((file) => file.path) ?? [];
+  const warnings = proposal === null ? [] : proposalWarnings(proposal);
+  const stale = warnings.some((warning) => warning.kind === "memory-changed");
   const drafts = proposal?.files.filter((file) => editing.has(`${proposal.stamp}:${file.path}`)).map((file) => file.path) ?? [];
   const edited = proposal?.files.filter((file) => file.edit === "edited").length ?? 0;
   const deleted = proposal?.files.filter((file) => file.edit === "deleted").length ?? 0;
@@ -322,13 +324,15 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
               Applies to the memory in <code>{proposal.target}</code>, the folder it was made from.
             </p>
           ) : null}
-          {stale.length > 0 ? (
-            <div className="rounded-md border border-warning px-3 py-2 text-sm text-warning-text" role="alert">
-              The memory has changed since this dry run: {stale.join(", ")}. Applying it would undo those changes, so Apply is off. Discard it and dream
-              again.
-            </div>
-          ) : null}
-          <DanglingLinks links={proposal.danglingLinks} />
+          {warnings.map((warning) =>
+            warning.kind === "broken-links" ? (
+              <DanglingLinks key={warning.kind} links={warning.links} />
+            ) : (
+              <div key={warning.kind} className="rounded-md border border-warning px-3 py-2 text-sm text-warning-text" role="alert">
+                {warningText(warning)}
+              </div>
+            ),
+          )}
           {drafts.length > 0 ? (
             <p className="text-sm text-muted-foreground" role="status">
               Save or cancel your edit to {drafts.join(", ")} before applying or opening a thread.
@@ -337,7 +341,7 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
-              disabled={working || busy || stale.length > 0 || drafts.length > 0}
+              disabled={working || busy || stale || drafts.length > 0}
               onClick={() =>
                 void act("Apply", async () => {
                   // A server before 0.2.0 sends no revision; a key holding undefined is not plain JSON.

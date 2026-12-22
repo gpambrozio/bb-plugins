@@ -13,6 +13,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its project card and on *View changes*. It opens a bb thread beside the page, where the agent sums up what
   the dream would change and asks what you want different. Ask in your own words, and each change shows on
   the page at once. The agent cannot apply or discard the dry run: you still press *Apply* or *Discard*.
+- **The agent looks into the dry run's warnings first.** When *View changes* shows a warning, such as a link
+  to a memory file that would be gone, the thread starts with it: the agent finds out what caused it, and its
+  first message explains it and recommends a fix. It changes nothing until you agree, and then says whether
+  the warning cleared.
 - **The same thread each time.** Pressing the button again while the dry run waits goes back to its thread;
   if you archived or deleted it, a new one starts. The thread uses the agent, model and permissions of a new
   thread in that project, and does not count toward the project's next dream.

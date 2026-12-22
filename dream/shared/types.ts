@@ -198,6 +198,17 @@ export const ProposalDiffSchema = z.object({
 });
 export type ProposalDiff = z.infer<typeof ProposalDiffSchema>;
 
+/** Where a tweak thread can look for the cause of a proposal's warnings, all on the dream machine. */
+export const TweakSourcesSchema = z.object({
+  /** The memory as the dream left it, the edits made since not included. */
+  dreamCopy: z.string(),
+  /** Holds `<stamp>.tar.gz` archives of the memory; may not exist yet. */
+  backupsDir: z.string(),
+  /** The project's transcript folders that hold sessions, the one used last first. */
+  sessionFolders: z.array(z.string()),
+});
+export type TweakSources = z.infer<typeof TweakSourcesSchema>;
+
 /** What an apply did; `edited` and `removed` are the files the owner edited or removed first (missing before 0.2.0). */
 export const ApplyResultSchema = z.object({
   stamp: z.string(),

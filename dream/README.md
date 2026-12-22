@@ -188,13 +188,20 @@ change shows on the page at once, marked *Edited in review* or *Deleted in revie
 the dream's version* to undo it. A file you are editing yourself keeps your text; if the agent changed
 that file meanwhile, you see its version before you replace it.
 
+- **Warnings come first.** When *View changes* shows a warning (a link to a memory file that would be gone,
+  or a memory file changed since the dry run), the agent looks into it before its first message, reading the
+  proposal, the memory, its backups and the project's sessions as needed. The message says what is wrong,
+  what caused it and which fix it recommends, or that it could not find the cause, and asks before changing
+  anything. After a fix it says whether the warning cleared. A thread opened before a warning appeared does
+  not start again: ask it to look, or archive it and press the button once more.
 - **You still decide.** The thread is told not to apply or discard, and `bb dream apply`, `discard` and
   `restore` are refused there. The memory changes only when you press *Apply*.
 - **One thread per dry run.** Pressing the button again opens the same thread, until you archive or
   delete it; then it starts a new one. The thread stays yours: Dream never stops or archives it.
 - **It runs as a new thread of the project would**: the agent, model, reasoning and permission mode you
   last used for a new thread there. It runs on the dream machine, in a folder of its own rather than the
-  checkout, which it can read, so its sessions never count toward the project's next dream.
+  checkout, so its sessions never count toward the project's next dream. It can read the checkout, the
+  memory, its backups and the project's sessions.
 - **Only files the dream changed** can be tweaked.
 
 ## Where its files are

@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync 
 import path from "node:path";
 
 import { evaluateGate, type Thresholds } from "../shared/gate";
-import type { FileEdit, Finished, ManifestEntry, MemoryInfo, Mode, Prepared, ProjectInput, ProjectStatus } from "../shared/types";
+import type { FileEdit, Finished, ManifestEntry, MemoryInfo, Mode, Prepared, ProjectInput, ProjectStatus, TweakSources } from "../shared/types";
 import { acquireLock, lockState, markConsolidated, processIsAlive, rollbackLock, type AcquireOptions, type IsAlive } from "./lock";
 import { codeSource } from "./code";
 import { danglingLinks, memoryNames, overlayFiles, type DanglingLink } from "./links";
@@ -298,6 +298,17 @@ export function createDreams(options: DreamsOptions) {
     // count, and so does a link to a memory only the dream had, which the owner removed.
     const result = overlayFiles(memoryDir, applyOverlay(proposal, view.changes, edits));
     return { ...view, target: memoryDir, danglingLinks: danglingLinks(result, namesBefore(memoryDir, proposal)) };
+  }
+
+  /** What a tweak thread may read to find where a warning comes from. */
+  function tweakSources(project: ProjectInput, proposal: Proposal): TweakSources {
+    const { sessions } = sessionsOf(project, listTranscriptFolders(projectsDir), load());
+    const newestFirst = [...sessions].sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return {
+      dreamCopy: realOrSelf(proposal.memoryDir),
+      backupsDir: realOrSelf(paths.backups(project.projectId)),
+      sessionFolders: [...new Set(newestFirst.map((session) => path.join(projectsDir, session.folder)))],
+    };
   }
 
   function proposalSummary(proposal: Proposal | null) {
@@ -744,13 +755,15 @@ export function createDreams(options: DreamsOptions) {
     prepareTweak(project: ProjectInput, stamp: string) {
       return exclusive(() => {
         const proposal = describeWaiting(project, stamp);
+        const sources = tweakSources(project, waitingProposal(project, stamp));
         const dir = paths.tweaks(project.projectId);
         if (insideBbData(bbDataRoot(options.dataDir), dir)) {
           throw new DreamRefusal("no-workspace", `bb refuses a thread workspace inside its own data folder, and ${dir} is there.`);
         }
         mkdirSync(dir, { recursive: true });
         const workspace = realOrSelf(dir);
-        return { workspace, ...writeTweakWorkspace(workspace, realOrSelf(project.checkout)), proposal };
+        const readable = [realOrSelf(project.checkout), proposal.target, sources.dreamCopy, sources.backupsDir, ...sources.sessionFolders];
+        return { workspace, ...writeTweakWorkspace(workspace, readable), proposal, sources };
       });
     },
 

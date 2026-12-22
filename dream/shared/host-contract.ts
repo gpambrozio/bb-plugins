@@ -19,6 +19,7 @@ import {
   ProjectStatusSchema,
   RestoreResultSchema,
   ThresholdsSchema,
+  TweakSourcesSchema,
   WorktreeFolderSchema,
 } from "./types";
 
@@ -72,7 +73,7 @@ export const hostContract = defineRpcContract({
   /** Readies the folder a thread that tweaks a waiting dry run works in, and answers it with the proposal. */
   prepareTweak: {
     input: z.object({ project: ProjectInputSchema, stamp: z.string().min(1) }),
-    output: z.object({ workspace: z.string(), draftsDir: z.string(), proposal: ProposalDiffSchema }),
+    output: z.object({ workspace: z.string(), draftsDir: z.string(), proposal: ProposalDiffSchema, sources: TweakSourcesSchema }),
   },
   /** Every project's dry run that waits to be applied or discarded. Reads one small file per proposal. */
   waiting: { input: z.object({}), output: z.object({ proposals: z.array(WaitingProposalSchema) }) },

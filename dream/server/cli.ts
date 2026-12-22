@@ -13,6 +13,7 @@ import { lineDiff } from "../shared/line-diff";
 import { MAX_EDIT_TEXT, type Changes, type FileEdit, type ProjectStatus, type ProposalDiff, type ProposalFile } from "../shared/types";
 import { stampTime } from "../host/snapshot";
 import { appliedText, changeText, linksText, sinceText, totalChanges, when } from "../shared/format";
+import { proposalWarnings, warningText } from "../shared/warnings";
 import { DreamError, type DreamService } from "./service";
 
 function reason(error: unknown): string {
@@ -115,17 +116,17 @@ function wouldText(changes: Changes): string {
   return totalChanges(changes) === 0 ? "Would change nothing" : `Would ${text.toLowerCase()}`;
 }
 
-/** The links a proposal would leave pointing at nothing, one a line, or none. */
-function linkLines(proposal: ProposalDiff): string[] {
-  const text = linksText(proposal.danglingLinks);
-  return text ? [`! ${text}: ${proposal.danglingLinks.map((entry) => `${entry.file} → ${entry.link}`).join(", ")}`] : [];
+/** What the proposal warns about now, one warning a line, as the Dream page shows it; says so when there is nothing. */
+function warningLines(proposal: ProposalDiff): string[] {
+  const warnings = proposalWarnings(proposal);
+  return warnings.length > 0 ? warnings.map((warning) => `! ${warningText(warning)}`) : ["No warnings."];
 }
 
 export function proposalText(project: string, proposal: ProposalDiff): string {
   return [
     `Dry run ${stampText(proposal.stamp)} of ${project} waits. ${wouldText(proposal.changes)}${proposal.target ? ` in ${proposal.target}` : ""}.`,
     ...proposal.files.map((file) => `  ${file.path} — ${fileState(file)}`),
-    ...linkLines(proposal),
+    ...warningLines(proposal),
     ...(proposal.summary ? ["The dream's summary:", ...proposal.summary.trim().split("\n").map((line) => `  │ ${line}`)] : []),
   ].join("\n");
 }
@@ -185,8 +186,8 @@ export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRe
     const project = await service.findProject(input.project);
     const proposal = await service.editProposal(project.projectId, input.time, input.file, edit, input.version);
     const file = fileOf(proposal, input.file);
-    const text = [`${done} ${file.path} in the dry run ${proposal.stamp} of ${project.name}; the memory changes only when the owner applies it.`, `Now ${fileState(file)}.`, `${wouldText(proposal.changes)}.`, ...linkLines(proposal)];
-    return output(input.json, { stamp: proposal.stamp, changes: proposal.changes, danglingLinks: proposal.danglingLinks, file }, text.join("\n"));
+    const text = [`${done} ${file.path} in the dry run ${proposal.stamp} of ${project.name}; the memory changes only when the owner applies it.`, `Now ${fileState(file)}.`, `${wouldText(proposal.changes)}.`, ...warningLines(proposal)];
+    return output(input.json, { stamp: proposal.stamp, changes: proposal.changes, danglingLinks: proposal.danglingLinks, warnings: proposalWarnings(proposal), file }, text.join("\n"));
   }
 
   return defineCli({
@@ -258,7 +259,7 @@ export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRe
           }),
       }),
       proposal: cliCommand({
-        summary: "Show a waiting dry run: its files, summary and links, or one file's changes and text",
+        summary: "Show a waiting dry run: its files, warnings and summary, or one file's changes and text",
         description: "Only reads. With --file, prints what applying does to that file, the text it leaves, and the version edit-file, delete-file and revert-file ask for.",
         options: { ...JSON_OPTION, file: { type: "string", description: "Only this memory file, with its changes and text" } },
         positionals: [PROJECT, { ...TIME, description: "Which dry run, by its time stamp; the waiting one when left out" }],
@@ -266,7 +267,7 @@ export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRe
           guarded(async () => {
             const project = await service.findProject(input.positionals.project);
             const proposal = await service.proposal(project.projectId, input.positionals.time);
-            if (input.options.file === undefined) return output(input.options.json, proposal, proposalText(project.name, proposal));
+            if (input.options.file === undefined) return output(input.options.json, { ...proposal, warnings: proposalWarnings(proposal) }, proposalText(project.name, proposal));
             const file = fileOf(proposal, input.options.file);
             return output(input.options.json, { stamp: proposal.stamp, file }, proposalFileText(file));
           }),

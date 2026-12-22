@@ -21,6 +21,7 @@ every plugin shares; this file covers what is specific to `dream`.
 | `host/lock.ts`, `host/snapshot.ts`, `host/proposals.ts`, `host/state.ts` | The `.consolidate-lock`, backups, dry runs (and the owner's edits to them) and `state.json`. |
 | `host/workspace.ts`, `guard/guard.mjs` | The dream thread's working directory, and the PreToolUse hook that limits its tools. |
 | `server/tweak.ts`, `host/tweak-workspace.ts`, `app/tweak.ts` | The thread an owner opens to tweak a waiting dry run: how it is found again and what it is told, the folder it runs in, and the button. |
+| `shared/warnings.ts` | What a proposal warns about: one source for the view, the CLI and the tweak thread. Pure. |
 | `shared/gate.ts`, `shared/window.ts` | When a project is due, and the nightly window. Pure. |
 | `app/dream-page.tsx`, `app/proposal-view.tsx`, `app/settings-section.tsx` | The page, a dry run's proposal with its per-file Edit and Delete, and the machine and model choices. |
 
@@ -272,7 +273,9 @@ agent's tweaks too, and there is no second way in.
 - **It runs in `<platform cache>/bb-dream/tweaks/<project id>/`, not in the checkout**
   (`host/tweak-workspace.ts`). A Claude Code session there belongs to no project, so it never counts, whatever
   becomes of the thread; one in the checkout would also load and save auto memory, in the very folder the
-  dry run is measured against. The folder's settings turn auto memory off and allow reading the checkout.
+  dry run is measured against. The folder's settings turn auto memory off and allow reading the checkout,
+  and the places a warning's cause can be in (`tweakSources`), so the look before the first message does not
+  stop at permission prompts.
   It is not a guard: the owner is in the thread, and bb's usual permissions apply.
 - **The spawn names no provider, model, reasoning or permission mode**, so bb uses the project's defaults:
   what the last thread started in bb's app there used. A plugin's spawn never changes those defaults (bb
@@ -287,6 +290,13 @@ agent's tweaks too, and there is no second way in.
   phone the thread takes the page's place.
 - **The dry run shown is in the route** (`/plugins/dream/dream/<project id>`): opening a thread beside the
   page mounts the page anew (bb 0.52), and state would send the owner back to the list.
+- **Its warnings are the page's**, from `shared/warnings.ts`: the view, `bb dream proposal`, the answers of the
+  commands that change a file and the brief all call `proposalWarnings` on the same proposal. A new warning
+  about a proposal goes there, or the thread will not know of it. The project card's notes about the memory
+  *folder* (`memory.warnings`) are not about a proposal and are left out. The brief carries them as JSON
+  with `<` escaped, since a link or a file name is memory text and must not close the block it is in. With
+  none, the brief asks for the greeting it always did; with some, for each one's cause and a recommended
+  fix before anything changes.
 - The brief asks for the greeting as an ordinary message: an agent told by the user's own instructions to
   use a question tool otherwise opens with a form and no summary.
 
