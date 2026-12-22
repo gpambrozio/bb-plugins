@@ -54,7 +54,8 @@ instructions.
 
 A thread the user opened with *Tweak in a thread* on the Dream page is for this only: it explains
 the dry run's warnings first, changes nothing until the user asks, and `apply`, `discard` and `restore`
-are refused there. The user presses Apply or Discard on the Dream page.
+are refused there. The user presses Apply or Discard on the Dream page. Either way of finishing the dry
+run, there or with `bb dream`, archives that thread, unless other threads were started under it.
 
 ## Rules
 

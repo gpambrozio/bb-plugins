@@ -26,7 +26,7 @@
  * copy that went away is ended after `START_GRACE_MS`, after stopping any thread of this plugin that
  * is still open; with no run in kv, any such thread is an orphan and is stopped too. The threads the
  * owner opens to tweak a dry run (`tweak`) are this plugin's as well, but never dreams, so none of this
- * touches them.
+ * touches them: they are archived once their dry run is applied or discarded (`archiveTweaks`).
  */
 import { randomBytes } from "node:crypto";
 
@@ -162,8 +162,10 @@ export interface DreamPorts {
     archive(threadId: string): Promise<void>;
     /** This plugin's dream threads that are not archived; never a tweak thread, which is the owner's. */
     listOpen(): Promise<string[]>;
-    /** The open tweak thread of the project's dry run `stamp`, if there is one. */
-    findTweak(projectId: string, stamp: string): Promise<string | null>;
+    /** The open tweak threads of the project's dry run `stamp`, newest first; mostly one or none. */
+    findTweaks(projectId: string, stamp: string): Promise<string[]>;
+    /** How many other threads bb would archive with this one (its children, say). */
+    archivedWith(threadId: string): Promise<number>;
     spawnTweak(request: TweakRequest): Promise<string>;
   };
   kv: KvLike;
@@ -756,8 +758,8 @@ export function createDreamService(ports: DreamPorts) {
     const { hostId, project } = await checkoutOf(projectId);
     // Also for a thread that exists: it refuses a dry run no longer waiting, and restores a cleaned cache folder.
     const { workspace, draftsDir, proposal, sources } = await ports.host.prepareTweak(hostId, { project, stamp });
-    const existing = await ports.threads.findTweak(projectId, stamp);
-    if (existing !== null) return { threadId: existing };
+    const [existing] = await ports.threads.findTweaks(projectId, stamp);
+    if (existing !== undefined) return { threadId: existing };
     const about = { projectId, projectName: project.name, checkout: project.checkout, draftsDir, proposal, sources };
     const threadId = await ports.threads.spawnTweak({
       projectId,
@@ -769,6 +771,27 @@ export function createDreamService(ports: DreamPorts) {
       brief: tweakBrief(about),
     });
     return { threadId };
+  }
+
+  /**
+   * Archives the thread opened to tweak a dry run that was just applied or discarded; bb then closes the
+   * pane that shows it. Never throws: the dry run is done either way, so a failure is only logged.
+   */
+  async function archiveTweaks(projectId: string, stamp: string): Promise<void> {
+    try {
+      // One being opened at this moment has no thread to find yet.
+      await tweaking.get(`${projectId}/${stamp}`)?.catch(() => undefined);
+      for (const threadId of await ports.threads.findTweaks(projectId, stamp)) {
+        const others = await ports.threads.archivedWith(threadId);
+        if (others > 0) {
+          ports.log.info(`Left thread ${threadId} of the dry run ${stamp} open: archiving it would archive ${others} other ${others === 1 ? "thread" : "threads"} with it.`);
+          continue;
+        }
+        await ports.threads.archive(threadId);
+      }
+    } catch (error) {
+      ports.log.warn(`The dry run ${stamp} is done, but its thread could not be archived: ${message(error)}`);
+    }
   }
 
   return {
@@ -933,6 +956,7 @@ export function createDreamService(ports: DreamPorts) {
         // The memory changed already: a log that cannot be written must not read as a failed apply.
         ports.log.warn(`Applied the dry run ${result.stamp} of ${project.name}, but could not note it in the run log: ${error instanceof Error ? error.message : String(error)}`);
       }
+      await archiveTweaks(projectId, result.stamp);
       ports.publish();
       return result;
     },
@@ -941,6 +965,7 @@ export function createDreamService(ports: DreamPorts) {
       const { hostId, project } = await checkoutOf(projectId);
       const { warnings, ...result } = await ports.host.discard(hostId, { project, stamp });
       for (const warning of warnings ?? []) ports.log.warn(warning);
+      await archiveTweaks(projectId, result.stamp);
       ports.publish();
       return result;
     },

@@ -271,7 +271,8 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
         const thread = threads.get(threadId);
         if (thread) thread.archived = true;
       },
-      findTweak: async () => null,
+      findTweaks: async () => [],
+      archivedWith: async () => 0,
       spawnTweak: async () => {
         throw new Error("covered by server.test.ts");
       },

@@ -14,7 +14,7 @@ import { hostContract } from "./shared/host-contract";
 import { isClock } from "./shared/window";
 import { dreamCli } from "./server/cli";
 import { createDreamService, type DreamConfig, type ThreadState } from "./server/service";
-import { findTweakThread, openDreamThreads, TWEAK_METADATA_KEY, type TweakThreadsApi } from "./server/tweak";
+import { findTweakThreads, openDreamThreads, TWEAK_METADATA_KEY, type TweakThreadsApi } from "./server/tweak";
 
 export type { RpcContract } from "./shared/contract";
 
@@ -246,7 +246,9 @@ export default async function plugin(bb: BbPluginApi) {
         await bb.sdk.threads.archive({ threadId });
       },
       listOpen: () => openDreamThreads(tweakThreads),
-      findTweak: (projectId, stamp) => findTweakThread(tweakThreads, projectId, stamp),
+      findTweaks: (projectId, stamp) => findTweakThreads(tweakThreads, projectId, stamp),
+      archivedWith: async (threadId) =>
+        (await bb.sdk.threads.experimental_listCascade({ threadIds: [threadId], action: "archive" })).threads.flatMap((entry) => entry.cascadeThreadIds).filter((id) => id !== threadId).length,
       // No provider, model, reasoning or permission mode: bb takes the project's own defaults, as for any
       // new thread there. The dream's model and its limits are for a thread nobody watches.
       spawnTweak: async (request) => {

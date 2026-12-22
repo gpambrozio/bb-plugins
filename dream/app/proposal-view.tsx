@@ -372,6 +372,7 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
               {TWEAK_LABEL}
             </Button>
           </div>
+          <p className="text-xs text-muted-foreground">Applying or discarding also archives its thread, if you opened one.</p>
           {proposal.summary ? (
             <details className="rounded-md border border-border px-3 py-2">
               <summary className="cursor-pointer text-sm">The dream's summary</summary>

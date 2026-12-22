@@ -282,6 +282,14 @@ agent's tweaks too, and there is no second way in.
   0.52, `shouldRememberProjectExecutionDefaults`).
 - **Apply, Discard and Restore stay the owner's**: the CLI refuses them when the calling thread is a tweak
   thread. The thread id is what the caller's environment says, so this stops a mistake, not an attack.
+- **Done, its thread is archived** (`archiveTweaks` in `server/service.ts`): after the host has applied or
+  discarded, in the service, so the page and the CLI share it, and before `publish`. It never throws: the memory
+  changed already, so a failure is only logged. `threads.archive` takes a thread's children along, so a
+  thread with any is left open (`archivedWith`). It waits for a thread still being opened. Nothing else ends
+  a waiting dry run: a new dream is refused while one waits.
+- **bb closes the thread's pane, not Dream.** bb's split view drops a pane whose thread was archived while it
+  showed (`PaneStaleWatcher`, read in bb 0.49 to 0.52, checked live in 0.52), whoever archived it. The SDK has
+  no call that closes a pane, and none is needed.
 - **`--file-version` is required** for the agent, though the page may leave it out for an older server: a
   save that names no version would write over what the owner did since the agent read the file.
 - **The view follows changes made elsewhere**: it reads again on `DREAM_CHANGED` and after a reconnect,

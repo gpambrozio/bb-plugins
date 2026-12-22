@@ -20,6 +20,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The same thread each time.** Pressing the button again while the dry run waits goes back to its thread;
   if you archived or deleted it, a new one starts. The thread uses the agent, model and permissions of a new
   thread in that project, and does not count toward the project's next dream.
+- **The thread goes when the dry run does.** Applying or discarding a dry run archives the thread you opened
+  from it, and closes it beside the page. A thread that has threads of its own under it stays open.
 - **New commands** to look at a waiting dry run and change it from a shell or an agent:
   `bb dream proposal`, `edit-file`, `delete-file` and `revert-file`.
 

@@ -81,6 +81,8 @@ async function start(change: (targetDir: string, runId: string) => void = dreame
 
   const threads = new Map<string, FakeThread>();
   const stopped: string[] = [];
+  const faults = { archive: false };
+  const cascades = new Map<string, string[]>();
   const hostCalls: Record<string, (input: never) => unknown> = {
     scan: () => host.scan(),
     activeRuns: () => ({ runs: host.activeRuns() }),
@@ -116,7 +118,9 @@ async function start(change: (targetDir: string, runId: string) => void = dreame
           (threads.get(threadId) as FakeThread).status = "idle";
           return { ok: true } as never;
         },
+        experimental_listCascade: async ({ threadIds }: { threadIds: readonly string[] }) => ({ threads: threadIds.map((threadId) => ({ threadId, cascadeThreadIds: cascades.get(threadId) ?? [] })) }) as never,
         archive: async ({ threadId }: { threadId: string }) => {
+          if (faults.archive) throw new Error("bb said no");
           (threads.get(threadId) as FakeThread).archived = true;
           return { ok: true } as never;
         },
@@ -132,7 +136,8 @@ async function start(change: (targetDir: string, runId: string) => void = dreame
   const tweak = async (of = stamp) => ((await harness.callRpc("tweak", { projectId: "proj_app", stamp: of })) as { threadId: string }).threadId;
   const proposal = async () => (await harness.callRpc("proposal", { projectId: "proj_app", stamp })) as ProposalDiff;
   const cli = (argv: string[], threadId?: string) => harness.runCli(argv, { cwd: root, ...(threadId === undefined ? {} : { threadId }) });
-  return { harness, host, project, stamp, dryRun, threads, stopped, tweak, proposal, cli };
+  const open = () => [...threads.values()].filter((thread) => !thread.archived).map((thread) => thread.id);
+  return { harness, host, project, stamp, dryRun, threads, stopped, faults, cascades, open, tweak, proposal, cli };
 }
 
 describe("opening a thread to tweak a dry run", () => {
@@ -372,5 +377,75 @@ describe("the commands a tweak thread uses", () => {
     // Any other thread, asked by the user, still can.
     context.threads.set("thr_other", { id: "thr_other", projectId: "proj_app", createdAt: 9, archived: false, status: "idle", metadata: {} });
     expect(await context.cli(["discard", "app"], "thr_other")).toMatchObject({ exitCode: 0 });
+  });
+});
+
+describe("the tweak thread once its dry run is done", () => {
+  /** Other threads that must stay: one the owner started, and a tweak thread of another dry run and of another project. */
+  function others(context: Awaited<ReturnType<typeof start>>): string[] {
+    const add = (id: string, projectId: string, metadata: Record<string, unknown>) => context.threads.set(id, { id, projectId, createdAt: 50, archived: false, status: "idle", metadata });
+    add("thr_mine", "proj_app", {});
+    add("thr_other_run", "proj_app", { [TWEAK_METADATA_KEY]: "20200101T000000000Z" });
+    add("thr_other_project", "proj_web", { [TWEAK_METADATA_KEY]: context.stamp });
+    return ["thr_mine", "thr_other_run", "thr_other_project"];
+  }
+  const logged = (context: Awaited<ReturnType<typeof start>>) => JSON.stringify(context.harness.logEntries);
+
+  for (const action of ["apply", "discard"] as const) {
+    it.each(["the page", "the command line"])(`is archived by ${action} from %s, and no other thread is`, async (from) => {
+      const context = await start();
+      const thread = await context.tweak();
+      const kept = others(context);
+      if (from === "the page") await context.harness.callRpc(action, { projectId: "proj_app", stamp: context.stamp });
+      else expect(await context.cli([action, "app"])).toMatchObject({ exitCode: 0 });
+      expect(context.threads.get(thread)?.archived).toBe(true);
+      expect(context.open()).toEqual(kept);
+    });
+
+    it(`leaves ${action} working with no thread, or one already archived`, async () => {
+      const without = await start();
+      await without.harness.callRpc(action, { projectId: "proj_app", stamp: without.stamp });
+      const stamp = await without.dryRun("run2");
+      const thread = await without.tweak(stamp);
+      (without.threads.get(thread) as FakeThread).archived = true;
+      without.faults.archive = true; // Any call to archive would be logged as a failure.
+      await without.harness.callRpc(action, { projectId: "proj_app", stamp });
+      expect(logged(without)).not.toContain("could not be archived");
+    });
+
+    it(`still counts as done when archiving fails after ${action}, which is logged`, async () => {
+      const context = await start();
+      const thread = await context.tweak();
+      context.faults.archive = true;
+      expect(await context.harness.callRpc(action, { projectId: "proj_app", stamp: context.stamp })).toMatchObject({ stamp: context.stamp });
+      expect(context.open()).toEqual([thread]);
+      expect(logged(context)).toContain("its thread could not be archived: bb said no");
+      await expect(context.proposal()).rejects.toThrow(/waits/);
+    });
+  }
+
+  it("stays open after a refused apply", async () => {
+    const context = await start();
+    const thread = await context.tweak();
+    write(path.join(memory, "build.md"), "a session's newer text\n");
+    await expect(context.harness.callRpc("apply", { projectId: "proj_app", stamp: context.stamp })).rejects.toThrow();
+    expect(context.open()).toEqual([thread]);
+  });
+
+  it("stays open when bb would archive other threads with it", async () => {
+    const context = await start();
+    const thread = await context.tweak();
+    context.cascades.set(thread, ["thr_child"]);
+    await context.harness.callRpc("discard", { projectId: "proj_app", stamp: context.stamp });
+    expect(context.open()).toEqual([thread]);
+    expect(logged(context)).toContain("would archive 1 other thread with it");
+  });
+
+  it("is archived even when it was still being opened", async () => {
+    const context = await start();
+    const opening = context.tweak();
+    await context.harness.callRpc("discard", { projectId: "proj_app", stamp: context.stamp });
+    await opening.catch(() => undefined);
+    expect(context.open()).toEqual([]);
   });
 });

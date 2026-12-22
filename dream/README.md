@@ -197,7 +197,12 @@ that file meanwhile, you see its version before you replace it.
 - **You still decide.** The thread is told not to apply or discard, and `bb dream apply`, `discard` and
   `restore` are refused there. The memory changes only when you press *Apply*.
 - **One thread per dry run.** Pressing the button again opens the same thread, until you archive or
-  delete it; then it starts a new one. The thread stays yours: Dream never stops or archives it.
+  delete it; then it starts a new one.
+- **Applying or discarding archives it**, from the page or with `bb dream`, and bb then closes the pane that
+  shows it; a pane showing something else stays. If it is still working, bb stops it
+  about half a minute later. A refused Apply leaves
+  it open, and so does Dream when other threads were started under it, since archiving it would archive
+  them too. You can bring it back from bb's archived threads.
 - **It runs as a new thread of the project would**: the agent, model, reasoning and permission mode you
   last used for a new thread there. It runs on the dream machine, in a folder of its own rather than the
   checkout, so its sessions never count toward the project's next dream. It can read the checkout, the
