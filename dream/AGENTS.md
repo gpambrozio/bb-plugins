@@ -291,8 +291,8 @@ agent's tweaks too, and there is no second way in.
   A command is matched whole against a short form (`TWEAK_COMMAND`): one command, plain or quoted arguments,
   nothing for the shell to expand. Paths are resolved with `realpathSync.native`: Node's own version drops a
   `..` in a link's text too early. A path that does not resolve asks, and so does a
-  folder of the policy that leads elsewhere than when the thread started. Opening a thread makes nothing outside
-  its own folder: with no backups folder, or one reached through a link or overlapping the memory
+  folder of the policy that leads elsewhere than when the thread started. Opening a thread never creates a
+  backups folder. With no backups folder, or one reached through a link or overlapping the memory
   (`backupsFolder`), the brief says there are no backups. Checked live (bb 0.52): `ask` wins over the user's own `Bash(*)` allow rule in accept-edits, and
   is **ignored in full**. Hence `permissionMode: "accept-edits"` in `spawnTweak`, whatever the project's is. The
   look before the first message must stay within that list, or the greeting waits at a prompt; the brief
