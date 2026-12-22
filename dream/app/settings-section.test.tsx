@@ -88,7 +88,9 @@ describe("the model setting", () => {
   it("saves the user's pick only when they press Save, then shows it as saved", async () => {
     const saves: Array<Partial<Choices>> = [];
     render(saves);
-    fireEvent.click(await screen.findByRole("button", { name: "Pick Sonnet" }));
+    // The picker first picks its nearest by itself; a click before that would be overwritten.
+    await waitFor(() => expect(screen.getByTestId("picker-shows").textContent).toBe("claude-opus-5-5 low"));
+    fireEvent.click(screen.getByRole("button", { name: "Pick Sonnet" }));
     expect(screen.getByTestId("picker-shows").textContent).toBe("claude-sonnet-5-5 medium");
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(saves).toEqual([]);

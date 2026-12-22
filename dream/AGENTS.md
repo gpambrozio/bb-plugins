@@ -20,6 +20,8 @@ every plugin shares; this file covers what is specific to `dream`.
 | `host/transcripts.ts` | Transcript folders and session files; titles from `ai-title` / `custom-title` lines. |
 | `host/lock.ts`, `host/snapshot.ts`, `host/proposals.ts`, `host/state.ts` | The `.consolidate-lock`, backups, dry runs (and the owner's edits to them) and `state.json`. |
 | `host/workspace.ts`, `guard/guard.mjs` | The dream thread's working directory, and the PreToolUse hook that limits its tools. |
+| `server/tweak.ts`, `host/tweak-workspace.ts`, `app/tweak.ts` | The thread an owner opens to tweak a waiting dry run: how it is found again and what it is told, the folder it runs in, and the button. |
+| `shared/warnings.ts` | What a proposal warns about: one source for the view, the CLI and the tweak thread. Pure. |
 | `shared/gate.ts`, `shared/window.ts` | When a project is due, and the nightly window. Pure. |
 | `app/dream-page.tsx`, `app/proposal-view.tsx`, `app/settings-section.tsx` | The page, a dry run's proposal with its per-file Edit and Delete, and the machine and model choices. |
 
@@ -255,6 +257,97 @@ A waiting dry run's files can be edited or deleted on the proposal view before A
 - The SDK's `renderSlot` rpc stubs refuse an input with a key whose value is `undefined` (strict JSON),
   so the app leaves `revision` and `version` out rather than sending them undefined.
 
+## Tweaking a dry run in a thread
+
+*Tweak in a thread* (the project card and the proposal view) opens a visible thread whose agent changes
+the waiting dry run through `bb dream proposal`, `edit-file`, `delete-file` and `revert-file`. They call
+the service the page calls (`proposal`, `editProposal`), so everything in the section above holds for the
+agent's tweaks too, and there is no second way in.
+
+- **bb is the record of the thread.** Its metadata (`TWEAK_METADATA_KEY`) holds the dry run's stamp, set
+  as it is spawned; `findTweakThreads` reads the open threads each time, so an archived or deleted one is
+  never reused and nothing is kept in kv. Two presses at once share one spawn (`service.tweak`), which
+  takes only a stamp's own spelling: the host accepts others (`./<stamp>`), and each would get a thread.
+- **A tweak thread is never an orphan.** Every place that stops "every open thread of this plugin" goes
+  through `openDreamThreads`, which leaves tweak threads out; without that the minute's `recover` stops and
+  archives the owner's conversation. If the metadata cannot be read the call throws, rather than guess.
+- **It runs in `<platform cache>/bb-dream/tweaks/<project id>/<stamp>/`, not in the checkout**
+  (`host/tweak-workspace.ts`). A Claude Code session there belongs to no project, so it never counts, whatever
+  becomes of the thread; one in the checkout would also load and save auto memory, in the very folder the
+  dry run is measured against. One folder per dry run, so a thread's late write never becomes a later one's
+  draft.
+- **No step below the cache root is ever a link** (`ownFolder`): checked when the folder is readied, a draft is
+  read and the drafts are removed. Before that, a link there led the settings file into the memory, and the
+  clean-up removed the memory's own `drafts/`. Overlap with the memory is checked before anything is made. A
+  folder whose `policy.json` does not name this project, stamp and path is not Dream's: it is neither used nor
+  cleaned. An unsafe clean-up is skipped with a warning, never a failed Apply.
+- **A finished dry run's thread loses its drafts** (`retireTweaks`): first the policy's `draftsDir` becomes null, so
+  a turn still running (bb ends it 30 seconds after the archive) has to ask to write one, then `drafts/` goes.
+  Only stamps whose proposal is applied or discarded are looked at, whenever a thread opens or a dry run ends.
+- **What it may do without asking** is `decideTweak` in `guard/guard.mjs`, run by the folder's PreToolUse hook:
+  Read, Glob and Grep in `tweakSources` and the checkout, by the path once links are resolved; writes of new or
+  plain, singly linked files in `drafts/`; the four `bb dream` commands. Everything else answers `ask`. Do not
+  judge other shell commands there: what `find -L`, `grep -R` or `cat link/../x` reads is not in their words.
+  A command is matched whole against a short form (`TWEAK_COMMAND`): one command, plain or quoted arguments,
+  nothing for the shell to expand. Paths are resolved with `realpathSync.native`: Node's own version drops a
+  `..` in a link's text too early. A path that does not resolve asks, and so does a
+  folder of the policy that leads elsewhere than when the thread started. Opening a thread never creates a
+  backups folder. With no backups folder, or one reached through a link or overlapping the memory
+  (`backupsFolder`), the brief says there are no backups. Checked live (bb 0.52): `ask` wins over the user's own `Bash(*)` allow rule in accept-edits, and
+  is **ignored in full**. Hence `permissionMode: "accept-edits"` in `spawnTweak`, whatever the project's is. The
+  look before the first message must stay within that list, or the greeting waits at a prompt; the brief
+  names it. Claude Code's REPL tool is not hooked itself, but every command and file call in it is.
+- **It always runs on Claude Code**, whatever the project's threads use (the owner's decision), since only it has
+  the hook. bb gives an RPC handler no calling thread (`experimental_caller` is `plugin` or `client`), so Dream
+  cannot refuse Apply there itself: Codex in accept-edits applied that way without asking, seen live. The model
+  and reasoning are the project's defaults when those are Claude Code's, else the ones chosen for dreams. A
+  plugin's spawn never changes the project's defaults (bb 0.52, `shouldRememberProjectExecutionDefaults`).
+  `openTweak` refuses when bb says Claude Code is missing, signed out or too old on the dream machine
+  (`system.providerStates`; `unknown` goes ahead), or when `hookBlockers` sees its hooks off, the thread folder's
+  own `settings.local.json` included. An open thread is reused only if this version guards it (`guarded`: Claude
+  Code, that folder, and the `TWEAK_GUARD` mark set at spawn); its permission mode is not looked at, since Full is
+  the owner's own switch. The README's table
+  says what is enforced; keep it true.
+- **The CLI holds a tweak thread to its own dry run** (`dryRunOf`): the four commands work for the project and
+  stamp in its metadata only, which is also the default, and are refused once that dry run is done; every
+  other `bb dream` command is refused. A draft comes from its own drafts folder on the dream machine
+  (`readDraft`), never by a path read elsewhere. The thread id is what the caller's environment says, so this
+  stops a mistake, not an attack.
+- **`--from` outside a tweak thread** is read on the calling thread's machine, or the one `--machine` names; never
+  on a guess, since the same path on another machine is another text.
+- **Done, its thread is archived** (`archiveTweaks` in `server/service.ts`): after the host has applied or
+  discarded, in the service, so the page and the CLI share it, and before `publish`. It never throws: the memory
+  changed already, so a failure is only logged. `threads.archive` takes a thread's children, side chats
+  and hidden forks along, so a thread with any is left open (`server/dependents.ts`; bb's own cascade list
+  leaves the hidden ones out), and so is one bb cannot answer for. The live threads are read in one answer, since
+  pages shift when a thread is archived meanwhile, and asked for twice, the second time right before the archive. It waits for a thread still being opened. Nothing else ends
+  a waiting dry run: a new dream is refused while one waits.
+- **bb closes the thread's pane, not Dream.** bb's split view drops a pane whose thread was archived while it
+  showed (`PaneStaleWatcher`, read in bb 0.49 to 0.52, checked live in 0.52), whoever archived it. The SDK has
+  no call that closes a pane, and none is needed.
+- **`--file-version` is required** for the agent, though the page may leave it out for an older server: a
+  save that names no version would write over what the owner did since the agent read the file.
+- **The view follows changes made elsewhere**: it reads again on `DREAM_CHANGED`, after a reconnect, on focus and
+  every 30 seconds (a session saving memory announces nothing). `show` drops an answer about another dry
+  run than the one on screen, one with an older revision, or the same one asked for before the last answer (a
+  failure counts), since the memory changes without a revision, and an open editor keeps its text and
+  asks before replacing the other version. *Tweak in a thread* is off while an editor is open, since on a
+  phone the thread takes the page's place.
+- **The dry run shown is in the route** (`/plugins/dream/dream/<project id>`): opening a thread beside the
+  page mounts the page anew (bb 0.52), and state would send the owner back to the list.
+- **Its warnings are the page's**, from `shared/warnings.ts`: the view, `bb dream proposal`, the answers of the
+  commands that change a file and the brief all call `proposalWarnings` on the same proposal. A new warning
+  about a proposal goes there, or the thread will not know of it. The project card's notes about the memory
+  *folder* (`memory.warnings`) are not about a proposal and are left out. The brief carries them, the summary,
+  the project's name and every path as JSON with `<` escaped (`quoted`), since a link, a file name or the
+  summary is memory text and must not close the block it is in. With
+  none, the brief asks for the greeting it always did; with some, for each one's cause and a recommended
+  fix before anything changes.
+- **0.2.0 stops and archives open tweak threads** as orphans, on its first sweep. The README says what to do
+  before going back; there is no compatibility code.
+- The brief asks for the greeting as an ordinary message: an agent told by the user's own instructions to
+  use a question tool otherwise opens with a form and no summary.
+
 ## Dreams are sessions too
 
 A dream's transcript lands in `~/.claude/projects/<slug of its workspace>/`, which belongs to no project,
@@ -291,7 +384,7 @@ of the plugin carries it on; `loop` calls `recover` every minute, which drives i
   tick confirms it.
 - A run still **preparing or spawning** `START_GRACE_MS` after it began was left by a copy that went
   away: `recover` stops every open thread of this plugin (`threads.list` by `originPluginId`, hidden
-  included), and only once all are confirmed stopped ends the run as failed. With **no run in kv**, any
+  included, tweak threads left out), and only once all are confirmed stopped ends the run as failed. With **no run in kv**, any
   open thread of this plugin is an orphan and is stopped and archived the same way.
 - **The lock's PID is the host worker's.** After a successful dream it stays for the lock's hour, as
   native's does, so *other* processes see it held. The plugin itself treats a lock holding its own PID

@@ -223,6 +223,10 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
         return { proposals: waiting };
       },
       proposalDiff: async () => ({ stamp: "", createdAt: 0, summary: null, changes: NO_CHANGES, files: [], danglingLinks: [] }),
+      readDraft: async () => "",
+      prepareTweak: async () => {
+        throw new Error("covered by server.test.ts");
+      },
       editProposal: async (_hostId, input) => {
         edits.push({ projectId: input.project.projectId, stamp: input.stamp, path: input.path, edit: input.edit, ...(input.version === undefined ? {} : { version: input.version }) });
         return { stamp: input.stamp, createdAt: 0, summary: null, changes: NO_CHANGES, files: [], danglingLinks: [], revision: edits.length };
@@ -267,6 +271,14 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
         archived.push(threadId);
         const thread = threads.get(threadId);
         if (thread) thread.archived = true;
+      },
+      claudeCodeProblem: async () => null,
+      projectModel: async () => null,
+      findTweaks: async () => [],
+      guarded: async () => true,
+      archivedWith: async () => 0,
+      spawnTweak: async () => {
+        throw new Error("covered by server.test.ts");
       },
       listOpen: async () => [...threads].filter(([, thread]) => !thread.archived).map(([id]) => id),
     },
@@ -405,7 +417,7 @@ describe("a dream", () => {
     ]);
     expect(runText(run)).toContain("! 1 link points at memory files that are gone: notes.md → [[old-build]]");
     const applied = { ...run, applied: { at: run.startedAt, changes: { added: [], changed: ["b.md"], deleted: ["c.md"] }, edited: ["b.md"], removed: ["c.md"] } };
-    expect(runText(applied)).toContain("; you edited b.md and removed c.md first");
+    expect(runText(applied)).toContain("; edited b.md and removed c.md in review first");
     // Applied with the owner's fix: the links are the ones the applied memory was left with.
     const fixed = { ...run, applied: { ...applied.applied, danglingLinks: [] } };
     expect(runText(fixed)).not.toContain("[[old-build]]");

@@ -2,10 +2,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { gitIn, type Git } from "./code";
 import { copyTree, TreeTooLargeError, UnsafeTreeError } from "./tree-copy";
+
+// Each test runs git several times: over the default five seconds on a busy machine.
+vi.setConfig({ testTimeout: 60_000 });
 
 let root: string;
 let repo: string;

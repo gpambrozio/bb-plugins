@@ -67,6 +67,8 @@ export default experimental_defineHostEntry({
     proposalDiff: (input, context) => answer(() => dreamsIn(context.experimental_paths.dataDir).proposalDiff(input.project, input.stamp)),
     editProposal: (input, context) =>
       answer(() => dreamsIn(context.experimental_paths.dataDir).editProposal(input.project, input.stamp, input.path, input.edit, input.version)),
+    prepareTweak: (input, context) => answer(() => dreamsIn(context.experimental_paths.dataDir).prepareTweak(input.project, input.stamp)),
+    readDraft: (input, context) => answer(() => dreamsIn(context.experimental_paths.dataDir).readDraft(input.project, input.stamp, input.path)),
     backups: (input, context) => dreamsIn(context.experimental_paths.dataDir).backups(input.project),
     waiting: (_input, context) => ({ proposals: dreamsIn(context.experimental_paths.dataDir).waiting() }),
     activeRuns: (_input, context) => ({ runs: dreamsIn(context.experimental_paths.dataDir).activeRuns() }),

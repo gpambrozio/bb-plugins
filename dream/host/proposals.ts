@@ -229,7 +229,7 @@ export function requireReady(proposal: Proposal, doing: string): void {
 
 export class ProposalEditConflictError extends Error {
   constructor(readonly file: string) {
-    super(`${file} was changed in another window since you opened it. Its current version is shown now; save again to replace it.`);
+    super(`${file} was changed elsewhere since you opened it (in another window, or by an agent). Look at its current version before you replace it.`);
   }
 }
 

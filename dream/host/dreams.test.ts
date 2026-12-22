@@ -406,7 +406,8 @@ describe("a project's dreams", () => {
     expect((await host.finish({ runId: "run2", ok: true, summary: null, threadId: null })).danglingLinks).toEqual(done.danglingLinks);
   });
 
-  it("reads the code from the newest default-branch commit, not a stale checkout, and says when it cannot", async () => {
+  // Runs git many times: over the default five seconds on a busy machine.
+  it("reads the code from the newest default-branch commit, not a stale checkout, and says when it cannot", { timeout: 60_000 }, async () => {
     const host = dreams();
     const fallback = await prepare(host, "run1", true, "dry-run");
     if (!fallback.ok) throw new Error(fallback.reason);
@@ -491,6 +492,26 @@ describe("a project's dreams", () => {
     await expect(reloaded.editProposal(project(), run.proposal, "build.md", null)).rejects.toThrow(/waits/);
   });
 
+  it("removes a tweak thread's drafts once the dry run is applied or discarded, and refuses an edit of a file too long to show", async () => {
+    const host = dreams();
+    for (const [index, end] of ["apply", "discard"].entries()) {
+      const run = await prepare(host, `run${index}`, true, "dry-run");
+      if (!run.ok || run.proposal === null) throw new Error("no dry run");
+      write(path.join(run.targetDir, "build.md"), "x".repeat(200_001 + index));
+      await host.finish({ runId: `run${index}`, ok: true, summary: null, threadId: null });
+      const { workspace, draftsDir } = await host.prepareTweak(project(), run.proposal);
+      write(path.join(draftsDir, "build.md"), "a draft\n");
+      await expect(host.editProposal(project(), run.proposal, "build.md", { kind: "edited", text: "its beginning\n" })).rejects.toThrow(/too long to show in full/);
+      // Reopened: what is there stays.
+      await host.prepareTweak(project(), run.proposal);
+      expect(existsSync(path.join(draftsDir, "build.md"))).toBe(true);
+      if (end === "apply") await host.apply(project(), run.proposal, 20);
+      else await host.discard(project(), run.proposal);
+      expect(existsSync(draftsDir)).toBe(false);
+      expect(existsSync(path.join(workspace, ".claude", "settings.json"))).toBe(true);
+    }
+  });
+
   it("applies the edited proposal when asked without a revision, as `bb dream apply` does", async () => {
     const host = dreams();
     const run = await prepare(host, "run1", true, "dry-run");
@@ -538,7 +559,8 @@ describe("a project's dreams", () => {
     expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("a session saved this\n");
     expect(existsSync(path.join(memory, "fresh.md"))).toBe(false);
     // The lock is as it was, and the dry run still waits.
-    expect(lastConsolidatedAt(memory)).toBe(lockedAt);
+    // To the microsecond: a file system keeps the time in seconds and a fraction, which rounds a float.
+    expect(lastConsolidatedAt(memory)).toBeCloseTo(lockedAt, 2);
     expect(host.waiting()).toMatchObject([{ stamp }]);
   });
 
@@ -581,7 +603,7 @@ describe("a project's dreams", () => {
     const stamp = await waitingDryRun(host);
     const opened = (await host.proposalDiff(project(), stamp)).files.find((file) => file.path === "build.md")?.version;
     await host.editProposal(project(), stamp, "build.md", { kind: "edited", text: "one window's text\n" }, opened);
-    await expect(host.editProposal(project(), stamp, "build.md", null, opened)).rejects.toThrow(/changed in another window/);
+    await expect(host.editProposal(project(), stamp, "build.md", null, opened)).rejects.toThrow(/changed elsewhere since you opened it/);
     expect(host.status([project()], DEFAULT_THRESHOLDS)[0].pendingProposal).toMatchObject({ stamp, revision: 1, edits: 1 });
     // The card's Apply sends that revision: a change made since is refused.
     await host.editProposal(project(), stamp, "fresh.md", { kind: "deleted" });

@@ -31,7 +31,7 @@ export function bbDataRoot(hostDataDir: string): string {
 }
 
 /** The deepest existing part of `target`, resolved, with the rest appended. */
-function real(target: string): string {
+export function prospectivePath(target: string): string {
   let existing = path.resolve(target);
   const rest: string[] = [];
   for (;;) {
@@ -48,6 +48,6 @@ function real(target: string): string {
 
 /** Whether `candidate` is inside bb's data folder, compared by real path. */
 export function insideBbData(dataRoot: string, candidate: string): boolean {
-  const relative = path.relative(real(dataRoot), real(candidate));
+  const relative = path.relative(prospectivePath(dataRoot), prospectivePath(candidate));
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }

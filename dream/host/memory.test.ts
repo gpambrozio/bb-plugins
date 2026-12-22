@@ -139,7 +139,7 @@ describe("resolveMemory", () => {
     expect(resolved.warnings).toEqual([]);
   });
 
-  describe("with a .worktreeinclude, which bb uses to copy untracked files into new worktrees", () => {
+  describe("with a .worktreeinclude, which bb uses to copy untracked files into new worktrees", { timeout: 60_000 }, () => {
     const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
     const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { env: gitEnv, encoding: "utf8" });
     let repo: string;

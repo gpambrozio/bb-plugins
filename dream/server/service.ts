@@ -24,7 +24,9 @@
  *
  * Only one dream runs at a time, across the whole plugin. A run left in preparing or spawning by a
  * copy that went away is ended after `START_GRACE_MS`, after stopping any thread of this plugin that
- * is still open; with no run in kv, any such thread is an orphan and is stopped too.
+ * is still open; with no run in kv, any such thread is an orphan and is stopped too. The threads the
+ * owner opens to tweak a dry run (`tweak`) are this plugin's as well, but never dreams, so none of this
+ * touches them: they are archived once their dry run is applied or discarded (`archiveTweaks`).
  */
 import { randomBytes } from "node:crypto";
 
@@ -32,11 +34,13 @@ import type { Choices, Outcome, Overview, RunRecord, Waiting, WaitingProposal } 
 import { dreamEligible } from "../shared/filters";
 import { changeText, linksText, totalChanges } from "../shared/format";
 import { mostOverdue, type Thresholds } from "../shared/gate";
-import type { ApplyResult, Changes, DanglingLinkInfo, FileEdit, Finished, Mode, Prepared, ProjectInput, ProjectStatus, ProposalDiff, RestoreResult } from "../shared/types";
+import type { ApplyResult, Changes, DanglingLinkInfo, FileEdit, Finished, Mode, Prepared, ProjectInput, ProjectStatus, ProposalDiff, RestoreResult, TweakSources } from "../shared/types";
+import { stampTime } from "../host/snapshot";
 import { inWindow, windowClosesAt, windowOpensAt } from "../shared/window";
 import { createHistory, type KvLike } from "./history";
 import { checkoutsOn, findCheckout, mapWorktreeFolders, type BbProjectRow, type Checkout, type ThreadProjectLookup } from "./projects";
 import { renderPrompt } from "./prompt";
+import { tweakBrief, tweakMessage } from "./tweak";
 
 export { MAX_DREAM_MS } from "./limits";
 import { MAX_DREAM_MS } from "./limits";
@@ -106,6 +110,8 @@ export interface HostPort {
   backups(hostId: string, input: { project: ProjectInput }): Promise<{ backups: Array<{ stamp: string; size: number }>; proposals: ProjectStatus["pendingProposal"][] }>;
   proposalDiff(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<ProposalDiff>;
   editProposal(hostId: string, input: { project: ProjectInput; stamp: string; path: string; edit: FileEdit | null; version?: string }): Promise<ProposalDiff>;
+  prepareTweak(hostId: string, input: { project: ProjectInput; stamp: string }): Promise<{ workspace: string; draftsDir: string; proposal: ProposalDiff; sources: TweakSources; guardBlockers: string[]; warnings: string[] }>;
+  readDraft(hostId: string, input: { project: ProjectInput; stamp: string; path: string }): Promise<string>;
   activeRuns(hostId: string): Promise<{ runs: Array<{ runId: string; projectId: string; startedAt: number }> }>;
   waiting(hostId: string): Promise<{ proposals: WaitingProposal[] }>;
 }
@@ -119,6 +125,20 @@ export interface SpawnRequest {
   prompt: string;
   model: string;
   reasoningLevel: string;
+}
+
+/** A visible thread for the owner to tweak a waiting dry run in (server/tweak.ts). */
+export interface TweakRequest {
+  projectId: string;
+  projectName: string;
+  hostId: string;
+  workspace: string;
+  stamp: string;
+  model: string;
+  reasoningLevel: string;
+  /** The first message as the owner sees it, and what the agent alone is told with it. */
+  message: string;
+  brief: string;
 }
 
 export interface DreamPorts {
@@ -144,8 +164,19 @@ export interface DreamPorts {
     /** True when bb says the thread is not running (idle, failed, or gone). */
     stopped(threadId: string): Promise<boolean>;
     archive(threadId: string): Promise<void>;
-    /** This plugin's threads that are not archived. */
+    /** This plugin's dream threads that are not archived; never a tweak thread, which is the owner's. */
     listOpen(): Promise<string[]>;
+    /** The open tweak threads of the project's dry run `stamp`, newest first; mostly one or none. */
+    findTweaks(projectId: string, stamp: string): Promise<string[]>;
+    /** Whether the thread is one this version guards: started by it on Claude Code, in `workspace` on the machine. */
+    guarded(threadId: string, hostId: string, workspace: string): Promise<boolean>;
+    /** How many other threads bb would archive with this one (its children, say). */
+    archivedWith(threadId: string): Promise<number>;
+    /** Why Claude Code cannot run on the machine, in a few words, or null when bb knows of nothing. */
+    claudeCodeProblem(hostId: string): Promise<string | null>;
+    /** The model and reasoning of the project's new threads, when those are Claude Code's; null otherwise. */
+    projectModel(projectId: string): Promise<{ model: string; reasoningLevel: string } | null>;
+    spawnTweak(request: TweakRequest): Promise<string>;
   };
   kv: KvLike;
   notify(title: string, body: string): Promise<void>;
@@ -199,6 +230,8 @@ export function createDreamService(ports: DreamPorts) {
   let starting = false;
   /** Projects the sweep already tried in the window that is open now. */
   let attempted = new Set<string>();
+  /** Tweak threads being opened, by project and dry run, so two presses at once open one. */
+  const tweaking = new Map<string, Promise<{ threadId: string }>>();
   let disposed = false;
   const lifetime = new AbortController();
 
@@ -731,6 +764,60 @@ export function createDreamService(ports: DreamPorts) {
     return { hostId, project };
   }
 
+  async function openTweak(projectId: string, stamp: string): Promise<{ threadId: string }> {
+    const { hostId, project } = await checkoutOf(projectId);
+    // Also for a thread that exists: it refuses a dry run no longer waiting, and restores a cleaned cache folder.
+    const { workspace, draftsDir, proposal, sources, guardBlockers, warnings } = await ports.host.prepareTweak(hostId, { project, stamp });
+    for (const warning of warnings) ports.log.warn(warning);
+    if (guardBlockers.length > 0) {
+      throw new DreamError(`Claude Code would not run the hook that holds this thread to its dry run, so Dream does not open it: ${guardBlockers.join("; ")}.`);
+    }
+    const [existing] = await ports.threads.findTweaks(projectId, stamp);
+    if (existing !== undefined) {
+      if (await ports.threads.guarded(existing, hostId, workspace)) return { threadId: existing };
+      throw new DreamError("The open thread of this dry run was not started with this version's limits: archive it, then press the button again.");
+    }
+    // Always Claude Code, whatever the project's threads use: only it runs the hook that asks the owner.
+    const problem = await ports.threads.claudeCodeProblem(hostId);
+    if (problem !== null) throw new DreamError(`This thread runs on Claude Code, which ${problem} on the dream machine.`);
+    const { model, reasoningLevel } = (await ports.threads.projectModel(projectId)) ?? (await ports.config()).choices;
+    const about = { projectId, projectName: project.name, checkout: project.checkout, draftsDir, proposal, sources };
+    const threadId = await ports.threads.spawnTweak({
+      projectId,
+      projectName: project.name,
+      hostId,
+      workspace,
+      stamp,
+      model,
+      reasoningLevel,
+      message: tweakMessage(about),
+      brief: tweakBrief(about),
+    });
+    return { threadId };
+  }
+
+  /**
+   * Archives the thread opened to tweak a dry run that was just applied or discarded; bb then closes the
+   * pane that shows it. Never throws: the dry run is done either way, so a failure is only logged.
+   */
+  async function archiveTweaks(projectId: string, stamp: string): Promise<void> {
+    try {
+      // One being opened at this moment has no thread to find yet.
+      await tweaking.get(`${projectId}/${stamp}`)?.catch(() => undefined);
+      for (const threadId of await ports.threads.findTweaks(projectId, stamp)) {
+        // Asked again right before the archive: the first answer can take a while, and one may have come up since.
+        const others = (await ports.threads.archivedWith(threadId)) || (await ports.threads.archivedWith(threadId));
+        if (others > 0) {
+          ports.log.info(`Left thread ${threadId} of the dry run ${stamp} open: archiving it would archive ${others} other ${others === 1 ? "thread" : "threads"} with it.`);
+          continue;
+        }
+        await ports.threads.archive(threadId);
+      }
+    } catch (error) {
+      ports.log.warn(`The dry run ${stamp} is done, but its thread could not be archived: ${message(error)}`);
+    }
+  }
+
   return {
     history,
     begin,
@@ -893,6 +980,7 @@ export function createDreamService(ports: DreamPorts) {
         // The memory changed already: a log that cannot be written must not read as a failed apply.
         ports.log.warn(`Applied the dry run ${result.stamp} of ${project.name}, but could not note it in the run log: ${error instanceof Error ? error.message : String(error)}`);
       }
+      await archiveTweaks(projectId, result.stamp);
       ports.publish();
       return result;
     },
@@ -901,6 +989,7 @@ export function createDreamService(ports: DreamPorts) {
       const { hostId, project } = await checkoutOf(projectId);
       const { warnings, ...result } = await ports.host.discard(hostId, { project, stamp });
       for (const warning of warnings ?? []) ports.log.warn(warning);
+      await archiveTweaks(projectId, result.stamp);
       ports.publish();
       return result;
     },
@@ -928,6 +1017,22 @@ export function createDreamService(ports: DreamPorts) {
       const result = await ports.host.editProposal(hostId, { project, stamp, path: file, edit, ...(version === undefined ? {} : { version }) });
       ports.publish();
       return result;
+    },
+
+    /** A draft of the waiting dry run's own thread, from the machine and folder it works in. */
+    async readDraft(projectId: string, stamp: string, path: string): Promise<string> {
+      const { hostId, project } = await checkoutOf(projectId);
+      return ports.host.readDraft(hostId, { project, stamp, path });
+    },
+
+    /** The thread to tweak a waiting dry run in: the one already open for it, else a new one. */
+    async tweak(projectId: string, stamp: string): Promise<{ threadId: string }> {
+      // The host takes other spellings of it, which would each get a thread of their own.
+      if (stampTime(stamp) === null) throw new DreamError(`${stamp} is not the time stamp of a dry run.`);
+      const key = `${projectId}/${stamp}`;
+      const opening = tweaking.get(key) ?? openTweak(projectId, stamp).finally(() => tweaking.delete(key));
+      tweaking.set(key, opening);
+      return opening;
     },
 
     async backups(projectId: string) {

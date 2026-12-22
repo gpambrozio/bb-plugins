@@ -20,10 +20,10 @@ _The Dream page. The sidebar badge counts the dry runs waiting for you; each pro
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/proposal-dark.png">
-  <img alt="A waiting dry run for Acme Web: would update 3, add 1 and remove 1 memory files, with Apply and Discard, and each file's changes as a line diff with Edit and Delete buttons" src="docs/screenshots/proposal-light.png">
+  <img alt="A waiting dry run for Acme Web: would update 3, add 1 and remove 1 memory files, with Apply, Discard and Tweak in a thread, and each file's changes as a line diff with Edit and Delete buttons" src="docs/screenshots/proposal-light.png">
 </picture>
 
-_A dry run's proposal, file by file, before you apply or discard it. Each file can be edited or deleted first._
+_A dry run's proposal, file by file, before you apply or discard it. Each file can be edited or deleted first, by you or by an agent in a thread._
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/history-dark.png">
@@ -80,8 +80,9 @@ summary goes into the Dream page's history.
   switched off in your Claude Code settings, say), the dream never sees your memory or transcripts and
   ends as failed. Dream also refuses to start when your settings visibly turn hooks off.
 - **The first dream is a dry run.** It works on a copy of the memory and leaves a proposal. Before
-  applying it you can edit any file in it, or delete one so it does not exist after Apply, on the page;
-  your changes are kept with the proposal until you apply or discard it, and the history notes them.
+  applying it you can edit any file in it, or delete one so it does not exist after Apply, on the page,
+  or [ask an agent to](#tweaking-a-dry-run-in-a-thread); the changes are kept with the proposal until
+  you apply or discard it, and the history notes them.
   Apply it from the page or with `bb dream apply <project>` (both write the proposal with your
   changes; refused if a session changed one of those files since, or if the project's memory folder is
   no longer the one the dry run copied), or discard it. Once one is applied, the project's dreams edit its memory in place, unless
@@ -124,7 +125,7 @@ A project with no memory files, with a dry run waiting, or switched off on the p
 number is a setting. Sessions are counted in the checkout's own transcript folder, in every bb worktree
 of the project (bb tells which project a worktree's thread belongs to; for a thread bb no longer knows,
 the folder's repository name decides when only one project has it) and in Claude Code's own
-`.claude/worktrees`. Dream's own threads never count.
+`.claude/worktrees`. Dream's own threads never count, nor do the ones you open to tweak a dry run.
 
 ## Memory folders
 
@@ -149,9 +150,9 @@ as bb does.
   those the schedule would dream (*Dream eligible*), or those with a dry run waiting to be applied or
   discarded (*Dry run pending*, the same list the badge counts); *View changes* on a waiting dry run shows each
   memory file it would add, change or delete as a diff against the memory now, with *Apply* and
-  *Discard*, and *Edit*, *Delete* and *Use the dream's version* on each file: the diff, the counts and the
+  *Discard*, *Tweak in a thread*, and *Edit*, *Delete* and *Use the dream's version* on each file: the diff, the counts and the
   list of links left pointing at nothing then show what *Apply* will write; and the history of dreams
-  with their summaries, and which files you edited or deleted before applying.
+  with their summaries, and which files were edited or deleted before applying.
 - **Settings → Plugins → Dream**: the schedule, its window, the thresholds, backups, the
   notification and *Always dry run* (off: only a project's first dream is a dry run); and below them the dream machine and the model (bb's own model picker; Opus 5.5 at
   high reasoning to start with). The saved model and reasoning level are always shown as they are, and a
@@ -163,6 +164,10 @@ as bb does.
   bb dream status [--json]
   bb dream run <project> [--dry-run]
   bb dream stop
+  bb dream proposal [--file=<file>] <project> [time]
+  bb dream edit-file --file-version <version> --from=<path> [--machine <name>] -- <project> <time> <file>
+  bb dream delete-file --file-version <version> -- <project> <time> <file>
+  bb dream revert-file --file-version <version> -- <project> <time> <file>
   bb dream apply <project> [time]
   bb dream discard <project> [time]
   bb dream restore <project> [time]
@@ -170,9 +175,69 @@ as bb does.
   bb dream history [project] [--limit n]
   ```
 
+  To change one file of a waiting dry run from a shell, read it first: the output names the version the next
+  command needs (`none` until the file is first changed). Outside a bb thread, `--machine` says which
+  machine the new text is on. The `--` is for file names that start with a dash.
+
+  ```bash
+  bb dream proposal --file='build.md' 'Acme Web'
+  bb dream edit-file --file-version none --from="$HOME/build.md" --machine 'Studio Mac' -- 'Acme Web' 20261117T010500000Z 'build.md'
+  bb dream delete-file --file-version none -- 'Acme Web' 20261117T010500000Z 'old-notes.md'
+  ```
+
 Dreams run on one machine, chosen in the settings (the bb server's machine to start with), for the
 projects with a checkout there. The machine needs Claude Code signed in, as for any Claude Code
 thread in bb. Each dream costs one model run on your Claude Code account.
+
+## Tweaking a dry run in a thread
+
+*Tweak in a thread*, on a waiting dry run's card and on its *View changes*, opens a bb thread beside the
+page. The agent there says what the dry run would change and asks what you want different; it changes
+nothing until you ask. Say "drop the deploy note" or "keep the old staging file, but shorter", and each
+change shows on the page at once, marked *Edited in review* or *Deleted in review*, with the same *Use
+the dream's version* to undo it. A file you are editing yourself keeps your text; if the agent changed
+that file meanwhile, you see its version before you replace it.
+
+- **Warnings come first.** When *View changes* shows a warning (a link to a memory file that would be gone,
+  or a memory file changed since the dry run), the agent looks into it before its first message, reading the
+  proposal, the memory and the project's sessions as needed. It can see which backups there are, but asks you
+  before reading what is in one, so a cause that only a backup shows waits for your answer. The message says what is wrong,
+  what caused it and which fix it recommends, or that it could not find the cause, and asks before changing
+  anything. After a fix it says whether the warning cleared. A thread opened before a warning appeared does
+  not start again: ask it to look, or archive it and press the button once more.
+- **You still decide.** The memory changes only when you press *Apply*; [what holds the agent to
+  that](#what-the-agent-can-do-by-itself) is below.
+- **One thread per dry run.** Pressing the button again opens the same thread, until you archive or
+  delete it; then it starts a new one.
+- **Applying or discarding archives it**, from the page or with `bb dream`, and bb then closes the pane that
+  shows it; a pane showing something else stays. If it is still working, bb stops it about half a minute
+  later. A refused Apply leaves it open, and so does Dream when other threads hang on it (one started under
+  it, a side chat, a hidden helper), since archiving it would archive them too, or when it cannot tell. You can bring it back from bb's archived threads.
+- **It always runs on Claude Code**, as dreams do, whatever agent the project's threads use. The model and
+  reasoning are the project's own when those threads use Claude Code, and otherwise the ones chosen for
+  dreams in Dream's settings. It starts in *Accept edits*, never in the project's *Auto* or *Full*. It runs on
+  the dream machine, in a folder of its own rather than the checkout, so its sessions never count toward the
+  project's next dream. It can read the checkout, the
+  memory and the project's sessions, and see which backups there are.
+- **Only files the dream changed** can be tweaked, and only in the dry run the thread was opened for. Brought
+  back after that one was applied or discarded, it is refused.
+
+### What the agent can do by itself
+
+| | In the thread |
+| --- | --- |
+| Its file-reading and search tools on the proposal, the memory, the project's sessions and the checkout; listing the memory's backups; writing new or plain files among its drafts; the commands `bb dream proposal`, `edit-file`, `delete-file` and `revert-file` | Without asking |
+| Anything else, such as reading what is in a backup, any other shell command (even `ls`), a write in the memory folder, or Apply by another route | **Asks you**, even if your own settings allow it |
+| Every other `bb dream` command, `apply`, `discard` and `restore` included | Refused by Dream |
+
+The asking is Claude Code's, through a hook in the thread's folder, which is why the thread always runs on
+Claude Code. It holds as long as you leave the thread in *Accept edits*: **switch it to *Full* and nothing is
+asked any more**, so the agent could then apply through bb or write in the memory folder, and only its
+instructions tell it not to.
+
+If Claude Code is not installed or not signed in on the dream machine, or your settings turn its hooks off,
+no thread opens, and Dream says why. An open thread that was not started with these limits is not gone on
+in either: Dream asks you to archive it and press the button again.
 
 ## Where its files are
 
@@ -182,8 +247,23 @@ ids, and its last runs), `backups/<project id>/<time>.tar.gz` and `proposals/<pr
 The folder each dream thread runs in is in your cache folder instead
 (`~/Library/Caches/bb-dream/workspaces/` on macOS, `~/.cache/bb-dream/workspaces/` on Linux), because bb
 does not let a thread run inside its own data folder, and so is the copy of each project's code a dream
-reads (`bb-dream/code/<project id>/tree-<commit>/` beside it, only the newest kept). Nothing is written in `~/.claude` except the
-memory folders themselves and Claude Code's own transcripts of the dream threads.
+reads (`bb-dream/code/<project id>/tree-<commit>/` beside it, only the newest kept) and the folder a thread
+that tweaks a dry run works in (`bb-dream/tweaks/<project id>/<time>/`; when the dry run is
+applied or discarded, writing drafts needs your leave and the ones there are deleted, unless the folder is not
+as Dream made it, which its log then says). Nothing is written in `~/.claude` except the
+memory folders themselves and Claude Code's own transcripts of the dream threads and of the threads that tweak a dry run.
+
+If you tried 0.3.0 before its release, its first builds kept drafts, which are copies of memory text, in
+`bb-dream/tweaks/<project id>/drafts/`, with no time in the path. Dream leaves that folder alone. Once no
+*Tweak dream:* thread from then is open, look at what is in it, then delete that `drafts` folder and the
+`.claude` folder beside it yourself; leave the folders named by a time.
+
+## Going back to 0.2.0
+
+Dream 0.2.0 does not know these threads: within a minute it stops and archives every open one as a leftover
+of a dream, and anything started under it goes with it. Before you go back, finish what you want from each
+and archive it yourself (their names start with *Tweak dream:*), or apply or discard its dry run. The dry
+run and the changes made to it stay, and 0.2.0 shows and applies them.
 
 ## Install
 

@@ -20,6 +20,9 @@
 // absent only when the guard ran *and* Claude Code honours `onFailure: "block"`; the plugin sends the
 // dream prompt only then (see host/workspace.ts).
 //
+// The same file is also the hook of a thread the owner opens to tweak a dry run (`--tweak <policy>`,
+// see `decideTweak`). There the owner is present, so what is not allowed is asked, not denied.
+//
 // Plain Node, no dependencies: the host writes this file next to the policy and runs it with the
 // host daemon's own Node. `host/guard-source.ts` is generated from it (`npm run embed-guard`).
 
@@ -275,6 +278,96 @@ export function decide(input, policy) {
   };
 }
 
+/**
+ * The only shell commands a tweak thread runs without asking: one `bb dream` proposal command, which the
+ * server holds to the thread's own dry run, and arguments the shell passes on as they are written. Each is
+ * made of plain characters, quoted text with nothing in it to expand, and `\\'`, an apostrophe between
+ * quotes. Whatever else a line holds (a wildcard, a brace, a tilde, a variable, a second command) asks.
+ */
+const TWEAK_ARGUMENT = String.raw`(?!=)(?:[A-Za-z0-9_./:@%+,=-]|'[^'\r\n]*'|"[^"$\`\\!\r\n]*"|\\')+`;
+const TWEAK_COMMAND = new RegExp(String.raw`^bb[ \t]+dream[ \t]+(?:proposal|edit-file|delete-file|revert-file)(?:[ \t]+${TWEAK_ARGUMENT})*$`);
+
+/**
+ * Whether `target` is one of `folders` or inside one, both as the file system resolves them. Node's own
+ * `realpathSync` drops a `..` in a link's text before following the link it comes after, so it can name
+ * another place than the one a read reaches. What cannot be resolved is not inside.
+ */
+function insideAny(target, folders) {
+  if (typeof target !== "string" || !path.isAbsolute(target) || climbs(target)) return false;
+  const resolved = placeOnDisk(target);
+  return folders.some((folder) => {
+    // The policy holds real paths: one that leads elsewhere now was replaced since the thread started.
+    if (resolved === null || placeOnDisk(folder) !== folder) return false;
+    const relative = path.relative(folder, resolved);
+    return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  });
+}
+
+function placeOnDisk(target) {
+  try {
+    return realpathSync.native(target);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a path or pattern goes up a folder: after a link, that leads somewhere its text does not say. */
+function climbs(text) {
+  return text.split(/[\\/]/).includes("..");
+}
+
+/** Whether `file` is a new or plain file in `draftsDir`, with no link on the way and no second name on disk. */
+function isDraft(file, draftsDir) {
+  if (typeof draftsDir !== "string" || typeof file !== "string" || !path.isAbsolute(file) || climbs(file)) return false;
+  const relative = path.relative(draftsDir, file);
+  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) return false;
+  const parts = relative.split(path.sep);
+  let current = draftsDir;
+  try {
+    for (const part of parts) {
+      if (!lstatSync(current).isDirectory()) return false;
+      current = path.join(current, part);
+    }
+    const stats = lstatSync(current);
+    return stats.isFile() && stats.nlink === 1;
+  } catch (error) {
+    return error?.code === "ENOENT" && current !== draftsDir;
+  }
+}
+
+/**
+ * The decision for one tool call of a tweak thread: `allow` for Read, Glob and Grep in the folders the
+ * policy names, writes of plain files in its drafts folder and the `bb dream` proposal commands; `ask`
+ * for everything else, which puts the call to the owner even where their own settings would allow it. No
+ * other shell command is judged: what one reads depends on more than its words. Claude Code only asks in a
+ * permission mode that asks, so the thread starts in accept-edits (see server.ts, `spawnTweak`).
+ * `policy` is `{ readable: string[], draftsDir }`, absolute real paths; `draftsDir` is null once the dry
+ * run was applied or discarded.
+ */
+export function decideTweak(input, policy) {
+  const { readable, draftsDir } = policy ?? {};
+  if (!Array.isArray(readable) || (draftsDir !== null && typeof draftsDir !== "string")) {
+    return { decision: "deny", reason: "The Dream guard has no folders to hold this thread to." };
+  }
+  const tool = input?.tool_name;
+  const args = input?.tool_input ?? {};
+  let allowed = false;
+  if (tool === "Read") allowed = insideAny(args.file_path, readable);
+  if (tool === "Glob" || tool === "Grep") {
+    const base = args.path ?? input?.cwd;
+    const pattern = String((tool === "Glob" ? args.pattern : args.glob) ?? "");
+    // The folders before any wildcard may be links.
+    const named = pattern.split(/[*?[{]/)[0];
+    const start = typeof base === "string" ? path.join(base, named.slice(0, named.lastIndexOf("/") + 1)) : "";
+    allowed = insideAny(base, readable) && !path.isAbsolute(pattern) && !climbs(pattern) && insideAny(start, readable);
+  }
+  if (WRITE_TOOLS.includes(tool)) allowed = isDraft(args.file_path, draftsDir);
+  if (tool === "Bash") allowed = args.run_in_background !== true && args.dangerouslyDisableSandbox !== true && typeof args.command === "string" && TWEAK_COMMAND.test(args.command.trim());
+  return allowed
+    ? { decision: "allow", reason: "Part of looking at or tweaking the dry run." }
+    : { decision: "ask", reason: "Not part of tweaking this dry run, so it is for you to allow." };
+}
+
 function answer(decision, reason) {
   process.stdout.write(
     JSON.stringify({
@@ -315,13 +408,14 @@ function canaryFail() {
 
 function main() {
   if (process.argv[2] === "--canary-fail") return canaryFail();
+  const tweak = process.argv[2] === "--tweak";
   let result;
   let policy;
   let input;
   try {
-    policy = JSON.parse(readFileSync(process.argv[2], "utf8"));
+    policy = JSON.parse(readFileSync(process.argv[tweak ? 3 : 2], "utf8"));
     input = JSON.parse(readFileSync(0, "utf8"));
-    result = decide(input, policy);
+    result = tweak ? decideTweak(input, policy) : decide(input, policy);
     log(policy, input, result);
   } catch (error) {
     // Exit 2 blocks the call even if Claude Code cannot read the answer.
