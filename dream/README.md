@@ -195,33 +195,37 @@ that file meanwhile, you see its version before you replace it.
   anything. After a fix it says whether the warning cleared. A thread opened before a warning appeared does
   not start again: ask it to look, or archive it and press the button once more.
 - **You still decide.** The memory changes only when you press *Apply*; [what holds the agent to
-  that](#what-the-agent-can-do-by-itself) depends on which agent it is.
+  that](#what-the-agent-can-do-by-itself) is below.
 - **One thread per dry run.** Pressing the button again opens the same thread, until you archive or
   delete it; then it starts a new one.
 - **Applying or discarding archives it**, from the page or with `bb dream`, and bb then closes the pane that
   shows it; a pane showing something else stays. If it is still working, bb stops it about half a minute
   later. A refused Apply leaves it open, and so does Dream when other threads hang on it (one started under
   it, a side chat, a hidden helper), since archiving it would archive them too, or when it cannot tell. You can bring it back from bb's archived threads.
-- **It uses the agent, model and reasoning** you last used for a new thread in the project, but never its
-  *Auto* or *Full* permissions: it starts in *Accept edits*. It runs on the dream machine, in a folder of its own rather than the
-  checkout, so its sessions never count toward the project's next dream. It can read the checkout, the
+- **It always runs on Claude Code**, as dreams do, whatever agent the project's threads use. The model and
+  reasoning are the project's own when those threads use Claude Code, and otherwise the ones chosen for
+  dreams in Dream's settings. It starts in *Accept edits*, never in the project's *Auto* or *Full*. It runs on
+  the dream machine, in a folder of its own rather than the checkout, so its sessions never count toward the
+  project's next dream. It can read the checkout, the
   memory, its backups and the project's sessions.
 - **Only files the dream changed** can be tweaked, and only in the dry run the thread was opened for. Brought
   back after that one was applied or discarded, it is refused.
 
 ### What the agent can do by itself
 
-| | Claude Code | Another agent, such as Codex |
-| --- | --- | --- |
-| Reading the proposal, the memory, its backups, the sessions and the checkout; writing drafts; `bb dream proposal`, `edit-file`, `delete-file`, `revert-file` | Without asking | As its *Accept edits* mode has it |
-| Anything else, such as another command, a write in the memory folder, or Apply by any route | **Asks you**, even if your own settings allow it | As its *Accept edits* mode has it: Codex's sandbox refuses a write in the memory folder, but does **not** stop a command that asks bb to apply |
-| `bb dream apply`, `discard`, `restore`, `run` and `stop` | Refused by Dream | Refused by Dream |
+| | In the thread |
+| --- | --- |
+| Reading the proposal, the memory, its backups, the project's sessions and the checkout; writing drafts; `bb dream proposal`, `edit-file`, `delete-file`, `revert-file` | Without asking |
+| Anything else, such as another command, a write in the memory folder, or Apply by another route | **Asks you**, even if your own settings allow it |
+| Every other `bb dream` command, `apply`, `discard` and `restore` included | Refused by Dream |
 
-So with Claude Code, applying without you is prevented, as long as you leave the thread in *Accept edits*:
-in *Full*, Claude Code does not ask. With another agent, not applying through bb's other ways in is only
-an instruction it is given, because bb does not tell a plugin which thread such a call comes from.
-Dream does not open a thread with an agent that has no *Accept edits* mode, nor with Claude Code when
-your settings turn its hooks off, and says so.
+The asking is Claude Code's, through a hook in the thread's folder, which is why the thread always runs on
+Claude Code. It holds as long as you leave the thread in *Accept edits*: **switch it to *Full* and nothing is
+asked any more**, so the agent could then apply through bb or write in the memory folder, and only its
+instructions tell it not to.
+
+If Claude Code is not installed or not signed in on the dream machine, or your settings turn its hooks off,
+no thread opens, and Dream says why.
 
 ## Where its files are
 

@@ -84,8 +84,9 @@ async function start(change: (targetDir: string, runId: string) => void = dreame
   const threads = new Map<string, FakeThread>();
   const stopped: string[] = [];
   const faults = { archive: false, get: false };
-  /** The project's own defaults, and the modes its agent has. */
-  const agent = { providerId: "claude-code", permissionMode: "full", modes: ["accept-edits", "auto", "full"], known: true };
+  /** The project's own defaults, which its new threads start with; null when it has none. */
+  const projectDefaults = { value: { providerId: "claude-code", model: "claude-sonnet-5-6", reasoningLevel: "low", permissionMode: "full" } as Record<string, string> | null };
+  const claude = { status: "ready" as string | null };
   const hostCalls: Record<string, (input: never) => unknown> = {
     scan: () => host.scan(),
     activeRuns: () => ({ runs: host.activeRuns() }),
@@ -103,10 +104,12 @@ async function start(change: (targetDir: string, runId: string) => void = dreame
     agentSkillIds: ["dream", "dream-plugin"],
     sdk: {
       subscribe: () => () => undefined,
-      system: { config: async () => ({ primaryHostId: "host_1" }) as never },
+      system: {
+        config: async () => ({ primaryHostId: "host_1" }) as never,
+        providerStates: async () => ({ providers: [{ providerId: "codex", status: "ready" }, ...(claude.status === null ? [] : [{ providerId: "claude-code", status: claude.status }])] }) as never,
+      },
       hosts: { list: async () => [{ id: "host_1", name: "Studio" }, { id: "host_2", name: "Laptop" }] as never },
-      providers: { list: async () => [{ id: agent.providerId, displayName: "The Agent", capabilities: { permissionModes: agent.modes } }] as never },
-      projects: { defaultExecutionOptions: async () => (agent.known ? ({ providerId: agent.providerId, permissionMode: agent.permissionMode }) : null) as never, list: async () => [{ id: "proj_app", name: "app", kind: "standard", sources: [{ hostId: "host_1", path: checkout }] }] as never },
+      projects: { defaultExecutionOptions: async () => projectDefaults.value as never, list: async () => [{ id: "proj_app", name: "app", kind: "standard", sources: [{ hostId: "host_1", path: checkout }] }] as never },
       environments: { get: async () => ({ hostId: "host_1" }) as never },
       // Another machine has another file at the same path.
       files: { read: async ({ path: file, hostId }: { path: string; hostId?: string }) => ({ content: hostId === "host_1" ? readFileSync(file, "utf8") : `from ${hostId}\n`, contentEncoding: "utf8" }) as never },
@@ -152,7 +155,7 @@ async function start(change: (targetDir: string, runId: string) => void = dreame
   /** Writes a draft as the thread's agent would; answers the path it passes. */
   const draft = (threadId: string, name: string, text: string) => (write(path.join(workspaceOf(threadId), "drafts", name), text), path.join("drafts", name));
   const open = () => [...threads.values()].filter((thread) => !thread.archived).map((thread) => thread.id);
-  return { harness, host, project, stamp, dryRun, threads, stopped, faults, agent, open, tweak, proposal, cli, draft, workspaceOf };
+  return { harness, host, project, stamp, dryRun, threads, stopped, faults, projectDefaults, claude, open, tweak, proposal, cli, draft, workspaceOf };
 }
 
 describe("opening a thread to tweak a dry run", () => {
@@ -162,8 +165,9 @@ describe("opening a thread to tweak a dry run", () => {
     const args = context.threads.get(threadId)?.args as { input: Array<{ text: string; visibility?: string }>; environment: { workspace: { path: string } } } & Record<string, unknown>;
     expect(args).toMatchObject({ projectId: "proj_app", visibility: "visible", permissionMode: "accept-edits", environment: { type: "host", hostId: "host_1", workspace: { type: "unmanaged" } } });
     // The fake project's threads run with full permissions.
-    expect(context.agent.permissionMode).toBe("full");
-    for (const chosen of ["providerId", "model", "reasoningLevel", "parentThreadId"]) expect(args).not.toHaveProperty(chosen);
+    expect(context.projectDefaults.value?.permissionMode).toBe("full");
+    expect(args).toMatchObject({ providerId: "claude-code", model: "claude-sonnet-5-6", reasoningLevel: "low" });
+    expect(args).not.toHaveProperty("parentThreadId");
 
     // The owner sees one line; the agent gets the proposal, the commands and the limits beside it.
     const [message, brief] = args.input;
@@ -395,20 +399,29 @@ describe("the commands a tweak thread uses", () => {
 });
 
 describe("what a tweak thread is held to", () => {
-  it("does not open for an agent without a mode that asks, or when Claude Code would not run its hook", async () => {
+  it("runs on Claude Code whatever the project's threads use, with the model chosen for dreams when they use another agent", async () => {
     const context = await start();
-    context.agent.modes = ["full"];
-    await expect(context.tweak()).rejects.toThrow(/The Agent, .* has no permission mode that asks/);
-    context.agent.modes = ["accept-edits", "full"];
-    const settings = write(path.join(root, "home", ".claude", "settings.json"), '{"disableAllHooks": true}\n');
+    await context.harness.callRpc("setChoices", { model: "claude-opus-5-6", reasoningLevel: "medium" });
+    context.projectDefaults.value = { providerId: "codex", model: "gpt-6.3-astra", reasoningLevel: "ultra", permissionMode: "full" };
+    const started = { providerId: "claude-code", model: "claude-opus-5-6", reasoningLevel: "medium", permissionMode: "accept-edits" };
+    const thread = await context.tweak();
+    expect(context.threads.get(thread)?.args).toMatchObject(started);
+    // Nor has a project that never had a thread any default.
+    (context.threads.get(thread) as FakeThread).archived = true;
+    context.projectDefaults.value = null;
+    expect(context.threads.get(await context.tweak())?.args).toMatchObject(started);
+  });
+
+  it("does not open without Claude Code, signed in and with its hooks on, and says which", async () => {
+    const context = await start();
+    for (const [status, line] of [[null, /Claude Code, which is not available/], ["not_installed", /is not available/], ["unauthenticated", /is not signed in/], ["expired", /is not signed in/], ["unsupported_version", /is too old/]] as const) {
+      context.claude.status = status;
+      await expect(context.tweak()).rejects.toThrow(line);
+    }
+    context.claude.status = "ready";
+    write(path.join(root, "home", ".claude", "settings.json"), '{"disableAllHooks": true}\n');
     await expect(context.tweak()).rejects.toThrow(/would not run the hook .* disableAllHooks/);
-    context.agent.known = false;
-    await expect(context.tweak()).rejects.toThrow(/would not run the hook/);
     expect(context.threads.size).toBe(0);
-    // Another agent does not use Claude Code's hooks: it starts in the mode that asks.
-    Object.assign(context.agent, { known: true, providerId: "codex" });
-    expect(context.threads.get(await context.tweak())?.args).toMatchObject({ permissionMode: "accept-edits" });
-    rmSync(settings);
   });
 
   it("runs the guard on every tool call, blocking when it cannot run", async () => {

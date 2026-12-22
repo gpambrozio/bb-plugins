@@ -28,4 +28,4 @@ The Dream page, whose sidebar entry counts the dry runs waiting for you, lists e
 
 ## Costs and requirements
 
-Each dream is one model run on your Claude Code account; Opus 5.5 at high reasoning to start with. A thread opened to change a dry run uses the project's usual agent and model. Needs bb 0.49 or newer, Claude Code signed in on the dream machine, and macOS or Linux.
+Each dream is one model run on your Claude Code account; Opus 5.5 at high reasoning to start with. A thread opened to change a dry run also runs on Claude Code. Needs bb 0.49 or newer, Claude Code signed in on the dream machine, and macOS or Linux.

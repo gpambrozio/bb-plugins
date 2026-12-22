@@ -25,6 +25,8 @@ export const RUN_METADATA_KEY = "dreamRunId";
 const OPERATOR_SKILL = "dream-plugin";
 
 /** bb's built-in Push notifications plugin, and its send method (bb 0.48.1). */
+/** The provider of every thread Dream starts: its hooks are what holds them to their limits. */
+const CLAUDE_CODE = "claude-code";
 const PUSH_PLUGIN_ID = "push-notifications";
 const PushSentSchema = z.object({ ok: z.literal(true), channels: z.array(z.string()) });
 
@@ -223,7 +225,7 @@ export default async function plugin(bb: BbPluginApi) {
           projectId: request.projectId,
           title: `Dream: ${request.projectName}`,
           prompt: request.prompt,
-          providerId: "claude-code",
+          providerId: CLAUDE_CODE,
           model: request.model,
           reasoningLevel: request.reasoningLevel,
           permissionMode: "accept-edits",
@@ -260,16 +262,27 @@ export default async function plugin(bb: BbPluginApi) {
       listOpen: () => openDreamThreads(tweakThreads),
       findTweaks: (projectId, stamp) => findTweakThreads(tweakThreads, projectId, stamp),
       archivedWith: async (threadId) => (await archivedWith(bb.sdk.threads, threadId, isNotFound)).length,
-      agentOf: async (projectId, hostId) => {
-        const defaults = await bb.sdk.projects.defaultExecutionOptions({ projectId });
-        if (defaults === null) return null;
-        const provider = (await bb.sdk.providers.list({ hostId })).find((entry) => entry.id === defaults.providerId);
-        return provider === undefined ? null : { id: provider.id, name: provider.displayName, asks: provider.capabilities.permissionModes.includes("accept-edits") };
+      claudeCodeProblem: async (hostId) => {
+        const state = (await bb.sdk.system.providerStates({ hostId })).providers.find((entry) => entry.providerId === CLAUDE_CODE);
+        switch (state?.status) {
+          case undefined:
+          case "not_installed":
+            return "is not available";
+          case "unauthenticated":
+          case "expired":
+            return "is not signed in";
+          case "unsupported_version":
+            return "is too old for bb";
+          default:
+            return null;
+        }
       },
-      // No provider, model or reasoning: bb takes the project's own defaults, as for any new thread there.
-      // The permission mode is not the project's: full and auto run what the agent likes without asking, and
-      // Claude Code then ignores the workspace hook's "ask" (seen in bb 0.52). bb refuses a provider without
-      // this mode, before the thread starts.
+      projectModel: async (projectId) => {
+        const defaults = await bb.sdk.projects.defaultExecutionOptions({ projectId });
+        return defaults?.providerId === CLAUDE_CODE ? { model: defaults.model, reasoningLevel: defaults.reasoningLevel } : null;
+      },
+      // Never the project's permission mode: full and auto run what the agent likes without asking, and
+      // Claude Code then ignores the workspace hook's "ask" (seen in bb 0.52).
       spawnTweak: async (request) => {
         const thread = await bb.sdk.threads.spawn({
           projectId: request.projectId,
@@ -279,6 +292,9 @@ export default async function plugin(bb: BbPluginApi) {
             { type: "text", text: request.brief, visibility: "agent-only", mentions: [] },
           ],
           visibility: "visible",
+          providerId: CLAUDE_CODE,
+          model: request.model,
+          reasoningLevel: request.reasoningLevel,
           permissionMode: "accept-edits",
           environment: { type: "host", hostId: request.hostId, workspace: { type: "unmanaged", path: request.workspace } },
           pluginMetadata: { [TWEAK_METADATA_KEY]: request.stamp },

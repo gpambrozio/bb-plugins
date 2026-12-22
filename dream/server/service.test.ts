@@ -272,7 +272,8 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
         const thread = threads.get(threadId);
         if (thread) thread.archived = true;
       },
-      agentOf: async () => null,
+      claudeCodeProblem: async () => null,
+      projectModel: async () => null,
       findTweaks: async () => [],
       archivedWith: async () => 0,
       spawnTweak: async () => {

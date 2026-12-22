@@ -134,6 +134,8 @@ export interface TweakRequest {
   hostId: string;
   workspace: string;
   stamp: string;
+  model: string;
+  reasoningLevel: string;
   /** The first message as the owner sees it, and what the agent alone is told with it. */
   message: string;
   brief: string;
@@ -168,8 +170,10 @@ export interface DreamPorts {
     findTweaks(projectId: string, stamp: string): Promise<string[]>;
     /** How many other threads bb would archive with this one (its children, say). */
     archivedWith(threadId: string): Promise<number>;
-    /** The agent a new thread of the project gets, and whether it has a permission mode that asks; null when bb does not say. */
-    agentOf(projectId: string, hostId: string): Promise<{ id: string; name: string; asks: boolean } | null>;
+    /** Why Claude Code cannot run on the machine, in a few words, or null when bb knows of nothing. */
+    claudeCodeProblem(hostId: string): Promise<string | null>;
+    /** The model and reasoning of the project's new threads, when those are Claude Code's; null otherwise. */
+    projectModel(projectId: string): Promise<{ model: string; reasoningLevel: string } | null>;
     spawnTweak(request: TweakRequest): Promise<string>;
   };
   kv: KvLike;
@@ -764,13 +768,13 @@ export function createDreamService(ports: DreamPorts) {
     const { workspace, draftsDir, proposal, sources, guardBlockers } = await ports.host.prepareTweak(hostId, { project, stamp });
     const [existing] = await ports.threads.findTweaks(projectId, stamp);
     if (existing !== undefined) return { threadId: existing };
-    const agent = await ports.threads.agentOf(projectId, hostId);
-    if (agent?.asks === false) {
-      throw new DreamError(`${agent.name}, the agent ${project.name}'s threads use, has no permission mode that asks before acting, so Dream does not open a thread with it. Start a thread in the project with another agent, then try again.`);
-    }
-    if ((agent === null || agent.id === "claude-code") && guardBlockers.length > 0) {
+    // Always Claude Code, whatever the project's threads use: only it runs the hook that asks the owner.
+    const problem = await ports.threads.claudeCodeProblem(hostId);
+    if (problem !== null) throw new DreamError(`This thread runs on Claude Code, which ${problem} on the dream machine.`);
+    if (guardBlockers.length > 0) {
       throw new DreamError(`Claude Code would not run the hook that holds this thread to its dry run, so Dream does not open one: ${guardBlockers.join("; ")}.`);
     }
+    const { model, reasoningLevel } = (await ports.threads.projectModel(projectId)) ?? (await ports.config()).choices;
     const about = { projectId, projectName: project.name, checkout: project.checkout, draftsDir, proposal, sources };
     const threadId = await ports.threads.spawnTweak({
       projectId,
@@ -778,6 +782,8 @@ export function createDreamService(ports: DreamPorts) {
       hostId,
       workspace,
       stamp,
+      model,
+      reasoningLevel,
       message: tweakMessage(about),
       brief: tweakBrief(about),
     });

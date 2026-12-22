@@ -286,14 +286,14 @@ agent's tweaks too, and there is no second way in.
   is **ignored in full**. Hence `permissionMode: "accept-edits"` in `spawnTweak`, whatever the project's is. The
   look before the first message must stay within that list, or the greeting waits at a prompt; the brief
   names it. Claude Code's REPL tool is not hooked itself, but every command and file call in it is.
-- **It is not a sandbox, and only Claude Code has the hook.** Codex in accept-edits runs commands in its own
-  sandbox: seen live, a write in a home folder was refused, while `bb plugin rpc call dream apply` ran and
-  applied without asking. bb gives an RPC handler no calling thread (`experimental_caller` is `plugin` or `client`),
-  so Dream cannot refuse it there. The README's table says what is enforced and what is only told; keep it true.
-  `openTweak` refuses an agent without accept-edits, and Claude Code when `hookBlockers` sees its hooks off.
-- **The spawn names no provider, model or reasoning**, so bb uses the project's defaults:
-  what the last thread started in bb's app there used. A plugin's spawn never changes those defaults (bb
-  0.52, `shouldRememberProjectExecutionDefaults`).
+- **It always runs on Claude Code**, whatever the project's threads use (the owner's decision), since only it has
+  the hook. bb gives an RPC handler no calling thread (`experimental_caller` is `plugin` or `client`), so Dream
+  cannot refuse Apply there itself: Codex in accept-edits applied that way without asking, seen live. The model
+  and reasoning are the project's defaults when those are Claude Code's, else the ones chosen for dreams. A
+  plugin's spawn never changes the project's defaults (bb 0.52, `shouldRememberProjectExecutionDefaults`).
+  `openTweak` refuses when bb says Claude Code is missing, signed out or too old on the dream machine
+  (`system.providerStates`; `unknown` goes ahead), or when `hookBlockers` sees its hooks off. The README's table
+  says what is enforced; keep it true.
 - **The CLI holds a tweak thread to its own dry run** (`dryRunOf`): the four commands work for the project and
   stamp in its metadata only, which is also the default, and are refused once that dry run is done; every
   other `bb dream` command is refused. A draft comes from its own drafts folder on the dream machine
