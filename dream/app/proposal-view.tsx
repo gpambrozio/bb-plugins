@@ -231,7 +231,11 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
   }
 
   useEffect(load, [load]);
-  useRealtime(DREAM_CHANGED, () => load());
+  // While Apply or Discard runs, the change announced is its own, and the dry run no longer waits to be read.
+  const finishing = useRef(false);
+  useRealtime(DREAM_CHANGED, () => {
+    if (!finishing.current) load();
+  });
   // Announcements sent while the link was down are lost.
   const connection = useRealtimeConnectionState();
   const wasConnected = useRef(true);
@@ -273,11 +277,13 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
 
   async function act(label: string, work: () => Promise<string>) {
     setWorking(true);
+    finishing.current = true;
     try {
       toast.success(await work());
       onChanged();
       onClose();
     } catch (caught) {
+      finishing.current = false;
       toast.error(`${label}: ${errorText(caught)}`);
       load();
     } finally {

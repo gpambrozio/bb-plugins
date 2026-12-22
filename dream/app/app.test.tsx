@@ -416,6 +416,21 @@ describe("editing a dry run before applying it", () => {
     await waitFor(() => expect(fake.calls).toEqual([{ path: "MEMORY.md", edit: { kind: "edited", text: "half a sen" } }]));
   });
 
+  it("does not read the dry run again on the announcement of its own Apply, since it no longer waits", async () => {
+    const fake = server();
+    let finish: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => (finish = resolve));
+    const apply = fake.rpc.apply;
+    const view = await open({ ...fake.rpc, apply: async (input) => (await answered, apply(input)) });
+    const before = fake.loads.length;
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await view.emitRealtime(DREAM_CHANGED, { at: 1 });
+    expect(fake.loads).toHaveLength(before);
+    finish();
+    await waitFor(() => expect(fake.applied).toHaveLength(1));
+    expect(fake.loads).toHaveLength(before);
+  });
+
   it("reads the proposal again after the realtime link was down, when announcements are lost", async () => {
     const fake = server();
     const view = await open(fake.rpc);
