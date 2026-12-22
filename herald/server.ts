@@ -27,7 +27,7 @@ import { customCommandSeed, sentenceSettingsOf, SETTINGS } from "./shared/settin
 import { MUTE_CHANNEL } from "./shared/mute";
 import { CHOICES_CHANNEL, effectiveChoice, type ChoiceOption } from "./shared/thread-choice";
 import { ClosedThreadError, heraldCli, UnknownThreadError, type ThreadChoiceReport } from "./server/cli";
-import { bbEvents, bbLiveness, bbNames, bbPush, bbThreadChoices, bbTimeline } from "./server/bb-ports";
+import { bbEvents, bbLiveness, bbNames, bbPhoneAlerts, bbPush, bbThreadChoices, bbTimeline } from "./server/bb-ports";
 import { SentenceHistory } from "./server/history";
 import { createHooks, type HeraldConfig } from "./server/hooks";
 import { kvBackend } from "./server/kv-backend";
@@ -36,6 +36,7 @@ import { GlobalMute } from "./server/mute";
 import { BackgroundPlacement, placementRunOf, withMessageSeqs } from "./server/open-at";
 import { placeSentences } from "./server/placement";
 import type { EventsPort, LivenessPort, NamesPort, PushPort, TimelinePort } from "./server/ports";
+import { PhoneAlerts } from "./server/phone-alerts";
 import { PushTakeover } from "./server/push";
 import { withNames } from "./server/recent";
 import { announceDrained, onOtherDrained } from "./server/reload-signal";
@@ -392,6 +393,14 @@ export default async function plugin(bb: BbPluginApi) {
     }),
   );
 
+  const phoneAlerts = new PhoneAlerts(
+    {
+      registered: async () => bbPhoneAlerts(bb.sdk, bb.pluginId).registered(),
+      text: (text, signal) => bbPhoneAlerts(bb.sdk, bb.pluginId).text(text, signal),
+      skip: (threadId, signal) => bbPhoneAlerts(bb.sdk, bb.pluginId).skip(threadId, signal),
+    },
+    bb.log,
+  );
   const hooks = createHooks({
     store,
     readConfig,
@@ -408,6 +417,7 @@ export default async function plugin(bb: BbPluginApi) {
     writeSentence: (command, prompt, reply, signal) => writer.write(command, prompt, reply, signal),
     remember,
     push,
+    phoneAlerts,
     log: bb.log,
   });
 
@@ -508,6 +518,7 @@ export default async function plugin(bb: BbPluginApi) {
     "hooks.begin": ({ hostId, runId }, ctx) => speechHooks.begin(hostId, runId, callerSignal(ctx)),
     "hooks.renew": async ({ hostId, runId }) => ({ open: await speechHooks.renew(hostId, runId) }),
     "hooks.end": ({ hostId, runId }) => speechHooks.end(hostId, runId),
+    registered: () => null,
     log: ({ level, message }) => {
       bb.log[level](`app: ${message}`);
       return null;
@@ -536,6 +547,7 @@ export default async function plugin(bb: BbPluginApi) {
     // level Herald muted is given back — bb has no separate hook for a
     // disable or a removal, and a reload takes them over again lazily.
     await owedPushes;
+    phoneAlerts.close();
     await push.close();
     await store.shutdown();
     await placement.dispose();

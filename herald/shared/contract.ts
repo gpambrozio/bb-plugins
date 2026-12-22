@@ -97,6 +97,14 @@ export const rpcContract = defineRpcContract({
     output: PushStatusSchema,
   },
   /**
+   * Herald's call to itself: it answers only while bb hands this plugin
+   * thread events, for the phone app's alerts (AGENTS.md).
+   */
+  registered: {
+    input: z.object({}),
+    output: z.null(),
+  },
+  /**
    * A line from the app for `bb plugin logs herald`: the announcer says here
    * what it spoke and why it stayed quiet, since the app's console is out of
    * reach on most clients.

@@ -39,7 +39,9 @@ Herald adds a sentence to be heard, speech on every client, and one list of what
 run together. Or switch on Send Herald's sentences as push notifications: for every thread Herald
 announces, it mutes bb's notifications for that thread and sends the same ones itself, with its sentence
 as the text; a tap opens the thread. Turning it off, or setting a thread to Silent, gives bb its
-notifications back. Off by default; needs bb 0.48.1 with its Push notifications plugin on.
+notifications back. Off by default; needs bb 0.48.1 with its Push notifications plugin on. The bb
+shell iPhone app's finished and failed alerts can show the sentence too, if ready in time, with
+that app's bridge plugin (0.9.6 or newer).
 
 ## What it needs
 

@@ -22,6 +22,7 @@ what still holds and says what bb changed. The repo root `AGENTS.md` covers what
 | `server/recent.ts` | The page's history: each merged sentence named by its thread and project, looked up when the page reads. |
 | `server/thread-choices.ts` | Each thread's choice from bb's thread menu: its own from Herald's thread metadata, and the nearest ancestor's, in one batched read each. |
 | `server/push.ts` | *Send Herald's sentences as push notifications*: taking a thread's bb notification level over, giving it back, and which events Herald then sends. |
+| `server/phone-alerts.ts` | The bb shell app's own alerts: Herald's sentence for one, or a quiet turn's skip, through its bridge plugin, fire and forget; and the one log line per call when there is none. |
 | `server/liveness.ts` | Asks bb whether each entry's thread still exists before the list goes out; gone ones are removed. |
 | `server/timeline.ts` | Pure text: what an interaction asks, the user's last prompt, the spoken sentence. |
 | `server/say.ts` | `say` on the bb server's Mac, driven for its voices: text in on stdin, a WAV out, bytes back. |
@@ -539,6 +540,52 @@ a level. `server/push.ts` holds the logic; what must stay true:
   `/threads/<id>` from the push data (checked in bb's source at desktop-v0.48.1).
 - **Off costs nothing.** With the switch off and no record on the thread, a decision reads only kv;
   `server.test.ts` checks no `plugins.*` call is made.
+
+## The phone app's alerts
+
+The owner's iPhone app, bb shell, sends its own alerts (with Reply) from its bridge plugin,
+`bb-shell-bridge`. From 0.9.6 a plugin may supply a finished or failed turn's text through its
+`alerts.text` RPC, and from 0.9.7 have a finished turn's alert dropped through `alerts.skip`; the contract is
+that plugin's README, "Supplying an alert's text" (gpambrozio/bb-shell-ios). `pushWhen` in
+`server/hooks.ts` supplies the sentence at the one place a notification goes out, and `sendOwed` skips the
+alert at the one place a quiet turn's is let go. What must stay true:
+
+- **A text is exactly what Herald notifies.** Same decision (`owes`), same sentence, for `finished` and
+  `error` only. Nothing for a thread bb would not have notified. The bridge does
+  not know why nothing came: on a thread whose bb level is muted it waits 45 s, then shows the agent's own
+  words. It has its own setting for child threads, so a child Herald muted whose finished turns bb would not
+  notify is alerted late and unsummarised, unless the tool kept the turn quiet.
+- **A skip is only the tool's own choice of silence**: a finished turn that lands `quiet` or `written`, with
+  the push switch on as the turn ended. It does not ask `owes`, since the phone app alerts by its own
+  settings, not bb's level. A tool that failed or timed
+  out, a failed turn, a question and an approval are never skipped: `pushSentence` answers null for none of
+  them.
+- **Both are decided as the turn ends, not as the sentence lands.** A skip follows the switch as Herald read
+  it for that turn; a text follows the notification owed then. So switching off does not recall what is under
+  way: a turn whose sentence is still being written gets its text or its skip, even once the levels are given
+  back. A turn that ends after the switch-off is never skipped, and gets a text only if bb was still muted for
+  it (the give-back waits for three quiet seconds, or longer when it fails).
+- **The mute is part of the contract.** The bridge waits for a slow sentence only where bb's own push for
+  the event is silenced on the thread or above it, which `server/push.ts` does. Change the muting and
+  model-written sentences come too late for the alert, which otherwise goes after two seconds.
+- **Only while the event is the thread's newest** (`newestArrival`). The bridge matches a text to an alert by
+  thread, kind and time, so an earlier turn's sentence landing after a newer turn ended would show on the
+  newer one's alert. A new turn, a newer event or an archive therefore drops it, and a skip likewise; the notification
+  still goes to `push.send`, which judges news itself.
+- **Neither, once Herald may be missing events** (`tellPhone`). To turn a plugin off or remove it, bb 0.52
+  first stops its events, then waits for its host workers (Herald's after-speaking hook may take three
+  seconds), and only then runs its dispose hook; its calls work throughout. So before each call Herald calls
+  its own `registered` RPC, which bb finds in the list it delivers events from: no answer, no call. From the
+  dispose hook on, it makes none. The notifications it owes still go out; the phone's alert falls back to
+  the agent's words.
+- **A late call needs no cutoff.** The bridge waits its 45 s after gathering events for two, so the plain
+  sentence of a writer that ran out its own 45 s can still be in time. Once the alert has gone, bridge 0.9.7
+  ignores a text or a skip and does not keep it for the next turn.
+- **Never in the way.** The call is not awaited, by the notification or by the unload, is made once per event
+  (the outbox's retries are bb's notification only) and is given up after `PHONE_ALERTS_TIMEOUT_MS`. A server
+  without the bridge is the normal case: one info line per load for each of the two calls until it works,
+  counted apart because bridge 0.9.6 takes a text and refuses a skip. The line has the error's status or
+  name only, since its message could quote the sentence.
 
 ## Turn ends: repeats, silence, interruptions
 
