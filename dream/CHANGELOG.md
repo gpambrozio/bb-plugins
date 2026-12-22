@@ -12,23 +12,32 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Tweak a dry run by talking to an agent.** A waiting dry run has a new button, *Tweak in a thread*, on
   its project card and on *View changes*. It opens a bb thread beside the page, where the agent sums up what
   the dream would change and asks what you want different. Ask in your own words, and each change shows on
-  the page at once. The agent cannot apply or discard the dry run: you still press *Apply* or *Discard*.
+  the page at once. You still press *Apply* or *Discard*.
+- **What the agent may do without asking you is limited.** With Claude Code, it reads what the dry run is
+  about, writes drafts and changes the dry run; anything else, such as writing in the memory folder or
+  applying, stops and asks you. This holds while the thread stays in *Accept edits*, where it always starts,
+  even if the project's threads run with full permissions. With another agent, such as Codex, that agent's
+  own *Accept edits* limits apply, and not to apply the dry run through bb is only an instruction.
+  `bb dream apply`, `discard` and `restore` are refused in the thread with any agent. If the agent has no
+  *Accept edits* mode, no thread opens.
 - **The agent looks into the dry run's warnings first.** When *View changes* shows a warning, such as a link
   to a memory file that would be gone, the thread starts with it: the agent finds out what caused it, and its
   first message explains it and recommends a fix. It changes nothing until you agree, and then says whether
   the warning cleared.
 - **The same thread each time.** Pressing the button again while the dry run waits goes back to its thread;
-  if you archived or deleted it, a new one starts. The thread uses the agent, model and permissions of a new
+  if you archived or deleted it, a new one starts. The thread uses the agent and model of a new
   thread in that project, and does not count toward the project's next dream.
 - **The thread goes when the dry run does.** Applying or discarding a dry run archives the thread you opened
-  from it, and closes it beside the page. A thread that has threads of its own under it stays open.
+  from it, and closes it beside the page. A thread that other threads hang on stays open.
+- **Going back to 0.2.0** closes any open thread of this kind within a minute. Finish and archive them first;
+  the dry run and the changes made to it stay.
 - **New commands** to look at a waiting dry run and change it from a shell or an agent:
   `bb dream proposal`, `edit-file`, `delete-file` and `revert-file`.
 
 ### Changed
 
-- *View changes* updates by itself when the dry run is changed elsewhere, without losing the text you are
-  editing. If the file you are editing changed meanwhile, you see the other version before you replace it.
+- *View changes* updates by itself when the dry run is changed elsewhere, or a session changes a memory file
+  it is about, without losing the text you are editing. If the file you are editing changed meanwhile, you see the other version before you replace it.
 - Files changed before applying are marked *Edited in review* and *Deleted in review*, and the history words
   it the same way, since the change may be yours or an agent's.
 - *View changes* has its own address, so reloading the page or going back returns to it.

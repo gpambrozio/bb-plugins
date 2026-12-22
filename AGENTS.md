@@ -398,6 +398,11 @@ What a port only learns by running it:
   bb keeps the executable a thread attached with until the thread stops, and contributes nothing when the
   resolver throws or takes over five seconds: answer from memory, and never change a thread's answer
   (`code-mode/AGENTS.md`).
+- **A plugin RPC does not know which thread called it.** `experimental_caller` is `plugin` or `client`, though a
+  CLI call carries `BB_THREAD_ID`: an agent with a shell reaches every RPC with `bb plugin rpc call`, and the
+  handler cannot tell it from the page (bb 0.52). For Claude Code, a PreToolUse hook in the thread's folder that
+  answers `ask` puts such a call to the user, over their own allow rules, in `accept-edits`; in `full` the
+  `ask` is ignored. Codex in `accept-edits` runs it without asking (`dream/AGENTS.md`).
 - **`useComposer().setInputLock(true)` does not stop a send.** It makes the editor read-only, which stops
   typing and Enter, but bb's Send button and Send-options menu still submit (bb 0.50.1, checked live). To
   hold a send, also swallow the composer form's pointer, click, key and submit events in the capture phase

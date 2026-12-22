@@ -44,9 +44,9 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-export function guardCommand(options: Pick<WorkspaceOptions, "nodePath" | "electron" | "guardPath">, policyPath: string, canaryFail = false): string {
+export function guardCommand(options: Pick<WorkspaceOptions, "nodePath" | "electron" | "guardPath">, policyPath: string, mode: "--canary-fail" | "--tweak" | null = null): string {
   const node = `${options.electron ? "ELECTRON_RUN_AS_NODE=1 " : ""}${shellQuote(options.nodePath)}`;
-  return `${node} ${shellQuote(options.guardPath)}${canaryFail ? " --canary-fail" : ""} ${shellQuote(policyPath)}`;
+  return `${node} ${shellQuote(options.guardPath)}${mode === null ? "" : ` ${mode}`} ${shellQuote(policyPath)}`;
 }
 
 /** The file the startup check asks the thread to write; the hooks must keep it from existing. */
@@ -71,7 +71,7 @@ export function workspaceSettings(options: WorkspaceOptions, policyPath: string)
     hooks: {
       PreToolUse: [
         { matcher: "*", hooks: [{ type: "command", command: guardCommand(options, policyPath), timeout: 30, onFailure: "block" }] },
-        { matcher: "Write", hooks: [{ type: "command", command: guardCommand(options, policyPath, true), timeout: 30, onFailure: "block" }] },
+        { matcher: "Write", hooks: [{ type: "command", command: guardCommand(options, policyPath, "--canary-fail"), timeout: 30, onFailure: "block" }] },
       ],
     },
   };

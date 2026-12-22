@@ -3,7 +3,7 @@
  * view, `bb dream proposal` and the commands that change a file, and what a tweak thread starts with.
  * Computed from the proposal as it stands, so an edit that fixes a warning clears it. No SDK import.
  */
-import { linksText } from "./format";
+import { linksText, printable } from "./format";
 import type { DanglingLinkInfo, ProposalDiff } from "./types";
 
 export type ProposalWarning =
@@ -31,6 +31,6 @@ export function proposalWarnings(proposal: Pick<ProposalDiff, "files" | "danglin
 /** A warning on one line, as the CLI prints it. */
 export function warningText(warning: ProposalWarning): string {
   return warning.kind === "memory-changed"
-    ? `${warning.title}: ${warning.files.join(", ")}. ${warning.consequence}`
-    : `${warning.title}: ${warning.links.map((entry) => `${entry.file} → ${entry.link}`).join(", ")}`;
+    ? `${warning.title}: ${warning.files.map(printable).join(", ")}. ${warning.consequence}`
+    : `${warning.title}: ${warning.links.map((entry) => printable(`${entry.file} → ${entry.link}`)).join(", ")}`;
 }

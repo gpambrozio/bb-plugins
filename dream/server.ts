@@ -13,6 +13,7 @@ import { DEFAULT_THRESHOLDS } from "./shared/gate";
 import { hostContract } from "./shared/host-contract";
 import { isClock } from "./shared/window";
 import { dreamCli } from "./server/cli";
+import { archivedWith } from "./server/dependents";
 import { createDreamService, type DreamConfig, type ThreadState } from "./server/service";
 import { findTweakThreads, openDreamThreads, TWEAK_METADATA_KEY, type TweakThreadsApi } from "./server/tweak";
 
@@ -150,21 +151,31 @@ export default async function plugin(bb: BbPluginApi) {
     metadata: async (threadIds) => (await bb.sdk.threads.experimental_listPluginMetadata({ threadIds })).threads,
   };
 
-  /** Whether a `bb dream` caller is a tweak thread; false for a thread bb does not know. */
-  async function isTweakThread(threadId: string): Promise<boolean> {
+  /** The dry run a `bb dream` caller was opened to tweak; null for any other thread, or one bb does not know. */
+  async function tweakOf(threadId: string): Promise<{ projectId: string; stamp: string } | null> {
     try {
-      return typeof (await bb.sdk.threads.getPluginMetadata({ threadId }))[TWEAK_METADATA_KEY] === "string";
+      const stamp = (await bb.sdk.threads.getPluginMetadata({ threadId }))[TWEAK_METADATA_KEY];
+      return typeof stamp === "string" ? { projectId: (await bb.sdk.threads.get({ threadId })).projectId, stamp } : null;
     } catch (error) {
-      if (isNotFound(error)) return false;
+      if (isNotFound(error)) return null;
       throw error;
     }
   }
 
-  /** A UTF-8 text file on the machine the calling thread runs on (the bb server's, outside a thread). */
-  async function readText(path: string, threadId: string | undefined): Promise<string> {
-    const environmentId = threadId === undefined ? null : (await bb.sdk.threads.get({ threadId })).environmentId;
-    const hostId = environmentId === null ? null : (await bb.sdk.environments.get({ environmentId })).hostId;
-    const result = await bb.sdk.files.read({ path, ...(hostId === null ? {} : { hostId }) });
+  /** A UTF-8 text file on the named machine, or else on the one the calling thread runs on. */
+  async function readText(path: string, threadId: string | undefined, machine: string | undefined): Promise<string> {
+    let hostId: string | null = null;
+    if (machine !== undefined) {
+      const named = (await bb.sdk.hosts.list()).filter((entry) => entry.id === machine || entry.name === machine);
+      if (named.length !== 1) throw new Error(`${named.length === 0 ? "No" : "More than one"} machine is called ${machine}.`);
+      hostId = named[0].id;
+    } else if (threadId !== undefined) {
+      const { environmentId } = await bb.sdk.threads.get({ threadId });
+      hostId = environmentId === null ? null : (await bb.sdk.environments.get({ environmentId })).hostId;
+    }
+    // Never a guess: the same path on another machine would quietly be another text.
+    if (hostId === null) throw new Error("Say which machine --from is on, with --machine <name>.");
+    const result = await bb.sdk.files.read({ path, hostId });
     if (result.contentEncoding !== "utf8") throw new Error(`${path} is not UTF-8 text.`);
     return result.content;
   }
@@ -202,6 +213,7 @@ export default async function plugin(bb: BbPluginApi) {
       proposalDiff: (hostId, input) => host.call("proposalDiff", plain(input), { hostId }),
       editProposal: (hostId, input) => host.call("editProposal", input, { hostId }),
       prepareTweak: (hostId, input) => host.call("prepareTweak", input, { hostId }),
+      readDraft: async (hostId, input) => (await host.call("readDraft", input, { hostId })).text,
       activeRuns: (hostId) => host.call("activeRuns", {}, { hostId }),
       waiting: (hostId) => host.call("waiting", {}, { hostId }),
     },
@@ -247,10 +259,17 @@ export default async function plugin(bb: BbPluginApi) {
       },
       listOpen: () => openDreamThreads(tweakThreads),
       findTweaks: (projectId, stamp) => findTweakThreads(tweakThreads, projectId, stamp),
-      archivedWith: async (threadId) =>
-        (await bb.sdk.threads.experimental_listCascade({ threadIds: [threadId], action: "archive" })).threads.flatMap((entry) => entry.cascadeThreadIds).filter((id) => id !== threadId).length,
-      // No provider, model, reasoning or permission mode: bb takes the project's own defaults, as for any
-      // new thread there. The dream's model and its limits are for a thread nobody watches.
+      archivedWith: async (threadId) => (await archivedWith(bb.sdk.threads, threadId, isNotFound)).length,
+      agentOf: async (projectId, hostId) => {
+        const defaults = await bb.sdk.projects.defaultExecutionOptions({ projectId });
+        if (defaults === null) return null;
+        const provider = (await bb.sdk.providers.list({ hostId })).find((entry) => entry.id === defaults.providerId);
+        return provider === undefined ? null : { id: provider.id, name: provider.displayName, asks: provider.capabilities.permissionModes.includes("accept-edits") };
+      },
+      // No provider, model or reasoning: bb takes the project's own defaults, as for any new thread there.
+      // The permission mode is not the project's: full and auto run what the agent likes without asking, and
+      // Claude Code then ignores the workspace hook's "ask" (seen in bb 0.52). bb refuses a provider without
+      // this mode, before the thread starts.
       spawnTweak: async (request) => {
         const thread = await bb.sdk.threads.spawn({
           projectId: request.projectId,
@@ -260,6 +279,7 @@ export default async function plugin(bb: BbPluginApi) {
             { type: "text", text: request.brief, visibility: "agent-only", mentions: [] },
           ],
           visibility: "visible",
+          permissionMode: "accept-edits",
           environment: { type: "host", hostId: request.hostId, workspace: { type: "unmanaged", path: request.workspace } },
           pluginMetadata: { [TWEAK_METADATA_KEY]: request.stamp },
         });
@@ -310,7 +330,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
 
-  bb.cli.register(dreamCli(service, { isTweakThread, readText }));
+  bb.cli.register(dreamCli(service, { tweakOf, readText }));
 
   // A dream thread gets no plugin tools and no skills; every other thread gets the operator skill.
   bb.agents.configure((context) => {

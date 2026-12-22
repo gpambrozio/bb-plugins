@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RpcContract } from "../shared/contract";
 import { DREAM_CHANGED, type Overview, type RunRecord } from "../shared/contract-types";
 
-const REFRESH_MS = 30_000;
+export const REFRESH_MS = 30_000;
 
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

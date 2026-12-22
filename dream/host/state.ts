@@ -14,7 +14,7 @@
  * folder, so it is `<platform cache>/bb-dream/workspaces/<project id>/` (host/workspace-root.ts). The
  * copy of a project's code a dream reads is beside it, in `<platform cache>/bb-dream/code/<project id>/`
  * (host/code.ts), and so is the folder of a thread that tweaks a dry run, in
- * `<platform cache>/bb-dream/tweaks/<project id>/` (host/tweak-workspace.ts).
+ * `<platform cache>/bb-dream/tweaks/<project id>/<stamp>/` (host/tweak-workspace.ts).
  *
  * Folders are named by bb project id, which a rename does not change.
  */
@@ -31,8 +31,9 @@ export interface DataPaths {
   workspace(projectId: string): string;
   /** Where exports of the project's default branch go, one commit at a time. */
   code(projectId: string): string;
-  /** Where a thread that tweaks the project's dry run works. */
-  tweaks(projectId: string): string;
+  /** The cache folder that holds all of those, and the project's folder name in it. */
+  cache: string;
+  folder(projectId: string): string;
   backups(projectId: string): string;
   proposals(projectId: string): string;
   /** The guard's decision log for one run. */
@@ -55,7 +56,8 @@ export function dataPaths(root: string, workspacesRoot: string): DataPaths {
     guard: path.join(root, "guard.mjs"),
     workspace: (projectId) => path.join(workspacesRoot, folderOf(projectId)),
     code: (projectId) => path.join(path.dirname(workspacesRoot), "code", folderOf(projectId)),
-    tweaks: (projectId) => path.join(path.dirname(workspacesRoot), "tweaks", folderOf(projectId)),
+    cache: path.dirname(workspacesRoot),
+    folder: folderOf,
     backups: (projectId) => path.join(root, "backups", folderOf(projectId)),
     proposals: (projectId) => path.join(root, "proposals", folderOf(projectId)),
     runLog: (runId) => path.join(root, "runs", `${folderOf(runId)}.log`),

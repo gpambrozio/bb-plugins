@@ -223,6 +223,7 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
         return { proposals: waiting };
       },
       proposalDiff: async () => ({ stamp: "", createdAt: 0, summary: null, changes: NO_CHANGES, files: [], danglingLinks: [] }),
+      readDraft: async () => "",
       prepareTweak: async () => {
         throw new Error("covered by server.test.ts");
       },
@@ -271,6 +272,7 @@ function setup(options: { projects: FakeProject[]; start: Date; config?: Partial
         const thread = threads.get(threadId);
         if (thread) thread.archived = true;
       },
+      agentOf: async () => null,
       findTweaks: async () => [],
       archivedWith: async () => 0,
       spawnTweak: async () => {

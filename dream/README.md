@@ -194,20 +194,34 @@ that file meanwhile, you see its version before you replace it.
   what caused it and which fix it recommends, or that it could not find the cause, and asks before changing
   anything. After a fix it says whether the warning cleared. A thread opened before a warning appeared does
   not start again: ask it to look, or archive it and press the button once more.
-- **You still decide.** The thread is told not to apply or discard, and `bb dream apply`, `discard` and
-  `restore` are refused there. The memory changes only when you press *Apply*.
+- **You still decide.** The memory changes only when you press *Apply*; [what holds the agent to
+  that](#what-the-agent-can-do-by-itself) depends on which agent it is.
 - **One thread per dry run.** Pressing the button again opens the same thread, until you archive or
   delete it; then it starts a new one.
 - **Applying or discarding archives it**, from the page or with `bb dream`, and bb then closes the pane that
-  shows it; a pane showing something else stays. If it is still working, bb stops it
-  about half a minute later. A refused Apply leaves
-  it open, and so does Dream when other threads were started under it, since archiving it would archive
-  them too. You can bring it back from bb's archived threads.
-- **It runs as a new thread of the project would**: the agent, model, reasoning and permission mode you
-  last used for a new thread there. It runs on the dream machine, in a folder of its own rather than the
+  shows it; a pane showing something else stays. If it is still working, bb stops it about half a minute
+  later. A refused Apply leaves it open, and so does Dream when other threads hang on it (one started under
+  it, a side chat, a hidden helper), since archiving it would archive them too, or when it cannot tell. You can bring it back from bb's archived threads.
+- **It uses the agent, model and reasoning** you last used for a new thread in the project, but never its
+  *Auto* or *Full* permissions: it starts in *Accept edits*. It runs on the dream machine, in a folder of its own rather than the
   checkout, so its sessions never count toward the project's next dream. It can read the checkout, the
   memory, its backups and the project's sessions.
-- **Only files the dream changed** can be tweaked.
+- **Only files the dream changed** can be tweaked, and only in the dry run the thread was opened for. Brought
+  back after that one was applied or discarded, it is refused.
+
+### What the agent can do by itself
+
+| | Claude Code | Another agent, such as Codex |
+| --- | --- | --- |
+| Reading the proposal, the memory, its backups, the sessions and the checkout; writing drafts; `bb dream proposal`, `edit-file`, `delete-file`, `revert-file` | Without asking | As its *Accept edits* mode has it |
+| Anything else, such as another command, a write in the memory folder, or Apply by any route | **Asks you**, even if your own settings allow it | As its *Accept edits* mode has it: Codex's sandbox refuses a write in the memory folder, but does **not** stop a command that asks bb to apply |
+| `bb dream apply`, `discard`, `restore`, `run` and `stop` | Refused by Dream | Refused by Dream |
+
+So with Claude Code, applying without you is prevented, as long as you leave the thread in *Accept edits*:
+in *Full*, Claude Code does not ask. With another agent, not applying through bb's other ways in is only
+an instruction it is given, because bb does not tell a plugin which thread such a call comes from.
+Dream does not open a thread with an agent that has no *Accept edits* mode, nor with Claude Code when
+your settings turn its hooks off, and says so.
 
 ## Where its files are
 
@@ -218,9 +232,16 @@ The folder each dream thread runs in is in your cache folder instead
 (`~/Library/Caches/bb-dream/workspaces/` on macOS, `~/.cache/bb-dream/workspaces/` on Linux), because bb
 does not let a thread run inside its own data folder, and so is the copy of each project's code a dream
 reads (`bb-dream/code/<project id>/tree-<commit>/` beside it, only the newest kept) and the folder a thread
-that tweaks a dry run works in (`bb-dream/tweaks/<project id>/`; its drafts are deleted when the dry run is
+that tweaks a dry run works in (`bb-dream/tweaks/<project id>/<time>/`; its drafts are deleted when the dry run is
 applied or discarded). Nothing is written in `~/.claude` except the
 memory folders themselves and Claude Code's own transcripts of the dream threads and of the threads that tweak a dry run.
+
+## Going back to 0.2.0
+
+Dream 0.2.0 does not know these threads: within a minute it stops and archives every open one as a leftover
+of a dream, and anything started under it goes with it. Before you go back, finish what you want from each
+and archive it yourself (their names start with *Tweak dream:*), or apply or discard its dry run. The dry
+run and the changes made to it stay, and 0.2.0 shows and applies them.
 
 ## Install
 

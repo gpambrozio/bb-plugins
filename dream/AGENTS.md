@@ -265,35 +265,56 @@ the service the page calls (`proposal`, `editProposal`), so everything in the se
 agent's tweaks too, and there is no second way in.
 
 - **bb is the record of the thread.** Its metadata (`TWEAK_METADATA_KEY`) holds the dry run's stamp, set
-  as it is spawned; `findTweakThread` reads the open threads each time, so an archived or deleted one is
-  never reused and nothing is kept in kv. Two presses at once share one spawn (`service.tweak`).
+  as it is spawned; `findTweakThreads` reads the open threads each time, so an archived or deleted one is
+  never reused and nothing is kept in kv. Two presses at once share one spawn (`service.tweak`), which
+  takes only a stamp's own spelling: the host accepts others (`./<stamp>`), and each would get a thread.
 - **A tweak thread is never an orphan.** Every place that stops "every open thread of this plugin" goes
   through `openDreamThreads`, which leaves tweak threads out; without that the minute's `recover` stops and
   archives the owner's conversation. If the metadata cannot be read the call throws, rather than guess.
-- **It runs in `<platform cache>/bb-dream/tweaks/<project id>/`, not in the checkout**
+- **It runs in `<platform cache>/bb-dream/tweaks/<project id>/<stamp>/`, not in the checkout**
   (`host/tweak-workspace.ts`). A Claude Code session there belongs to no project, so it never counts, whatever
   becomes of the thread; one in the checkout would also load and save auto memory, in the very folder the
-  dry run is measured against. The folder's settings turn auto memory off and allow reading the checkout,
-  and the places a warning's cause can be in (`tweakSources`), so the look before the first message does not
-  stop at permission prompts.
-  It is not a guard: the owner is in the thread, and bb's usual permissions apply.
-- **The spawn names no provider, model, reasoning or permission mode**, so bb uses the project's defaults:
+  dry run is measured against. One folder per dry run, so a thread's late write never becomes a later one's
+  draft.
+- **No step below the cache root is ever a link** (`ownFolder`): checked when the folder is readied, a draft is
+  read and the drafts are removed. Before that, a link there led the settings file into the memory, and the
+  clean-up removed the memory's own `drafts/`. A folder without Dream's `policy.json` is not Dream's: it is
+  neither used nor cleaned. An unsafe clean-up is skipped with a warning, never a failed Apply.
+- **What it may do without asking** is `decideTweak` in `guard/guard.mjs`, run by the folder's PreToolUse hook:
+  reads in `tweakSources` and the checkout, writes in `drafts/`, the four `bb dream` commands; everything else
+  answers `ask`. Checked live (bb 0.52): `ask` wins over the user's own `Bash(*)` allow rule in accept-edits, and
+  is **ignored in full**. Hence `permissionMode: "accept-edits"` in `spawnTweak`, whatever the project's is. The
+  look before the first message must stay within that list, or the greeting waits at a prompt; the brief
+  names it. Claude Code's REPL tool is not hooked itself, but every command and file call in it is.
+- **It is not a sandbox, and only Claude Code has the hook.** Codex in accept-edits runs commands in its own
+  sandbox: seen live, a write in a home folder was refused, while `bb plugin rpc call dream apply` ran and
+  applied without asking. bb gives an RPC handler no calling thread (`experimental_caller` is `plugin` or `client`),
+  so Dream cannot refuse it there. The README's table says what is enforced and what is only told; keep it true.
+  `openTweak` refuses an agent without accept-edits, and Claude Code when `hookBlockers` sees its hooks off.
+- **The spawn names no provider, model or reasoning**, so bb uses the project's defaults:
   what the last thread started in bb's app there used. A plugin's spawn never changes those defaults (bb
   0.52, `shouldRememberProjectExecutionDefaults`).
-- **Apply, Discard and Restore stay the owner's**: the CLI refuses them when the calling thread is a tweak
-  thread. The thread id is what the caller's environment says, so this stops a mistake, not an attack.
+- **The CLI holds a tweak thread to its own dry run** (`dryRunOf`): the four commands work for the project and
+  stamp in its metadata only, which is also the default, and are refused once that dry run is done; every
+  other `bb dream` command is refused. A draft comes from its own drafts folder on the dream machine
+  (`readDraft`), never by a path read elsewhere. The thread id is what the caller's environment says, so this
+  stops a mistake, not an attack.
+- **`--from` outside a tweak thread** is read on the calling thread's machine, or the one `--machine` names; never
+  on a guess, since the same path on another machine is another text.
 - **Done, its thread is archived** (`archiveTweaks` in `server/service.ts`): after the host has applied or
   discarded, in the service, so the page and the CLI share it, and before `publish`. It never throws: the memory
-  changed already, so a failure is only logged. `threads.archive` takes a thread's children along, so a
-  thread with any is left open (`archivedWith`). It waits for a thread still being opened. Nothing else ends
+  changed already, so a failure is only logged. `threads.archive` takes a thread's children, side chats
+  and hidden forks along, so a thread with any is left open (`server/dependents.ts`; bb's own cascade list
+  leaves the hidden ones out), and so is one bb cannot answer for. It waits for a thread still being opened. Nothing else ends
   a waiting dry run: a new dream is refused while one waits.
 - **bb closes the thread's pane, not Dream.** bb's split view drops a pane whose thread was archived while it
   showed (`PaneStaleWatcher`, read in bb 0.49 to 0.52, checked live in 0.52), whoever archived it. The SDK has
   no call that closes a pane, and none is needed.
 - **`--file-version` is required** for the agent, though the page may leave it out for an older server: a
   save that names no version would write over what the owner did since the agent read the file.
-- **The view follows changes made elsewhere**: it reads again on `DREAM_CHANGED` and after a reconnect,
-  `show` drops an answer whose revision is older than the one shown, and an open editor keeps its text and
+- **The view follows changes made elsewhere**: it reads again on `DREAM_CHANGED`, after a reconnect, on focus and
+  every 30 seconds (a session saving memory announces nothing). `show` drops an answer with an older revision,
+  or with the same one asked for earlier, since the memory changes without a revision, and an open editor keeps its text and
   asks before replacing the other version. *Tweak in a thread* is off while an editor is open, since on a
   phone the thread takes the page's place.
 - **The dry run shown is in the route** (`/plugins/dream/dream/<project id>`): opening a thread beside the
@@ -301,10 +322,13 @@ agent's tweaks too, and there is no second way in.
 - **Its warnings are the page's**, from `shared/warnings.ts`: the view, `bb dream proposal`, the answers of the
   commands that change a file and the brief all call `proposalWarnings` on the same proposal. A new warning
   about a proposal goes there, or the thread will not know of it. The project card's notes about the memory
-  *folder* (`memory.warnings`) are not about a proposal and are left out. The brief carries them as JSON
-  with `<` escaped, since a link or a file name is memory text and must not close the block it is in. With
+  *folder* (`memory.warnings`) are not about a proposal and are left out. The brief carries them, the summary,
+  the project's name and every path as JSON with `<` escaped (`quoted`), since a link, a file name or the
+  summary is memory text and must not close the block it is in. With
   none, the brief asks for the greeting it always did; with some, for each one's cause and a recommended
   fix before anything changes.
+- **0.2.0 stops and archives open tweak threads** as orphans, on its first sweep. The README says what to do
+  before going back; there is no compatibility code.
 - The brief asks for the greeting as an ordinary message: an agent told by the user's own instructions to
   use a question tool otherwise opens with a form and no summary.
 

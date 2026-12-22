@@ -49,8 +49,8 @@ import {
   type DreamState,
 } from "./state";
 import { checkoutFolders, checkoutSlugs, listSessions, listTranscriptFolders, parseWorktreeFolder, sessionTitle, type SessionFile, type WorktreeFolder } from "./transcripts";
-import { clearDrafts, writeTweakWorkspace } from "./tweak-workspace";
-import { armPolicy, CANARY_FILE, STARTUP_MEMORY, writeWorkspace } from "./workspace";
+import { clearDrafts, readDraft, writeTweakWorkspace } from "./tweak-workspace";
+import { armPolicy, CANARY_FILE, STARTUP_MEMORY, writeAtomic, writeWorkspace } from "./workspace";
 import { bbDataRoot, insideBbData } from "./workspace-root";
 
 /** The most sessions a dream's prompt lists; the rest are counted. */
@@ -298,6 +298,16 @@ export function createDreams(options: DreamsOptions) {
     // count, and so does a link to a memory only the dream had, which the owner removed.
     const result = overlayFiles(memoryDir, applyOverlay(proposal, view.changes, edits));
     return { ...view, target: memoryDir, danglingLinks: danglingLinks(result, namesBefore(memoryDir, proposal)) };
+  }
+
+  /** Runs `work` on a tweak thread's folder; a folder not as Dream made it is a refusal, not a crash. */
+  function own<T>(work: () => T): T {
+    try {
+      return work();
+    } catch (error) {
+      if (error instanceof DreamRefusal) throw error;
+      throw new DreamRefusal("no-workspace", `${error instanceof Error ? error.message : String(error)}.`);
+    }
   }
 
   /** What a tweak thread may read to find where a warning comes from. */
@@ -673,8 +683,7 @@ export function createDreams(options: DreamsOptions) {
           own.inPlace = true;
           own.lastDreamAt = Math.max(own.lastDreamAt ?? 0, proposal.createdAt);
           save(state);
-          const drafts = clearDrafts(paths.tweaks(project.projectId));
-          if (drafts !== null) warnings.push(drafts);
+          warnings.push(...clearDrafts(paths.cache, paths.folder(project.projectId)));
           const dryRun = { createdAt: proposal.createdAt, summary: proposal.summary, changes: proposal.changes ?? emptyChanges() };
           return { stamp: proposal.stamp, changes, backup: backupStamp, edited: plan.edited, removed: plan.removed, danglingLinks: links, warnings, dryRun };
         } catch (error) {
@@ -695,8 +704,7 @@ export function createDreams(options: DreamsOptions) {
         // they are, so the next dream is given every session since the last real one.
         const cleanup = discardProposal(proposal);
         if (cleanup !== null) warnings.push(cleanup);
-        const drafts = clearDrafts(paths.tweaks(project.projectId));
-        if (drafts !== null) warnings.push(drafts);
+        warnings.push(...clearDrafts(paths.cache, paths.folder(project.projectId)));
         return { stamp: proposal.stamp, warnings };
       });
     },
@@ -756,15 +764,23 @@ export function createDreams(options: DreamsOptions) {
       return exclusive(() => {
         const proposal = describeWaiting(project, stamp);
         const sources = tweakSources(project, waitingProposal(project, stamp));
-        const dir = paths.tweaks(project.projectId);
-        if (insideBbData(bbDataRoot(options.dataDir), dir)) {
-          throw new DreamRefusal("no-workspace", `bb refuses a thread workspace inside its own data folder, and ${dir} is there.`);
+        if (insideBbData(bbDataRoot(options.dataDir), paths.cache)) {
+          throw new DreamRefusal("no-workspace", `bb refuses a thread workspace inside its own data folder, and ${paths.cache} is there.`);
         }
-        mkdirSync(dir, { recursive: true });
-        const workspace = realOrSelf(dir);
-        const readable = [realOrSelf(project.checkout), proposal.target, sources.dreamCopy, sources.backupsDir, ...sources.sessionFolders];
-        return { workspace, ...writeTweakWorkspace(workspace, readable), proposal, sources };
+        writeAtomic(paths.guard, options.guardSource);
+        const readable = [realOrSelf(project.checkout), proposal.target, sources.dreamCopy, sources.backupsDir, ...sources.sessionFolders.map(realOrSelf)];
+        const { guard: guardPath, cache: root } = paths;
+        const { nodePath, electron } = options;
+        const folder = own(() => writeTweakWorkspace({ root, project: paths.folder(project.projectId), stamp: proposal.stamp, memoryDir: proposal.target, readable, guardPath, nodePath, electron }));
+        // What would keep Claude Code from running the hook that holds the thread to those limits.
+        const guardBlockers = hookBlockers({ home: options.home, env: options.env, managedDirs: options.managedDirs });
+        return { ...folder, proposal, sources, guardBlockers };
       });
+    },
+
+    /** The text of a file the thread of the waiting dry run `stamp` wrote in its drafts folder. */
+    readDraft(project: ProjectInput, stamp: string, file: string) {
+      return exclusive(() => own(() => ({ text: readDraft(paths.cache, paths.folder(project.projectId), waitingProposal(project, stamp).stamp, file) })));
     },
 
     backups(project: ProjectInput) {

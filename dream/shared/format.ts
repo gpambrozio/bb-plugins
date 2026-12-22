@@ -22,6 +22,11 @@ export function appliedText(applied: Applied): string {
   return `Applied ${when(applied.at)}: ${changeText(applied.changes).toLowerCase()}${reviewed.length > 0 ? `; ${reviewed.join(" and ")} in review first` : ""}`;
 }
 
+/** A file name or link on one line, with anything that would move or restyle the text around it spelled out. */
+export function printable(text: string): string {
+  return text.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (character) => `\\x{${character.codePointAt(0)?.toString(16)}}`);
+}
+
 /** "2 links point at memory files that are gone", or null for none. */
 export function linksText(links: readonly DanglingLinkInfo[] | undefined): string | null {
   if (links === undefined || links.length === 0) return null;

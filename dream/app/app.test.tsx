@@ -10,11 +10,12 @@ import { join } from "node:path";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RpcContract } from "../shared/contract";
 import { DEFAULT_CHOICES, DREAM_CHANGED, type Overview, type RunRecord, type Waiting, type WaitingProposal } from "../shared/contract-types";
 import { DreamPage } from "./dream-page";
+import { REFRESH_MS } from "./use-dream";
 import { useWaitingBadge } from "./waiting-badge";
 import { BB_ICON_NAMES } from "./testing/bb-icon-names";
 
@@ -414,6 +415,61 @@ describe("editing a dry run before applying it", () => {
     expect(screen.queryByRole("button", { name: "Save edit" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Replace with my text" }));
     await waitFor(() => expect(fake.calls).toEqual([{ path: "MEMORY.md", edit: { kind: "edited", text: "half a sen" } }]));
+  });
+
+  it("finds a memory changed by a session on focus and on its timer, keeping the text being typed", async () => {
+    const fake = server();
+    let changed = false;
+    const proposal = fake.rpc.proposal;
+    const current = async (input: Parameters<typeof proposal>[0]) => {
+      const view = await proposal(input);
+      return { ...view, files: view.files.map((file) => ({ ...file, baseChanged: changed && file.path === "MEMORY.md" })) };
+    };
+    await open({ ...fake.rpc, proposal: current });
+    fireEvent.click(screen.getByRole("button", { name: "Edit MEMORY.md" }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "half a sent" } });
+    changed = true;
+    fireEvent.focus(window);
+    expect((await screen.findByRole("alert")).textContent).toContain("The memory has changed since this dry run: MEMORY.md");
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("half a sent");
+    expect(screen.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(true);
+
+    vi.useFakeTimers();
+    try {
+      cleanup();
+      renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "proj_app" }, { rpc: { ...fake.rpc, proposal: current } });
+      await vi.advanceTimersByTimeAsync(10);
+      const loads = fake.loads.length;
+      await vi.advanceTimersByTimeAsync(REFRESH_MS);
+      expect(fake.loads.length).toBe(loads + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores an older answer that arrives late, and its error", async () => {
+    const fake = server();
+    const waiting: Array<(outcome: { baseChanged: boolean } | Error) => void> = [];
+    const proposal = fake.rpc.proposal;
+    let hold = false;
+    const slow = async (input: Parameters<typeof proposal>[0]) => {
+      const view = await proposal(input);
+      if (!hold) return view;
+      const outcome = await new Promise<{ baseChanged: boolean } | Error>((resolve) => waiting.push(resolve));
+      if (outcome instanceof Error) throw outcome;
+      return { ...view, files: view.files.map((file) => ({ ...file, baseChanged: outcome.baseChanged && file.path === "MEMORY.md" })) };
+    };
+    await open({ ...fake.rpc, proposal: slow });
+    hold = true;
+    for (let ask = 0; ask < 3; ask++) fireEvent.focus(window);
+    await waitFor(() => expect(waiting).toHaveLength(3));
+    waiting[2]({ baseChanged: true });
+    await screen.findByRole("alert");
+    waiting[0]({ baseChanged: false });
+    waiting[1](new Error("late trouble"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByRole("alert").textContent).toContain("MEMORY.md");
+    expect(screen.queryByText("late trouble")).toBeNull();
   });
 
   it("does not read the dry run again on the announcement of its own Apply, since it no longer waits", async () => {

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { GUARD_SOURCE } from "../host/guard-source";
-import { decide, tokenize } from "./guard.mjs";
+import { decide, decideTweak, tokenize } from "./guard.mjs";
 
 const GUARD = fileURLToPath(new URL("./guard.mjs", import.meta.url));
 
@@ -250,5 +250,84 @@ describe("the hook", () => {
 
   it("is what the host writes out", () => {
     expect(GUARD_SOURCE).toBe(readFileSync(GUARD, "utf8"));
+  });
+});
+
+describe("a thread that tweaks a dry run", () => {
+  const policy = () => ({ readable: [workspace, memory, path.join(root, "backups")], draftsDir: path.join(workspace, "drafts") });
+  const tweak = (tool: string, toolInput: Record<string, unknown>, cwd = workspace) => decideTweak({ tool_name: tool, tool_input: toolInput, cwd }, policy()).decision;
+  const shell = (command: string, cwd?: string) => tweak("Bash", { command }, cwd);
+
+  it("allows its own work without asking", () => {
+    expect(tweak("Read", { file_path: path.join(memory, "MEMORY.md") })).toBe("allow");
+    expect(tweak("Grep", { pattern: "make", path: memory })).toBe("allow");
+    expect(tweak("Glob", { pattern: "**/*.md", path: memory })).toBe("allow");
+    expect(tweak("Write", { file_path: path.join(workspace, "drafts", "build.md") })).toBe("allow");
+    for (const command of [
+      "bb dream proposal proj_app 20261117T010500000Z",
+      "bb dream proposal --file='it'\\''s.md' proj_app 20261117T010500000Z | head -40",
+      "bb dream edit-file --file-version none --from=drafts/build.md -- proj_app 20261117T010500000Z build.md",
+      "bb dream delete-file --file-version none -- proj_app 20261117T010500000Z '-weekly.md' && bb dream proposal proj_app",
+      "bb dream revert-file --file-version none -- proj_app 20261117T010500000Z build.md",
+      `ls -la ${"MEMORY"}`,
+      `grep -rniE "old.*staging|jest" ${"MEMORY"} --exclude-dir=node_modules`,
+      `find ${"MEMORY"} -name "*.md" -not -path "*/.git/*"`,
+      `tar -tzf ${"BACKUP"}`,
+      `tar -xOzf ${"BACKUP"} ./old.md`,
+    ]) {
+      expect(shell(command.replace("MEMORY", memory).replace("BACKUP", path.join(root, "backups", "a.tar.gz"))), command).toBe("allow");
+    }
+  });
+
+  it("asks before the owner's operations, whichever way they are reached", () => {
+    for (const command of [
+      "bb dream apply proj_app",
+      "bb dream discard proj_app",
+      "bb dream restore proj_app",
+      "bb plugin rpc call dream apply --input-file drafts/in.json",
+      "env -u BB_THREAD_ID bb dream apply proj_app",
+      "bb dream proposal proj_app; bb dream apply proj_app",
+      "bb dream proposal $(bb dream apply proj_app)",
+      "bb dream proposal proj_app && curl http://127.0.0.1:38886/api/v1/plugins/dream/rpc/apply",
+      "bb thread interactions approve pint_1",
+      "/tmp/bb dream proposal proj_app",
+    ]) {
+      expect(shell(command), command).toBe("ask");
+    }
+  });
+
+  it("asks before any write outside its drafts", () => {
+    for (const file of [path.join(memory, "MEMORY.md"), path.join(workspace, ".claude", "settings.json"), path.join(workspace, "policy.json"), path.join(workspace, "drafts", "..", "policy.json"), path.join(root, "outside", "x.md")]) {
+      expect(tweak("Write", { file_path: file }), file).toBe("ask");
+      expect(tweak("Edit", { file_path: file }), file).toBe("ask");
+    }
+    mkdirSync(path.join(workspace, "drafts"), { recursive: true });
+    symlinkSync(memory, path.join(workspace, "drafts", "out"));
+    expect(tweak("Write", { file_path: path.join(workspace, "drafts", "out", "MEMORY.md") })).toBe("ask");
+    for (const command of [`echo x > ${memory}/a.md`, `rm -f ${memory}/a.md`, `cp drafts/a.md ${memory}/a.md`, `tee ${memory}/a.md`, `tar -xzf a.tar.gz -C ${memory}`, `tar -xOzf a.tar.gz --to-command=sh`, `find ${memory} -delete`]) {
+      expect(shell(command), command).toBe("ask");
+    }
+  });
+
+  it("asks before reading elsewhere, and for any tool it does not know", () => {
+    expect(tweak("Read", { file_path: "/etc/hosts" })).toBe("ask");
+    expect(tweak("Read", { file_path: path.join(memory, "escape", "x") })).toBe("ask");
+    expect(tweak("Glob", { pattern: "../../**", path: memory })).toBe("ask");
+    expect(tweak("Grep", { pattern: "x", path: "/" })).toBe("ask");
+    expect(tweak("Bash", { command: "ls", run_in_background: true })).toBe("ask");
+    for (const command of ["cat /etc/hosts", "cat ../outside/x", `cat ${memory}/*/x`, "grep -f/etc/hosts x", "grep x /etc/hosts", "grep '/etc/*' x", "grep --file=/etc/hosts x", "tail -f x.md", "ls ~"]) expect(shell(command), command).toBe("ask");
+    expect(shell("cat hosts", "/etc")).toBe("ask");
+    for (const tool of ["WebFetch", "Task", "mcp__bb__spawn", "Skill"]) expect(tweak(tool, {})).toBe("ask");
+  });
+
+  it("answers as Claude Code runs it, and blocks without a policy", () => {
+    const policyPath = path.join(root, "tweak-policy.json");
+    writeFileSync(policyPath, JSON.stringify(policy()));
+    const run = (file: string) => spawnSync(process.execPath, [GUARD, "--tweak", file], { input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "bb dream apply proj_app" }, cwd: workspace }), encoding: "utf8" });
+    expect(JSON.parse(run(policyPath).stdout)).toMatchObject({ hookSpecificOutput: { permissionDecision: "ask" } });
+    const broken = run(path.join(root, "none.json"));
+    expect(broken.status).toBe(2);
+    expect(JSON.parse(broken.stdout)).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    expect(decideTweak({ tool_name: "Read", tool_input: {} }, {}).decision).toBe("deny");
   });
 });

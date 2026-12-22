@@ -12,7 +12,7 @@ import type { Overview, RunRecord } from "../shared/contract-types";
 import { lineDiff } from "../shared/line-diff";
 import { MAX_EDIT_TEXT, type Changes, type FileEdit, type ProjectStatus, type ProposalDiff, type ProposalFile } from "../shared/types";
 import { stampTime } from "../host/snapshot";
-import { appliedText, changeText, linksText, sinceText, totalChanges, when } from "../shared/format";
+import { appliedText, changeText, linksText, printable, sinceText, totalChanges, when } from "../shared/format";
 import { proposalWarnings, warningText } from "../shared/warnings";
 import { DreamError, type DreamService } from "./service";
 
@@ -96,7 +96,7 @@ export function runText(run: RunRecord): string {
   const checked = run.applied?.danglingLinks ?? run.danglingLinks;
   const links = linksText(checked);
   if (run.applied) lines.push(`  ${appliedText(run.applied)}`);
-  if (links) lines.push(`  ! ${links}${run.applied?.danglingLinks ? " after applying" : ""}: ${(checked ?? []).map((entry) => `${entry.file} → ${entry.link}`).join(", ")}`);
+  if (links) lines.push(`  ! ${links}${run.applied?.danglingLinks ? " after applying" : ""}: ${(checked ?? []).map((entry) => printable(`${entry.file} → ${entry.link}`)).join(", ")}`);
   if (run.backup) lines.push(`  backup ${run.backup}`);
   if (run.proposal) lines.push(`  proposal ${run.proposal}`);
   if (run.threadId) lines.push(`  thread ${run.threadId}`);
@@ -125,7 +125,7 @@ function warningLines(proposal: ProposalDiff): string[] {
 export function proposalText(project: string, proposal: ProposalDiff): string {
   return [
     `Dry run ${stampText(proposal.stamp)} of ${project} waits. ${wouldText(proposal.changes)}${proposal.target ? ` in ${proposal.target}` : ""}.`,
-    ...proposal.files.map((file) => `  ${file.path} — ${fileState(file)}`),
+    ...proposal.files.map((file) => `  ${printable(file.path)} — ${fileState(file)}`),
     ...warningLines(proposal),
     ...(proposal.summary ? ["The dream's summary:", ...proposal.summary.trim().split("\n").map((line) => `  │ ${line}`)] : []),
   ].join("\n");
@@ -137,7 +137,7 @@ export function proposalFileText(file: ProposalFile): string {
     row.kind === "skip" ? `  … ${row.count} unchanged ${row.count === 1 ? "line" : "lines"}` : `${row.kind === "add" ? "+" : row.kind === "del" ? "-" : " "} ${row.text}`,
   );
   return [
-    `${file.path} — ${fileState(file)}`,
+    `${printable(file.path)} — ${fileState(file)}`,
     ...(file.untouched ? ["Apply leaves it as it is in the memory now."] : []),
     ...(file.truncated ? ["It is too long to show in full: what follows is its beginning."] : []),
     "",
@@ -165,28 +165,53 @@ const FILE_VERSION = {
 } as const;
 
 export interface DreamCliDeps {
-  /** Whether the thread was opened to tweak a dry run, so it may not apply, discard or restore. */
-  isTweakThread(threadId: string): Promise<boolean>;
-  /** A text file on the calling thread's machine. */
-  readText(path: string, threadId: string | undefined): Promise<string>;
+  /** The dry run the thread was opened to tweak, to which it is held; null for any other thread. */
+  tweakOf(threadId: string): Promise<{ projectId: string; stamp: string } | null>;
+  /** A text file on the named machine, or else the calling thread's. */
+  readText(path: string, threadId: string | undefined, machine: string | undefined): Promise<string>;
 }
 
 export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRegistration {
   /**
-   * Keeps the decision with the owner: the agent they opened to tweak a dry run may not finish it. The
-   * caller's thread is what its environment says, so this stops a mistake, not someone set on it.
+   * Keeps everything but the tweaking with the owner: the agent they opened to tweak a dry run may not
+   * finish it, nor touch another. The caller's thread is what its environment says, so this stops a
+   * mistake, not someone set on it; the thread's permission prompts are for that.
    */
   async function refuseTweakThread(threadId: string | undefined, doing: string): Promise<void> {
-    if (threadId !== undefined && (await deps.isTweakThread(threadId))) {
+    if (threadId !== undefined && (await deps.tweakOf(threadId)) !== null) {
       throw new DreamError(`A thread opened to tweak a dry run does not ${doing}: that is for the owner to do.`);
     }
   }
 
-  async function change(input: { project: string; time: string; file: string; version: string; json: boolean }, edit: FileEdit | null, done: string) {
+  /**
+   * The project and dry run a command is about, and whether it is the calling thread's own. A tweak thread
+   * is held to the one it was opened for: a thread brought back later must not reach the dry run after it.
+   */
+  async function dryRunOf(input: { project: string; time?: string }, threadId: string | undefined) {
+    const own = threadId === undefined ? null : await deps.tweakOf(threadId);
     const project = await service.findProject(input.project);
-    const proposal = await service.editProposal(project.projectId, input.time, input.file, edit, input.version);
+    if (own === null) return { project, stamp: input.time, own: false };
+    if (project.projectId !== own.projectId || (input.time !== undefined && input.time !== own.stamp)) {
+      throw new DreamError(`This thread was opened for the dry run ${own.stamp} of its own project, and reads and changes no other.`);
+    }
+    const waiting = await service.waiting();
+    if (waiting.reachable && !waiting.proposals.some((entry) => entry.projectId === own.projectId && entry.stamp === own.stamp)) {
+      throw new DreamError(`The dry run ${own.stamp} this thread was opened for was already applied or discarded, so there is nothing left to tweak here.`);
+    }
+    return { project, stamp: own.stamp, own: true };
+  }
+
+  async function change(
+    input: { project: string; time: string; file: string; version: string; json: boolean },
+    threadId: string | undefined,
+    edit: FileEdit | null | ((from: { projectId: string; stamp: string; own: boolean }) => Promise<FileEdit>),
+    done: string,
+  ) {
+    const { project, own } = await dryRunOf(input, threadId);
+    const next = typeof edit === "function" ? await edit({ projectId: project.projectId, stamp: input.time, own }) : edit;
+    const proposal = await service.editProposal(project.projectId, input.time, input.file, next, input.version);
     const file = fileOf(proposal, input.file);
-    const text = [`${done} ${file.path} in the dry run ${proposal.stamp} of ${project.name}; the memory changes only when the owner applies it.`, `Now ${fileState(file)}.`, `${wouldText(proposal.changes)}.`, ...warningLines(proposal)];
+    const text = [`${done} ${printable(file.path)} in the dry run ${proposal.stamp} of ${project.name}; the memory changes only when the owner applies it.`, `Now ${fileState(file)}.`, `${wouldText(proposal.changes)}.`, ...warningLines(proposal)];
     return output(input.json, { stamp: proposal.stamp, changes: proposal.changes, danglingLinks: proposal.danglingLinks, warnings: proposalWarnings(proposal), file }, text.join("\n"));
   }
 
@@ -199,8 +224,9 @@ export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRe
       status: cliCommand({
         summary: "Show each project's memory folder, last dream, sessions since and whether it is due",
         options: JSON_OPTION,
-        run: (input) =>
+        run: (input, ctx) =>
           guarded(async () => {
+            await refuseTweakThread(ctx.threadId, "list the projects");
             const overview = await service.overview();
             return output(input.options.json, overview, overviewText(overview));
           }),
@@ -211,8 +237,9 @@ export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRe
           "Skips the time, session and busy checks, not the lock. A project whose proposal was never applied gets a dry run; --dry-run always makes one. Answers once the dream thread has started; the dream runs on, and `bb dream status` and the Dream page show it.",
         options: { ...JSON_OPTION, "dry-run": { type: "boolean", description: "Propose the changes in a copy instead of editing the memory" } },
         positionals: [PROJECT],
-        run: (input) =>
+        run: (input, ctx) =>
           guarded(async () => {
+            await refuseTweakThread(ctx.threadId, "start a dream");
             const project = await service.findProject(input.positionals.project);
             const { record } = await service.begin(project.projectId, { mode: input.options["dry-run"] ? "dry-run" : null, manual: true, trigger: "manual" });
             const text = `Started a ${record.mode === "dry-run" ? "dry run" : "dream"} of ${record.projectName} in hidden thread ${record.threadId}.${
@@ -224,8 +251,9 @@ export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRe
       stop: cliCommand({
         summary: "Stop the running dream; its memory lock is rolled back",
         options: JSON_OPTION,
-        run: (input) =>
+        run: (input, ctx) =>
           guarded(async () => {
+            await refuseTweakThread(ctx.threadId, "stop a dream");
             const stopped = await service.stopActive();
             return output(input.options.json, { stopped }, stopped ? "Stopping the running dream." : "No dream is running.");
           }),
@@ -263,10 +291,10 @@ export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRe
         description: "Only reads. With --file, prints what applying does to that file, the text it leaves, and the version edit-file, delete-file and revert-file ask for.",
         options: { ...JSON_OPTION, file: { type: "string", description: "Only this memory file, with its changes and text" } },
         positionals: [PROJECT, { ...TIME, description: "Which dry run, by its time stamp; the waiting one when left out" }],
-        run: (input) =>
+        run: (input, ctx) =>
           guarded(async () => {
-            const project = await service.findProject(input.positionals.project);
-            const proposal = await service.proposal(project.projectId, input.positionals.time);
+            const { project, stamp } = await dryRunOf(input.positionals, ctx.threadId);
+            const proposal = await service.proposal(project.projectId, stamp);
             if (input.options.file === undefined) return output(input.options.json, { ...proposal, warnings: proposalWarnings(proposal) }, proposalText(project.name, proposal));
             const file = fileOf(proposal, input.options.file);
             return output(input.options.json, { stamp: proposal.stamp, file }, proposalFileText(file));
@@ -275,14 +303,18 @@ export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRe
       "edit-file": cliCommand({
         summary: "Set the text a waiting dry run's file will have once applied",
         description: "Changes the proposal, not the memory. Only a file the dream changed can be edited. The Dream page shows the edit, and can undo it.",
-        options: { ...JSON_OPTION, ...FILE_VERSION, from: { type: "string", required: true, description: "A UTF-8 file with the whole new text, on the calling thread's machine" } },
+        options: { ...JSON_OPTION, ...FILE_VERSION, from: { type: "string", required: true, description: "A UTF-8 file with the whole new text, on the calling thread's machine" }, machine: { type: "string", description: "The machine --from is on, by name or id; needed outside a thread" } },
         positionals: [PROJECT, DRY_RUN, FILE],
         run: ({ positionals, options }, ctx) =>
           guarded(async () => {
             if (!isAbsolute(options.from) && !ctx.cwd) throw new DreamError("--from needs an absolute path when bb gives no working directory.");
-            const text = await deps.readText(resolve(ctx.cwd ?? "/", options.from), ctx.threadId);
-            if (text.length > MAX_EDIT_TEXT) throw new DreamError(`An edited memory file may hold at most ${MAX_EDIT_TEXT} characters.`);
-            return change({ ...positionals, version: options["file-version"], json: options.json }, { kind: "edited", text }, "Edited");
+            const path = resolve(ctx.cwd ?? "/", options.from);
+            const read = async ({ projectId, stamp, own }: { projectId: string; stamp: string; own: boolean }): Promise<FileEdit> => {
+              const text = own ? await service.readDraft(projectId, stamp, path) : await deps.readText(path, ctx.threadId, options.machine);
+              if (text.length > MAX_EDIT_TEXT) throw new DreamError(`An edited memory file may hold at most ${MAX_EDIT_TEXT} characters.`);
+              return { kind: "edited", text };
+            };
+            return change({ ...positionals, version: options["file-version"], json: options.json }, ctx.threadId, read, "Edited");
           }),
       }),
       "delete-file": cliCommand({
@@ -290,14 +322,14 @@ export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRe
         description: "Changes the proposal, not the memory. The Dream page shows the deletion, and can undo it.",
         options: { ...JSON_OPTION, ...FILE_VERSION },
         positionals: [PROJECT, DRY_RUN, FILE],
-        run: ({ positionals, options }) => guarded(() => change({ ...positionals, version: options["file-version"], json: options.json }, { kind: "deleted" }, "Deleted")),
+        run: ({ positionals, options }, ctx) => guarded(() => change({ ...positionals, version: options["file-version"], json: options.json }, ctx.threadId, { kind: "deleted" }, "Deleted")),
       }),
       "revert-file": cliCommand({
         summary: "Go back to the dream's version of a waiting dry run's file",
         description: "Forgets the edit or deletion made to the file since the dream, on the Dream page or here.",
         options: { ...JSON_OPTION, ...FILE_VERSION },
         positionals: [PROJECT, DRY_RUN, FILE],
-        run: ({ positionals, options }) => guarded(() => change({ ...positionals, version: options["file-version"], json: options.json }, null, "Went back to the dream's version of")),
+        run: ({ positionals, options }, ctx) => guarded(() => change({ ...positionals, version: options["file-version"], json: options.json }, ctx.threadId, null, "Went back to the dream's version of")),
       }),
       restore: cliCommand({
         summary: "Put a backup's memory files back, after backing up the current ones",
@@ -316,8 +348,9 @@ export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRe
         summary: "List a project's backups and dry runs",
         options: JSON_OPTION,
         positionals: [PROJECT],
-        run: (input) =>
+        run: (input, ctx) =>
           guarded(async () => {
+            await refuseTweakThread(ctx.threadId, "list the backups");
             const project = await service.findProject(input.positionals.project);
             const result = await service.backups(project.projectId);
             const lines = [
@@ -335,8 +368,9 @@ export function dreamCli(service: DreamService, deps: DreamCliDeps): PluginCliRe
         summary: "Show past dreams with their summaries, newest first",
         options: { ...JSON_OPTION, limit: { type: "integer", description: "How many (default 10)", min: 1, max: 300 } },
         positionals: [{ name: "project", description: "Only this project's dreams" }],
-        run: (input) =>
+        run: (input, ctx) =>
           guarded(async () => {
+            await refuseTweakThread(ctx.threadId, "read the history");
             const projectId = input.positionals.project === undefined ? undefined : (await service.findProject(input.positionals.project)).projectId;
             const runs = await service.history.list(input.options.limit ?? 10, projectId);
             return output(input.options.json, runs, runs.length > 0 ? runs.map(runText).join("\n\n") : "No dreams yet.");

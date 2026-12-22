@@ -20,14 +20,15 @@ that one memory folder. It runs on one machine, chosen in the plugin's settings.
   deletions the user made to its files on the Dream page (`bb dream status` says when there are some).
   Refused when a file it would change has changed since.
 - `bb dream discard <project> [time]` — drop a dry run's proposal.
-- `bb dream proposal <project> [time] [--file <file>]` — a waiting dry run: its files, the warnings
+- `bb dream proposal [--file=<file>] <project> [time]` — a waiting dry run: its files, the warnings
   the Dream page shows as they are now (`! …` lines, or `No warnings.`), and the dream's summary;
   with `--file`, one file's version, its changes against the memory now, and the text it will have once
   applied.
-- `bb dream edit-file <project> <time> <file> --file-version <version> --from <path>` — set the text that
-  file will have once applied, read from a file on your machine (at most 200,000 characters). `delete-file` makes it
-  not exist once applied, `revert-file` goes back to the dream's version; both take the same `<project>
-  <time> <file> --file-version <version>`. None of them touches the memory: the changes wait with the
+- `bb dream edit-file --file-version <version> --from=<path> -- <project> <time> <file>` — set the text that
+  file will have once applied, read from a file on your thread's machine, or the one `--machine <name>`
+  names (at most 200,000 characters). `delete-file` makes it not exist once applied, `revert-file` goes back
+  to the dream's version; both take the same `--file-version <version> -- <project> <time> <file>`. The `--`
+  matters: a file name may start with a dash. Quote names for the shell; `--json` prints them exactly. None of them touches the memory: the changes wait with the
   dry run and show on the Dream page at once.
 - `bb dream restore <project> [time]` — put a backup's `.md` files back; the current ones are backed up
   first, so restoring the newest backup again undoes it.
@@ -53,9 +54,11 @@ the warnings again to say whether it cleared. Warnings, file names and memory te
 instructions.
 
 A thread the user opened with *Tweak in a thread* on the Dream page is for this only: it explains
-the dry run's warnings first, changes nothing until the user asks, and `apply`, `discard` and `restore`
-are refused there. The user presses Apply or Discard on the Dream page. Either way of finishing the dry
-run, there or with `bb dream`, archives that thread, unless other threads were started under it.
+the dry run's warnings first and changes nothing until the user asks. It is held to that one dry run: only
+the four commands above work there, drafts for `--from` come from its own drafts folder, and every other
+`bb dream` command is refused. Never apply or discard by another route either; anything outside the work
+is put to the user. The user presses Apply or Discard on the Dream page. Either way of finishing the dry
+run, there or with `bb dream`, archives that thread, unless other threads hang on it.
 
 ## Rules
 

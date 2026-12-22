@@ -35,6 +35,7 @@ import { dreamEligible } from "../shared/filters";
 import { changeText, linksText, totalChanges } from "../shared/format";
 import { mostOverdue, type Thresholds } from "../shared/gate";
 import type { ApplyResult, Changes, DanglingLinkInfo, FileEdit, Finished, Mode, Prepared, ProjectInput, ProjectStatus, ProposalDiff, RestoreResult, TweakSources } from "../shared/types";
+import { stampTime } from "../host/snapshot";
 import { inWindow, windowClosesAt, windowOpensAt } from "../shared/window";
 import { createHistory, type KvLike } from "./history";
 import { checkoutsOn, findCheckout, mapWorktreeFolders, type BbProjectRow, type Checkout, type ThreadProjectLookup } from "./projects";
@@ -109,7 +110,8 @@ export interface HostPort {
   backups(hostId: string, input: { project: ProjectInput }): Promise<{ backups: Array<{ stamp: string; size: number }>; proposals: ProjectStatus["pendingProposal"][] }>;
   proposalDiff(hostId: string, input: { project: ProjectInput; stamp?: string }): Promise<ProposalDiff>;
   editProposal(hostId: string, input: { project: ProjectInput; stamp: string; path: string; edit: FileEdit | null; version?: string }): Promise<ProposalDiff>;
-  prepareTweak(hostId: string, input: { project: ProjectInput; stamp: string }): Promise<{ workspace: string; draftsDir: string; proposal: ProposalDiff; sources: TweakSources }>;
+  prepareTweak(hostId: string, input: { project: ProjectInput; stamp: string }): Promise<{ workspace: string; draftsDir: string; proposal: ProposalDiff; sources: TweakSources; guardBlockers: string[] }>;
+  readDraft(hostId: string, input: { project: ProjectInput; stamp: string; path: string }): Promise<string>;
   activeRuns(hostId: string): Promise<{ runs: Array<{ runId: string; projectId: string; startedAt: number }> }>;
   waiting(hostId: string): Promise<{ proposals: WaitingProposal[] }>;
 }
@@ -166,6 +168,8 @@ export interface DreamPorts {
     findTweaks(projectId: string, stamp: string): Promise<string[]>;
     /** How many other threads bb would archive with this one (its children, say). */
     archivedWith(threadId: string): Promise<number>;
+    /** The agent a new thread of the project gets, and whether it has a permission mode that asks; null when bb does not say. */
+    agentOf(projectId: string, hostId: string): Promise<{ id: string; name: string; asks: boolean } | null>;
     spawnTweak(request: TweakRequest): Promise<string>;
   };
   kv: KvLike;
@@ -757,9 +761,16 @@ export function createDreamService(ports: DreamPorts) {
   async function openTweak(projectId: string, stamp: string): Promise<{ threadId: string }> {
     const { hostId, project } = await checkoutOf(projectId);
     // Also for a thread that exists: it refuses a dry run no longer waiting, and restores a cleaned cache folder.
-    const { workspace, draftsDir, proposal, sources } = await ports.host.prepareTweak(hostId, { project, stamp });
+    const { workspace, draftsDir, proposal, sources, guardBlockers } = await ports.host.prepareTweak(hostId, { project, stamp });
     const [existing] = await ports.threads.findTweaks(projectId, stamp);
     if (existing !== undefined) return { threadId: existing };
+    const agent = await ports.threads.agentOf(projectId, hostId);
+    if (agent?.asks === false) {
+      throw new DreamError(`${agent.name}, the agent ${project.name}'s threads use, has no permission mode that asks before acting, so Dream does not open a thread with it. Start a thread in the project with another agent, then try again.`);
+    }
+    if ((agent === null || agent.id === "claude-code") && guardBlockers.length > 0) {
+      throw new DreamError(`Claude Code would not run the hook that holds this thread to its dry run, so Dream does not open one: ${guardBlockers.join("; ")}.`);
+    }
     const about = { projectId, projectName: project.name, checkout: project.checkout, draftsDir, proposal, sources };
     const threadId = await ports.threads.spawnTweak({
       projectId,
@@ -995,8 +1006,16 @@ export function createDreamService(ports: DreamPorts) {
       return result;
     },
 
+    /** A draft of the waiting dry run's own thread, from the machine and folder it works in. */
+    async readDraft(projectId: string, stamp: string, path: string): Promise<string> {
+      const { hostId, project } = await checkoutOf(projectId);
+      return ports.host.readDraft(hostId, { project, stamp, path });
+    },
+
     /** The thread to tweak a waiting dry run in: the one already open for it, else a new one. */
-    tweak(projectId: string, stamp: string): Promise<{ threadId: string }> {
+    async tweak(projectId: string, stamp: string): Promise<{ threadId: string }> {
+      // The host takes other spellings of it, which would each get a thread of their own.
+      if (stampTime(stamp) === null) throw new DreamError(`${stamp} is not the time stamp of a dry run.`);
       const key = `${projectId}/${stamp}`;
       const opening = tweaking.get(key) ?? openTweak(projectId, stamp).finally(() => tweaking.delete(key));
       tweaking.set(key, opening);

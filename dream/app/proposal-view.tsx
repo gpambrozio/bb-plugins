@@ -37,7 +37,7 @@ import type { FileEdit, ProposalDiff, ProposalFile } from "../shared/types";
 import { proposalWarnings, warningText } from "../shared/warnings";
 import { DanglingLinks } from "./dangling-links";
 import { navigateToTweak, TWEAK_LABEL } from "./tweak";
-import { errorText } from "./use-dream";
+import { errorText, REFRESH_MS } from "./use-dream";
 
 const KIND_TEXT: Record<ProposalFile["kind"], string> = { added: "Added", changed: "Changed", deleted: "Deleted" };
 
@@ -196,18 +196,32 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
   // another dry run that finished since (the load then fails, and says why).
   const stamp = useRef<string | null>(null);
 
-  /** Shows `next` unless a later revision is on screen: answers to reads and saves can arrive out of order. */
-  const show = useCallback((next: ProposalDiff) => {
+  // Requests are numbered as they are sent, since answers to reads and saves can arrive out of order.
+  const sent = useRef(0);
+  const shown = useRef<{ stamp: string; revision: number; request: number } | null>(null);
+
+  /**
+   * Shows `next` unless a later one is on screen: a later revision, or the same one asked for later, since
+   * the memory it is measured against changes without a revision.
+   */
+  const show = useCallback((next: ProposalDiff, request: number) => {
+    const before = shown.current;
+    const revision = next.revision ?? 0;
+    if (before !== null && before.stamp === next.stamp && (revision < before.revision || (revision === before.revision && request < before.request))) return;
+    shown.current = { stamp: next.stamp, revision, request };
     stamp.current = next.stamp;
-    setProposal((before) => (before !== null && before.stamp === next.stamp && (next.revision ?? 0) < (before.revision ?? 0) ? before : next));
+    setProposal(next);
     setError(null);
   }, []);
 
   const load = useCallback(() => {
+    const request = ++sent.current;
     rpc
       .call("proposal", stamp.current === null ? { projectId } : { projectId, stamp: stamp.current })
-      .then(show)
-      .catch((caught: unknown) => setError(errorText(caught)));
+      .then((next) => show(next, request))
+      .catch((caught: unknown) => {
+        if (request === sent.current) setError(errorText(caught));
+      });
   }, [rpc, projectId, show]);
 
   const editingChanged = useCallback((key: string, open: boolean) => {
@@ -233,9 +247,19 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
   useEffect(load, [load]);
   // While Apply or Discard runs, the change announced is its own, and the dry run no longer waits to be read.
   const finishing = useRef(false);
-  useRealtime(DREAM_CHANGED, () => {
+  const refresh = useCallback(() => {
     if (!finishing.current) load();
-  });
+  }, [load]);
+  useRealtime(DREAM_CHANGED, refresh);
+  // A session that saves a memory file announces nothing, and can make Apply undo its work.
+  useEffect(() => {
+    const timer = setInterval(refresh, REFRESH_MS);
+    window.addEventListener("focus", refresh);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [refresh]);
   // Announcements sent while the link was down are lost.
   const connection = useRealtimeConnectionState();
   const wasConnected = useRef(true);
@@ -252,7 +276,8 @@ export function ProposalView({ projectId, projectName, busy, onClose, onChanged 
     try {
       // A server before 0.2.0 sends no version; a key holding undefined is not plain JSON.
       const opened = version === undefined ? {} : { version };
-      show(await rpc.call("editProposal", { projectId, stamp: proposal.stamp, path: file, edit, ...opened }));
+      const request = ++sent.current;
+      show(await rpc.call("editProposal", { projectId, stamp: proposal.stamp, path: file, edit, ...opened }), request);
       return true;
     } catch (caught) {
       toast.error(`${edit === null ? "Undo" : edit.kind === "deleted" ? "Delete" : "Edit"}: ${errorText(caught)}`);

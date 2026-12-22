@@ -558,7 +558,8 @@ describe("a project's dreams", () => {
     expect(readFileSync(path.join(memory, "build.md"), "utf8")).toBe("a session saved this\n");
     expect(existsSync(path.join(memory, "fresh.md"))).toBe(false);
     // The lock is as it was, and the dry run still waits.
-    expect(lastConsolidatedAt(memory)).toBe(lockedAt);
+    // To the microsecond: a file system keeps the time in seconds and a fraction, which rounds a float.
+    expect(lastConsolidatedAt(memory)).toBeCloseTo(lockedAt, 2);
     expect(host.waiting()).toMatchObject([{ stamp }]);
   });
 
