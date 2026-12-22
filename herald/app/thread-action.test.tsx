@@ -58,6 +58,7 @@ function server(initial: Record<string, ChoiceInputs>) {
     "history.placed": () => ({ sentences: [] }),
     "speech.voices": () => ({ available: false, voices: [] }),
     "speech.render": () => ({ mimeType: "audio/wav", base64: "" }),
+    registered: () => null,
     log: () => null,
     "choices.list": ({ threadIds }: { threadIds: string[] }) => {
       calls.list.push(threadIds);

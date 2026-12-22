@@ -5,6 +5,26 @@ Notable changes to `herald`. The other plugins in this repository version separa
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.15.0
+
+### Added
+
+- **The bb shell iPhone app's alerts can carry Herald's sentence.** With *Send Herald's sentences as push
+  notifications* on, the alert the app shows for a finished or failed turn, the one with Reply, says
+  Herald's sentence instead of the agent's raw words when the sentence is ready before the alert goes out.
+  It needs the app's own bridge plugin, 0.9.6 or newer, on your bb, and follows that plugin's settings;
+  without it nothing changes, and there is nothing to set up in Herald. Questions and permission requests
+  keep the app's own words.
+- **A turn you had the model keep quiet can stay off the bb shell app too.** With the same switch on and
+  bridge 0.9.7 or newer, a finished turn the model answered with nothing, or asked not to speak, sends the
+  phone no alert if the model decides before the alert goes out. Herald never holds back a failed turn, a
+  question, a permission request, or a turn whose sentence failed or took too long.
+
+### Fixed
+
+- **Two turns of a thread that end at the same instant no longer share a sentence.** The newer one could
+  be notified with the older one's.
+
 ## 0.14.0
 
 ### Added

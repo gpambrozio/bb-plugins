@@ -168,7 +168,11 @@ moves the pin backwards. Re-pin with `npm install --save-exact -D @get-bb/plugin
 - **A failed reload keeps the previous instance running** and `bb plugin reload` exits 1 — the
   opposite of Paseo. Read the exit code and the logs; "it still works" does not mean the new code
   loaded. The new instance loads *before* the old one is disposed (the SDK's fake host does the same),
-  so a storage write the old one had queued may not have landed when the new one reads. `herald`
+  so a storage write the old one had queued may not have landed when the new one reads. Until the old one's
+  dispose ends, bb hands it the thread events and the new one gets none; a plugin being disabled or removed
+  stops getting them first, before bb waits for its host workers and then runs its dispose hooks. Either way its
+  SDK calls work until dispose ends, then throw (bb 0.52). A plugin can ask whether it still gets events by
+  calling an RPC of its own, which fails once bb has let it go (`herald/server/hooks.ts`, `tellPhone`). `herald`
   re-reads storage when the old instance signals it has drained (`herald/server/reload-signal.ts`).
 - **Settings changes do not reload the plugin.** Subscribe with `onChange`.
 - `bb plugin remove` deletes the plugin's settings, secrets and schedules. To move a local plugin,

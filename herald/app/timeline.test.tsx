@@ -55,6 +55,7 @@ function backend(placed: () => PlacedSentences, reads: string[]) {
     "hooks.begin": () => ({ open: false, error: null }),
     "hooks.renew": () => ({ open: false }),
     "hooks.end": () => ({ error: null }),
+    registered: () => null,
     log: () => null,
   };
 }

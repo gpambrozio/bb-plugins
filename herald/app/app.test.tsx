@@ -99,6 +99,7 @@ function rpc(entries: () => AttentionEntry[], calls: { list: number }) {
     "push.status": () => ({ state: "off" as const, message: null }),
     "mute.get": () => ({ muted: false }),
     "mute.set": () => ({ muted: false, changed: false }),
+    registered: () => null,
     log: () => null,
     "hooks.list": () => ({ hooks: {} }),
     "hooks.set": () => ({ hooks: {} }),
