@@ -774,7 +774,9 @@ export function createDreams(options: DreamsOptions) {
           throw new DreamRefusal("no-workspace", `bb refuses a thread workspace inside its own data folder, and ${paths.cache} is there.`);
         }
         writeAtomic(paths.guard, options.guardSource);
-        const readable = [realOrSelf(project.checkout), proposal.target, sources.dreamCopy, sources.backupsDir, ...sources.sessionFolders.map(realOrSelf)];
+        // Made if there is none yet: looking in a folder that is not there would stop to ask the owner.
+        mkdirSync(sources.backupsDir, { recursive: true });
+        const readable = [project.checkout, proposal.target, sources.dreamCopy, sources.backupsDir, ...sources.sessionFolders.map(realOrSelf)];
         const { guard: guardPath, cache: root } = paths;
         const { nodePath, electron } = options;
         const folder = own(() => writeTweakWorkspace({ root, project: paths.folder(project.projectId), stamp: proposal.stamp, memoryDir: proposal.target, readable, guardPath, nodePath, electron }));

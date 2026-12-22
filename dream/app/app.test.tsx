@@ -7,7 +7,7 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,9 @@ import { DreamPage } from "./dream-page";
 import { REFRESH_MS } from "./use-dream";
 import { useWaitingBadge } from "./waiting-badge";
 import { BB_ICON_NAMES } from "./testing/bb-icon-names";
+
+/** Lets every answer already given reach the screen: promises settle before the next timer, however slow the machine. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
 afterEach(() => cleanup());
 
@@ -437,11 +440,13 @@ describe("editing a dry run before applying it", () => {
     vi.useFakeTimers();
     try {
       cleanup();
-      renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "proj_app" }, { rpc: { ...fake.rpc, proposal: current } });
-      await vi.advanceTimersByTimeAsync(10);
-      const loads = fake.loads.length;
+      const polled = server();
+      renderSlot<PluginNavPanelProps, RpcContract>({ component: DreamPage }, { subPath: "proj_app" }, { rpc: polled.rpc });
+      // Until the first read is on screen; its request names no dry run.
+      await vi.waitFor(() => screen.getByRole("table", { name: "Changes to MEMORY.md" }));
+      expect(polled.loads).toEqual([undefined]);
       await vi.advanceTimersByTimeAsync(REFRESH_MS);
-      expect(fake.loads.length).toBe(loads + 1);
+      expect(polled.loads).toEqual([undefined, base.stamp]);
     } finally {
       vi.useRealTimers();
     }
@@ -467,7 +472,7 @@ describe("editing a dry run before applying it", () => {
     await screen.findByRole("alert");
     waiting[0]({ baseChanged: false });
     waiting[1](new Error("late trouble"));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
     expect(screen.getByRole("alert").textContent).toContain("MEMORY.md");
     expect(screen.queryByText("late trouble")).toBeNull();
   });
@@ -488,7 +493,6 @@ describe("editing a dry run before applying it", () => {
     };
     return { rpc, waiting };
   }
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
   it("keeps the dry run it shows, and the text being typed, when an answer about an earlier one arrives late", async () => {
     const fake = server();
@@ -572,7 +576,7 @@ describe("editing a dry run before applying it", () => {
     await view.emitRealtime(DREAM_CHANGED, { at: 2 });
     expect(await screen.findByText("Deleted in review")).toBeTruthy();
     release();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
     expect(screen.getByText("Deleted in review")).toBeTruthy();
   });
 

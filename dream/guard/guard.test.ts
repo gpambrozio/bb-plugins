@@ -259,6 +259,7 @@ describe("a thread that tweaks a dry run", () => {
   const shell = (command: string, cwd?: string) => tweak("Bash", { command }, cwd);
 
   it("allows its own work without asking", () => {
+    writeFileSync(path.join(memory, "MEMORY.md"), "- index\n");
     expect(tweak("Read", { file_path: path.join(memory, "MEMORY.md") })).toBe("allow");
     expect(tweak("Grep", { pattern: "make", path: memory })).toBe("allow");
     expect(tweak("Glob", { pattern: "**/*.md", path: memory })).toBe("allow");
@@ -272,7 +273,9 @@ describe("a thread that tweaks a dry run", () => {
       "bb dream proposal proj_app 20261117T010500000Z",
       "bb dream proposal --file='it'\\''s.md' proj_app 20261117T010500000Z",
       "bb dream edit-file --file-version none --from=drafts/build.md -- proj_app 20261117T010500000Z build.md",
-      "bb dream delete-file --file-version none -- proj_app 20261117T010500000Z '-weekly.md' && bb dream proposal proj_app",
+      "bb dream delete-file --file-version none -- proj_app 20261117T010500000Z '-weekly.md'",
+      "bb dream proposal --file='*.md' \"Acme Web\"",
+      "bb dream proposal --file='~/{a,b} $HOME `x` [1]?.md' proj_app",
       "bb dream revert-file --file-version none -- proj_app 20261117T010500000Z build.md",
     ]) {
       expect(shell(command), command).toBe("allow");
@@ -318,6 +321,29 @@ describe("a thread that tweaks a dry run", () => {
     // No other shell command is judged, however harmless it looks.
     for (const command of [`ls ${memory}`, `cat ${memory}/MEMORY.md`, `find -L ${memory}`, `grep -RS x ${memory}`, "bb dream proposal proj_app | head -40", "bb dream proposal proj_app; ls"]) expect(shell(command), command).toBe("ask");
     for (const tool of ["WebFetch", "Task", "mcp__bb__spawn", "Skill"]) expect(tweak(tool, {})).toBe("ask");
+  });
+
+  it("asks before a proposal command the shell would expand or add to", () => {
+    for (const argument of ["*.md", "?.md", "[ab].md", "{a,b}.md", "~/x.md", "--file=~/x.md", "$HOME", "${HOME}", "$(ls)", "`ls`", '"$HOME"', '"`ls`"', '"$(ls)"', "$'a'", "=ls", "a\\*", "'open", `--file=${path.join(root, "outside")}/*.md`, "| cat", "| bb dream proposal app", "&& bb dream proposal app", "; ls", "& ls", "> x", "2>&1", "< x", "\nls", "# x"]) {
+      expect(shell(`bb dream proposal proj_app ${argument}`), argument).toBe("ask");
+    }
+    for (const command of ["bb dream", "bb dream proposals", "'bb' dream apply", "X=1 bb dream proposal", "bbx dream proposal"]) expect(shell(command), command).toBe("ask");
+  });
+
+  it("asks before a read through a link whose text goes up from another link", () => {
+    // For Node's own realpathSync `shortcut` is the memory; for the file system it is `outside`.
+    mkdirSync(path.join(root, "outside", "child"), { recursive: true });
+    writeFileSync(path.join(root, "outside", "note.md"), "elsewhere\n");
+    symlinkSync(path.join(root, "outside", "child"), path.join(memory, "inner"));
+    symlinkSync("inner/..", path.join(memory, "shortcut"));
+    const shortcut = path.join(memory, "shortcut");
+    expect(realpathSync.native(shortcut)).toBe(path.join(root, "outside"));
+    expect(tweak("Read", { file_path: path.join(shortcut, "note.md") })).toBe("ask");
+    for (const tool of ["Glob", "Grep"]) expect(tweak(tool, { pattern: "x", path: shortcut })).toBe("ask");
+    expect(tweak("Glob", { pattern: "shortcut/*.md", path: memory })).toBe("ask");
+    // Nor is a path that leads nowhere taken for one inside.
+    expect(tweak("Read", { file_path: path.join(memory, "none.md") })).toBe("ask");
+    expect(tweak("Glob", { pattern: "MEM*", path: memory })).toBe("allow");
   });
 
   it("asks before a read that a link or a step up takes elsewhere", () => {

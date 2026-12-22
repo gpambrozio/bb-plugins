@@ -278,22 +278,37 @@ export function decide(input, policy) {
   };
 }
 
-/** The `bb dream` commands a tweak thread runs without asking; the server holds each to the thread's own dry run. */
-const TWEAK_COMMANDS = ["proposal", "edit-file", "delete-file", "revert-file"];
+/**
+ * The only shell commands a tweak thread runs without asking: one `bb dream` proposal command, which the
+ * server holds to the thread's own dry run, and arguments the shell passes on as they are written. Each is
+ * made of plain characters, quoted text with nothing in it to expand, and `\\'`, an apostrophe between
+ * quotes. Whatever else a line holds (a wildcard, a brace, a tilde, a variable, a second command) asks.
+ */
+const TWEAK_ARGUMENT = String.raw`(?!=)(?:[A-Za-z0-9_./:@%+,=-]|'[^'\r\n]*'|"[^"$\`\\!\r\n]*"|\\')+`;
+const TWEAK_COMMAND = new RegExp(String.raw`^bb[ \t]+dream[ \t]+(?:proposal|edit-file|delete-file|revert-file)(?:[ \t]+${TWEAK_ARGUMENT})*$`);
 
-/** Whether `target` is one of `folders` or inside one, once every link on the way is resolved. */
+/**
+ * Whether `target` is one of `folders` or inside one, both as the file system resolves them. Node's own
+ * `realpathSync` drops a `..` in a link's text before following the link it comes after, so it can name
+ * another place than the one a read reaches. What cannot be resolved is not inside.
+ */
 function insideAny(target, folders) {
   if (typeof target !== "string" || !path.isAbsolute(target) || climbs(target)) return false;
-  let resolved;
-  try {
-    resolved = realTarget(target);
-  } catch {
-    return false;
-  }
+  const resolved = placeOnDisk(target);
   return folders.some((folder) => {
-    const relative = path.relative(folder, resolved);
+    const place = placeOnDisk(folder);
+    if (resolved === null || place === null) return false;
+    const relative = path.relative(place, resolved);
     return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
   });
+}
+
+function placeOnDisk(target) {
+  try {
+    return realpathSync.native(target);
+  } catch {
+    return null;
+  }
 }
 
 /** Whether a path or pattern goes up a folder: after a link, that leads somewhere its text does not say. */
@@ -320,13 +335,6 @@ function isDraft(file, draftsDir) {
   }
 }
 
-/** Whether a command line runs nothing but `bb dream` proposal commands. */
-function isTweakCommand(command) {
-  if (typeof command !== "string") return false;
-  const { segments } = tokenize(command.trim());
-  return segments !== undefined && segments.every((words) => words[0] === "bb" && words[1] === "dream" && TWEAK_COMMANDS.includes(words[2]));
-}
-
 /**
  * The decision for one tool call of a tweak thread: `allow` for Read, Glob and Grep in the folders the
  * policy names, writes of plain files in its drafts folder and the `bb dream` proposal commands; `ask`
@@ -348,12 +356,13 @@ export function decideTweak(input, policy) {
   if (tool === "Glob" || tool === "Grep") {
     const base = args.path ?? input?.cwd;
     const pattern = String((tool === "Glob" ? args.pattern : args.glob) ?? "");
-    // The part before any wildcard names a folder, which may be a link.
-    const start = typeof base === "string" ? path.join(base, pattern.split(/[*?[{]/)[0]) : "";
+    // The folders before any wildcard may be links.
+    const named = pattern.split(/[*?[{]/)[0];
+    const start = typeof base === "string" ? path.join(base, named.slice(0, named.lastIndexOf("/") + 1)) : "";
     allowed = insideAny(base, readable) && !path.isAbsolute(pattern) && !climbs(pattern) && insideAny(start, readable);
   }
   if (WRITE_TOOLS.includes(tool)) allowed = isDraft(args.file_path, draftsDir);
-  if (tool === "Bash") allowed = args.run_in_background !== true && args.dangerouslyDisableSandbox !== true && isTweakCommand(args.command);
+  if (tool === "Bash") allowed = args.run_in_background !== true && args.dangerouslyDisableSandbox !== true && typeof args.command === "string" && TWEAK_COMMAND.test(args.command.trim());
   return allowed
     ? { decision: "allow", reason: "Part of looking at or tweaking the dry run." }
     : { decision: "ask", reason: "Not part of tweaking this dry run, so it is for you to allow." };

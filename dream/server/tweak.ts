@@ -183,7 +183,7 @@ Give file names exactly as listed, options first and \`--\` before the names as 
 
 Only the files listed above can be tweaked. If the owner wants something else in the memory changed, say that this proposal cannot carry it. When you delete or rewrite a file, keep the links to it and its line in MEMORY.md right, as far as those files are in the proposal; the command's answer lists the warnings the proposal then has. To check a memory against the code, read the checkout.
 
-These run at once: the four commands above, each on its own with nothing piped or redirected; your Read, Glob and Grep tools on the folders named here; and writing drafts. Any other shell command, even \`ls\`, \`cat\` or \`grep\`, stops until the owner allows it, so look at files with Read, Glob and Grep only, and use nothing else before your first message.
+These run at once: the four commands above, one at a time, with nothing piped, redirected or left for the shell to expand (put names in single quotes); your Read, Glob and Grep tools on the folders named here; and writing drafts. Any other shell command, even \`ls\`, \`cat\` or \`grep\`, stops until the owner allows it, so look at files with Read, Glob and Grep only, and use nothing else before your first message.
 
 # What is not yours to do
 
