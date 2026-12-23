@@ -1,6 +1,6 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 
-import { PANEL_ACTION_ID, askFirstMate, getStarted, openFirstMate } from "./app/commands";
+import { PANEL_ACTION_ID, askCatchup, askFirstMate, getStarted, openFirstMate } from "./app/commands";
 import { CrewHeaderRow } from "./app/crew-header";
 import { SHIP_ICON } from "./app/icons";
 import { BoardOpener, IntroOverlay } from "./app/intro";
@@ -31,4 +31,5 @@ export default definePluginApp((app) => {
   app.commands.register({ id: "open", title: "FirstMate: open", run: openFirstMate });
   app.commands.register({ id: "get-started", title: "FirstMate: get started", run: getStarted });
   app.commands.register({ id: "bearings", title: "FirstMate: bearings", run: (context) => askFirstMate(context, "bearings") });
+  app.commands.register({ id: "catchup", title: "FirstMate: catchup", run: askCatchup });
 });

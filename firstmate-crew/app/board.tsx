@@ -1,6 +1,6 @@
 /**
  * The crew board, shown on the first mate's thread: a notice when the plugin's charter has moved on, the
- * Bearings button beside the first mate's own controls (Restart, with Compact in its menu, and settings), the first
+ * Bearings and Catchup buttons beside the first mate's own controls (Restart, with Compact in its menu, and settings), the first
  * mate's suggestions, the seven columns in the captain's order — each a collapsible section with its
  * count and arrows that move it past its shown neighbour, empty ones left out — and the home's watches.
  * Each fleet it shows drops the unsent words of cards that have left it (`./drafts`).
@@ -87,9 +87,12 @@ export function Board({ fleet, mateThreadId, onChanged }: { fleet: Fleet; mateTh
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
         <Button size="sm" variant="outline" disabled={mate.sending} onClick={() => mate.command("bearings")}>
           Bearings
+        </Button>
+        <Button size="sm" variant="outline" disabled={mate.sending} onClick={() => mate.catchup()}>
+          Catchup
         </Button>
         {fleet.mate !== null ? <MateActions mateId={fleet.mate.threadId} status={fleet.mate.status} sending={mate.sending} onChanged={onChanged} /> : null}
       </div>

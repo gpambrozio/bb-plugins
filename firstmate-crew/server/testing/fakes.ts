@@ -71,6 +71,8 @@ export class FakeThreads implements ThreadsPort {
   /** How many messages that are not bb's own notices wait in each thread's queue. */
   private readonly submissions = new Map<string, number>();
   private readonly retries = new Map<string, number>();
+  private readonly waitingTexts = new Map<string, string[]>();
+  private readonly answering = new Map<string, string[]>();
   private nextSeq = 1;
   private nextId = 1;
   private clock = 1_000;
@@ -194,6 +196,12 @@ export class FakeThreads implements ThreadsPort {
     this.submissions.set(id, count);
   }
 
+  /** The messages waiting in the thread's queue, and those the turn under way is answering. */
+  setTexts(id: string, texts: { queued?: string[]; answering?: string[] }): void {
+    this.waitingTexts.set(id, texts.queued ?? []);
+    this.answering.set(id, texts.answering ?? []);
+  }
+
   /** Puts a scheduled retry of the thread's failed turn into its queue, which bb marks `system`. */
   queueRetry(id: string): void {
     this.retries.set(id, (this.retries.get(id) ?? 0) + 1);
@@ -305,6 +313,20 @@ export class FakeThreads implements ThreadsPort {
     this.throwIfFailing("turnRequestsSinceLastTurn");
     const lastEnd = (this.turnEvents.get(id) ?? []).filter((event) => event.type === "completed").at(-1)?.seq ?? 0;
     return (this.requests.get(id) ?? []).filter((request) => request.seq > lastEnd).map((request) => request.initiator);
+  }
+
+  async queuedTexts(id: string): Promise<string[]> {
+    this.record("queuedTexts", id);
+    await this.settle("queuedTexts", undefined);
+    this.throwIfFailing("queuedTexts");
+    return [...(this.waitingTexts.get(id) ?? [])];
+  }
+
+  async textsBeingAnswered(id: string): Promise<string[]> {
+    this.record("textsBeingAnswered", id);
+    await this.settle("textsBeingAnswered", undefined);
+    this.throwIfFailing("textsBeingAnswered");
+    return [...(this.answering.get(id) ?? [])];
   }
 
   async presence(id: string): Promise<Presence | null> {

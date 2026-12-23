@@ -11,7 +11,7 @@
 import type { PluginRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import { CardFileSchema, CrewHeaderSchema, FleetSchema, SuggestionSchema, WatchNoteSchema, WatchSummarySchema } from "./types";
+import { CardFileSchema, CatchupOutcomeSchema, CrewHeaderSchema, FleetSchema, SuggestionSchema, WatchNoteSchema, WatchSummarySchema } from "./types";
 
 const Empty = z.object({});
 const Done = z.null();
@@ -80,6 +80,8 @@ export const rpcContract = {
   "mate.succession": { input: Empty, output: SuccessionReadSchema.nullable(), tags: () => [SUCCESSION_TAG] },
   "mate.compact": { input: Empty, output: Done },
   "mate.command": { input: z.object({ command: z.enum(["bearings"]), args: z.string() }), output: Done },
+  /** The board's Catchup, the palette's and `bb firstmate-crew catchup` (`server/catchup.ts`). */
+  "mate.catchup": { input: Empty, output: z.object({ outcome: CatchupOutcomeSchema }) },
   "mate.ask": { input: z.object({ text: z.string().min(1) }), output: Done },
   "crew.steer": { input: ThreadRef.extend({ text: z.string().min(1) }), output: Done },
   "crew.interrupt": { input: ThreadRef, output: Done },

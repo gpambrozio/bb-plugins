@@ -575,6 +575,50 @@ describe("bbThreads.queuedSubmissions and presence", () => {
     expect(await bbThreads(sdk).queuedSubmissions("thr_mate")).toBe(1);
   });
 
+  it("gives each queued message's words", async () => {
+    const { sdk, harness } = fakeSdk();
+    harness.stub("threads.queuedMessages.list", () => [
+      { content: [{ type: "text", text: "one", mentions: [] }, { type: "image", url: "x" }] },
+      { content: [{ type: "text", text: "two", mentions: [] }, { type: "text", text: "three", mentions: [] }] },
+    ]);
+    expect(await bbThreads(sdk).queuedTexts("thr_mate")).toEqual(["one", "two\nthree"]);
+  });
+
+  describe("textsBeingAnswered", () => {
+    const requested = (at: number, text: string) => ({ type: "client/turn/requested", createdAt: at, data: { input: [{ type: "text", text, mentions: [] }] } });
+    const completed = (at: number) => ({ type: "turn/completed", createdAt: at, data: {} });
+    const mainRun = (at: number, state: string) => ({ type: "turn/mainRun/updated", createdAt: at, data: { state } });
+
+    /** Reads a thread whose log is `rows`, newest first as bb answers a `desc` page, with questions asked at `pending`. */
+    function read(status: "active" | "idle" | "error", rows: unknown[], pending: number[] = []) {
+      const { sdk, harness } = fakeSdk();
+      harness.stub("threads.get", () => makeThreadResponse({ id: "thr_mate", status }));
+      harness.stub("threads.events.list", () => rows);
+      harness.stub("threads.interactions.list", () => [{ status: "resolved", createdAt: 15 }, ...pending.map((createdAt) => ({ status: "pending", createdAt }))]);
+      return bbThreads(sdk).textsBeingAnswered("thr_mate");
+    }
+
+    it("gives the messages of the turn under way, what joined it included, and none before", async () => {
+      expect(await read("active", [requested(40, "joined"), requested(30, "asked"), completed(20), requested(10, "older")])).toEqual(["joined", "asked"]);
+    });
+
+    it("counts a run as over when only a background task keeps its turn open, until it starts again", async () => {
+      expect(await read("active", [mainRun(20, "idle"), requested(10, "asked")])).toEqual([]);
+      expect(await read("active", [mainRun(20, "running"), requested(10, "asked")])).toEqual(["asked"]);
+    });
+
+    it("gives none between turns", async () => {
+      expect(await read("idle", [completed(20), requested(10, "asked")])).toEqual([]);
+      expect(await read("error", [completed(20), requested(10, "asked")])).toEqual([]);
+    });
+
+    it("keeps the messages of a turn that ended with its question still open, and of no other turn", async () => {
+      const log = [completed(60), requested(50, "later"), completed(20), requested(10, "asked")];
+      expect(await read("idle", log, [15])).toEqual(["asked"]);
+      expect(await read("idle", log, [55])).toEqual(["later"]);
+    });
+  });
+
   it("reports an archived thread, which get does not, and nothing for a deleted or missing one", async () => {
     const { sdk, harness } = fakeSdk();
     const threads = bbThreads(sdk);

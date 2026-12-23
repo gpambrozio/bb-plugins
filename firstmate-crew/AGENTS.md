@@ -31,7 +31,8 @@ cleared thread keeps against bb 0.52.0 with Claude Code 2.1.
 | `server/restart.ts`, `server/tab-carry.ts`, `server/handover.ts` | Restart: a new first mate in a new thread, the crew moved to it, the previous thread's side-panel tabs copied over and the previous thread archived; `mateAgent` for the picker; direct sends to the previous thread refused while it hands over. |
 | `server/crew.ts` | Steer, interrupt, end, relaunch, board note. |
 | `server/fleet.ts` | The first mate's children joined to backlog items on `task`; the seven columns; `ReportCache`. |
-| `server/cli.ts` | `bb firstmate-crew crew spawn` and `bb firstmate-crew tell` (words or `--message-base64`, always under the relay line). |
+| `server/catchup.ts` | Catchup, for the board, the palette and the CLI alike: the one fixed request, refused while one is out, and the call for its questions that the first mate queues for itself. |
+| `server/cli.ts` | `bb firstmate-crew crew spawn`, `tell` (words or `--message-base64`, always under the relay line), `catchup` (the button's words, no relay line) and `catchup-questions` (first mate only). |
 | `server/bb-ports.ts`, `server/ports.ts` | The narrow `ThreadsPort` and `ProjectsPort` over `bb.sdk`, so everything else is tested against fakes. Where the machine rule below lives. |
 | `server/store.ts` | `bb.storage.kv`: the first mate's thread id, the last restart's hand-over (`succession`), the switched-off watches, autocompact's marks and the first-run guide's state. Nothing else. |
 | `server/settings.ts` | `bb.settings.define`: home directory, crew provider/model/reasoning, board refresh, the hold label (sent with the fleet, `holdLabelText` in `shared/types.ts`, so the board needs no settings read), quiet shipshape, and autocompact's six (on, thousands of tokens, idle minutes, for the first mate and for the crew). The token thresholds are set in thousands (`*KTokens`, ×1,000 in `autoCompactRules`) because bb's number field shows no thousands separators. |
@@ -72,6 +73,26 @@ Do not break these; each was paid for.
   come after bb accepted it, so it is passed on and never resent.
 - **One message to the first mate in flight at a time** from the app (the board's buttons, suggestions and
   the command palette share `app/send-gate.ts`), so a double press sends once.
+- **A catch-up is two turns, and one at a time** (0.16.0, checked live on bb 0.52 with Claude Code and Codex
+  first mates).
+  - The summary ends the first turn. When something waits on the captain, the first mate has run
+    `bb firstmate-crew catchup-questions`, which queues `messages/catchup-questions.md` behind that turn, and
+    asks in the second. In one turn, four of five Claude Code runs lost the summary: Claude returned the text
+    written before the `AskUserQuestion` call as a `thinking` block, which bb shows as folded reasoning. No
+    wording in the charter changed that; only a turn's last message is sure to be shown.
+  - The request itself says to do so, because a home with an edited charter, or a first mate started before
+    the upgrade, has no charter section 11 (and an older charter calls Bearings "a catch-up").
+  - Whether one is out is read from bb by the two messages' exact text (`queuedTexts`,
+    `textsBeingAnswered`), never stored. A turn that ended with its question still open counts as out.
+  - The command must answer before bb shell stops it (about 20 s), so a request gives up on the `mate` lock
+    after `LOCK_WAIT_MS` and then sends nothing.
+- **An open question holds a Claude Code first mate, and no other.** Its native `AskUserQuestion` is an
+  interaction bound to the turn, with no expiry: bb queues every message to the thread, a crewmate's outcome
+  included, with `waitingOn: interaction`, and steers them in after the answer. Every other provider asks
+  through bb's ask-user-question plugin (off on a fresh bb): the tool returns at once, the turn ends with the
+  card open (30 minutes by default), messages go through, and the answer comes later as bb's own message
+  "Your earlier AskUserQuestion tool call has finished". A dismissed or expired card tells an idle thread
+  nothing. So the charter has the first mate deal with its crew before it asks.
 - **Restart and Compact are refused while the first mate is mid-turn** — they go only when the first mate
   is idle or errored (buttons and server). A restart also wants the first mate at rest: no message queued
   for it, no question or approval waiting, no background agent running (`restState`), checked as it starts

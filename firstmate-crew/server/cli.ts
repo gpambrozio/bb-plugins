@@ -1,6 +1,6 @@
 /**
- * `bb firstmate-crew` — how the first mate dispatches a crewmate (`crew spawn`) and how anyone reaches the
- * first mate (`tell`).
+ * `bb firstmate-crew` — how the first mate dispatches a crewmate (`crew spawn`), how anyone reaches the
+ * first mate (`tell`), and the board's Catchup button from a terminal, a widget or a shortcut (`catchup`).
  *
  * The plugin never dispatches crew itself: the first mate does, from its own thread, through this
  * command, so a crewmate is always a child of the first mate and always carries the crew metadata the
@@ -12,9 +12,10 @@ import { isAbsolute, resolve } from "node:path";
 
 import { PluginCliError, cliCommand, defineCli, type PluginCliRegistration } from "@get-bb/plugin-sdk";
 
-import { CREW_METADATA } from "../shared/types";
+import { CATCHUP_WORDS, CREW_METADATA } from "../shared/types";
+import { queueCatchupQuestions, requestCatchup } from "./catchup";
 import { askMate, resolveMate, type MateDeps } from "./mate";
-import type { SpawnArgs } from "./ports";
+import type { SpawnArgs, ThreadInfo } from "./ports";
 
 /** The longest first line of a brief that goes into a default title, in characters. */
 const TITLE_LINE_MAX = 80;
@@ -189,6 +190,19 @@ function sessionOptionsOf(values: readonly string[] | undefined): Pick<SpawnArgs
   return { sessionOptions: options };
 }
 
+/** The first mate, when it is the thread running `command`; a refusal otherwise. */
+async function requireCallerIsMate(deps: MateDeps, command: string, threadId: string | undefined): Promise<ThreadInfo> {
+  if (threadId === undefined) {
+    throw new PluginCliError(`${command} must run inside the first mate's thread.`, { code: "not_in_thread" });
+  }
+  const mate = await resolveMate(deps);
+  if (mate === null) throw new PluginCliError("No first mate aboard. Launch one in FirstMate settings.", { code: "no_first_mate" });
+  if (mate.id !== threadId) {
+    throw new PluginCliError(`${command} is only for the first mate (caller ${threadId} is not it).`, { code: "not_first_mate" });
+  }
+  return mate;
+}
+
 export function firstmateCli(deps: MateDeps): PluginCliRegistration {
   return defineCli({
     name: "firstmate-crew",
@@ -231,14 +245,7 @@ export function firstmateCli(deps: MateDeps): PluginCliRegistration {
         ],
         run: (input, ctx) =>
           guarded(async () => {
-            if (ctx.threadId === undefined) {
-              throw new PluginCliError("crew spawn must run inside the first mate's thread.", { code: "not_in_thread" });
-            }
-            const mate = await resolveMate(deps);
-            if (mate === null) throw new PluginCliError("No first mate aboard. Launch one in FirstMate settings.", { code: "no_first_mate" });
-            if (mate.id !== ctx.threadId) {
-              throw new PluginCliError(`crew spawn is only for the first mate (caller ${ctx.threadId} is not it).`, { code: "not_first_mate" });
-            }
+            const mate = await requireCallerIsMate(deps, "crew spawn", ctx.threadId);
 
             const options = input.options;
             const sessionOptions = sessionOptionsOf(options.option);
@@ -266,6 +273,22 @@ export function firstmateCli(deps: MateDeps): PluginCliRegistration {
               },
             });
             return { exitCode: 0, stdout: `${options.json ? JSON.stringify({ threadId: thread.id }) : thread.id}\n` };
+          }),
+      }),
+      catchup: cliCommand({
+        summary: "Ask the first mate what is new since your last message, as the board's Catchup button does",
+        description:
+          "Sends the button's own words and takes none, so it needs no relay line. Returns at once with one line; the answer comes in the first mate's chat. Sends nothing when a catch-up is already waiting or being answered.",
+        run: () => guarded(async () => ({ exitCode: 0, stdout: `${CATCHUP_WORDS[await requestCatchup(deps)]}\n` })),
+      }),
+      "catchup-questions": cliCommand({
+        summary: "Get asked for a catch-up's questions once this turn ends (first mate only)",
+        description: "Run by the first mate during a catch-up, before it ends its turn with the summary. The call for its questions then arrives as its next turn.",
+        run: (_input, ctx) =>
+          guarded(async () => {
+            await requireCallerIsMate(deps, "catchup-questions", ctx.threadId);
+            await queueCatchupQuestions(deps);
+            return { exitCode: 0, stdout: "End this turn with the summary; you are asked for your questions next.\n" };
           }),
       }),
       tell: cliCommand({

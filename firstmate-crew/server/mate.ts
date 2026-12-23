@@ -61,6 +61,7 @@ export function withMateLock<T>(work: () => Promise<T>): Promise<T> {
 }
 
 const NO_MATE = "No first mate aboard. Launch one in FirstMate settings.";
+const ARCHIVED_MATE = "The first mate's thread is archived. Unarchive it, or launch a new first mate in FirstMate settings.";
 
 function aboard(mate: ThreadInfo): Error {
   return new Error(`A first mate is already aboard (${mate.id}). Release it first.`);
@@ -85,11 +86,13 @@ export async function resolveMate(deps: MateDeps): Promise<ThreadInfo | null> {
   return id === null ? null : deps.threads.get(id);
 }
 
-/** The first mate, or a sentence saying there is none and what to do. */
+/** The first mate, or a sentence saying there is none, or that it is archived, and what to do. */
 export async function requireMate(deps: MateDeps): Promise<ThreadInfo> {
   const mate = await resolveMate(deps);
-  if (mate === null) throw new Error(NO_MATE);
-  return mate;
+  if (mate !== null) return mate;
+  const id = await deps.store.mateThreadId();
+  if (id !== null && (await deps.threads.presence(id))?.archived === true) throw new Error(ARCHIVED_MATE);
+  throw new Error(NO_MATE);
 }
 
 /**
@@ -342,6 +345,11 @@ export function commandText(command: MateCommand, args: string): Promise<string>
 export function askMate(deps: MateDeps, text: string): Promise<void> {
   return withMateLock(async () => {
     const mate = await requireMate(deps);
-    await sendCompactingIfDueLocked(compactFirstDeps(deps), mate.id, "auto", (mode) => deps.threads.send(mate.id, text, mode));
+    await sendToMateLocked(deps, mate.id, text);
   });
+}
+
+/** `askMate`'s send, for a caller that already holds the `mate` lock and has chosen the first mate under it. */
+export async function sendToMateLocked(deps: MateDeps, mateId: string, text: string): Promise<void> {
+  await sendCompactingIfDueLocked(compactFirstDeps(deps), mateId, "auto", (mode) => deps.threads.send(mateId, text, mode));
 }

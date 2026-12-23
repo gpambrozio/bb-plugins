@@ -209,6 +209,14 @@ export interface ThreadsPort {
    * turn with no such event.
    */
   turnRequestsSinceLastTurn(id: string): Promise<TurnInitiator[]>;
+  /** The text of each message waiting in the thread's queue. */
+  queuedTexts(id: string): Promise<string[]>;
+  /**
+   * The text of each message the thread has not finished answering: those of the run under way, and those of
+   * a run that ended with a question still open. bb's ask-user-question plugin lets the turn end while its card
+   * waits, and hands over the answer later; Claude Code's own question holds the turn.
+   */
+  textsBeingAnswered(id: string): Promise<string[]>;
   /**
    * The thread's status and whether it is archived; null when bb has no such thread or it is deleted. Unlike
    * `get`, an archived thread is reported: bb lets an archived thread's turn run on for its undo window.

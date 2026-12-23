@@ -171,6 +171,39 @@ function initiatorOf(data: unknown): TurnInitiator {
   return initiator === "user" || initiator === "agent" || initiator === "system" ? initiator : "unknown";
 }
 
+/** A message's words: the text of its parts, one after another. */
+function textOf(input: unknown): string {
+  if (!Array.isArray(input)) return "";
+  return input.flatMap((part: { type?: unknown; text?: unknown }) => (part.type === "text" && typeof part.text === "string" ? [part.text] : [])).join("\n");
+}
+
+/** One run of a thread: the messages it answers, and the time it spans (epoch milliseconds, open at either end). */
+interface Run {
+  texts: string[];
+  after: number;
+  until: number;
+}
+
+/**
+ * A thread's runs, newest first, from its requests and the events that end a run, newest first. The first is
+ * the one under way, or empty when the thread is at rest. A run ends with its turn, or earlier when the
+ * thread's own part is over and only a background task keeps the turn open.
+ */
+function runsOf(rows: readonly { type: string; createdAt: number; data?: unknown }[]): Run[] {
+  const runs: Run[] = [{ texts: [], after: -Infinity, until: Infinity }];
+  for (const row of rows) {
+    const data = row.data as { input?: unknown; state?: unknown } | null | undefined;
+    const run = runs.at(-1)!;
+    if (row.type === "client/turn/requested") {
+      run.texts.push(textOf(data?.input));
+    } else if (row.type === "turn/completed" || data?.state === "idle") {
+      run.after = row.createdAt;
+      runs.push({ texts: [], after: -Infinity, until: row.createdAt });
+    }
+  }
+  return runs;
+}
+
 /** The fields of a thread row that link it to the threads bb's archive would take it with. */
 interface LinkedRow extends ThreadRow {
   lifecycleOwnerThreadId: string | null;
@@ -293,6 +326,27 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
       const rows = await sdk.threads.queuedMessages.list({ threadId: id });
       // A scheduled retry is `system` too; its payload says it re-submits a failed turn.
       return rows.filter((row) => row.initiator !== "system" || row.payload?.kind === "retry").length;
+    },
+    async queuedTexts(id) {
+      return (await sdk.threads.queuedMessages.list({ threadId: id })).map((row) => textOf(row.content));
+    },
+    async textsBeingAnswered(id) {
+      const thread = await nullIfNotFound(sdk.threads.get({ threadId: id }));
+      if (thread === null) return [];
+      const [interactions, rows] = await Promise.all([
+        sdk.threads.interactions.list({ threadId: id }),
+        sdk.threads.events.list({
+          threadId: id,
+          types: ["client/turn/requested", "turn/completed", "turn/mainRun/updated"],
+          order: "desc",
+          limit: String(EVENT_PAGE),
+        }),
+      ]);
+      const asked = interactions.filter((interaction) => interaction.status === "pending").map((interaction) => interaction.createdAt);
+      const working = thread.status !== "idle" && thread.status !== "error";
+      return runsOf(rows)
+        .filter((run, index) => (index === 0 && working) || asked.some((at) => at > run.after && at <= run.until))
+        .flatMap((run) => run.texts);
     },
     async presence(id) {
       const row = await nullIfNotFound(sdk.threads.get({ threadId: id }));

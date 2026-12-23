@@ -14,6 +14,7 @@ import { STATE_DIR } from "./shared/types";
 import { AUTOCOMPACT_INTERVAL_MS, checkAutoCompact, FailureLog } from "./server/autocompact";
 import { bbProjects, bbThreads } from "./server/bb-ports";
 import { listCardFiles } from "./server/card-files";
+import { requestCatchup } from "./server/catchup";
 import { acknowledgeCharter, NEW_CHARTER_FILE, writeNewCharter } from "./server/charter-file";
 import { firstmateCli } from "./server/cli";
 import { endCrew, interruptCrew, noteCrew, relaunchCrew, steerCrew } from "./server/crew";
@@ -430,6 +431,7 @@ export default async function plugin(bb: BbPluginApi) {
       await askMate(deps, await commandText(command, args));
       return null;
     },
+    "mate.catchup": async () => ({ outcome: await requestCatchup(deps) }),
     "mate.ask": async ({ text }) => {
       await askMate(deps, text);
       return null;

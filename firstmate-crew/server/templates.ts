@@ -32,6 +32,8 @@ export const TEMPLATES = {
   boardNote: "messages/board-note.md",
   bearings: "messages/bearings.md",
   bearingsArgs: "messages/bearings-args.md",
+  catchup: "messages/catchup.md",
+  catchupQuestions: "messages/catchup-questions.md",
   firstSession: "messages/first-session.md",
   relaunch: "messages/relaunch.md",
   restartNote: "messages/restart-note.md",

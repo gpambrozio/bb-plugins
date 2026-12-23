@@ -5,6 +5,23 @@ Notable changes to `firstmate`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.16.0
+
+### Added
+
+- **Catchup.** A new button beside Bearings asks the first mate what is new since your last message: what
+  landed, what is ready, what failed, what is still under way and what it did for you. Then it asks what is
+  waiting on you, as questions you answer with a tap. If you never saw a catch-up, the next one tells it
+  again. Pressing twice doesn't ask twice. It is also in the command palette, as FirstMate: catchup.
+- **Catchup from a terminal, a widget or a shortcut.** `bb firstmate-crew catchup` does what the button does
+  and answers at once with one line, so a bb shell widget button or an Apple shortcut can run it.
+
+### Changed
+
+- The first mate's charter now tells Bearings, where everything stands, from Catchup, what is new. If you
+  edited your charter, the new one is put beside it to compare; Catchup works without it too.
+- Sending something to a first mate whose thread is archived now says that it is archived.
+
 ## 0.15.0
 
 ### Added

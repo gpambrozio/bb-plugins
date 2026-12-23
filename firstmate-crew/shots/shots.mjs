@@ -139,10 +139,12 @@ export const turns = [
   },
   { match: "Bearings", reply: BEARINGS, tools: [{ title: "Read data/backlog.md", kind: "read" }] },
   ...CREW.map((crew) => ({ match: escapeRegExp(crew.brief), reply: crew.reply, tools: crew.tools, error: crew.error, waitFor: crew.waitFor })),
-  // bb's one notice of the crew's finished turns. They end while the dispatch turn is held, so bb
-  // batches them and steers the notice into that turn, whose reply then answers it.
+  // bb's notices of the crew's finished turns. They end while the dispatch turn is held, so bb steers them
+  // into that turn: up to bb 0.51 as one batch, on bb 0.52 one by one, the failed one last. The batch or that
+  // last one is answered.
+  { match: "@thread:\\S+ completed:", reply: "" },
   {
-    match: "Child thread updates",
+    match: "Child thread updates|@thread:\\S+ failed:",
     reply:
       "Three back. **web#42** is green and waits on your word to merge; the board has Merge and Hold. **api#17**, rate limiting, is up for review. The nightly scout's browser ran out of memory: I can rerun it with more, your call.",
     tools: [
@@ -383,7 +385,11 @@ async function sailVoyage({ bb, seed }) {
       await seed.waitForEvent(threadId, THREAD_EVENTS.turnEnded, 1);
     }
   }
-  await bb.waitFor("bb's notice of the crew's turns", () => seed.events(mateId, "client/turn/requested").some((event) => event.data?.systemMessageKind === "child-outcome-batch"));
+  const back = CREW.filter((crew) => !crew.waitFor).length;
+  await bb.waitFor("bb's notices of the crew's turns", () => {
+    const kinds = seed.events(mateId, "client/turn/requested").map((event) => event.data?.systemMessageKind);
+    return kinds.includes("child-outcome-batch") || kinds.filter((kind) => kind === "child-completed" || kind === "child-failed").length >= back;
+  });
   seed.release("dispatch");
   await seed.waitForEvent(mateId, THREAD_EVENTS.turnEnded, 2);
   await mateSettled(bb, mateId);
