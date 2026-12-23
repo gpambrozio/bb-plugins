@@ -7,10 +7,11 @@
 import type { PluginBbSdk } from "@get-bb/plugin-sdk";
 
 import { canonicalPath } from "./files";
-import { CompactFirstRefused, type PanelTab, type TurnInitiator, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort } from "./ports";
+import { CompactFirstRefused, type PanelTab, type TurnInitiator, type ProjectsPort, type SendMode, type SpawnEnvironment, type ThreadInfo, type ThreadsPort, type Words } from "./ports";
 
 type SpawnRequest = Parameters<PluginBbSdk["threads"]["spawn"]>[0];
 type ReasoningLevel = NonNullable<SpawnRequest["reasoningLevel"]>;
+type EventType = NonNullable<Parameters<PluginBbSdk["threads"]["events"]["list"]>[0]["types"]>[number];
 type SdkPanelTabs = Parameters<PluginBbSdk["threads"]["tabs"]["update"]>[0]["tabs"];
 
 /** The fields of a bb thread row the plugin reads; `threads.get` and `threads.list` rows both have them. */
@@ -184,6 +185,75 @@ interface Run {
   until: number;
 }
 
+/** An event of a thread's log, as far as this file reads it. */
+interface LogRow {
+  type: string;
+  seq: number;
+  createdAt: number;
+  data?: unknown;
+}
+
+/** The thread's events of these types, newest first, read a page at a time as far as the caller goes. */
+async function* logBackwards(sdk: PluginBbSdk, threadId: string, types: readonly [EventType, ...EventType[]]): AsyncGenerator<LogRow> {
+  let beforeSeq: string | undefined;
+  for (;;) {
+    const rows: LogRow[] = await sdk.threads.events.list({
+      threadId,
+      types,
+      order: "desc",
+      limit: String(EVENT_PAGE),
+      ...(beforeSeq === undefined ? {} : { beforeSeq }),
+    });
+    yield* rows;
+    const last = rows.at(-1);
+    if (last === undefined || rows.length < EVENT_PAGE) return;
+    beforeSeq = String(last.seq);
+  }
+}
+
+/** Whether bb will send a queued message by itself when its turn comes (bb 0.52's queue states). */
+function isWaitingItsTurn(row: { state?: string; waitingOn?: { kind: string } | null; payload?: { kind: string } }): boolean {
+  if (row.state === "failed_exhausted" || row.waitingOn?.kind === "superseded") return false;
+  return row.waitingOn?.kind !== "time" || row.payload?.kind === "retry";
+}
+
+/** What someone said in this event: a message of a person's or a plugin's, or a question answered; null for any other. */
+function wordsOf(row: LogRow): Words | null {
+  if (row.type === "client/turn/requested") {
+    const data = row.data as { initiator?: unknown; source?: unknown; originPluginId?: unknown; input?: unknown } | null | undefined;
+    const byPlugin = typeof data?.originPluginId === "string";
+    if (data?.initiator !== "user" || (byPlugin && data.source === "spawn")) return null;
+    return { at: row.createdAt, kind: "message", text: textOf(data.input), byPlugin };
+  }
+  const answer = answerOf((row.data as { interaction?: unknown } | null | undefined)?.interaction);
+  return answer === null ? null : { at: row.createdAt, kind: "answer", text: answer, byPlugin: false };
+}
+
+/**
+ * The questions an interaction's event says were answered, or null: Claude Code's own question, or one of
+ * bb's ask-user-question plugin. An approval, a dismissed question and a form sent in empty are no answer.
+ */
+function answerOf(value: unknown): string | null {
+  const interaction = value as {
+    status?: unknown;
+    origin?: { pluginId?: unknown };
+    payload?: { kind?: unknown; questions?: { id: string; prompt: string }[] };
+    resolution?: { answers?: Record<string, unknown>; description?: { payload?: { answers?: Record<string, unknown> } } } | null;
+  } | null | undefined;
+  if (interaction?.status !== "resolved") return null;
+  if (interaction.payload?.kind === "user_question") {
+    const answers = interaction.resolution?.answers ?? {};
+    const answered = (interaction.payload.questions ?? []).filter((question) => question.id in answers).map((question) => question.prompt);
+    return answered.length === 0 ? null : answered.join(" / ");
+  }
+  if (interaction.origin?.pluginId !== "ask-user-question") return null;
+  const answers = Object.entries(interaction.resolution?.description?.payload?.answers ?? {});
+  return answers.length === 0 ? null : answers.map(([question, answer]) => `${question} ${String(answer)}`).join(" / ");
+}
+
+/** The events that can end a run (`endsRun`). */
+const RUN_ENDS = ["turn/completed", "turn/mainRun/updated"] as const;
+
 /** Whether an event ends a run: its turn's end, or the thread's own part ending while a background task keeps the turn open. */
 function endsRun(row: { type: string; data?: unknown }): boolean {
   if (row.type === "turn/completed") return true;
@@ -332,29 +402,43 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
       return rows.filter((row) => row.initiator !== "system" || row.payload?.kind === "retry").length;
     },
     async queuedTexts(id) {
-      return (await sdk.threads.queuedMessages.list({ threadId: id })).map((row) => textOf(row.content));
+      const rows = await sdk.threads.queuedMessages.list({ threadId: id });
+      return rows.filter(isWaitingItsTurn).map((row) => textOf(row.content));
     },
     async textsBeingAnswered(id) {
       const thread = await nullIfNotFound(sdk.threads.get({ threadId: id }));
       if (thread === null) return [];
-      const [interactions, rows] = await Promise.all([
-        sdk.threads.interactions.list({ threadId: id }),
-        sdk.threads.events.list({
-          threadId: id,
-          types: ["client/turn/requested", "turn/completed", "turn/mainRun/updated"],
-          order: "desc",
-          limit: String(EVENT_PAGE),
-        }),
-      ]);
+      const interactions = await sdk.threads.interactions.list({ threadId: id });
       const asked = interactions.filter((interaction) => interaction.status === "pending").map((interaction) => interaction.createdAt);
       const working = thread.status !== "idle" && thread.status !== "error";
+      if (!working && asked.length === 0) return [];
+      // Back to the start of the oldest run that counts: the one under way, or the one that asked first.
+      const oldest = Math.min(Infinity, ...asked);
+      const rows: LogRow[] = [];
+      for await (const row of logBackwards(sdk, id, ["client/turn/requested", ...RUN_ENDS])) {
+        rows.push(row);
+        if (endsRun(row) && row.createdAt < oldest) break;
+      }
       return runsOf(rows)
         .filter((run, index) => (index === 0 && working) || asked.some((at) => at > run.after && at <= run.until))
         .flatMap((run) => run.texts);
     },
-    async lastRestAt(id) {
-      const rows = await sdk.threads.events.list({ threadId: id, types: ["turn/completed", "turn/mainRun/updated"], order: "desc", limit: String(EVENT_PAGE) });
-      return rows.find(endsRun)?.createdAt ?? null;
+    async restAfter(id, at) {
+      let first: LogRow | null = null;
+      for await (const row of logBackwards(sdk, id, RUN_ENDS)) {
+        if (row.createdAt < at) break;
+        if (endsRun(row)) first = row;
+      }
+      if (first === null) return null;
+      const status = first.type === "turn/completed" ? (first.data as { status?: unknown } | null | undefined)?.status : undefined;
+      return { at: first.createdAt, finished: status !== "failed" && status !== "interrupted" };
+    },
+    async findWords(id, accept) {
+      for await (const row of logBackwards(sdk, id, ["client/turn/requested", "system/interaction/lifecycle"])) {
+        const words = wordsOf(row);
+        if (words !== null && accept(words)) return words;
+      }
+      return null;
     },
     async presence(id) {
       const row = await nullIfNotFound(sdk.threads.get({ threadId: id }));

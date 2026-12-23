@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { answerOffer, offerQuestions, putOfferAway, requestCatchup, shownOffer } from "./catchup";
+import { answerOffer, askIfDue, captainWrote, offerQuestions, requestCatchup, shownOffer } from "./catchup";
 import { withMateLock, type MateDeps } from "./mate";
 import { defaultSettings } from "./settings";
 import { TEMPLATES, message } from "./templates";
@@ -20,23 +20,23 @@ describe("requestCatchup", () => {
     const { threads, deps, text } = await setup();
     threads.setStatus("thr_mate", "active");
     threads.setTexts("thr_mate", { queued: ["Ship it."], answering: ["Bearings, please."] });
-    expect(await requestCatchup(deps)).toBe("asked");
+    expect(await requestCatchup(deps)).toEqual({ outcome: "asked", asks: false });
     expect(threads.sent).toEqual([{ id: "thr_mate", text, mode: "auto" }]);
   });
 
   it("sends nothing while one waits in the queue", async () => {
     const { threads, deps, text } = await setup();
     threads.setTexts("thr_mate", { queued: ["Ship it.", text] });
-    expect(await requestCatchup(deps)).toBe("already");
+    expect(await requestCatchup(deps)).toEqual({ outcome: "already", asks: false });
     expect(threads.sent).toEqual([]);
   });
 
   it("sends nothing while one is being answered, and again once it is done", async () => {
     const { threads, deps, text } = await setup();
     threads.setTexts("thr_mate", { answering: [text, "And hurry."] });
-    expect(await requestCatchup(deps)).toBe("already");
+    expect(await requestCatchup(deps)).toEqual({ outcome: "already", asks: false });
     threads.setTexts("thr_mate", {});
-    expect(await requestCatchup(deps)).toBe("asked");
+    expect(await requestCatchup(deps)).toEqual({ outcome: "asked", asks: false });
     expect(threads.sent).toHaveLength(1);
   });
 
@@ -44,9 +44,9 @@ describe("requestCatchup", () => {
     const { threads, deps } = await setup();
     const yes = await message(TEMPLATES.catchupYes);
     threads.setTexts("thr_mate", { queued: [yes] });
-    expect(await requestCatchup(deps)).toBe("already");
+    expect(await requestCatchup(deps)).toEqual({ outcome: "already", asks: false });
     threads.setTexts("thr_mate", { answering: [yes] });
-    expect(await requestCatchup(deps)).toBe("already");
+    expect(await requestCatchup(deps)).toEqual({ outcome: "already", asks: false });
     expect(threads.sent).toEqual([]);
   });
 
@@ -58,7 +58,7 @@ describe("requestCatchup", () => {
       threads.setTexts(id, { answering: [text] });
       return result;
     };
-    expect(await Promise.all([requestCatchup(deps), requestCatchup(deps)])).toEqual(["asked", "already"]);
+    expect(await Promise.all([requestCatchup(deps), requestCatchup(deps)])).toMatchObject([{ outcome: "asked" }, { outcome: "already" }]);
     expect(threads.sent).toHaveLength(1);
   });
 
@@ -73,7 +73,7 @@ describe("requestCatchup", () => {
     const { threads, deps } = await setup();
     let finish!: () => void;
     const restart = withMateLock(() => new Promise<void>((resolve) => (finish = resolve)));
-    await expect(requestCatchup(deps, 10)).rejects.toThrow("Try again in a moment");
+    await expect(requestCatchup(deps, { lockWaitMs: 10 })).rejects.toThrow("Try again in a moment");
     finish();
     await restart;
     await withMateLock(async () => undefined);
@@ -86,7 +86,7 @@ describe("requestCatchup", () => {
 
   it("puts away the offer of the catch-up before it", async () => {
     const { threads, store, deps } = await setup();
-    await offerQuestions(deps, 3);
+    await offerQuestions(deps, "thr_mate", 3);
     threads.runTurn("thr_mate", Date.now());
     await requestCatchup(deps);
     expect(await store.questionOffer()).toBeNull();
@@ -97,7 +97,7 @@ describe("the offer of questions", () => {
   /** An offer of three questions, made in a turn that has ended. */
   async function offered() {
     const kit = await setup();
-    await offerQuestions(kit.deps, 3);
+    await offerQuestions(kit.deps, "thr_mate", 3);
     kit.threads.runTurn("thr_mate", Date.now());
     const offer = (await shownOffer(kit.deps, "thr_mate"))!;
     return { ...kit, offer, yes: await message(TEMPLATES.catchupYes) };
@@ -106,7 +106,7 @@ describe("the offer of questions", () => {
   it("shows only once the turn that made it has ended, and only on the first mate's thread", async () => {
     const { threads, deps } = await setup();
     threads.runTurn("thr_mate", Date.now() - 60_000);
-    await offerQuestions(deps, 3);
+    await offerQuestions(deps, "thr_mate", 3);
     expect(await shownOffer(deps, "thr_mate")).toBeNull();
     threads.runTurn("thr_mate", Date.now());
     expect(await shownOffer(deps, "thr_mate")).toMatchObject({ count: 3 });
@@ -118,6 +118,36 @@ describe("the offer of questions", () => {
     threads.setStatus("thr_mate", "active");
     threads.startTurn("thr_mate", Date.now());
     expect(await shownOffer(deps, "thr_mate")).toEqual(offer);
+  });
+
+  it("a Yes left open in a window never reaches another first mate, nor does a count that waited for the lock", async () => {
+    const { threads, store, deps, offer } = await offered();
+    threads.add({ id: "thr_next" });
+    let finish!: () => void;
+    const replacing = withMateLock(async () => {
+      await new Promise<void>((resolve) => (finish = resolve));
+      await store.setMateThreadId("thr_next");
+    });
+    const waiting = Promise.allSettled([answerOffer(deps, offer.id, true), offerQuestions(deps, "thr_mate", 3)]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    finish();
+    await replacing;
+    expect((await waiting).map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    expect(threads.sent).toEqual([]);
+    expect(await store.questionOffer()).toBeNull();
+  });
+
+  it("belongs to the run that made it: none after that run was cut short, whatever later runs do", async () => {
+    const { threads, deps } = await setup();
+    await offerQuestions(deps, "thr_mate", 3);
+    threads.cutTurnShort("thr_mate", Date.now());
+    expect(await shownOffer(deps, "thr_mate")).toBeNull();
+    threads.runTurn("thr_mate", Date.now());
+    expect(await shownOffer(deps, "thr_mate")).toBeNull();
+
+    const kept = await offered();
+    kept.threads.cutTurnShort("thr_mate", Date.now());
+    expect(await shownOffer(kept.deps, "thr_mate")).toEqual(kept.offer);
   });
 
   it("does not follow a restart to the new first mate, nor stay with the old one", async () => {
@@ -152,10 +182,120 @@ describe("the offer of questions", () => {
 
   it("goes when the captain writes something else, but not while its summary is still being written", async () => {
     const { threads, deps } = await setup();
-    await offerQuestions(deps, 2);
-    expect(await putOfferAway(deps, "thr_mate")).toBe(false);
+    await offerQuestions(deps, "thr_mate", 2);
+    await captainWrote(deps);
     threads.runTurn("thr_mate", Date.now());
-    expect(await putOfferAway(deps, "thr_mate")).toBe(true);
+    expect(await shownOffer(deps, "thr_mate")).toMatchObject({ count: 2 });
+    await captainWrote(deps);
     expect(await shownOffer(deps, "thr_mate")).toBeNull();
+  });
+});
+
+describe("a catch-up asked for with --ask", () => {
+  /** One whose first mate has offered three questions; its turn is still going. */
+  async function asking() {
+    const kit = await setup();
+    const yes = await message(TEMPLATES.catchupYes);
+    expect(await requestCatchup(kit.deps, { ask: true })).toEqual({ outcome: "asked", asks: true });
+    await offerQuestions(kit.deps, "thr_mate", 3);
+    kit.threads.sent.length = 0;
+    return { ...kit, yes, asked: { id: "thr_mate", text: yes, mode: "queue-if-active" } };
+  }
+
+  it("has the first mate ask by itself, once, when the summary is written, and never shows the buttons", async () => {
+    const { threads, deps, asked } = await asking();
+    await askIfDue(deps);
+    expect(threads.sent).toEqual([]);
+    threads.runTurn("thr_mate", Date.now());
+    expect(await shownOffer(deps, "thr_mate")).toBeNull();
+    await askIfDue(deps);
+    await askIfDue(deps);
+    expect(threads.sent).toEqual([asked]);
+    expect(await shownOffer(deps, "thr_mate")).toBeNull();
+  });
+
+  it("asks nothing when nothing is pending, and does not pass --ask on to the next catch-up", async () => {
+    const { threads, deps } = await setup();
+    await requestCatchup(deps, { ask: true });
+    threads.runTurn("thr_mate", Date.now());
+    await askIfDue(deps);
+    expect(threads.sent).toHaveLength(1);
+    await requestCatchup(deps);
+    await offerQuestions(deps, "thr_mate", 1);
+    threads.runTurn("thr_mate", Date.now());
+    await askIfDue(deps);
+    expect(threads.sent).toHaveLength(2);
+    expect(await shownOffer(deps, "thr_mate")).toMatchObject({ count: 1 });
+  });
+
+  it("lets the crew's messages go first, waiting or being dealt with", async () => {
+    const { threads, deps, asked } = await asking();
+    threads.runTurn("thr_mate", Date.now());
+    threads.setTexts("thr_mate", { queued: ["[bb system] a crewmate completed"] });
+    await askIfDue(deps);
+    threads.setTexts("thr_mate", { answering: ["[bb system] a crewmate completed"] });
+    threads.setStatus("thr_mate", "active");
+    await askIfDue(deps);
+    expect(threads.sent).toEqual([]);
+    expect(await requestCatchup(deps)).toEqual({ outcome: "already", asks: true });
+    threads.setTexts("thr_mate", {});
+    threads.setStatus("thr_mate", "idle");
+    await askIfDue(deps);
+    expect(threads.sent).toEqual([asked]);
+  });
+
+  it.each(["before", "after"])("asks nothing by itself when the captain writes %s the summary is done", async (when) => {
+    const { threads, deps } = await asking();
+    if (when === "before") await captainWrote(deps);
+    threads.runTurn("thr_mate", Date.now());
+    if (when === "after") await captainWrote(deps);
+    await askIfDue(deps);
+    expect(threads.sent).toEqual([]);
+    // Written during the summary, the questions are still offered.
+    expect((await shownOffer(deps, "thr_mate"))?.count ?? null).toBe(when === "before" ? 3 : null);
+  });
+
+  it("asks nothing when the summary's turn was stopped, nor after a later turn", async () => {
+    const { threads, deps } = await asking();
+    threads.cutTurnShort("thr_mate", Date.now());
+    await askIfDue(deps);
+    threads.runTurn("thr_mate", Date.now());
+    await askIfDue(deps);
+    expect(threads.sent).toEqual([]);
+  });
+
+  it("never blocks the next catch-up when its Yes was missed", async () => {
+    const { threads, deps } = await asking();
+    threads.runTurn("thr_mate", Date.now());
+    // Still active: only a background task keeps its turn open, so it is answering nothing.
+    threads.setStatus("thr_mate", "active");
+    expect(await requestCatchup(deps)).toEqual({ outcome: "asked", asks: false });
+  });
+
+  it("falls back to the buttons when bb refuses", async () => {
+    const refused = await asking();
+    refused.threads.runTurn("thr_mate", Date.now());
+    refused.threads.failNext("send", new Error("HTTP 409"));
+    await expect(askIfDue(refused.deps)).rejects.toThrow("HTTP 409");
+    expect(await shownOffer(refused.deps, "thr_mate")).toMatchObject({ count: 3 });
+  });
+
+  it.each(["before", "after"])("applies to one already under way, %s its offer is made", async (when) => {
+    const { threads, deps, text } = await setup();
+    await requestCatchup(deps);
+    threads.setTexts("thr_mate", { answering: [text] });
+    if (when === "after") await offerQuestions(deps, "thr_mate", 2);
+    expect(await requestCatchup(deps, { ask: true })).toEqual({ outcome: "already", asks: true });
+    if (when === "before") await offerQuestions(deps, "thr_mate", 2);
+    threads.setTexts("thr_mate", {});
+    threads.runTurn("thr_mate", Date.now());
+    await askIfDue(deps);
+    expect(threads.sent.map((sent) => sent.text)).toEqual([text, await message(TEMPLATES.catchupYes)]);
+  });
+
+  it("changes nothing once the questions are being asked", async () => {
+    const { threads, deps } = await setup();
+    threads.setTexts("thr_mate", { answering: [await message(TEMPLATES.catchupYes)] });
+    expect(await requestCatchup(deps, { ask: true })).toEqual({ outcome: "already", asks: false });
   });
 });

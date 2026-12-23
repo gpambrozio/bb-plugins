@@ -619,16 +619,84 @@ describe("bbThreads.queuedSubmissions and presence", () => {
     });
   });
 
-  it("lastRestAt is the newest end of a turn, or of the thread's own part of one", async () => {
+  /** Serves `log` (newest first) as bb does: by type, before a sequence number, at most `limit` rows. */
+  function serveLog(harness: ReturnType<typeof fakeSdk>["harness"], log: { type: string; createdAt: number; data?: unknown }[]) {
+    const rows = log.map((row, index) => ({ ...row, seq: log.length - index }));
+    harness.stub("threads.events.list", (input: { types: string[]; limit: string; beforeSeq?: string }) =>
+      rows.filter((row) => input.types.includes(row.type) && (input.beforeSeq === undefined || row.seq < Number(input.beforeSeq))).slice(0, Number(input.limit)),
+    );
+  }
+
+  it("restAfter is the first end since, and whether it finished", async () => {
     const { sdk, harness } = fakeSdk();
-    harness.stub("threads.events.list", () => [
+    const threads = bbThreads(sdk);
+    serveLog(harness, [
+      { type: "turn/completed", createdAt: 60, data: { status: "completed" } },
+      { type: "turn/completed", createdAt: 50, data: { status: "interrupted" } },
       { type: "turn/mainRun/updated", createdAt: 40, data: { state: "running" } },
       { type: "turn/mainRun/updated", createdAt: 30, data: { state: "idle" } },
-      { type: "turn/completed", createdAt: 20, data: {} },
+      { type: "turn/completed", createdAt: 20, data: { status: "completed" } },
     ]);
-    expect(await bbThreads(sdk).lastRestAt("thr_mate")).toBe(30);
-    harness.stub("threads.events.list", () => []);
-    expect(await bbThreads(sdk).lastRestAt("thr_mate")).toBeNull();
+    expect(await threads.restAfter("thr_mate", 25)).toEqual({ at: 30, finished: true });
+    expect(await threads.restAfter("thr_mate", 45)).toEqual({ at: 50, finished: false });
+    expect(await threads.restAfter("thr_mate", 61)).toBeNull();
+  });
+
+  it("finds the messages of a run with an open question past a full page of later turns", async () => {
+    const { sdk, harness } = fakeSdk();
+    harness.stub("threads.get", () => makeThreadResponse({ id: "thr_mate", status: "idle" }));
+    harness.stub("threads.interactions.list", () => [{ status: "pending", createdAt: 15 }]);
+    const later = Array.from({ length: 120 }, (_, index) => [
+      { type: "turn/completed", createdAt: 1_000 - index * 2, data: {} },
+      { type: "client/turn/requested", createdAt: 999 - index * 2, data: { input: [{ type: "text", text: "crew" }] } },
+    ]).flat();
+    serveLog(harness, [...later, { type: "turn/completed", createdAt: 20, data: {} }, { type: "client/turn/requested", createdAt: 10, data: { input: [{ type: "text", text: "Yes, ask me." }] } }]);
+    expect(await bbThreads(sdk).textsBeingAnswered("thr_mate")).toEqual(["Yes, ask me."]);
+  });
+
+  it("leaves out queued messages bb will not send by itself, and keeps one it is retrying", async () => {
+    const { sdk, harness } = fakeSdk();
+    const row = (text: string, fields: object) => ({ content: [{ type: "text", text }], waitingOn: null, payload: { kind: "inline" }, ...fields });
+    harness.stub("threads.queuedMessages.list", () => [
+      row("given up", { state: "failed_exhausted" }),
+      row("superseded", { state: "waiting", waitingOn: { kind: "superseded" }, payload: { kind: "retry" } }),
+      row("tomorrow", { state: "scheduled", waitingOn: { kind: "time" } }),
+      row("retrying", { state: "failed_retrying" }),
+      row("retried turn", { state: "scheduled", waitingOn: { kind: "time" }, payload: { kind: "retry" } }),
+      row("behind a question", { state: "waiting", waitingOn: { kind: "interaction" } }),
+    ]);
+    expect(await bbThreads(sdk).queuedTexts("thr_mate")).toEqual(["retrying", "retried turn", "behind a question"]);
+  });
+
+  describe("findWords", () => {
+    const said = (createdAt: number, text: string, data: object = {}) => ({ type: "client/turn/requested", createdAt, data: { initiator: "user", source: "tell", input: [{ type: "text", text }], ...data } });
+    const settled = (createdAt: number, interaction: object) => ({ type: "system/interaction/lifecycle", createdAt, data: { interaction: { status: "resolved", ...interaction } } });
+    const native = (answers: object) => ({ origin: { kind: "provider" }, payload: { kind: "user_question", questions: [{ id: "q1", prompt: "Serif or sans?" }] }, resolution: { kind: "user_answer", answers } });
+    const form = (answers: object) => ({ origin: { kind: "plugin", pluginId: "ask-user-question" }, payload: { kind: "plugin", title: "Font" }, resolution: { kind: "plugin_submitted", description: { payload: { answers } } } });
+
+    async function newest(log: { type: string; createdAt: number; data?: unknown }[]) {
+      const { sdk, harness } = fakeSdk();
+      serveLog(harness, log);
+      return bbThreads(sdk).findWords("thr_mate", () => true);
+    }
+
+    it.each([
+      ["Claude Code's own question", native({ q1: { selected: ["o1"] } }), "Serif or sans?"],
+      ["the plugin's card", form({ "Serif or sans?": "Sans" }), "Serif or sans? Sans"],
+    ])("counts an answer to %s", async (_what, interaction, text) => {
+      expect(await newest([settled(30, interaction), said(10, "older")])).toEqual({ at: 30, kind: "answer", text, byPlugin: false });
+    });
+
+    it.each([
+      ["a question dismissed", settled(30, { ...native({}), status: "interrupted", resolution: null })],
+      ["a card sent in empty", settled(30, form({}))],
+      ["an approval", settled(30, { origin: { kind: "provider" }, payload: { kind: "approval" }, resolution: { decision: "allow" } })],
+      ["bb's own notice", said(30, "[bb system] completed", { initiator: "system" })],
+      ["another agent's message", said(30, "hi", { initiator: "agent" })],
+      ["the plugin's opening", said(30, "ahoy!", { source: "spawn", originPluginId: "firstmate-crew" })],
+    ])("passes over %s", async (_what, event) => {
+      expect(await newest([event, said(10, "Ship it.")])).toMatchObject({ at: 10, text: "Ship it." });
+    });
   });
 
   it("reports an archived thread, which get does not, and nothing for a deleted or missing one", async () => {

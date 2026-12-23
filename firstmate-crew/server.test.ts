@@ -164,6 +164,35 @@ describe("server wiring", () => {
     expect(await dispatch("thr_mate", { originPluginId: "firstmate-crew" })).toEqual(shown);
   });
 
+  it("has every banner read the offer again when the first mate goes, and a Yes from an old one sends nothing", async () => {
+    const { bb, harness } = await load({ mateId: "thr_mate" });
+    harness.sdk.stub("threads.events.list", () => [{ type: "turn/completed", createdAt: 200, data: { status: "completed" } }]);
+    await bb.storage.kv.set("questionOffer", { threadId: "thr_mate", count: 3, at: 100, ask: false });
+    expect(await harness.callRpc("questions.offer", { threadId: "thr_mate" })).toEqual({ id: 100, count: 3 });
+    const before = harness.experimental_rpcInvalidations.filter((tags) => tags?.includes("offer")).length;
+    await harness.callRpc("mate.release", { threadId: "thr_mate" });
+    expect(harness.experimental_rpcInvalidations.filter((tags) => tags?.includes("offer")).length).toBeGreaterThan(before);
+    await expect(harness.callRpc("questions.answer", { id: 100, yes: true })).rejects.toThrow("no longer open");
+    expect(harness.sdk.calls.filter((call) => call.path === "threads.send")).toEqual([]);
+  });
+
+  it("sends the Yes of a catchup --ask when the first mate comes to rest, and not when a crewmate does", async () => {
+    const { bb, harness } = await load({ mateId: "thr_mate" });
+    const mate = makeThreadResponse({ id: "thr_mate", status: "idle" });
+    harness.sdk.stub("threads.events.list", () => [{ type: "turn/completed", createdAt: 200, data: { status: "completed" } }]);
+    harness.sdk.stub("threads.get", () => mate);
+    harness.sdk.stub("threads.queuedMessages.list", () => []);
+    harness.sdk.stub("threads.send", () => ({ ok: true, delivery: "sent" }));
+    const sends = () => harness.sdk.calls.filter((call) => call.path === "threads.send");
+    await bb.storage.kv.set("questionOffer", { threadId: "thr_mate", count: 3, at: 100, ask: true });
+    await harness.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_child", parentThreadId: "thr_mate" }), lastAssistantText: null });
+    expect(sends()).toHaveLength(0);
+    const { errors } = await harness.emitThreadEvent("thread.idle", { thread: mate, lastAssistantText: "Here is what's new." });
+    expect(errors).toEqual([]);
+    expect(sends()).toHaveLength(1);
+    expect(JSON.stringify(sends()[0])).toContain("Yes, ask me.");
+  });
+
   it("publishes the fleet only for the first mate and its children", async () => {
     const { harness } = await load({ mateId: "thr_mate" });
     await harness.emitThreadEvent("thread.created", { thread: makeThreadResponse({ id: "thr_other" }) });

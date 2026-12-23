@@ -215,7 +215,7 @@ describe("prepareHome and the charter", () => {
     expect(agents).not.toContain("firstmate-charter");
     expect(fingerprint(await read(home, CHARTER_FILE))).toBe(fingerprint(await readTemplate(TEMPLATES.charter)));
     // Pinned so a charter change is deliberate: every untouched home follows it, and every edited one is
-    // offered it as charter.new.md. 6aa302af8de57cb5 has Catchup (section 11), and Bearings no longer called a
+    // offered it as charter.new.md. 6d6d2340171ccdb7 has Catchup (section 11), and Bearings no longer called a
     // catch-up; 8f7fe3f05d38ed17 was the charter for bb 0.51: a plugin's form as
     // "Pending plugin request", a check with `bb thread show` before steering a crewmate bb may have resumed
     // after a restart, a failed turn's reason, the 200-row crew list and its paging, and
@@ -246,7 +246,7 @@ describe("prepareHome and the charter", () => {
     // mate to always title its crew; 79b5a4bc6315ef40 the charter rewritten for bb; 09fd534b24db4e75 was Paseo's text
     // with only its placeholders renamed, e0b749cb695c5df6 the charter as it moved into templates/, and
     // 8b6df21d082df6e6 Paseo's before {{crewModeRule}} became {{crewReasoningRule}}.
-    expect(fingerprint(await readTemplate(TEMPLATES.charter))).toBe("6aa302af8de57cb5");
+    expect(fingerprint(await readTemplate(TEMPLATES.charter))).toBe("6d6d2340171ccdb7");
 
     await editCopy(home, "# My first mate\n\n<!-- a note to myself -->\nYour home is {{home}}; keep it tidy.");
     await prepareHome(home, homeConfig);

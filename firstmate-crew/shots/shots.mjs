@@ -716,7 +716,7 @@ export async function shoot({ bb, seed, shots, VARIANTS }) {
     [wide(VARIANTS.desktopDark), "catchup-dark.png"],
   ]) {
     const page = await openBoard(shots, variant, mateId, "calls");
-    const offer = page.getByRole("group", { name: "The first mate's questions" });
+    const offer = page.getByRole("group", { name: /^Ready for \d+ questions/ });
     await offer.waitFor({ timeout: 20_000 });
     await page.waitForTimeout(600);
     await shots.still(page, file, { around: [page.getByText("Catchup, please.", { exact: true }).last(), offer, page.locator("form").filter({ has: page.locator("[contenteditable=true]") }).first()], pad: 24 });

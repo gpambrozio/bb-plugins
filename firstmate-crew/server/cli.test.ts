@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { CREW_METADATA } from "../shared/types";
-import { MESSAGE_MAX_BYTES, RELAY_PREFIX, firstmateCli } from "./cli";
+import { MESSAGE_MAX_BYTES, firstmateCli } from "./cli";
 import type { MateDeps } from "./mate";
+import { RELAY_PREFIX } from "./relay";
 import { defaultSettings, type FirstmateSettings } from "./settings";
 import { TEMPLATES, message, readTemplate } from "./templates";
 import { fakeLog, fakeProjects, fakeThreads, memoryStore } from "./testing/fakes";
@@ -526,6 +527,15 @@ describe("bb firstmate-crew catchup", () => {
     expect(threads.sent).toEqual([]);
   });
 
+  it("--ask says the questions follow, for a new catch-up and one under way", async () => {
+    const { cli, store, threads } = await setup();
+    expect(await cli.run(["catchup", "--ask"], {})).toMatchObject({ exitCode: 0, stdout: "Asked the first mate for a catch-up. Any questions follow the summary.\n" });
+    expect(await store.askAfterSummary()).toBe("thr_mate");
+    threads.setTexts("thr_mate", { answering: [await message(TEMPLATES.catchup)] });
+    expect((await cli.run(["catchup", "--ask"], {})).stdout).toBe("A catch-up is already under way. Any questions follow its summary.\n");
+    expect(threads.sent).toHaveLength(1);
+  });
+
   it("offer-questions is for the first mate alone, and takes a whole number", async () => {
     const { cli, store, threads } = await setup();
     for (const ctx of [{}, { threadId: "thr_elsewhere" }]) expect((await cli.run(["offer-questions", "3"], ctx)).exitCode).not.toBe(0);
@@ -556,7 +566,7 @@ describe("help", () => {
   it("declares its commands and answers --help itself", async () => {
     const { cli } = await setup();
     expect(cli.name).toBe("firstmate-crew");
-    expect(cli.commands?.map((command) => command.name)).toEqual(["crew-spawn", "catchup", "offer-questions", "tell"]);
+    expect(cli.commands?.map((command) => command.name)).toEqual(["crew-spawn", "catchup", "offer-questions", "last-word", "tell"]);
     const help = await cli.run(["crew", "spawn", "--help"], {});
     expect(help.exitCode).toBe(0);
     expect(help.stdout).toContain("--prompt-file");

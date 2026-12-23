@@ -577,17 +577,11 @@ When the captain asks for a **catchup** — with the board's button, the command
 `bb firstmate-crew catchup`, or in words such as "catch me up" or "what did I miss" — tell them what is new,
 then offer to ask what waits on them. It is not Bearings (§10): leave out what has not changed.
 
-1. **Find where it starts: the last message the captain wrote.** Theirs are what they typed here or on the
-   board, the buttons of suggestions and holds, and their answers to your questions. A catch-up request is
-   not one, neither this one nor an earlier one, so an answer they never saw is told again; nor are
-   `<firstmate-watch>` blocks, relayed messages (§0), bb's notices, or the messages a first
-   mate starts with (`data/opening.md`, a restart's note). When this chat does not show it, this lists the
-   messages with their times (your questions, with their answers, are in
-   `bb thread interactions list $BB_THREAD_ID --json`):
-   `bb thread log $BB_THREAD_ID --json --all | jq -r '.[] | select(.type == "client/turn/requested" and .data.initiator == "user") | "\(.createdAt / 1000 | floor | todate) \(.data.input[0].text // "" | .[0:100] | gsub("\n"; " "))"'`.
-   When you find none of theirs here, a restart came after it: run the same on your previous thread, the
-   newest archived one in `bb thread list --project $BB_PROJECT_ID --archived --json`. With none to be found,
-   cover the last day and say so.
+1. **Find where it starts: the captain's last word.** `bb firstmate-crew last-word` prints it with its time, from
+   this chat or, after a restart, the first mate's before you. It counts what they typed here or on the board,
+   the buttons of suggestions and holds, and their answers to your questions. It leaves out catch-up requests
+   and "Yes, ask me.", so an answer they never saw is told again. When it finds none, cover the last day and
+   say so.
 2. **Read your records and the live crew afresh**, even right after another catch-up, and deal first with
    what needs no word of the captain's (§7, §8): answer, nudge, relaunch, clean up.
 3. **When anything is pending, offer your questions before you write the summary**: run
@@ -599,7 +593,8 @@ then offer to ask what waits on them. It is not Bearings (§10): leave out what 
    enough to read on a phone: what landed, what is ready, what failed, what is still under way, and what you
    did on their behalf. Build it from your records and the live crew, never from chat memory, with full
    `https://` URLs. If nothing happened, say so in one line of your own, not `Captain, shipshape.`
-5. **Ask only when they press Yes**, which reaches you as "Yes, ask me." Look over the live crew once more
+5. **Ask only when they press Yes**, which reaches you as "Yes, ask me.", or by itself after your summary when
+   they asked for the catchup that way. Look over the live crew once more
    first: an open question can hold your turn (Claude Code's does), and bb then keeps every message from your
    crew until the captain answers. Ask with your ask-user-question tool (`AskUserQuestion`), not as text.
    Each question stands alone, with the evidence it needs, real options and the one you recommend first; a

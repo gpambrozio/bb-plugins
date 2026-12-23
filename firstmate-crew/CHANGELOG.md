@@ -18,13 +18,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   them, decides nothing, and the questions stay on the board. Your workers' reports still get through
   meanwhile.
 - **Catchup from a terminal, a widget or a shortcut.** `bb firstmate-crew catchup` does what the button does
-  and answers at once with one line, so a bb shell widget button or an Apple shortcut can run it.
+  and answers at once with one line, so a bb shell widget button or an Apple shortcut can run it. Add
+  `--ask` to skip Yes and No: the questions then open by themselves after the summary, unless you write to
+  the first mate first.
 
 ### Changed
 
 - The first mate's charter now tells Bearings, where everything stands, from Catchup, what is new. If you
-  edited your charter, the new one is put beside it to compare: copy its new section, "Catchup", into yours.
-  Without it the first mate only knows the word, and won't show the buttons.
+  edited your charter, the new one is put beside it to compare: copy its new section, "Catchup", and the
+  opening of "Bearings", which used to call Bearings a catch-up, into yours. Without them the first mate only
+  knows the word, and won't show the buttons.
 - Sending something to a first mate whose thread is archived now says that it is archived.
 
 ## 0.15.0

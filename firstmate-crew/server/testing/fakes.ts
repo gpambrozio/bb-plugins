@@ -16,6 +16,7 @@ import type {
   Presence,
   ProjectsPort,
   ReadState,
+  Rest,
   RestState,
   SendMode,
   ShortenedMessage,
@@ -26,6 +27,7 @@ import type {
   TurnEnd,
   TurnEvent,
   TurnInitiator,
+  Words,
 } from "../ports";
 import { createStore, type Store } from "../store";
 
@@ -71,6 +73,9 @@ export class FakeThreads implements ThreadsPort {
   /** How many messages that are not bb's own notices wait in each thread's queue. */
   private readonly submissions = new Map<string, number>();
   private readonly retries = new Map<string, number>();
+  /** The turn ends, by event, of turns that failed or were stopped. */
+  private readonly cutShort = new Set<number>();
+  private readonly words = new Map<string, Words[]>();
   private readonly waitingTexts = new Map<string, string[]>();
   private readonly answering = new Map<string, string[]>();
   private nextSeq = 1;
@@ -140,6 +145,16 @@ export class FakeThreads implements ThreadsPort {
     events.push(end);
     this.turnEvents.set(id, events);
     return { seq: end.seq, at: end.at };
+  }
+
+  /** Appends what was said to the thread, oldest first. */
+  say(id: string, ...words: Words[]): void {
+    this.words.set(id, [...(this.words.get(id) ?? []), ...words]);
+  }
+
+  /** `runTurn`, for a turn that failed or was stopped. */
+  cutTurnShort(id: string, endedAt: number): void {
+    this.cutShort.add(this.runTurn(id, endedAt).seq);
   }
 
   /** Starts a turn in the thread's event log, without ending it. */
@@ -329,11 +344,19 @@ export class FakeThreads implements ThreadsPort {
     return [...(this.answering.get(id) ?? [])];
   }
 
-  async lastRestAt(id: string): Promise<number | null> {
-    this.record("lastRestAt", id);
-    await this.settle("lastRestAt", undefined);
-    this.throwIfFailing("lastRestAt");
-    return (this.turnEvents.get(id) ?? []).filter((event) => event.type === "completed").at(-1)?.at ?? null;
+  async restAfter(id: string, at: number): Promise<Rest | null> {
+    this.record("restAfter", id, at);
+    await this.settle("restAfter", undefined);
+    this.throwIfFailing("restAfter");
+    const end = (this.turnEvents.get(id) ?? []).find((event) => event.type === "completed" && event.at >= at);
+    return end === undefined ? null : { at: end.at, finished: !this.cutShort.has(end.seq) };
+  }
+
+  async findWords(id: string, accept: (words: Words) => boolean): Promise<Words | null> {
+    this.record("findWords", id);
+    await this.settle("findWords", undefined);
+    this.throwIfFailing("findWords");
+    return [...(this.words.get(id) ?? [])].reverse().find(accept) ?? null;
   }
 
   async presence(id: string): Promise<Presence | null> {

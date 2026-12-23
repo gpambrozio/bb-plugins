@@ -76,6 +76,21 @@ export interface TurnEvent {
   at: number;
 }
 
+/** What someone said to a thread, and when (epoch milliseconds). */
+export interface Words {
+  at: number;
+  kind: "message" | "answer";
+  text: string;
+  /** Sent through a plugin rather than typed in the chat. */
+  byPlugin: boolean;
+}
+
+/** How a run of a thread ended: when (epoch milliseconds), and whether it finished rather than failed or was stopped. */
+export interface Rest {
+  at: number;
+  finished: boolean;
+}
+
 /** Where a thread's event log stands at the end of a turn. `at` is epoch milliseconds. */
 export interface TurnEnd {
   seq: number;
@@ -209,7 +224,10 @@ export interface ThreadsPort {
    * turn with no such event.
    */
   turnRequestsSinceLastTurn(id: string): Promise<TurnInitiator[]>;
-  /** The text of each message waiting in the thread's queue. */
+  /**
+   * The text of each message waiting its turn in the thread's queue. Rows bb will not send by itself are left
+   * out: given up on, replaced by a newer message, or scheduled for later (a failed turn's retry counts).
+   */
   queuedTexts(id: string): Promise<string[]>;
   /**
    * The text of each message the thread has not finished answering: those of the run under way, and those of
@@ -218,10 +236,15 @@ export interface ThreadsPort {
    */
   textsBeingAnswered(id: string): Promise<string[]>;
   /**
-   * When the thread last finished a run (epoch milliseconds): its turn's end, or the end of its own part of a
-   * turn a background task keeps open. Null when it has finished none.
+   * The first end of a run at or after `at` (epoch milliseconds): a turn's, or that of the thread's own part of
+   * a turn a background task keeps open. Null when none has ended since.
    */
-  lastRestAt(id: string): Promise<number | null>;
+  restAfter(id: string, at: number): Promise<Rest | null>;
+  /**
+   * The newest message a person or a plugin sent to the thread, or question of the thread's they answered, that
+   * `accept` takes; null when its log holds none. A plugin's message that started the thread is left out.
+   */
+  findWords(id: string, accept: (words: Words) => boolean): Promise<Words | null>;
   /**
    * The thread's status and whether it is archived; null when bb has no such thread or it is deleted. Unlike
    * `get`, an archived thread is reported: bb lets an archived thread's turn run on for its undo window.

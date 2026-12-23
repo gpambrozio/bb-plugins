@@ -43,6 +43,12 @@ export const CATCHUP_WORDS: Record<CatchupOutcome, string> = {
   already: "A catch-up is already under way: the first mate is on it, or has a question for you.",
 };
 
+/** The command's line when the catch-up's questions open by themselves (`catchup --ask`). */
+export const CATCHUP_ASK_WORDS: Record<CatchupOutcome, string> = {
+  asked: "Asked the first mate for a catch-up. Any questions follow the summary.",
+  already: "A catch-up is already under way. Any questions follow its summary.",
+};
+
 /** The first mate's offer to ask the captain its questions, as the banner above its composer shows it. */
 export const ShownOfferSchema = z.object({ id: z.number(), count: z.number().int().positive() });
 export type ShownOffer = z.infer<typeof ShownOfferSchema>;

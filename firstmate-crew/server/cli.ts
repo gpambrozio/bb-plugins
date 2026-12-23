@@ -12,10 +12,12 @@ import { isAbsolute, resolve } from "node:path";
 
 import { PluginCliError, cliCommand, defineCli, type PluginCliRegistration } from "@get-bb/plugin-sdk";
 
-import { CATCHUP_WORDS, CREW_METADATA } from "../shared/types";
+import { CATCHUP_ASK_WORDS, CATCHUP_WORDS, CREW_METADATA } from "../shared/types";
 import { offerQuestions, requestCatchup } from "./catchup";
 import { askMate, resolveMate, type MateDeps } from "./mate";
+import { lastWord } from "./last-word";
 import type { SpawnArgs, ThreadInfo } from "./ports";
+import { RELAY_PREFIX } from "./relay";
 
 /** The longest first line of a brief that goes into a default title, in characters. */
 const TITLE_LINE_MAX = 80;
@@ -105,9 +107,6 @@ function decodeMessage(encoded: string): string {
     throw new PluginCliError("--message-base64 does not decode to UTF-8 text.", { code: "invalid_value" });
   }
 }
-
-/** How every relayed message begins; the charter names it. */
-export const RELAY_PREFIX = "Relayed by bb firstmate-crew tell";
 
 /**
  * The line every message `tell` delivers opens with, so a relayed message can never pass for the
@@ -279,12 +278,15 @@ export function firstmateCli(deps: MateDeps, onOffer: () => void = () => {}): Pl
       catchup: cliCommand({
         summary: "Ask the first mate what is new since your last message, as the board's Catchup button does",
         description:
-          "Sends the button's own words and takes none, so it needs no relay line. Returns at once with one line; the answer comes in the first mate's chat. Sends nothing when a catch-up is already waiting or being answered.",
-        run: () =>
+          "Sends the button's own words and takes none, so it needs no relay line. Returns at once with one line; the answer comes in the first mate's chat, and with it an offer of any questions waiting on you, or with --ask the questions themselves. Sends nothing when a catch-up is already waiting or being answered; --ask then applies to that one.",
+        options: {
+          ask: { type: "boolean", description: "Open the questions by themselves after the summary, without the Yes and No buttons" },
+        },
+        run: (input) =>
           guarded(async () => {
-            const outcome = await requestCatchup(deps);
+            const { outcome, asks } = await requestCatchup(deps, { ask: input.options.ask === true });
             onOffer();
-            return { exitCode: 0, stdout: `${CATCHUP_WORDS[outcome]}\n` };
+            return { exitCode: 0, stdout: `${(asks ? CATCHUP_ASK_WORDS : CATCHUP_WORDS)[outcome]}\n` };
           }),
       }),
       "offer-questions": cliCommand({
@@ -296,10 +298,20 @@ export function firstmateCli(deps: MateDeps, onOffer: () => void = () => {}): Pl
           guarded(async () => {
             const { count } = input.positionals;
             if (!/^[1-9]\d{0,2}$/.test(count)) throw new PluginCliError("The count is a whole number from 1, such as 3.", { code: "invalid_value" });
-            await requireCallerIsMate(deps, "offer-questions", ctx.threadId);
-            await offerQuestions(deps, Number(count));
+            const mate = await requireCallerIsMate(deps, "offer-questions", ctx.threadId);
+            await offerQuestions(deps, mate.id, Number(count));
             onOffer();
             return { exitCode: 0, stdout: "End this turn with the summary; the captain is offered the questions under it.\n" };
+          }),
+      }),
+      "last-word": cliCommand({
+        summary: "Print when the captain last wrote or answered a question, and what (first mate only)",
+        description:
+          "Where a catch-up starts. Looks in this thread, then in those of the first mates before a restart. Catch-up requests, watch output, relayed messages and a first mate's opening are not the captain's.",
+        run: (_input, ctx) =>
+          guarded(async () => {
+            await requireCallerIsMate(deps, "last-word", ctx.threadId);
+            return { exitCode: 0, stdout: `${await lastWord(deps)}\n` };
           }),
       }),
       tell: cliCommand({

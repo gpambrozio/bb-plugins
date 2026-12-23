@@ -32,7 +32,8 @@ cleared thread keeps against bb 0.52.0 with Claude Code 2.1.
 | `server/crew.ts` | Steer, interrupt, end, relaunch, board note. |
 | `server/fleet.ts` | The first mate's children joined to backlog items on `task`; the seven columns; `ReportCache`. |
 | `server/catchup.ts` | Catchup, for the board, the palette and the CLI alike: the one fixed request, refused while one is out, and the offer of questions behind its Yes and No. |
-| `server/cli.ts` | `bb firstmate-crew crew spawn`, `tell` (words or `--message-base64`, always under the relay line), `catchup` (the button's words, no relay line) and `offer-questions` (first mate only). |
+| `server/last-word.ts` | The captain's last word, through the threads of the first mates before a restart. |
+| `server/cli.ts` | `bb firstmate-crew crew spawn`, `tell` (words or `--message-base64`, always under the relay line), `catchup` (the button's words, no relay line; `--ask`) `offer-questions` and `last-word` (first mate only). |
 | `server/bb-ports.ts`, `server/ports.ts` | The narrow `ThreadsPort` and `ProjectsPort` over `bb.sdk`, so everything else is tested against fakes. Where the machine rule below lives. |
 | `server/store.ts` | `bb.storage.kv`: the first mate's thread id, the last restart's hand-over (`succession`), the open offer of questions, the switched-off watches, autocompact's marks and the first-run guide's state. Nothing else. |
 | `server/settings.ts` | `bb.settings.define`: home directory, crew provider/model/reasoning, board refresh, the hold label (sent with the fleet, `holdLabelText` in `shared/types.ts`, so the board needs no settings read), quiet shipshape, and autocompact's six (on, thousands of tokens, idle minutes, for the first mate and for the crew). The token thresholds are set in thousands (`*KTokens`, ×1,000 in `autoCompactRules`) because bb's number field shows no thousands separators. |
@@ -82,15 +83,25 @@ Do not break these; each was paid for.
     summary: Claude returned the text written before the `AskUserQuestion` call as a `thinking` block, which
     bb shows as folded reasoning. No wording changed that; only a turn's last message is sure to be shown.
   - Before the summary the first mate runs `bb firstmate-crew offer-questions <count>`, which stores the offer
-    (`Store.questionOffer`). `app/question-offer.tsx` draws it as a composer banner once a run has ended
-    after it was made (`lastRestAt`). A banner, not `bb.ui.requestInput`: a form takes the message box's
+    (`Store.questionOffer`). An offer belongs to one first mate and to the run that made it (`openOffer`): a
+    change of first mate deletes it (`setMateThreadId`), every answer and offer checks the thread under the
+    `mate` lock, and one whose run failed or was stopped is gone for good, however later runs end.
+    `app/question-offer.tsx` draws it as a composer banner once that run has ended. A banner, not `bb.ui.requestInput`: a form takes the message box's
     place, dies on a plugin reload and blocks Restart. It holds nothing, so crew messages start turns under it.
   - Yes sends `messages/catchup-yes.md`; No sends nothing, so the first mate is not told, and the charter has
     it offer once a catch-up. An offer on screen goes when the captain writes to the first mate: the
     `message.dispatch` hook for what they type, the RPCs for the board's buttons. The plugin's own watch
     output and relayed messages leave it. One whose summary is still being written stays.
+  - `catchup --ask` leaves a mark (`Store.askAfterSummary`) that the offer takes over as `ask`: no banner, and
+    `askIfDue` sends the Yes itself each time the first mate comes to rest with nothing queued, so crew
+    messages go first. What the captain writes takes `ask` away, and so does a refused send: the banner
+    shows instead. It waits for `thread.idle`, so a background task
+    that keeps the turn open delays it.
   - Whether a catch-up is out is read from bb by the exact text of the request and of Yes (`queuedTexts`,
-    `textsBeingAnswered`), never stored. A turn that ended with its question still open counts as out.
+    `textsBeingAnswered`), never stored, and must never say so of one that is not: a queued row bb gave up on
+    or superseded does not count. A turn that ended with its question still open does, however long ago.
+  - `last-word` finds where a catch-up starts, from bb's log: `bb thread interactions list` shows only open
+    questions, and the previous first mate's thread is the one the restart recorded, archived or not.
   - The command must answer before bb shell stops it (about 20 s), so a request gives up on the `mate` lock
     after `LOCK_WAIT_MS` and then sends nothing.
 - **An open question holds a Claude Code first mate, and no other.** Its native `AskUserQuestion` is an

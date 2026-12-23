@@ -172,10 +172,15 @@ Two bb settings are worth a look once you are under way. FirstMate changes neith
   question tool, or bb's Ask User Question plugin with other providers (turn it on in Settings → Plugins);
   without one the first mate asks in its chat. On Claude Code, an open question holds the first mate:
   messages from you and its workers wait until you answer or dismiss it. If you edited your charter, copy
-  the new one's section 11 into yours: it is what tells the first mate how to do all this.
+  two things from the new one into yours: section 11, which tells the first mate how to do all this, and the
+  opening of section 10, which used to call Bearings a catch-up.
+- **`bb firstmate-crew catchup --ask`** skips Yes and No: the questions, if there are any, open by themselves
+  after the summary. Your workers' messages are dealt with first. If you write to the first mate meanwhile,
+  they don't open; during the summary, that brings Yes and No back. Used while a catch-up is already under
+  way, it applies to that one.
 - **Catchup from your phone, with bb shell.** In bb shell, open This device → Edit widget buttons and add a
-  bb command button that runs `bb firstmate-crew catchup`, with **Run without opening bb shell** on. Put it in
-  bb shell's widget or Control Center control. A press runs it in the background, and a notification says
+  bb command button that runs `bb firstmate-crew catchup`, or `bb firstmate-crew catchup --ask` to go straight
+  to the questions, with **Run without opening bb shell** on. Put it in bb shell's widget or Control Center control. A press runs it in the background, and a notification says
   that the first mate was asked, or why not. For Apple's Shortcuts, Siri or an automation, use the same button
   through the shortcut action **Run a bb shell button quietly**.
 - **Suggestions.** When the first mate has an idea of what you will want next ("Land web#42"), it shows

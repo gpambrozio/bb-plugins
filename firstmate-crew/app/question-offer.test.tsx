@@ -20,7 +20,8 @@ const render = (offer: unknown, answer: () => unknown = () => null) =>
 describe("the offer of questions", () => {
   it.each([["Yes", true], ["No", false]])("%s answers once and goes at once", async (label, yes) => {
     const view = render({ id: 7, count: 3 }, () => new Promise(() => {}));
-    expect(await screen.findByText("Ready for 3 questions?")).toBeTruthy();
+    expect(await screen.findByRole("group", { name: "Ready for 3 questions?" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: label, description: "Ready for 3 questions?" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: label }));
     await waitFor(() => expect(screen.queryByText("Ready for 3 questions?")).toBeNull());
     expect(view.rpcCalls.filter((call) => call.method === "questions.answer")).toEqual([{ method: "questions.answer", input: { id: 7, yes } }]);
@@ -30,7 +31,7 @@ describe("the offer of questions", () => {
     render({ id: 7, count: 1 }, () => Promise.reject(new Error("offline")));
     fireEvent.click(await screen.findByRole("button", { name: "Yes" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("offline")));
-    expect(screen.getByText("Ready for 1 question?")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Ready for 1 question?" })).toBeTruthy();
   });
 
   it("draws nothing without an offer", async () => {

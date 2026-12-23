@@ -6,7 +6,8 @@
  * The first mate answers with a summary that ends its turn. When something waits on the captain it has run
  * `bb firstmate-crew offer-questions <count>` before, and once the turn has ended the captain sees "Ready for
  * 3 questions?" with Yes and No above the first mate's composer (`app/question-offer.tsx`). Yes sends a
- * message that has the first mate ask; No only puts the offer away. The questions wait for a turn of their
+ * message that has the first mate ask; No only puts the offer away. `bb firstmate-crew catchup --ask` skips
+ * the buttons: the plugin sends that Yes itself (`askIfDue`). The questions wait for a turn of their
  * own because Claude may hand over what it writes before a tool call as thinking, which bb folds away.
  *
  * Whether one is out is read from bb, by the messages' own text, never remembered: a queued message that is
@@ -14,6 +15,7 @@
  */
 import type { CatchupOutcome, ShownOffer } from "../shared/types";
 import { requireMate, sendToMateLocked, withMateLock, type MateDeps } from "./mate";
+import type { QuestionOffer } from "./store";
 import { TEMPLATES, message } from "./templates";
 
 /**
@@ -22,7 +24,14 @@ import { TEMPLATES, message } from "./templates";
  */
 export const LOCK_WAIT_MS = 5_000;
 
-export function requestCatchup(deps: MateDeps, lockWaitMs: number = LOCK_WAIT_MS): Promise<CatchupOutcome> {
+export interface CatchupResult {
+  outcome: CatchupOutcome;
+  /** This catch-up's questions, if any, open by themselves after its summary. */
+  asks: boolean;
+}
+
+/** `ask`: its questions open by themselves; also for one already under way that has not come to them. */
+export function requestCatchup(deps: MateDeps, { ask = false, lockWaitMs = LOCK_WAIT_MS } = {}): Promise<CatchupResult> {
   return new Promise((resolve, reject) => {
     let gaveUp = false;
     const timer = setTimeout(() => {
@@ -33,63 +42,122 @@ export function requestCatchup(deps: MateDeps, lockWaitMs: number = LOCK_WAIT_MS
       // Its turn came after the captain was told to try again: sending now would be a surprise.
       if (gaveUp) return;
       clearTimeout(timer);
-      resolve(await sendUnlessOut(deps));
+      resolve(await sendUnlessOut(deps, ask));
     }).catch(reject);
   });
 }
 
-async function sendUnlessOut(deps: MateDeps): Promise<CatchupOutcome> {
+async function sendUnlessOut(deps: MateDeps, ask: boolean): Promise<CatchupResult> {
   const mate = await requireMate(deps);
   const [request, yes] = await Promise.all([message(TEMPLATES.catchup), message(TEMPLATES.catchupYes)]);
-  const out = [...(await deps.threads.queuedTexts(mate.id)), ...(await deps.threads.textsBeingAnswered(mate.id))];
-  if (out.some((sent) => [request, yes].includes(sent.trim()))) return "already";
+  // The queue first: a message that leaves it meanwhile is then found being answered.
+  const queued = await deps.threads.queuedTexts(mate.id);
+  const answering = await deps.threads.textsBeingAnswered(mate.id);
+  const out = [...queued, ...answering].map((sent) => sent.trim());
+  if (out.includes(yes)) return { outcome: "already", asks: false };
+  const offer = await openOffer(deps, mate.id);
+  // Its summary may be done, and its Yes only waiting while the first mate deals with the crew's messages.
+  if (offer?.ask === true && answering.length > 0) return { outcome: "already", asks: true };
+  if (out.includes(request)) {
+    if (ask && offer !== null) await deps.store.setQuestionOffer({ ...offer, ask: true });
+    else if (ask) await deps.store.setAskAfterSummary(mate.id);
+    return { outcome: "already", asks: ask || (await deps.store.askAfterSummary()) === mate.id };
+  }
   await sendToMateLocked(deps, mate.id, request);
   // The new catch-up makes an offer of its own.
   await deps.store.setQuestionOffer(null);
-  return "asked";
+  await deps.store.setAskAfterSummary(ask ? mate.id : null);
+  return { outcome: "asked", asks: ask };
 }
 
-/** The first mate has `count` questions for the captain, offered once its turn ends. */
-export function offerQuestions(deps: MateDeps, count: number): Promise<void> {
+/**
+ * The open offer of the first mate in this thread, or null. An offer belongs to one first mate and to the run
+ * that made it: `written` says that run is over, with its summary. One whose run failed or was stopped has no
+ * summary and is as good as gone, whatever later runs do.
+ */
+async function openOffer(deps: MateDeps, mateId: string): Promise<(QuestionOffer & { written: boolean }) | null> {
+  const offer = await deps.store.questionOffer();
+  if (offer?.threadId !== mateId) return null;
+  const rest = await deps.threads.restAfter(mateId, offer.at);
+  return rest?.finished === false ? null : { ...offer, written: rest !== null };
+}
+
+/**
+ * The first mate in thread `callerId` has `count` questions for the captain, offered once its turn ends. Checked
+ * under the lock: a first mate replaced while its command waited must not offer for the new one.
+ */
+export function offerQuestions(deps: MateDeps, callerId: string, count: number): Promise<void> {
   return withMateLock(async () => {
-    const mate = await requireMate(deps);
-    await deps.store.setQuestionOffer({ threadId: mate.id, count, at: Date.now() });
+    if ((await requireMate(deps)).id !== callerId) throw new Error("You are no longer the first mate, so nothing was offered.");
+    const ask = (await deps.store.askAfterSummary()) === callerId;
+    await deps.store.setQuestionOffer({ threadId: callerId, count, at: Date.now(), ask });
+    await deps.store.setAskAfterSummary(null);
   });
 }
 
 /**
  * The offer the captain sees on this thread, or null. An offer made during a turn shows only once that turn
- * is over, under the summary; one made for a first mate since replaced never does.
+ * is over, under the summary; one whose questions open by themselves never does.
  */
 export async function shownOffer(deps: MateDeps, threadId: string): Promise<ShownOffer | null> {
-  const offer = await deps.store.questionOffer();
-  if (offer === null || offer.threadId !== threadId || (await deps.store.mateThreadId()) !== threadId) return null;
-  const restedAt = await deps.threads.lastRestAt(threadId);
-  return restedAt !== null && restedAt >= offer.at ? { id: offer.at, count: offer.count } : null;
+  if ((await deps.store.mateThreadId()) !== threadId) return null;
+  const offer = await openOffer(deps, threadId);
+  return offer === null || offer.ask || !offer.written ? null : { id: offer.at, count: offer.count };
+}
+
+/**
+ * Has the first mate ask its questions once the summary of a catch-up asked for with `--ask` is written. Run
+ * whenever it comes to rest: while messages wait for it or are being dealt with, it is left for the next time.
+ * When bb refuses, the captain gets the buttons instead.
+ */
+export function askIfDue(deps: MateDeps): Promise<void> {
+  return withMateLock(async () => {
+    const mateId = await deps.store.mateThreadId();
+    if (mateId === null) return;
+    const offer = await openOffer(deps, mateId);
+    if (offer === null || !offer.ask || !offer.written) return;
+    if ((await deps.threads.get(mateId))?.status !== "idle" || (await deps.threads.queuedTexts(mateId)).length > 0) return;
+    try {
+      await deps.threads.send(mateId, await message(TEMPLATES.catchupYes), "queue-if-active");
+    } catch (error) {
+      await deps.store.setQuestionOffer({ ...offer, ask: false });
+      throw error;
+    }
+    await deps.store.setQuestionOffer(null);
+  });
 }
 
 /**
  * The captain pressed Yes or No on the offer `id`. Yes tells the first mate to ask; No tells it nothing, so it
- * starts no turn. A Yes on an offer that has gone (answered in another window, replaced) is refused.
+ * starts no turn. A Yes on an offer that has gone (answered in another window, replaced, or another first
+ * mate's) is refused.
  */
 export function answerOffer(deps: MateDeps, id: number, yes: boolean): Promise<void> {
   return withMateLock(async () => {
-    const offer = await deps.store.questionOffer();
-    if (offer?.at !== id) {
+    const mateId = await deps.store.mateThreadId();
+    const offer = mateId === null ? null : await openOffer(deps, mateId);
+    if (mateId === null || offer?.at !== id) {
       if (!yes) return;
       throw new Error("That offer is no longer open. Press Catchup to be asked again.");
     }
-    if (yes) await sendToMateLocked(deps, (await requireMate(deps)).id, await message(TEMPLATES.catchupYes));
+    if (yes) {
+      await requireMate(deps);
+      await sendToMateLocked(deps, mateId, await message(TEMPLATES.catchupYes));
+    }
     await deps.store.setQuestionOffer(null);
   });
 }
 
 /**
  * The captain wrote something else to the first mate: an offer on screen goes, so an old Yes cannot linger.
- * One still waiting for its summary stays. True when an offer went.
+ * One still waiting for its summary stays, but its questions no longer open by themselves.
  */
-export async function putOfferAway(deps: MateDeps, threadId: string): Promise<boolean> {
-  if ((await shownOffer(deps, threadId)) === null) return false;
-  await deps.store.setQuestionOffer(null);
-  return true;
+export function captainWrote(deps: MateDeps): Promise<void> {
+  return withMateLock(async () => {
+    await deps.store.setAskAfterSummary(null);
+    const mateId = await deps.store.mateThreadId();
+    const offer = mateId === null ? null : await openOffer(deps, mateId);
+    if (offer === null) return;
+    await deps.store.setQuestionOffer(offer.written ? null : { ...offer, ask: false });
+  });
 }

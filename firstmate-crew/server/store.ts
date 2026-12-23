@@ -40,17 +40,19 @@ export interface Succession {
 
 /**
  * The first mate's offer to ask the captain its questions (`catchup.ts`): how many, in which thread, and
- * when it was made (epoch milliseconds), which also names it.
+ * when it was made (epoch milliseconds), which also names it. `ask`: the captain asked for the questions to
+ * open by themselves, so no buttons.
  */
 export interface QuestionOffer {
   threadId: string;
   count: number;
   at: number;
+  ask: boolean;
 }
 
 export interface Store {
   mateThreadId(): Promise<string | null>;
-  /** `null` forgets the first mate. */
+  /** `null` forgets the first mate. Another first mate, or none, ends the last one's offer of questions. */
   setMateThreadId(id: string | null): Promise<void>;
   disabledWatches(): Promise<string[]>;
   setDisabledWatches(names: string[]): Promise<void>;
@@ -68,6 +70,9 @@ export interface Store {
   /** The first mate's open offer to ask its questions, or null. */
   questionOffer(): Promise<QuestionOffer | null>;
   setQuestionOffer(offer: QuestionOffer | null): Promise<void>;
+  /** The first mate's thread whose catch-up under way has its questions open by themselves, or null. */
+  askAfterSummary(): Promise<string | null>;
+  setAskAfterSummary(threadId: string | null): Promise<void>;
   /** The last restart's hand-over, or null when there has been none. */
   succession(): Promise<Succession | null>;
   /**
@@ -85,6 +90,7 @@ const DISABLED_WATCHES = "disabledWatches";
 const COMPACTION_PREFIX = "autoCompaction:";
 const INTRO_STATE = "introState";
 const QUESTION_OFFER = "questionOffer";
+const ASK_AFTER_SUMMARY = "askAfterSummary";
 const SUCCESSION = "succession";
 const RECENT_SUCCESSIONS = "recentSuccessions";
 /** How many hand-overs `recentSuccessions` keeps. */
@@ -127,6 +133,11 @@ export function createStore(kv: PluginKvStorage): Store {
       return typeof id === "string" && id !== "" ? id : null;
     },
     async setMateThreadId(id) {
+      // What was offered or asked for belongs to the first mate before.
+      if (id !== (await kv.get<unknown>(MATE_THREAD_ID))) {
+        await kv.delete(QUESTION_OFFER);
+        await kv.delete(ASK_AFTER_SUMMARY);
+      }
       if (id === null) await kv.delete(MATE_THREAD_ID);
       else await kv.set(MATE_THREAD_ID, id);
     },
@@ -162,11 +173,19 @@ export function createStore(kv: PluginKvStorage): Store {
     },
     async questionOffer() {
       const offer = await kv.get<unknown>(QUESTION_OFFER);
-      return isOffer(offer) ? { threadId: offer.threadId, count: offer.count, at: offer.at } : null;
+      return isOffer(offer) ? { threadId: offer.threadId, count: offer.count, at: offer.at, ask: offer.ask === true } : null;
     },
     async setQuestionOffer(offer) {
       if (offer === null) await kv.delete(QUESTION_OFFER);
-      else await kv.set(QUESTION_OFFER, offer);
+      else await kv.set(QUESTION_OFFER, { threadId: offer.threadId, count: offer.count, at: offer.at, ask: offer.ask });
+    },
+    async askAfterSummary() {
+      const threadId = await kv.get<unknown>(ASK_AFTER_SUMMARY);
+      return typeof threadId === "string" ? threadId : null;
+    },
+    async setAskAfterSummary(threadId) {
+      if (threadId === null) await kv.delete(ASK_AFTER_SUMMARY);
+      else await kv.set(ASK_AFTER_SUMMARY, threadId);
     },
     succession: lastSuccession,
     recentSuccessions,

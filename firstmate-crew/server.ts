@@ -14,7 +14,7 @@ import { STATE_DIR } from "./shared/types";
 import { AUTOCOMPACT_INTERVAL_MS, checkAutoCompact, FailureLog } from "./server/autocompact";
 import { bbProjects, bbThreads } from "./server/bb-ports";
 import { listCardFiles } from "./server/card-files";
-import { answerOffer, putOfferAway, requestCatchup, shownOffer } from "./server/catchup";
+import { answerOffer, askIfDue, captainWrote, requestCatchup, shownOffer } from "./server/catchup";
 import { acknowledgeCharter, NEW_CHARTER_FILE, writeNewCharter } from "./server/charter-file";
 import { firstmateCli } from "./server/cli";
 import { endCrew, interruptCrew, noteCrew, relaunchCrew, steerCrew } from "./server/crew";
@@ -107,10 +107,19 @@ export default async function plugin(bb: BbPluginApi) {
     bb.rpc.experimental_invalidate([OFFER_TAG]);
   }
 
-  /** The captain wrote to the first mate: an offer of questions still on screen goes. */
-  async function captainWrote(): Promise<void> {
-    const mateId = await store.mateThreadId();
-    if (mateId !== null && (await putOfferAway(deps, mateId))) publishOffer();
+  /** The captain wrote to the first mate: an offer of questions still on screen goes, and none opens by itself. */
+  async function onCaptainWrote(): Promise<void> {
+    await captainWrote(deps);
+    publishOffer();
+  }
+
+  /** The first mate has come to rest: the questions of a `catchup --ask` open now, or its offer shows. */
+  async function onMateRest(): Promise<void> {
+    try {
+      await askIfDue(deps);
+    } finally {
+      publishOffer();
+    }
   }
 
   // --- The first-run guide --------------------------------------------------------------------------
@@ -242,6 +251,9 @@ export default async function plugin(bb: BbPluginApi) {
     async start(signal) {
       await refreshHome();
       if (signal.aborted) return;
+      // A turn may have ended while no copy of the plugin was listening.
+      await listen("load", onMateRest);
+      if (signal.aborted) return;
       watching = true;
       await syncRunner();
       try {
@@ -357,8 +369,6 @@ export default async function plugin(bb: BbPluginApi) {
       if (role === "crew") reportCache().remember(thread.id, thread.updatedAt, lastAssistantText);
       publishFleet();
       if (role !== "mate") return;
-      // The summary is written: an offer of questions made during the turn shows now.
-      publishOffer();
       // At once, alongside the flush: bb's push sender looks at whether the turn was read two seconds after it ended.
       const quieting = quietShipshape(
         { threads: deps.threads, store, enabled: async () => (await settings.get()).mateQuietShipshape, log: bb.log },
@@ -366,7 +376,7 @@ export default async function plugin(bb: BbPluginApi) {
         lastAssistantText,
       );
       // The first mate's turn has ended: whatever the watches queued meanwhile can go now.
-      await Promise.all([quieting, runner?.flush()]);
+      await Promise.all([quieting, onMateRest().then(() => runner?.flush())]);
     }),
   );
 
@@ -380,7 +390,7 @@ export default async function plugin(bb: BbPluginApi) {
     // a watch's output and a relayed message are not the captain's.
     if (decision.action === "proceed" && context.initiator === "user" && context.originPluginId !== bb.pluginId) {
       void listen("message.dispatch", async () => {
-        if (context.thread.id === (await store.mateThreadId())) await captainWrote();
+        if (context.thread.id === (await store.mateThreadId())) await onCaptainWrote();
       });
     }
     return decision;
@@ -415,6 +425,7 @@ export default async function plugin(bb: BbPluginApi) {
       await mateAboard();
       void syncRunner();
       publishFleet();
+      publishOffer();
       return { threadId: mate.id };
     },
     "mate.adopt": async ({ threadId }) => {
@@ -422,12 +433,14 @@ export default async function plugin(bb: BbPluginApi) {
       await mateAboard();
       void syncRunner();
       publishFleet();
+      publishOffer();
       return null;
     },
     "mate.release": async ({ threadId }) => {
       await releaseMate(deps, threadId);
       void syncRunner();
       publishFleet();
+      publishOffer();
       return null;
     },
     "mate.restart": async ({ agent, threadId }) => {
@@ -439,6 +452,7 @@ export default async function plugin(bb: BbPluginApi) {
       });
       for (const warning of outcome.warnings) bb.log.warn(`Restart: ${warning}`);
       publishFleet();
+      publishOffer();
       return outcome;
     },
     "mate.agent": () => mateAgent(deps),
@@ -452,11 +466,11 @@ export default async function plugin(bb: BbPluginApi) {
     },
     "mate.command": async ({ command, args }) => {
       await askMate(deps, await commandText(command, args));
-      await captainWrote();
+      await onCaptainWrote();
       return null;
     },
     "mate.catchup": async () => {
-      const outcome = await requestCatchup(deps);
+      const { outcome } = await requestCatchup(deps);
       publishOffer();
       return { outcome };
     },
@@ -471,7 +485,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     "mate.ask": async ({ text }) => {
       await askMate(deps, text);
-      await captainWrote();
+      await onCaptainWrote();
       return null;
     },
     "crew.steer": async ({ threadId, text }) => {
@@ -485,12 +499,12 @@ export default async function plugin(bb: BbPluginApi) {
     "crew.end": ({ threadId, confirmed }) => endCrew(deps, threadId, confirmed),
     "crew.relaunch": async ({ threadId, note }) => {
       await relaunchCrew(deps, threadId, note);
-      await captainWrote();
+      await onCaptainWrote();
       return null;
     },
     "crew.note": async ({ threadId, note }) => {
       await noteCrew(deps, threadId, note);
-      await captainWrote();
+      await onCaptainWrote();
       return null;
     },
     "suggestion.remove": async (suggestion) => removeSuggestion(await currentHome(), suggestion),
