@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { queueCatchupQuestions, requestCatchup } from "./catchup";
+import { answerOffer, offerQuestions, putOfferAway, requestCatchup, shownOffer } from "./catchup";
 import { withMateLock, type MateDeps } from "./mate";
 import { defaultSettings } from "./settings";
 import { TEMPLATES, message } from "./templates";
@@ -40,12 +40,12 @@ describe("requestCatchup", () => {
     expect(threads.sent).toHaveLength(1);
   });
 
-  it("sends nothing while a catch-up's questions wait their turn or are being asked", async () => {
+  it("sends nothing while the captain's Yes waits its turn or its questions are being asked", async () => {
     const { threads, deps } = await setup();
-    const questions = await message(TEMPLATES.catchupQuestions);
-    threads.setTexts("thr_mate", { queued: [questions] });
+    const yes = await message(TEMPLATES.catchupYes);
+    threads.setTexts("thr_mate", { queued: [yes] });
     expect(await requestCatchup(deps)).toBe("already");
-    threads.setTexts("thr_mate", { answering: [questions] });
+    threads.setTexts("thr_mate", { answering: [yes] });
     expect(await requestCatchup(deps)).toBe("already");
     expect(threads.sent).toEqual([]);
   });
@@ -80,24 +80,82 @@ describe("requestCatchup", () => {
     expect(threads.sent).toEqual([]);
   });
 
-  // What a first mate on an older charter, which calls Bearings "a catch-up", still has to understand.
-  it("asks in words that need no charter", async () => {
-    const { text } = await setup();
-    for (const words of ["new since my last message to you", "not counting this request or earlier ones", "This is not bearings", "run `bb firstmate-crew catchup-questions` first", "ended your turn with the summary"]) {
-      expect(text).toContain(words);
-    }
+  it("is as short as Bearings", async () => {
+    expect((await setup()).text).toBe("Catchup, please.");
+  });
+
+  it("puts away the offer of the catch-up before it", async () => {
+    const { threads, store, deps } = await setup();
+    await offerQuestions(deps, 3);
+    threads.runTurn("thr_mate", Date.now());
+    await requestCatchup(deps);
+    expect(await store.questionOffer()).toBeNull();
   });
 });
 
-describe("queueCatchupQuestions", () => {
-  it("queues the call behind the turn under way, once", async () => {
+describe("the offer of questions", () => {
+  /** An offer of three questions, made in a turn that has ended. */
+  async function offered() {
+    const kit = await setup();
+    await offerQuestions(kit.deps, 3);
+    kit.threads.runTurn("thr_mate", Date.now());
+    const offer = (await shownOffer(kit.deps, "thr_mate"))!;
+    return { ...kit, offer, yes: await message(TEMPLATES.catchupYes) };
+  }
+
+  it("shows only once the turn that made it has ended, and only on the first mate's thread", async () => {
     const { threads, deps } = await setup();
-    const questions = await message(TEMPLATES.catchupQuestions);
+    threads.runTurn("thr_mate", Date.now() - 60_000);
+    await offerQuestions(deps, 3);
+    expect(await shownOffer(deps, "thr_mate")).toBeNull();
+    threads.runTurn("thr_mate", Date.now());
+    expect(await shownOffer(deps, "thr_mate")).toMatchObject({ count: 3 });
+    expect(await shownOffer(deps, "thr_other")).toBeNull();
+  });
+
+  it("stays while the crew's messages start turns of their own", async () => {
+    const { threads, deps, offer } = await offered();
     threads.setStatus("thr_mate", "active");
-    await queueCatchupQuestions(deps);
-    expect(threads.sent).toEqual([{ id: "thr_mate", text: questions, mode: "queue-if-active" }]);
-    threads.setTexts("thr_mate", { queued: [questions] });
-    await queueCatchupQuestions(deps);
-    expect(threads.sent).toHaveLength(1);
+    threads.startTurn("thr_mate", Date.now());
+    expect(await shownOffer(deps, "thr_mate")).toEqual(offer);
+  });
+
+  it("does not follow a restart to the new first mate, nor stay with the old one", async () => {
+    const { store, deps } = await offered();
+    await store.setMateThreadId("thr_next");
+    expect(await shownOffer(deps, "thr_mate")).toBeNull();
+    expect(await shownOffer(deps, "thr_next")).toBeNull();
+  });
+
+  it("Yes has the first mate ask, once from two windows", async () => {
+    const { threads, deps, offer, yes } = await offered();
+    const both = await Promise.allSettled([answerOffer(deps, offer.id, true), answerOffer(deps, offer.id, true)]);
+    expect(both.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+    expect(threads.sent).toEqual([{ id: "thr_mate", text: yes, mode: "auto" }]);
+    expect(await shownOffer(deps, "thr_mate")).toBeNull();
+  });
+
+  it("No puts it away and sends nothing", async () => {
+    const { threads, deps, offer } = await offered();
+    await answerOffer(deps, offer.id, false);
+    await answerOffer(deps, offer.id, false);
+    expect(threads.sent).toEqual([]);
+    expect(await shownOffer(deps, "thr_mate")).toBeNull();
+  });
+
+  it("keeps it when bb refuses the Yes", async () => {
+    const { threads, deps, offer } = await offered();
+    threads.failNext("send", new Error("HTTP 409: Thread is stopping"));
+    await expect(answerOffer(deps, offer.id, true)).rejects.toThrow("Thread is stopping");
+    expect(await shownOffer(deps, "thr_mate")).toEqual(offer);
+  });
+
+  it("goes when the captain writes something else, but not while its summary is still being written", async () => {
+    const { threads, deps } = await setup();
+    await offerQuestions(deps, 2);
+    expect(await putOfferAway(deps, "thr_mate")).toBe(false);
+    threads.runTurn("thr_mate", Date.now());
+    expect(await putOfferAway(deps, "thr_mate")).toBe(true);
+    expect(await shownOffer(deps, "thr_mate")).toBeNull();
   });
 });

@@ -9,12 +9,12 @@ import { join } from "node:path";
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
-import { FLEET_TAG, INTRO_TAG, rpcContract, SUCCESSION_TAG } from "./shared/contract";
+import { FLEET_TAG, INTRO_TAG, OFFER_TAG, rpcContract, SUCCESSION_TAG } from "./shared/contract";
 import { STATE_DIR } from "./shared/types";
 import { AUTOCOMPACT_INTERVAL_MS, checkAutoCompact, FailureLog } from "./server/autocompact";
 import { bbProjects, bbThreads } from "./server/bb-ports";
 import { listCardFiles } from "./server/card-files";
-import { requestCatchup } from "./server/catchup";
+import { answerOffer, putOfferAway, requestCatchup, shownOffer } from "./server/catchup";
 import { acknowledgeCharter, NEW_CHARTER_FILE, writeNewCharter } from "./server/charter-file";
 import { firstmateCli } from "./server/cli";
 import { endCrew, interruptCrew, noteCrew, relaunchCrew, steerCrew } from "./server/crew";
@@ -100,6 +100,17 @@ export default async function plugin(bb: BbPluginApi) {
   /** Every open board reads the fleet again (bb's live reads, tag `fleet`). */
   function publishFleet(): void {
     bb.rpc.experimental_invalidate([FLEET_TAG]);
+  }
+
+  /** Every banner above a composer reads the first mate's offer of questions again. */
+  function publishOffer(): void {
+    bb.rpc.experimental_invalidate([OFFER_TAG]);
+  }
+
+  /** The captain wrote to the first mate: an offer of questions still on screen goes. */
+  async function captainWrote(): Promise<void> {
+    const mateId = await store.mateThreadId();
+    if (mateId !== null && (await putOfferAway(deps, mateId))) publishOffer();
   }
 
   // --- The first-run guide --------------------------------------------------------------------------
@@ -346,6 +357,8 @@ export default async function plugin(bb: BbPluginApi) {
       if (role === "crew") reportCache().remember(thread.id, thread.updatedAt, lastAssistantText);
       publishFleet();
       if (role !== "mate") return;
+      // The summary is written: an offer of questions made during the turn shows now.
+      publishOffer();
       // At once, alongside the flush: bb's push sender looks at whether the turn was read two seconds after it ended.
       const quieting = quietShipshape(
         { threads: deps.threads, store, enabled: async () => (await settings.get()).mateQuietShipshape, log: bb.log },
@@ -361,7 +374,17 @@ export default async function plugin(bb: BbPluginApi) {
   // is refused with a message pointing at the new one (`server/handover.ts`). bb runs this for every message
   // in bb and fails closed, so the decision is synchronous and never throws.
   const handover = createHandover(bb.pluginId);
-  bb.experimental_hooks.on("message.dispatch", (context) => handover.decide(context));
+  bb.experimental_hooks.on("message.dispatch", (context) => {
+    const decision = handover.decide(context);
+    // What the captain types in the first mate's chat. FirstMate's own sends are handled where they are made:
+    // a watch's output and a relayed message are not the captain's.
+    if (decision.action === "proceed" && context.initiator === "user" && context.originPluginId !== bb.pluginId) {
+      void listen("message.dispatch", async () => {
+        if (context.thread.id === (await store.mateThreadId())) await captainWrote();
+      });
+    }
+    return decision;
+  });
 
   // --- RPCs and the CLI ----------------------------------------------------------------------------
 
@@ -429,11 +452,26 @@ export default async function plugin(bb: BbPluginApi) {
     },
     "mate.command": async ({ command, args }) => {
       await askMate(deps, await commandText(command, args));
+      await captainWrote();
       return null;
     },
-    "mate.catchup": async () => ({ outcome: await requestCatchup(deps) }),
+    "mate.catchup": async () => {
+      const outcome = await requestCatchup(deps);
+      publishOffer();
+      return { outcome };
+    },
+    "questions.offer": ({ threadId }) => shownOffer(deps, threadId),
+    "questions.answer": async ({ id, yes }) => {
+      try {
+        await answerOffer(deps, id, yes);
+      } finally {
+        publishOffer();
+      }
+      return null;
+    },
     "mate.ask": async ({ text }) => {
       await askMate(deps, text);
+      await captainWrote();
       return null;
     },
     "crew.steer": async ({ threadId, text }) => {
@@ -447,10 +485,12 @@ export default async function plugin(bb: BbPluginApi) {
     "crew.end": ({ threadId, confirmed }) => endCrew(deps, threadId, confirmed),
     "crew.relaunch": async ({ threadId, note }) => {
       await relaunchCrew(deps, threadId, note);
+      await captainWrote();
       return null;
     },
     "crew.note": async ({ threadId, note }) => {
       await noteCrew(deps, threadId, note);
+      await captainWrote();
       return null;
     },
     "suggestion.remove": async (suggestion) => removeSuggestion(await currentHome(), suggestion),
@@ -503,7 +543,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.rpc.experimental_whileWatched("fleet.load", (_read, signal) => holdRefresh(signal));
   bb.rpc.experimental_whileWatched("crew.header", (_read, signal) => holdRefresh(signal));
 
-  bb.cli.register(firstmateCli(deps));
+  bb.cli.register(firstmateCli(deps, publishOffer));
 
   // Waits for the runner to drain, so a reload's new instance cannot read the state file mid-save.
   bb.onDispose(async () => {

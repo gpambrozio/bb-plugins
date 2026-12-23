@@ -329,6 +329,13 @@ export class FakeThreads implements ThreadsPort {
     return [...(this.answering.get(id) ?? [])];
   }
 
+  async lastRestAt(id: string): Promise<number | null> {
+    this.record("lastRestAt", id);
+    await this.settle("lastRestAt", undefined);
+    this.throwIfFailing("lastRestAt");
+    return (this.turnEvents.get(id) ?? []).filter((event) => event.type === "completed").at(-1)?.at ?? null;
+  }
+
   async presence(id: string): Promise<Presence | null> {
     this.record("presence", id);
     await this.settle("presence", undefined);

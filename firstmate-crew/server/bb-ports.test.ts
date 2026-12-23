@@ -619,6 +619,18 @@ describe("bbThreads.queuedSubmissions and presence", () => {
     });
   });
 
+  it("lastRestAt is the newest end of a turn, or of the thread's own part of one", async () => {
+    const { sdk, harness } = fakeSdk();
+    harness.stub("threads.events.list", () => [
+      { type: "turn/mainRun/updated", createdAt: 40, data: { state: "running" } },
+      { type: "turn/mainRun/updated", createdAt: 30, data: { state: "idle" } },
+      { type: "turn/completed", createdAt: 20, data: {} },
+    ]);
+    expect(await bbThreads(sdk).lastRestAt("thr_mate")).toBe(30);
+    harness.stub("threads.events.list", () => []);
+    expect(await bbThreads(sdk).lastRestAt("thr_mate")).toBeNull();
+  });
+
   it("reports an archived thread, which get does not, and nothing for a deleted or missing one", async () => {
     const { sdk, harness } = fakeSdk();
     const threads = bbThreads(sdk);

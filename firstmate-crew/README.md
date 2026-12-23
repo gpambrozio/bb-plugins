@@ -31,6 +31,13 @@ _The board beside the first mate's chat: suggestions to send with one press, the
 you, each with a button for every answer the first mate expects and a box for any other._
 
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/catchup-dark.png">
+  <img width="560" alt="The end of the first mate's chat after a catch-up: what landed and what is under way, then Ready for 2 questions? with Yes and No above the message box" src="docs/screenshots/catchup-light.png">
+</picture>
+
+_Catchup: what is new since your last message, then Yes when you are ready for what is waiting on you._
+
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/crew-dark.png">
   <img width="560" alt="Two crew cards: Add dark mode, working, and Upgrade the date library, parked, with the warning that Notify parent is Off" src="docs/screenshots/crew-light.png">
 </picture>
@@ -153,15 +160,19 @@ Two bb settings are worth a look once you are under way. FirstMate changes neith
 - **Bearings** is where everything stands in four sections: what needs your call, what landed, what is
   under way, what is next. It is a button on the board and an entry in the command palette
   (FirstMate: bearings), next to FirstMate: open and FirstMate: get started.
-- **Catchup** is what is new: the first mate sums up what happened since your last message, then asks what is
-  waiting on you as questions to answer with a tap. Press it beside Bearings on the board, run FirstMate:
-  catchup from the command palette, or run `bb firstmate-crew catchup` in any terminal or thread. Catchup
-  requests don't count as your last message, so an answer you never saw comes again with the next press. A
-  press while one is under way, or while its questions are open, sends nothing and says so. Your answers
-  count as your word; dismissing a question decides nothing. The questions use Claude Code's own question
-  tool, or bb's Ask User Question plugin with other providers (turn it on in Settings → Plugins); without one
-  the first mate asks in its chat. On Claude Code, an open question holds the first mate: messages from
-  you and its workers wait until you answer or dismiss it.
+- **Catchup** is what is new: the first mate sums up what happened since your last message. When something
+  is waiting on you, two buttons then show above its message box: "Ready for 3 questions?", **Yes** and
+  **No**. Yes has it ask you, as questions to answer with a tap. No puts the buttons away and decides
+  nothing, and so does leaving them: the questions stay on the board. The buttons hold nothing up, and they
+  go when you write something else or press Catchup again. Press Catchup beside Bearings on the board, run
+  FirstMate: catchup from the command palette, or run `bb firstmate-crew catchup` in any terminal or thread.
+  Catchup requests don't count as your last message, so an answer you never saw comes again with the next
+  press. A press while one is under way, or while its questions are open, sends nothing and says so. Your
+  answers count as your word; dismissing a question decides nothing. The questions use Claude Code's own
+  question tool, or bb's Ask User Question plugin with other providers (turn it on in Settings → Plugins);
+  without one the first mate asks in its chat. On Claude Code, an open question holds the first mate:
+  messages from you and its workers wait until you answer or dismiss it. If you edited your charter, copy
+  the new one's section 11 into yours: it is what tells the first mate how to do all this.
 - **Catchup from your phone, with bb shell.** In bb shell, open This device → Edit widget buttons and add a
   bb command button that runs `bb firstmate-crew catchup`, with **Run without opening bb shell** on. Put it in
   bb shell's widget or Control Center control. A press runs it in the background, and a notification says

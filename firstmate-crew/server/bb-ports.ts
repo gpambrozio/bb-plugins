@@ -184,19 +184,23 @@ interface Run {
   until: number;
 }
 
+/** Whether an event ends a run: its turn's end, or the thread's own part ending while a background task keeps the turn open. */
+function endsRun(row: { type: string; data?: unknown }): boolean {
+  if (row.type === "turn/completed") return true;
+  return row.type === "turn/mainRun/updated" && (row.data as { state?: unknown } | null | undefined)?.state === "idle";
+}
+
 /**
  * A thread's runs, newest first, from its requests and the events that end a run, newest first. The first is
- * the one under way, or empty when the thread is at rest. A run ends with its turn, or earlier when the
- * thread's own part is over and only a background task keeps the turn open.
+ * the one under way, or empty when the thread is at rest.
  */
 function runsOf(rows: readonly { type: string; createdAt: number; data?: unknown }[]): Run[] {
   const runs: Run[] = [{ texts: [], after: -Infinity, until: Infinity }];
   for (const row of rows) {
-    const data = row.data as { input?: unknown; state?: unknown } | null | undefined;
     const run = runs.at(-1)!;
     if (row.type === "client/turn/requested") {
-      run.texts.push(textOf(data?.input));
-    } else if (row.type === "turn/completed" || data?.state === "idle") {
+      run.texts.push(textOf((row.data as { input?: unknown } | null | undefined)?.input));
+    } else if (endsRun(row)) {
       run.after = row.createdAt;
       runs.push({ texts: [], after: -Infinity, until: row.createdAt });
     }
@@ -347,6 +351,10 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
       return runsOf(rows)
         .filter((run, index) => (index === 0 && working) || asked.some((at) => at > run.after && at <= run.until))
         .flatMap((run) => run.texts);
+    },
+    async lastRestAt(id) {
+      const rows = await sdk.threads.events.list({ threadId: id, types: ["turn/completed", "turn/mainRun/updated"], order: "desc", limit: String(EVENT_PAGE) });
+      return rows.find(endsRun)?.createdAt ?? null;
     },
     async presence(id) {
       const row = await nullIfNotFound(sdk.threads.get({ threadId: id }));

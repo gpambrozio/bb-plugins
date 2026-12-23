@@ -38,6 +38,16 @@ export interface Succession {
   at: number;
 }
 
+/**
+ * The first mate's offer to ask the captain its questions (`catchup.ts`): how many, in which thread, and
+ * when it was made (epoch milliseconds), which also names it.
+ */
+export interface QuestionOffer {
+  threadId: string;
+  count: number;
+  at: number;
+}
+
 export interface Store {
   mateThreadId(): Promise<string | null>;
   /** `null` forgets the first mate. */
@@ -55,6 +65,9 @@ export interface Store {
   /** Null until the guide has been considered for this install. */
   introState(): Promise<IntroState | null>;
   setIntroState(state: IntroState): Promise<void>;
+  /** The first mate's open offer to ask its questions, or null. */
+  questionOffer(): Promise<QuestionOffer | null>;
+  setQuestionOffer(offer: QuestionOffer | null): Promise<void>;
   /** The last restart's hand-over, or null when there has been none. */
   succession(): Promise<Succession | null>;
   /**
@@ -71,6 +84,7 @@ const DISABLED_WATCHES = "disabledWatches";
 /** One key per thread, so a large crew never meets kv's 256 KB limit on one value. */
 const COMPACTION_PREFIX = "autoCompaction:";
 const INTRO_STATE = "introState";
+const QUESTION_OFFER = "questionOffer";
 const SUCCESSION = "succession";
 const RECENT_SUCCESSIONS = "recentSuccessions";
 /** How many hand-overs `recentSuccessions` keeps. */
@@ -80,6 +94,12 @@ function isSuccession(value: unknown): value is Succession {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
   return typeof record.from === "string" && typeof record.to === "string" && typeof record.at === "number";
+}
+
+function isOffer(value: unknown): value is QuestionOffer {
+  if (typeof value !== "object" || value === null) return false;
+  const offer = value as Record<string, unknown>;
+  return typeof offer.threadId === "string" && typeof offer.count === "number" && typeof offer.at === "number";
 }
 
 function isMark(value: unknown): value is CompactionMark {
@@ -139,6 +159,14 @@ export function createStore(kv: PluginKvStorage): Store {
     },
     async setIntroState(state) {
       await kv.set(INTRO_STATE, state);
+    },
+    async questionOffer() {
+      const offer = await kv.get<unknown>(QUESTION_OFFER);
+      return isOffer(offer) ? { threadId: offer.threadId, count: offer.count, at: offer.at } : null;
+    },
+    async setQuestionOffer(offer) {
+      if (offer === null) await kv.delete(QUESTION_OFFER);
+      else await kv.set(QUESTION_OFFER, offer);
     },
     succession: lastSuccession,
     recentSuccessions,

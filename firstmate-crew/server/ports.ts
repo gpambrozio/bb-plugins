@@ -218,6 +218,11 @@ export interface ThreadsPort {
    */
   textsBeingAnswered(id: string): Promise<string[]>;
   /**
+   * When the thread last finished a run (epoch milliseconds): its turn's end, or the end of its own part of a
+   * turn a background task keeps open. Null when it has finished none.
+   */
+  lastRestAt(id: string): Promise<number | null>;
+  /**
    * The thread's status and whether it is archived; null when bb has no such thread or it is deleted. Unlike
    * `get`, an archived thread is reported: bb lets an archived thread's turn run on for its undo window.
    */

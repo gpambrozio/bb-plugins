@@ -397,8 +397,9 @@ What a port only learns by running it:
   thread, its children's outcomes included, with `waitingOn: { kind: "interaction" }` until it is answered.
 - **Only a turn's last message is sure to be shown.** Text a Claude Code agent writes before a tool call can
   come back from Claude as thinking, which bb folds away as reasoning, whatever the prompt says. What the
-  user must read before a question belongs at the end of a turn, with the question in the next
-  (`firstmate-crew/server/catchup.ts`).
+  user must read before a question belongs at the end of a turn, with the question in the next. To let the user
+  say when, draw buttons in a composer banner (`app.composer.customize({ banners })`): it holds no turn and
+  leaves the message box usable, on a phone too (`firstmate-crew/app/question-offer.tsx`).
 - **`fileChange` paths in the event log are absolute**, and on macOS Claude Code reports `/private/var/…`
   for a workspace bb knows as `/var/…` (`learning-exercises/server/signals.ts`, `relativize`).
 - **A plugin can set another provider's environment, per thread.**

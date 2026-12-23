@@ -13,7 +13,7 @@ import { isAbsolute, resolve } from "node:path";
 import { PluginCliError, cliCommand, defineCli, type PluginCliRegistration } from "@get-bb/plugin-sdk";
 
 import { CATCHUP_WORDS, CREW_METADATA } from "../shared/types";
-import { queueCatchupQuestions, requestCatchup } from "./catchup";
+import { offerQuestions, requestCatchup } from "./catchup";
 import { askMate, resolveMate, type MateDeps } from "./mate";
 import type { SpawnArgs, ThreadInfo } from "./ports";
 
@@ -203,7 +203,8 @@ async function requireCallerIsMate(deps: MateDeps, command: string, threadId: st
   return mate;
 }
 
-export function firstmateCli(deps: MateDeps): PluginCliRegistration {
+/** `onOffer` runs whenever the first mate's offer of questions may have changed. */
+export function firstmateCli(deps: MateDeps, onOffer: () => void = () => {}): PluginCliRegistration {
   return defineCli({
     name: "firstmate-crew",
     summary: "Dispatch crew and talk to the first mate",
@@ -279,16 +280,26 @@ export function firstmateCli(deps: MateDeps): PluginCliRegistration {
         summary: "Ask the first mate what is new since your last message, as the board's Catchup button does",
         description:
           "Sends the button's own words and takes none, so it needs no relay line. Returns at once with one line; the answer comes in the first mate's chat. Sends nothing when a catch-up is already waiting or being answered.",
-        run: () => guarded(async () => ({ exitCode: 0, stdout: `${CATCHUP_WORDS[await requestCatchup(deps)]}\n` })),
-      }),
-      "catchup-questions": cliCommand({
-        summary: "Get asked for a catch-up's questions once this turn ends (first mate only)",
-        description: "Run by the first mate during a catch-up, before it ends its turn with the summary. The call for its questions then arrives as its next turn.",
-        run: (_input, ctx) =>
+        run: () =>
           guarded(async () => {
-            await requireCallerIsMate(deps, "catchup-questions", ctx.threadId);
-            await queueCatchupQuestions(deps);
-            return { exitCode: 0, stdout: "End this turn with the summary; you are asked for your questions next.\n" };
+            const outcome = await requestCatchup(deps);
+            onOffer();
+            return { exitCode: 0, stdout: `${CATCHUP_WORDS[outcome]}\n` };
+          }),
+      }),
+      "offer-questions": cliCommand({
+        summary: "Offer the captain your questions once this turn ends (first mate only)",
+        description:
+          "Shows the captain \"Ready for 3 questions?\" with Yes and No above your chat's message box, once your turn has ended. Yes comes back as a message; No sends nothing.",
+        positionals: [{ name: "count", description: "How many questions wait on the captain", required: true }],
+        run: (input, ctx) =>
+          guarded(async () => {
+            const { count } = input.positionals;
+            if (!/^[1-9]\d{0,2}$/.test(count)) throw new PluginCliError("The count is a whole number from 1, such as 3.", { code: "invalid_value" });
+            await requireCallerIsMate(deps, "offer-questions", ctx.threadId);
+            await offerQuestions(deps, Number(count));
+            onOffer();
+            return { exitCode: 0, stdout: "End this turn with the summary; the captain is offered the questions under it.\n" };
           }),
       }),
       tell: cliCommand({

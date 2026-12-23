@@ -43,6 +43,10 @@ export const CATCHUP_WORDS: Record<CatchupOutcome, string> = {
   already: "A catch-up is already under way: the first mate is on it, or has a question for you.",
 };
 
+/** The first mate's offer to ask the captain its questions, as the banner above its composer shows it. */
+export const ShownOfferSchema = z.object({ id: z.number(), count: z.number().int().positive() });
+export type ShownOffer = z.infer<typeof ShownOfferSchema>;
+
 export const COLUMN_IDS = ["queued", "working", "blocked", "parked", "done", "failed", "idle"] as const;
 export const ColumnIdSchema = z.enum(COLUMN_IDS);
 export type ColumnId = z.infer<typeof ColumnIdSchema>;

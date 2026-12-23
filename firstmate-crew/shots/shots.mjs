@@ -103,6 +103,12 @@ const BEARINGS =
   "**Under way**\n\n- Dark mode is being built. The date library upgrade waits for date-fns 4.1.\n\n" +
   "**Next**\n\n- Full-text search, once rate limiting lands. The nightly run failed on memory; I can rerun it with more.";
 
+const CATCHUP =
+  "Here is what's new, captain.\n\n" +
+  "- **Ready:** the login redirect fix, web#42, is green. Rate limiting, api#17, is up for review.\n" +
+  "- **Failed:** the nightly scout ran out of memory. I can rerun it with more.\n" +
+  "- **Under way:** dark mode. The date library upgrade waits for date-fns 4.1.";
+
 /** The guide's first mate, greeting a new captain as `templates/messages/first-session.md` asks. */
 const GREETING =
   "Welcome aboard, captain! I'm your first mate.\n\n" +
@@ -137,6 +143,8 @@ export const turns = [
     // Held while the seed dispatches the crew, so their outcomes reach the first mate in one notice.
     waitFor: "dispatch",
   },
+  // Held while the shot list makes the first mate's offer of questions, as the first mate would mid-turn.
+  { match: "Catchup, please", reply: CATCHUP, tools: [{ title: "Read data/backlog.md", kind: "read" }], waitFor: "catchup" },
   { match: "Bearings", reply: BEARINGS, tools: [{ title: "Read data/backlog.md", kind: "read" }] },
   ...CREW.map((crew) => ({ match: escapeRegExp(crew.brief), reply: crew.reply, tools: crew.tools, error: crew.error, waitFor: crew.waitFor })),
   // bb's notices of the crew's finished turns. They end while the dispatch turn is held, so bb steers them
@@ -696,4 +704,22 @@ export async function shoot({ bb, seed, shots, VARIANTS }) {
     },
     { formats: ["gif"], gifWidth: 800, fps: 10 },
   );
+
+  // Last, as it adds to the first mate's chat: a catch-up's summary, and its offer above the message box.
+  const ended = seed.events(mateId, THREAD_EVENTS.turnEnded).length;
+  bb.cli([PLUGIN, "catchup"]);
+  seed.cliAs(mateId, [PLUGIN, "offer-questions", "2"]);
+  seed.release("catchup");
+  await seed.waitForEvent(mateId, THREAD_EVENTS.turnEnded, ended + 1);
+  for (const [variant, file] of [
+    [wide(VARIANTS.desktopLight), "catchup-light.png"],
+    [wide(VARIANTS.desktopDark), "catchup-dark.png"],
+  ]) {
+    const page = await openBoard(shots, variant, mateId, "calls");
+    const offer = page.getByRole("group", { name: "The first mate's questions" });
+    await offer.waitFor({ timeout: 20_000 });
+    await page.waitForTimeout(600);
+    await shots.still(page, file, { around: [page.getByText("Catchup, please.", { exact: true }).last(), offer, page.locator("form").filter({ has: page.locator("[contenteditable=true]") }).first()], pad: 24 });
+    await shots.closePage(page);
+  }
 }

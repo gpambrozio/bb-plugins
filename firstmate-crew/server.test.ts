@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PluginThreadEventPayloads } from "@get-bb/plugin-sdk";
-import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import plugin, { rpcContract } from "./server";
@@ -129,7 +129,7 @@ describe("server wiring", () => {
   it("registers every method of the contract, the CLI, the watch service and autocompact", async () => {
     const { harness } = await load();
     expect([...harness.registrations.rpcMethods].sort()).toEqual(Object.keys(rpcContract).sort());
-    expect(harness.registrations.rpcMethods).toHaveLength(27);
+    expect(harness.registrations.rpcMethods).toHaveLength(29);
     expect(harness.registrations.cli?.name).toBe("firstmate-crew");
     expect(harness.registrations.services.map((service) => service.name)).toEqual(["watches", "autocompact"]);
   });
@@ -144,6 +144,24 @@ describe("server wiring", () => {
   it("passes a handler's refusal through as its own sentence", async () => {
     const { harness } = await load();
     await expect(harness.callRpc("mate.ask", { text: "hello" })).rejects.toThrow("No first mate aboard. Launch one in FirstMate settings.");
+  });
+
+  it("puts the offer of questions away for what the captain types to the first mate, and nothing else", async () => {
+    const { bb, harness } = await load({ mateId: "thr_mate" });
+    const offer = { threadId: "thr_mate", count: 3, at: 100 };
+    harness.sdk.stub("threads.events.list", () => [{ type: "turn/completed", createdAt: 200, data: {} }]);
+    const dispatch = async (threadId: string, overrides: Parameters<typeof makeMessageDispatchHookContext>[0]) => {
+      await bb.storage.kv.set("questionOffer", offer);
+      await harness.registrations.hooks["message.dispatch"]!(makeMessageDispatchHookContext({ initiator: "user", originPluginId: null, ...overrides, thread: makeThreadResponse({ id: threadId }) }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return harness.callRpc("questions.offer", { threadId: "thr_mate" });
+    };
+    const shown = { id: 100, count: 3 };
+    expect(await dispatch("thr_mate", {})).toBeNull();
+    expect(await dispatch("thr_other", {})).toEqual(shown);
+    // A crewmate's report, and FirstMate's own: a watch's output or a relayed message.
+    expect(await dispatch("thr_mate", { initiator: "system" })).toEqual(shown);
+    expect(await dispatch("thr_mate", { originPluginId: "firstmate-crew" })).toEqual(shown);
   });
 
   it("publishes the fleet only for the first mate and its children", async () => {

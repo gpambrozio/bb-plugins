@@ -526,12 +526,14 @@ describe("bb firstmate-crew catchup", () => {
     expect(threads.sent).toEqual([]);
   });
 
-  it("catchup-questions is for the first mate alone", async () => {
-    const { cli, threads } = await setup();
-    for (const ctx of [{}, { threadId: "thr_elsewhere" }]) expect((await cli.run(["catchup-questions"], ctx)).exitCode).not.toBe(0);
+  it("offer-questions is for the first mate alone, and takes a whole number", async () => {
+    const { cli, store, threads } = await setup();
+    for (const ctx of [{}, { threadId: "thr_elsewhere" }]) expect((await cli.run(["offer-questions", "3"], ctx)).exitCode).not.toBe(0);
+    for (const count of [[], ["three"], ["1.5"], ["0"]]) expect((await cli.run(["offer-questions", ...count], { threadId: "thr_mate" })).exitCode).not.toBe(0);
+    expect(await store.questionOffer()).toBeNull();
+    expect((await cli.run(["offer-questions", "3"], { threadId: "thr_mate" })).exitCode).toBe(0);
+    expect(await store.questionOffer()).toMatchObject({ threadId: "thr_mate", count: 3 });
     expect(threads.sent).toEqual([]);
-    expect((await cli.run(["catchup-questions"], { threadId: "thr_mate" })).exitCode).toBe(0);
-    expect(threads.sent).toEqual([{ id: "thr_mate", text: await message(TEMPLATES.catchupQuestions), mode: "queue-if-active" }]);
   });
 
   it("fails clearly with no first mate, an archived one, and a refusal from bb", async () => {
@@ -554,7 +556,7 @@ describe("help", () => {
   it("declares its commands and answers --help itself", async () => {
     const { cli } = await setup();
     expect(cli.name).toBe("firstmate-crew");
-    expect(cli.commands?.map((command) => command.name)).toEqual(["crew-spawn", "catchup", "catchup-questions", "tell"]);
+    expect(cli.commands?.map((command) => command.name)).toEqual(["crew-spawn", "catchup", "offer-questions", "tell"]);
     const help = await cli.run(["crew", "spawn", "--help"], {});
     expect(help.exitCode).toBe(0);
     expect(help.stdout).toContain("--prompt-file");

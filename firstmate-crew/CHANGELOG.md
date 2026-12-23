@@ -10,16 +10,21 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Catchup.** A new button beside Bearings asks the first mate what is new since your last message: what
-  landed, what is ready, what failed, what is still under way and what it did for you. Then it asks what is
-  waiting on you, as questions you answer with a tap. If you never saw a catch-up, the next one tells it
-  again. Pressing twice doesn't ask twice. It is also in the command palette, as FirstMate: catchup.
+  landed, what is ready, what failed, what is still under way and what it did for you. If you never saw a
+  catch-up, the next one tells it again. Pressing twice doesn't ask twice. It is also in the command palette,
+  as FirstMate: catchup.
+- **Yes or No before the questions.** When something is waiting on you, two buttons show under the summary:
+  "Ready for 3 questions?" Yes has the first mate ask, as questions you answer with a tap. No, or leaving
+  them, decides nothing, and the questions stay on the board. Your workers' reports still get through
+  meanwhile.
 - **Catchup from a terminal, a widget or a shortcut.** `bb firstmate-crew catchup` does what the button does
   and answers at once with one line, so a bb shell widget button or an Apple shortcut can run it.
 
 ### Changed
 
 - The first mate's charter now tells Bearings, where everything stands, from Catchup, what is new. If you
-  edited your charter, the new one is put beside it to compare; Catchup works without it too.
+  edited your charter, the new one is put beside it to compare: copy its new section, "Catchup", into yours.
+  Without it the first mate only knows the word, and won't show the buttons.
 - Sending something to a first mate whose thread is archived now says that it is archived.
 
 ## 0.15.0
