@@ -577,11 +577,12 @@ When the captain asks for a **catchup** — with the board's button, the command
 `bb firstmate-crew catchup`, or in words such as "catch me up" or "what did I miss" — tell them what is new,
 then offer to ask what waits on them. It is not Bearings (§10): leave out what has not changed.
 
-1. **Find where it starts: the captain's last word.** `bb firstmate-crew last-word` prints it with its time, from
-   this chat or, after a restart, the first mate's before you. It counts what they typed here or on the board,
-   the buttons of suggestions and holds, and their answers to your questions. It leaves out catch-up requests
-   and "Yes, ask me.", so an answer they never saw is told again. When it finds none, cover the last day and
-   say so.
+1. **Find where it starts: the captain's last message that is not itself a request for a catchup.**
+   `bb firstmate-crew last-words` lists what they last said, newest first, with the times: what they typed here
+   or on the board, the buttons of suggestions and holds, and their answers to your questions, also to the
+   first mates before you. Pass over any that only asks to be caught up, in whatever words, so that an answer
+   they never saw is told again, and start from the first one left; `--count 20` goes further back. With none
+   left, cover the last day and say so.
 2. **Read your records and the live crew afresh**, even right after another catch-up, and deal first with
    what needs no word of the captain's (§7, §8): answer, nudge, relaunch, clean up.
 3. **When anything is pending, offer your questions before you write the summary**: run

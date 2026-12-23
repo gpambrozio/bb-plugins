@@ -223,10 +223,10 @@ function wordsOf(row: LogRow): Words | null {
     const data = row.data as { initiator?: unknown; source?: unknown; originPluginId?: unknown; input?: unknown } | null | undefined;
     const byPlugin = typeof data?.originPluginId === "string";
     if (data?.initiator !== "user" || (byPlugin && data.source === "spawn")) return null;
-    return { at: row.createdAt, kind: "message", text: textOf(data.input), byPlugin };
+    return { at: row.createdAt, kind: "message", text: shownTextOf(data.input), full: textOf(data.input), byPlugin };
   }
   const answer = answerOf((row.data as { interaction?: unknown } | null | undefined)?.interaction);
-  return answer === null ? null : { at: row.createdAt, kind: "answer", text: answer, byPlugin: false };
+  return answer === null ? null : { at: row.createdAt, kind: "answer", text: answer, full: answer, byPlugin: false };
 }
 
 /**
@@ -276,6 +276,14 @@ function runsOf(rows: readonly { type: string; createdAt: number; data?: unknown
     }
   }
   return runs;
+}
+
+/** A message's words as the chat shows them, without what only the agent reads; one with no words but a file or image says so. */
+function shownTextOf(input: unknown): string {
+  if (!Array.isArray(input)) return "";
+  const shown = input.filter((part: { visibility?: unknown }) => part.visibility !== "agent-only");
+  const text = textOf(shown);
+  return text.trim() === "" && shown.some((part: { type?: unknown }) => part.type !== "text") ? "(an attachment)" : text;
 }
 
 /** The fields of a thread row that link it to the threads bb's archive would take it with. */
@@ -433,12 +441,29 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
       const status = first.type === "turn/completed" ? (first.data as { status?: unknown } | null | undefined)?.status : undefined;
       return { at: first.createdAt, finished: status !== "failed" && status !== "interrupted" };
     },
-    async findWords(id, accept) {
+    async listWords(id, accept, { limit, since = -Infinity }) {
+      const found: Words[] = [];
       for await (const row of logBackwards(sdk, id, ["client/turn/requested", "system/interaction/lifecycle"])) {
+        if (row.createdAt < since) break;
         const words = wordsOf(row);
-        if (words !== null && accept(words)) return words;
+        if (words !== null && accept(words)) found.push(words);
+        if (found.length >= limit) break;
       }
-      return null;
+      return found;
+    },
+    async sendNow(id, text) {
+      let result;
+      try {
+        result = await sdk.threads.send({ threadId: id, mode: "start", input: [{ type: "text", text, mentions: [] }] });
+      } catch (error) {
+        const row = await nullIfNotFound(sdk.threads.get({ threadId: id }));
+        if (row !== null && row.status !== "idle" && row.status !== "error") return "busy";
+        throw error;
+      }
+      if (result.delivery === "sent") return "sent";
+      // Gone already means bb sent it meanwhile.
+      const taken = await nullIfNotFound(sdk.threads.queuedMessages.delete({ threadId: id, queuedMessageId: result.queuedMessage.id }));
+      return taken === null ? "sent" : "held";
     },
     async presence(id) {
       const row = await nullIfNotFound(sdk.threads.get({ threadId: id }));

@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { answerOffer, askIfDue, captainWrote, offerQuestions, requestCatchup, shownOffer } from "./catchup";
 import { withMateLock, type MateDeps } from "./mate";
+import { RELAY_PREFIX } from "./relay";
 import { defaultSettings } from "./settings";
 import { TEMPLATES, message } from "./templates";
 import { fakeLog, fakeProjects, fakeThreads, memoryStore } from "./testing/fakes";
@@ -199,7 +200,7 @@ describe("a catch-up asked for with --ask", () => {
     expect(await requestCatchup(kit.deps, { ask: true })).toEqual({ outcome: "asked", asks: true });
     await offerQuestions(kit.deps, "thr_mate", 3);
     kit.threads.sent.length = 0;
-    return { ...kit, yes, asked: { id: "thr_mate", text: yes, mode: "queue-if-active" } };
+    return { ...kit, yes, asked: { id: "thr_mate", text: yes, mode: "now" } };
   }
 
   it("has the first mate ask by itself, once, when the summary is written, and never shows the buttons", async () => {
@@ -233,6 +234,9 @@ describe("a catch-up asked for with --ask", () => {
     threads.runTurn("thr_mate", Date.now());
     threads.setTexts("thr_mate", { queued: ["[bb system] a crewmate completed"] });
     await askIfDue(deps);
+    // Asked again before the crew's message goes: still the same catch-up.
+    expect(await requestCatchup(deps, { ask: true })).toEqual({ outcome: "already", asks: true });
+    expect(threads.sent).toEqual([]);
     threads.setTexts("thr_mate", { answering: ["[bb system] a crewmate completed"] });
     threads.setStatus("thr_mate", "active");
     await askIfDue(deps);
@@ -275,9 +279,59 @@ describe("a catch-up asked for with --ask", () => {
   it("falls back to the buttons when bb refuses", async () => {
     const refused = await asking();
     refused.threads.runTurn("thr_mate", Date.now());
-    refused.threads.failNext("send", new Error("HTTP 409"));
-    await expect(askIfDue(refused.deps)).rejects.toThrow("HTTP 409");
+    refused.threads.failNext("sendNow", new Error("HTTP 502"));
+    await expect(askIfDue(refused.deps)).rejects.toThrow("HTTP 502");
     expect(await shownOffer(refused.deps, "thr_mate")).toMatchObject({ count: 3 });
+  });
+
+  it("leaves no Yes in bb's queue: held back by a limit, the captain gets the buttons", async () => {
+    const { threads, deps } = await asking();
+    threads.runTurn("thr_mate", Date.now());
+    threads.holdsSends = true;
+    await askIfDue(deps);
+    expect(threads.sent).toEqual([]);
+    expect(await shownOffer(deps, "thr_mate")).toMatchObject({ count: 3 });
+  });
+
+  it("asks nothing when the captain starts a turn between the check and the send", async () => {
+    const { threads, deps } = await asking();
+    threads.runTurn("thr_mate", Date.now());
+    const release = threads.hold("sendNow");
+    const asked = askIfDue(deps);
+    await vi.waitFor(() => expect(threads.callsTo("sendNow")).toHaveLength(1));
+    threads.setStatus("thr_mate", "active");
+    const wrote = captainWrote(deps);
+    release();
+    await Promise.all([asked, wrote]);
+    threads.setStatus("thr_mate", "idle");
+    await askIfDue(deps);
+    expect(threads.sent).toEqual([]);
+  });
+
+  it.each(["message", "answer"] as const)("shows the buttons when the log has a later %s the plugin never heard of", async (kind) => {
+    const { threads, deps } = await asking();
+    threads.runTurn("thr_mate", Date.now());
+    threads.say("thr_mate", { at: Date.now(), kind, text: "Sans", full: "Sans", byPlugin: false });
+    await askIfDue(deps);
+    expect(threads.sent).toEqual([]);
+    expect(await shownOffer(deps, "thr_mate")).toMatchObject({ count: 3 });
+  });
+
+  it("shows the buttons when it cannot tell whether the captain spoke, and asks past what is not theirs", async () => {
+    const unsure = await asking();
+    unsure.threads.runTurn("thr_mate", Date.now());
+    unsure.threads.failNext("listWords", new Error("bb is unreachable"));
+    await expect(askIfDue(unsure.deps)).rejects.toThrow("bb is unreachable");
+    expect(unsure.threads.sent).toEqual([]);
+    expect(await shownOffer(unsure.deps, "thr_mate")).toMatchObject({ count: 3 });
+
+    const { threads, deps, asked, text } = await asking();
+    const at = Date.now();
+    threads.runTurn("thr_mate", at);
+    const relayed = `${RELAY_PREFIX}, from no thread (a terminal or a script):\n\nhi`;
+    threads.say("thr_mate", { at: at - 60_000, kind: "message", text: "Ship it.", full: "Ship it.", byPlugin: false }, { at, kind: "message", text, full: text, byPlugin: true }, { at, kind: "message", text: relayed, full: relayed, byPlugin: true });
+    await askIfDue(deps);
+    expect(threads.sent).toEqual([asked]);
   });
 
   it.each(["before", "after"])("applies to one already under way, %s its offer is made", async (when) => {

@@ -15,7 +15,7 @@ import { PluginCliError, cliCommand, defineCli, type PluginCliRegistration } fro
 import { CATCHUP_ASK_WORDS, CATCHUP_WORDS, CREW_METADATA } from "../shared/types";
 import { offerQuestions, requestCatchup } from "./catchup";
 import { askMate, resolveMate, type MateDeps } from "./mate";
-import { lastWord } from "./last-word";
+import { LAST_WORDS, lastWords } from "./last-words";
 import type { SpawnArgs, ThreadInfo } from "./ports";
 import { RELAY_PREFIX } from "./relay";
 
@@ -304,14 +304,18 @@ export function firstmateCli(deps: MateDeps, onOffer: () => void = () => {}): Pl
             return { exitCode: 0, stdout: "End this turn with the summary; the captain is offered the questions under it.\n" };
           }),
       }),
-      "last-word": cliCommand({
-        summary: "Print when the captain last wrote or answered a question, and what (first mate only)",
+      "last-words": cliCommand({
+        summary: "List what the captain last wrote or answered, with the times, newest first (first mate only)",
         description:
-          "Where a catch-up starts. Looks in this thread, then in those of the first mates before a restart. Catch-up requests, watch output, relayed messages and a first mate's opening are not the captain's.",
-        run: (_input, ctx) =>
+          "Where a catch-up starts. Looks in this thread, then in those of the first mates before a restart. The button's catch-up requests, watch output, relayed messages and FirstMate's own notices are left out.",
+        options: { count: { type: "string", description: `How many, at most 100; ${LAST_WORDS} unless given`, placeholder: "n" } },
+        run: (input, ctx) =>
           guarded(async () => {
-            await requireCallerIsMate(deps, "last-word", ctx.threadId);
-            return { exitCode: 0, stdout: `${await lastWord(deps)}\n` };
+            const count = input.options.count ?? String(LAST_WORDS);
+            if (!/^([1-9]\d?|100)$/.test(count)) throw new PluginCliError("--count is a whole number from 1 to 100.", { code: "invalid_value" });
+            const mate = await requireCallerIsMate(deps, "last-words", ctx.threadId);
+            const lines = await lastWords(deps, mate.id, Number(count));
+            return { exitCode: 0, stdout: `${lines.length === 0 ? "The captain has said nothing in this thread or to the first mates before you." : lines.join("\n")}\n` };
           }),
       }),
       tell: cliCommand({

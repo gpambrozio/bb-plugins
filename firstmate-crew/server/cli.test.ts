@@ -530,10 +530,20 @@ describe("bb firstmate-crew catchup", () => {
   it("--ask says the questions follow, for a new catch-up and one under way", async () => {
     const { cli, store, threads } = await setup();
     expect(await cli.run(["catchup", "--ask"], {})).toMatchObject({ exitCode: 0, stdout: "Asked the first mate for a catch-up. Any questions follow the summary.\n" });
-    expect(await store.askAfterSummary()).toBe("thr_mate");
+    expect(await store.askAfterSummary()).toMatchObject({ threadId: "thr_mate" });
     threads.setTexts("thr_mate", { answering: [await message(TEMPLATES.catchup)] });
     expect((await cli.run(["catchup", "--ask"], {})).stdout).toBe("A catch-up is already under way. Any questions follow its summary.\n");
     expect(threads.sent).toHaveLength(1);
+  });
+
+  it("last-words lists the captain's for the first mate alone, as many as asked", async () => {
+    const { cli, threads } = await setup();
+    const said = (minute: number, text: string) => ({ at: Date.UTC(2026, 11, 22, 10, minute), kind: "message" as const, text, full: text, byPlugin: false });
+    threads.say("thr_mate", said(1, "Ship it."), said(2, "catch me up"));
+    expect((await cli.run(["last-words"], { threadId: "thr_elsewhere" })).exitCode).not.toBe(0);
+    expect((await cli.run(["last-words", "--count", "0"], { threadId: "thr_mate" })).exitCode).not.toBe(0);
+    expect((await cli.run(["last-words"], { threadId: "thr_mate" })).stdout).toBe("2026-12-22T10:02:00.000Z wrote: catch me up\n2026-12-22T10:01:00.000Z wrote: Ship it.\n");
+    expect((await cli.run(["last-words", "--count", "1"], { threadId: "thr_mate" })).stdout).toBe("2026-12-22T10:02:00.000Z wrote: catch me up\n");
   });
 
   it("offer-questions is for the first mate alone, and takes a whole number", async () => {
@@ -566,7 +576,7 @@ describe("help", () => {
   it("declares its commands and answers --help itself", async () => {
     const { cli } = await setup();
     expect(cli.name).toBe("firstmate-crew");
-    expect(cli.commands?.map((command) => command.name)).toEqual(["crew-spawn", "catchup", "offer-questions", "last-word", "tell"]);
+    expect(cli.commands?.map((command) => command.name)).toEqual(["crew-spawn", "catchup", "offer-questions", "last-words", "tell"]);
     const help = await cli.run(["crew", "spawn", "--help"], {});
     expect(help.exitCode).toBe(0);
     expect(help.stdout).toContain("--prompt-file");

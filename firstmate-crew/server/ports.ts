@@ -80,7 +80,10 @@ export interface TurnEvent {
 export interface Words {
   at: number;
   kind: "message" | "answer";
+  /** What shows in the chat. */
   text: string;
+  /** With what only the agent reads: a mention's resolved text, a watch's full note. */
+  full: string;
   /** Sent through a plugin rather than typed in the chat. */
   byPlugin: boolean;
 }
@@ -241,10 +244,16 @@ export interface ThreadsPort {
    */
   restAfter(id: string, at: number): Promise<Rest | null>;
   /**
-   * The newest message a person or a plugin sent to the thread, or question of the thread's they answered, that
-   * `accept` takes; null when its log holds none. A plugin's message that started the thread is left out.
+   * What a person or a plugin said to the thread, messages and answers to its questions, newest first: those
+   * `accept` takes, at most `limit`, and none from before `since` (epoch milliseconds). A plugin's message that
+   * started the thread is left out.
    */
-  findWords(id: string, accept: (words: Words) => boolean): Promise<Words | null>;
+  listWords(id: string, accept: (words: Words) => boolean, range: { limit: number; since?: number }): Promise<Words[]>;
+  /**
+   * Sends only if the thread can start a turn on it at once. `busy`: a turn was under way. `held`: bb would have
+   * queued it, for a limit on running threads say, and it was taken back. Nothing is left waiting either way.
+   */
+  sendNow(id: string, text: string): Promise<"sent" | "busy" | "held">;
   /**
    * The thread's status and whether it is archived; null when bb has no such thread or it is deleted. Unlike
    * `get`, an archived thread is reported: bb lets an archived thread's turn run on for its undo window.

@@ -14,6 +14,7 @@
  * removed, a turn that fails and a restart each open the way again by themselves.
  */
 import type { CatchupOutcome, ShownOffer } from "../shared/types";
+import { captainsWords } from "./last-words";
 import { requireMate, sendToMateLocked, withMateLock, type MateDeps } from "./mate";
 import type { QuestionOffer } from "./store";
 import { TEMPLATES, message } from "./templates";
@@ -56,17 +57,18 @@ async function sendUnlessOut(deps: MateDeps, ask: boolean): Promise<CatchupResul
   const out = [...queued, ...answering].map((sent) => sent.trim());
   if (out.includes(yes)) return { outcome: "already", asks: false };
   const offer = await openOffer(deps, mate.id);
-  // Its summary may be done, and its Yes only waiting while the first mate deals with the crew's messages.
-  if (offer?.ask === true && answering.length > 0) return { outcome: "already", asks: true };
+  // Its summary may be done, and its Yes only waiting for the crew's messages, queued or being dealt with.
+  if (offer !== null && offer.askedAt !== null && out.length > 0) return { outcome: "already", asks: true };
+  const askedAt = Date.now();
   if (out.includes(request)) {
-    if (ask && offer !== null) await deps.store.setQuestionOffer({ ...offer, ask: true });
-    else if (ask) await deps.store.setAskAfterSummary(mate.id);
-    return { outcome: "already", asks: ask || (await deps.store.askAfterSummary()) === mate.id };
+    if (ask && offer !== null) await deps.store.setQuestionOffer({ ...offer, askedAt });
+    else if (ask) await deps.store.setAskAfterSummary({ threadId: mate.id, at: askedAt });
+    return { outcome: "already", asks: ask || (await deps.store.askAfterSummary())?.threadId === mate.id };
   }
   await sendToMateLocked(deps, mate.id, request);
   // The new catch-up makes an offer of its own.
   await deps.store.setQuestionOffer(null);
-  await deps.store.setAskAfterSummary(ask ? mate.id : null);
+  await deps.store.setAskAfterSummary(ask ? { threadId: mate.id, at: askedAt } : null);
   return { outcome: "asked", asks: ask };
 }
 
@@ -89,8 +91,8 @@ async function openOffer(deps: MateDeps, mateId: string): Promise<(QuestionOffer
 export function offerQuestions(deps: MateDeps, callerId: string, count: number): Promise<void> {
   return withMateLock(async () => {
     if ((await requireMate(deps)).id !== callerId) throw new Error("You are no longer the first mate, so nothing was offered.");
-    const ask = (await deps.store.askAfterSummary()) === callerId;
-    await deps.store.setQuestionOffer({ threadId: callerId, count, at: Date.now(), ask });
+    const mark = await deps.store.askAfterSummary();
+    await deps.store.setQuestionOffer({ threadId: callerId, count, at: Date.now(), askedAt: mark?.threadId === callerId ? mark.at : null });
     await deps.store.setAskAfterSummary(null);
   });
 }
@@ -102,28 +104,36 @@ export function offerQuestions(deps: MateDeps, callerId: string, count: number):
 export async function shownOffer(deps: MateDeps, threadId: string): Promise<ShownOffer | null> {
   if ((await deps.store.mateThreadId()) !== threadId) return null;
   const offer = await openOffer(deps, threadId);
-  return offer === null || offer.ask || !offer.written ? null : { id: offer.at, count: offer.count };
+  return offer === null || offer.askedAt !== null || !offer.written ? null : { id: offer.at, count: offer.count };
 }
 
 /**
  * Has the first mate ask its questions once the summary of a catch-up asked for with `--ask` is written. Run
  * whenever it comes to rest: while messages wait for it or are being dealt with, it is left for the next time.
- * When bb refuses, the captain gets the buttons instead.
+ *
+ * The captain gets the buttons instead when they have said anything since they asked for this, which the log
+ * tells even if the plugin was not running, or when that cannot be known, or when bb would not start the turn
+ * at once: a Yes is never left in a queue, where it could reach the first mate after the captain moved on.
  */
 export function askIfDue(deps: MateDeps): Promise<void> {
   return withMateLock(async () => {
     const mateId = await deps.store.mateThreadId();
     if (mateId === null) return;
     const offer = await openOffer(deps, mateId);
-    if (offer === null || !offer.ask || !offer.written) return;
+    if (offer === null || offer.askedAt === null || !offer.written) return;
     if ((await deps.threads.get(mateId))?.status !== "idle" || (await deps.threads.queuedTexts(mateId)).length > 0) return;
+    const buttons = { ...offer, askedAt: null };
+    let delivery: "sent" | "busy" | "held";
     try {
-      await deps.threads.send(mateId, await message(TEMPLATES.catchupYes), "queue-if-active");
+      const said = await deps.threads.listWords(mateId, await captainsWords(), { limit: 1, since: offer.askedAt });
+      delivery = said.length > 0 ? "held" : await deps.threads.sendNow(mateId, await message(TEMPLATES.catchupYes));
     } catch (error) {
-      await deps.store.setQuestionOffer({ ...offer, ask: false });
+      await deps.store.setQuestionOffer(buttons);
       throw error;
     }
-    await deps.store.setQuestionOffer(null);
+    // A turn began meanwhile: the captain's, which the next look finds, or the crew's.
+    if (delivery === "busy") return;
+    await deps.store.setQuestionOffer(delivery === "sent" ? null : buttons);
   });
 }
 
@@ -158,6 +168,6 @@ export function captainWrote(deps: MateDeps): Promise<void> {
     const mateId = await deps.store.mateThreadId();
     const offer = mateId === null ? null : await openOffer(deps, mateId);
     if (offer === null) return;
-    await deps.store.setQuestionOffer(offer.written ? null : { ...offer, ask: false });
+    await deps.store.setQuestionOffer(offer.written ? null : { ...offer, askedAt: null });
   });
 }

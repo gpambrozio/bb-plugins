@@ -238,8 +238,8 @@ describe("the charter's Bearings and Catchup", () => {
     const [charter] = await renderAll();
     const catchup = section(charter!, "## 11. Catchup");
     for (const words of [
-      "`bb firstmate-crew last-word`",
-      "It leaves out catch-up requests and \"Yes, ask me.\", so an answer they never saw is told again",
+      "`bb firstmate-crew last-words`",
+      "Pass over any that only asks to be caught up, in whatever words",
       "the buttons of suggestions and holds",
       "an open question can hold your turn",
       "bb's message that your `AskUserQuestion` call has finished",

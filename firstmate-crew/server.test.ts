@@ -167,7 +167,7 @@ describe("server wiring", () => {
   it("has every banner read the offer again when the first mate goes, and a Yes from an old one sends nothing", async () => {
     const { bb, harness } = await load({ mateId: "thr_mate" });
     harness.sdk.stub("threads.events.list", () => [{ type: "turn/completed", createdAt: 200, data: { status: "completed" } }]);
-    await bb.storage.kv.set("questionOffer", { threadId: "thr_mate", count: 3, at: 100, ask: false });
+    await bb.storage.kv.set("questionOffer", { threadId: "thr_mate", count: 3, at: 100, askedAt: null });
     expect(await harness.callRpc("questions.offer", { threadId: "thr_mate" })).toEqual({ id: 100, count: 3 });
     const before = harness.experimental_rpcInvalidations.filter((tags) => tags?.includes("offer")).length;
     await harness.callRpc("mate.release", { threadId: "thr_mate" });
@@ -184,7 +184,7 @@ describe("server wiring", () => {
     harness.sdk.stub("threads.queuedMessages.list", () => []);
     harness.sdk.stub("threads.send", () => ({ ok: true, delivery: "sent" }));
     const sends = () => harness.sdk.calls.filter((call) => call.path === "threads.send");
-    await bb.storage.kv.set("questionOffer", { threadId: "thr_mate", count: 3, at: 100, ask: true });
+    await bb.storage.kv.set("questionOffer", { threadId: "thr_mate", count: 3, at: 100, askedAt: 50 });
     await harness.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_child", parentThreadId: "thr_mate" }), lastAssistantText: null });
     expect(sends()).toHaveLength(0);
     const { errors } = await harness.emitThreadEvent("thread.idle", { thread: mate, lastAssistantText: "Here is what's new." });

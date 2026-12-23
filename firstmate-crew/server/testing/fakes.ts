@@ -43,7 +43,9 @@ export class FakeThreads implements ThreadsPort {
   /** Every port call, in order. */
   readonly calls: { method: ThreadMethod; args: unknown[] }[] = [];
   readonly spawned: SpawnArgs[] = [];
-  readonly sent: { id: string; text: string; mode: SendMode }[] = [];
+  readonly sent: { id: string; text: string; mode: SendMode | "now" }[] = [];
+  /** bb would queue every send, as under a limit on running threads. */
+  holdsSends = false;
   private readonly metadataById = new Map<string, Record<string, unknown>>();
   private readonly texts = new Map<string, string>();
   /** Each thread's last message of its own in its event log, which `lastText` may no longer return. */
@@ -352,11 +354,21 @@ export class FakeThreads implements ThreadsPort {
     return end === undefined ? null : { at: end.at, finished: !this.cutShort.has(end.seq) };
   }
 
-  async findWords(id: string, accept: (words: Words) => boolean): Promise<Words | null> {
-    this.record("findWords", id);
-    await this.settle("findWords", undefined);
-    this.throwIfFailing("findWords");
-    return [...(this.words.get(id) ?? [])].reverse().find(accept) ?? null;
+  async listWords(id: string, accept: (words: Words) => boolean, { limit, since = -Infinity }: { limit: number; since?: number }): Promise<Words[]> {
+    this.record("listWords", id);
+    await this.settle("listWords", undefined);
+    this.throwIfFailing("listWords");
+    return [...(this.words.get(id) ?? [])].reverse().filter((words) => words.at >= since && accept(words)).slice(0, limit);
+  }
+
+  async sendNow(id: string, text: string): Promise<"sent" | "busy" | "held"> {
+    this.record("sendNow", id, text);
+    await this.settle("sendNow", undefined);
+    this.throwIfFailing("sendNow");
+    if (this.require(id).status !== "idle") return "busy";
+    if (this.holdsSends) return "held";
+    this.sent.push({ id, text, mode: "now" });
+    return "sent";
   }
 
   async presence(id: string): Promise<Presence | null> {
