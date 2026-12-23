@@ -116,7 +116,9 @@ Do not break these; each was paid for.
   through bb's ask-user-question plugin (off on a fresh bb): the tool returns at once, the turn ends with the
   card open (30 minutes by default), messages go through, and the answer comes later as bb's own message
   "Your earlier AskUserQuestion tool call has finished". A dismissed or expired card tells an idle thread
-  nothing. So the charter has the first mate deal with its crew before it asks.
+  nothing. So the charter has the first mate deal with its crew before it asks. A call takes only a few
+  questions, so it makes as many as the offer needs, the next one after the last one's answers, and a
+  dismissed one ends the asking.
 - **Restart and Compact are refused while the first mate is mid-turn** — they go only when the first mate
   is idle or errored (buttons and server). A restart also wants the first mate at rest: no message queued
   for it, no question or approval waiting, no background agent running (`restState`), checked as it starts

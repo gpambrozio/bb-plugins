@@ -14,9 +14,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   catch-up, the next one tells it again. Pressing twice doesn't ask twice. It is also in the command palette,
   as FirstMate: catchup.
 - **Yes or No before the questions.** When something is waiting on you, two buttons show under the summary:
-  "Ready for 3 questions?" Yes has the first mate ask, as questions you answer with a tap. No, or leaving
-  them, decides nothing, and the questions stay on the board. Your workers' reports still get through
-  meanwhile.
+  "Ready for 3 questions?" Yes has the first mate ask all of them, a few at a time, as questions you
+  answer with a tap; dismiss a set and it stops there. No, or leaving them, decides nothing, and the
+  questions stay on the board. Your workers' reports still get through meanwhile.
 - **Catchup from a terminal, a widget or a shortcut.** `bb firstmate-crew catchup` does what the button does
   and answers at once with one line, so a bb shell widget button or an Apple shortcut can run it. Add
   `--ask` to skip Yes and No: the questions then open by themselves after the summary, unless you write to

@@ -162,9 +162,9 @@ Two bb settings are worth a look once you are under way. FirstMate changes neith
   (FirstMate: bearings), next to FirstMate: open and FirstMate: get started.
 - **Catchup** is what is new: the first mate sums up what happened since your last message. When something
   is waiting on you, two buttons then show above its message box: "Ready for 3 questions?", **Yes** and
-  **No**. Yes has it ask you, as questions to answer with a tap. No puts the buttons away and decides
-  nothing, and so does leaving them: the questions stay on the board. The buttons hold nothing up, and they
-  go when you write something else or press Catchup again. Press Catchup beside Bearings on the board, run
+  **No**. Yes has it ask you all of them, a few at a time, as questions to answer with a tap; dismiss a set
+  and it stops there. No puts the buttons away and decides nothing, and so does leaving them: the questions
+  stay on the board. The buttons hold nothing up, and they go when you write something else or press Catchup again. Press Catchup beside Bearings on the board, run
   FirstMate: catchup from the command palette, or run `bb firstmate-crew catchup` in any terminal or thread.
   Catchup requests don't count as your last message, so an answer you never saw comes again with the next
   press. A press while one is under way, or while its questions are open, sends nothing and says so. Your

@@ -599,10 +599,11 @@ then offer to ask what waits on them. It is not Bearings (§10): leave out what 
    first: an open question can hold your turn (Claude Code's does), and bb then keeps every message from your
    crew until the captain answers. Ask with your ask-user-question tool (`AskUserQuestion`), not as text.
    Each question stands alone, with the evidence it needs, real options and the one you recommend first; a
-   hold's `(actions: …)` are its options. The tool takes only a few questions, so ask the most important in
-   one call; once they are answered, say how many are left and that they are on the board. When the tool says
-   its result will arrive separately, end your turn: the answer comes later, as bb's message that your
-   `AskUserQuestion` call has finished. With no such tool, ask in plain text.
+   hold's `(actions: …)` are its options. Ask every question you offered, most important first, in
+   as many calls as it takes, one after the other, each as full as the tool allows, and only then end your
+   turn. If they dismiss a call, stop there: the rest stay on the board. When the tool says its result will
+   arrive separately, end your turn and make the next call once the answers are in: they come as bb's message
+   that your `AskUserQuestion` call has finished. With no such tool, ask in plain text.
 6. **No, or an offer left unanswered, decides nothing.** You are not told of either: the holds stay on the
    board, and you do not bring the questions up again until the captain does.
 7. **An answer given there is the captain's word**, as if typed in this chat, within exactly what the
