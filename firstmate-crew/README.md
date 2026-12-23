@@ -31,6 +31,13 @@ _The board beside the first mate's chat: suggestions to send with one press, the
 you, each with a button for every answer the first mate expects and a box for any other._
 
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/catchup-dark.png">
+  <img width="560" alt="The end of the first mate's chat after a catch-up: what landed and what is under way, then Ready for 2 questions? with Yes and No above the message box" src="docs/screenshots/catchup-light.png">
+</picture>
+
+_Catchup: what is new since your last message, then Yes when you are ready for what is waiting on you._
+
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/crew-dark.png">
   <img width="560" alt="Two crew cards: Add dark mode, working, and Upgrade the date library, parked, with the warning that Notify parent is Off" src="docs/screenshots/crew-light.png">
 </picture>
@@ -153,6 +160,30 @@ Two bb settings are worth a look once you are under way. FirstMate changes neith
 - **Bearings** is where everything stands in four sections: what needs your call, what landed, what is
   under way, what is next. It is a button on the board and an entry in the command palette
   (FirstMate: bearings), next to FirstMate: open and FirstMate: get started.
+- **Catchup** is what is new: the first mate sums up what happened since your last message. When something
+  is waiting on you, two buttons then show above its message box: "Ready for 3 questions?", **Yes** and
+  **No**. Yes has it ask you all of them, a few at a time, as questions to answer with a tap; dismiss a set
+  and it stops there. No puts the buttons away and decides nothing, and so does leaving them: the questions
+  stay on the board. The buttons hold nothing up, and they go when you write something else or press Catchup again. Press Catchup beside Bearings on the board, run
+  FirstMate: catchup from the command palette, or run `bb firstmate-crew catchup` in any terminal or thread.
+  Catchup requests don't count as your last message, so an answer you never saw comes again with the next
+  press. A press while one is under way, or while its questions are open, sends nothing and says so. Your
+  answers count as your word; dismissing a question decides nothing. The questions use Claude Code's own
+  question tool, or bb's Ask User Question plugin with other providers (turn it on in Settings → Plugins);
+  without one the first mate asks in its chat. On Claude Code, an open question holds the first mate:
+  messages from you and its workers wait until you answer or dismiss it. If you edited your charter, copy
+  two things from the new one into yours: section 11, which tells the first mate how to do all this, and the
+  opening of section 10, which used to call Bearings a catch-up.
+- **`bb firstmate-crew catchup --ask`** skips Yes and No: the questions, if there are any, open by themselves
+  after the summary. Your workers' messages are dealt with first. If you write to the first mate before they
+  open, you get Yes and No instead, as you do when a limit on running threads would keep the questions
+  waiting. Used while a catch-up is already under
+  way, it applies to that one.
+- **Catchup from your phone, with bb shell.** In bb shell, open This device → Edit widget buttons and add a
+  bb command button that runs `bb firstmate-crew catchup`, or `bb firstmate-crew catchup --ask` to go straight
+  to the questions, with **Run without opening bb shell** on. Put it in bb shell's widget or Control Center control. A press runs it in the background, and a notification says
+  that the first mate was asked, or why not. For Apple's Shortcuts, Siri or an automation, use the same button
+  through the shortcut action **Run a bb shell button quietly**.
 - **Suggestions.** When the first mate has an idea of what you will want next ("Land web#42"), it shows
   as a button above the columns. Pressing one sends that request to the first mate as if you had typed
   it; it joins a turn under way, or starts one, and never interrupts. Once the first mate has it, the
@@ -162,7 +193,7 @@ Two bb settings are worth a look once you are under way. FirstMate changes neith
   takes a suggestion off the list without sending it, and remembers it: the first mate is told not to
   suggest it again, and the board hides it if the first mate does, word for word. A suggestion whose
   words change shows as usual.
-- **Restart** sits beside Bearings at the top of the board, with a gear that opens FirstMate's
+- **Restart** sits beside Bearings and Catchup at the top of the board, with a gear that opens FirstMate's
   settings. Restart, after asking you, starts a new first mate in a new thread, on the
   same agent: a brand-new session, so it runs the current Claude Code and comes up in Code Mode when your
   setup turns Code Mode on for new threads. Its records carry over, the workers keep going and move over to

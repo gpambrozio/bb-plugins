@@ -60,7 +60,7 @@ export function MateActions({
         onChanged={onChanged}
         onCompact={() => run(() => rpc.call("mate.compact", {}), "The first mate is compacting its conversation.")}
       />
-      <Button size="sm" variant="ghost" className="ml-auto" aria-label="FirstMate settings" onClick={openPreferences}>
+      <Button size="sm" variant="ghost" className="ml-auto px-1.5" aria-label="FirstMate settings" onClick={openPreferences}>
         <Icon name="Settings" className="size-4" />
       </Button>
     </>

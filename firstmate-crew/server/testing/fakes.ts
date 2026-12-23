@@ -16,6 +16,7 @@ import type {
   Presence,
   ProjectsPort,
   ReadState,
+  Rest,
   RestState,
   SendMode,
   ShortenedMessage,
@@ -26,6 +27,7 @@ import type {
   TurnEnd,
   TurnEvent,
   TurnInitiator,
+  Words,
 } from "../ports";
 import { createStore, type Store } from "../store";
 
@@ -41,7 +43,9 @@ export class FakeThreads implements ThreadsPort {
   /** Every port call, in order. */
   readonly calls: { method: ThreadMethod; args: unknown[] }[] = [];
   readonly spawned: SpawnArgs[] = [];
-  readonly sent: { id: string; text: string; mode: SendMode }[] = [];
+  readonly sent: { id: string; text: string; mode: SendMode | "now" }[] = [];
+  /** bb would queue every send, as under a limit on running threads. */
+  holdsSends = false;
   private readonly metadataById = new Map<string, Record<string, unknown>>();
   private readonly texts = new Map<string, string>();
   /** Each thread's last message of its own in its event log, which `lastText` may no longer return. */
@@ -71,6 +75,11 @@ export class FakeThreads implements ThreadsPort {
   /** How many messages that are not bb's own notices wait in each thread's queue. */
   private readonly submissions = new Map<string, number>();
   private readonly retries = new Map<string, number>();
+  /** The turn ends, by event, of turns that failed or were stopped. */
+  private readonly cutShort = new Set<number>();
+  private readonly words = new Map<string, Words[]>();
+  private readonly waitingTexts = new Map<string, string[]>();
+  private readonly answering = new Map<string, string[]>();
   private nextSeq = 1;
   private nextId = 1;
   private clock = 1_000;
@@ -140,6 +149,16 @@ export class FakeThreads implements ThreadsPort {
     return { seq: end.seq, at: end.at };
   }
 
+  /** Appends what was said to the thread, oldest first. */
+  say(id: string, ...words: Words[]): void {
+    this.words.set(id, [...(this.words.get(id) ?? []), ...words]);
+  }
+
+  /** `runTurn`, for a turn that failed or was stopped. */
+  cutTurnShort(id: string, endedAt: number): void {
+    this.cutShort.add(this.runTurn(id, endedAt).seq);
+  }
+
   /** Starts a turn in the thread's event log, without ending it. */
   startTurn(id: string, at: number): void {
     const events = this.turnEvents.get(id) ?? [];
@@ -192,6 +211,12 @@ export class FakeThreads implements ThreadsPort {
   /** Puts `count` messages a person, an agent or a plugin sent into the thread's queue. */
   setQueuedSubmissions(id: string, count: number): void {
     this.submissions.set(id, count);
+  }
+
+  /** The messages waiting in the thread's queue, and those the turn under way is answering. */
+  setTexts(id: string, texts: { queued?: string[]; answering?: string[] }): void {
+    this.waitingTexts.set(id, texts.queued ?? []);
+    this.answering.set(id, texts.answering ?? []);
   }
 
   /** Puts a scheduled retry of the thread's failed turn into its queue, which bb marks `system`. */
@@ -305,6 +330,46 @@ export class FakeThreads implements ThreadsPort {
     this.throwIfFailing("turnRequestsSinceLastTurn");
     const lastEnd = (this.turnEvents.get(id) ?? []).filter((event) => event.type === "completed").at(-1)?.seq ?? 0;
     return (this.requests.get(id) ?? []).filter((request) => request.seq > lastEnd).map((request) => request.initiator);
+  }
+
+  async queuedTexts(id: string): Promise<string[]> {
+    this.record("queuedTexts", id);
+    await this.settle("queuedTexts", undefined);
+    this.throwIfFailing("queuedTexts");
+    return [...(this.waitingTexts.get(id) ?? [])];
+  }
+
+  async textsBeingAnswered(id: string): Promise<string[]> {
+    this.record("textsBeingAnswered", id);
+    await this.settle("textsBeingAnswered", undefined);
+    this.throwIfFailing("textsBeingAnswered");
+    return [...(this.answering.get(id) ?? [])];
+  }
+
+  async restAfter(id: string, at: number): Promise<Rest | null> {
+    this.record("restAfter", id, at);
+    await this.settle("restAfter", undefined);
+    this.throwIfFailing("restAfter");
+    const end = (this.turnEvents.get(id) ?? []).find((event) => event.type === "completed" && event.at >= at);
+    return end === undefined ? null : { at: end.at, finished: !this.cutShort.has(end.seq) };
+  }
+
+  async listWords(id: string, accept: (words: Words) => boolean, { limit, since = -Infinity, until = Infinity }: { limit: number; since?: number; until?: number }): Promise<Words[] | null> {
+    this.record("listWords", id);
+    await this.settle("listWords", undefined);
+    this.throwIfFailing("listWords");
+    if (!this.threads.has(id)) return null;
+    return [...(this.words.get(id) ?? [])].reverse().filter((words) => words.at >= since && words.at <= until && accept(words)).slice(0, limit);
+  }
+
+  async sendNow(id: string, text: string): Promise<"sent" | "busy" | "held"> {
+    this.record("sendNow", id, text);
+    await this.settle("sendNow", undefined);
+    this.throwIfFailing("sendNow");
+    if (this.require(id).status !== "idle") return "busy";
+    if (this.holdsSends) return "held";
+    this.sent.push({ id, text, mode: "now" });
+    return "sent";
   }
 
   async presence(id: string): Promise<Presence | null> {

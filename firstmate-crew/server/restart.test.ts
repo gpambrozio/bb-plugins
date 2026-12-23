@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { CREW_METADATA, type ThreadStatus } from "../shared/types";
 import { readOpening } from "./home";
-import { firstmateCli, RELAY_PREFIX } from "./cli";
+import { firstmateCli } from "./cli";
+import { RELAY_PREFIX } from "./relay";
 import { createHandover, HANDOVER_REFUSAL } from "./handover";
 import { askMate, MATE_TITLE, type MateDeps } from "./mate";
 import type { AgentPick, PanelTab } from "./ports";

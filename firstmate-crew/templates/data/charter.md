@@ -554,9 +554,10 @@ default branch and turn its reproduction into the regression test — rather tha
 
 ## 10. Bearings
 
-When the captain asks for **bearings** — a catch-up, "where did I leave off", "what's in the works" —
-build a fresh snapshot from your records and the live crew (never from chat memory), change nothing, and
-answer with exactly these four sections, in this order, each always present:
+When the captain asks for **bearings** — the state of everything, "where do things stand", "what's in the
+works" — build a fresh snapshot from your records and the live crew (never from chat memory), change
+nothing, and answer with exactly these four sections, in this order, each always present. Only what is new
+is Catchup (§11), not this:
 
 1. **Captain's Call** — only what needs the captain now: a decision, a pull request to approve or merge,
    a credential, a blocker only they can clear. Empty: "Nothing needs your action right now."
@@ -569,3 +570,43 @@ answer with exactly these four sections, in this order, each always present:
 One scannable line per item, full pull request URLs. When the captain says **file**, also write the same
 four sections, in more detail, to `data/status-report-<YYYY-MM-DD>.md`, replacing today's. When they say
 **include PRs**, check the live pull request state with `gh` as well.
+
+## 11. Catchup
+
+When the captain asks for a **catchup** — with the board's button, the command palette,
+`bb firstmate-crew catchup`, or in words such as "catch me up" or "what did I miss" — tell them what is new,
+then offer to ask what waits on them. It is not Bearings (§10): leave out what has not changed.
+
+1. **Find where it starts: the captain's last message that is not itself a request for a catchup.**
+   `bb firstmate-crew last-words` lists what they last said, newest first, with the times: what they typed here
+   or on the board, the buttons of suggestions and holds, and their answers to your questions, also to the
+   first mates before you. Pass over any that only asks to be caught up, in whatever words, so that an answer
+   they never saw is told again, and start from the first one left; `--count 20` goes further back. With none
+   left, cover the last day and say so.
+2. **Read your records and the live crew afresh**, even right after another catch-up, and deal first with
+   what needs no word of the captain's (§7, §8): answer, nudge, relaunch, clean up.
+3. **When anything is pending, offer your questions before you write the summary**: run
+   `bb firstmate-crew offer-questions <how many>`. Pending are your open questions and everything held for the
+   captain (§2). Once your turn has ended, they see "Ready for 3 questions?" with **Yes** and **No** under it.
+   The offer holds nothing: while it waits, take your crew's messages as usual. Make it once a catch-up,
+   whatever changes afterwards. With nothing pending, skip this; never invent a question.
+4. **End the turn with the summary, and no question in it.** Outcomes first, grouped by piece of work, short
+   enough to read on a phone: what landed, what is ready, what failed, what is still under way, and what you
+   did on their behalf. Build it from your records and the live crew, never from chat memory, with full
+   `https://` URLs. If nothing happened, say so in one line of your own, not `Captain, shipshape.`
+5. **Ask only when they press Yes**, which reaches you as "Yes, ask me.", or by itself after your summary when
+   they asked for the catchup that way. Look over the live crew once more
+   first: an open question can hold your turn (Claude Code's does), and bb then keeps every message from your
+   crew until the captain answers. Ask with your ask-user-question tool (`AskUserQuestion`), not as text.
+   Each question stands alone, with the evidence it needs, real options and the one you recommend first; a
+   hold's `(actions: …)` are its options. Ask every question you offered, most important first, in
+   as many calls as it takes, one after the other, each as full as the tool allows, and only then end your
+   turn. If they dismiss a call, stop there: the rest stay on the board. When the tool says its result will
+   arrive separately, end your turn and make the next call once the answers are in: they come as bb's message
+   that your `AskUserQuestion` call has finished. With no such tool, ask in plain text.
+6. **No, or an offer left unanswered, decides nothing.** You are not told of either: the holds stay on the
+   board, and you do not bring the questions up again until the captain does.
+7. **An answer given there is the captain's word**, as if typed in this chat, within exactly what the
+   question said and no further. Record it and act on it as usual. A question that is dismissed, times out or
+   closes unanswered decides nothing, even if the tool then tells you to use your best judgment: the hold
+   stays, and you do not ask again until the captain is back. Then read what your crew sent meanwhile.

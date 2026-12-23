@@ -575,6 +575,187 @@ describe("bbThreads.queuedSubmissions and presence", () => {
     expect(await bbThreads(sdk).queuedSubmissions("thr_mate")).toBe(1);
   });
 
+  it("gives each queued message's words", async () => {
+    const { sdk, harness } = fakeSdk();
+    harness.stub("threads.queuedMessages.list", () => [
+      { content: [{ type: "text", text: "one", mentions: [] }, { type: "image", url: "x" }] },
+      { content: [{ type: "text", text: "two", mentions: [] }, { type: "text", text: "three", mentions: [] }] },
+    ]);
+    expect(await bbThreads(sdk).queuedTexts("thr_mate")).toEqual(["one", "two\nthree"]);
+  });
+
+  describe("textsBeingAnswered", () => {
+    const requested = (at: number, text: string) => ({ type: "client/turn/requested", createdAt: at, data: { input: [{ type: "text", text, mentions: [] }] } });
+    const completed = (at: number) => ({ type: "turn/completed", createdAt: at, data: {} });
+    const mainRun = (at: number, state: string) => ({ type: "turn/mainRun/updated", createdAt: at, data: { state } });
+
+    /** Reads a thread whose log is `rows`, newest first as bb answers a `desc` page, with questions asked at `pending`. */
+    function read(status: "active" | "idle" | "error", rows: unknown[], pending: number[] = []) {
+      const { sdk, harness } = fakeSdk();
+      harness.stub("threads.get", () => makeThreadResponse({ id: "thr_mate", status }));
+      harness.stub("threads.events.list", () => rows);
+      harness.stub("threads.interactions.list", () => [{ status: "resolved", createdAt: 15 }, ...pending.map((createdAt) => ({ status: "pending", createdAt }))]);
+      return bbThreads(sdk).textsBeingAnswered("thr_mate");
+    }
+
+    it("gives the messages of the turn under way, what joined it included, and none before", async () => {
+      expect(await read("active", [requested(40, "joined"), requested(30, "asked"), completed(20), requested(10, "older")])).toEqual(["joined", "asked"]);
+    });
+
+    it("counts a run as over when only a background task keeps its turn open, until it starts again", async () => {
+      expect(await read("active", [mainRun(20, "idle"), requested(10, "asked")])).toEqual([]);
+      expect(await read("active", [mainRun(20, "running"), requested(10, "asked")])).toEqual(["asked"]);
+    });
+
+    it("gives none between turns", async () => {
+      expect(await read("idle", [completed(20), requested(10, "asked")])).toEqual([]);
+      expect(await read("error", [completed(20), requested(10, "asked")])).toEqual([]);
+    });
+
+    it("keeps the messages of a turn that ended with its question still open, and of no other turn", async () => {
+      const log = [completed(60), requested(50, "later"), completed(20), requested(10, "asked")];
+      expect(await read("idle", log, [15])).toEqual(["asked"]);
+      expect(await read("idle", log, [55])).toEqual(["later"]);
+    });
+  });
+
+  /** Serves `log` (newest first) as bb does: by type, before a sequence number, at most `limit` rows. */
+  function serveLog(harness: ReturnType<typeof fakeSdk>["harness"], log: { type: string; createdAt: number; data?: unknown }[]) {
+    const rows = log.map((row, index) => ({ ...row, seq: log.length - index }));
+    harness.stub("threads.events.list", (input: { types: string[]; limit: string; beforeSeq?: string }) =>
+      rows.filter((row) => input.types.includes(row.type) && (input.beforeSeq === undefined || row.seq < Number(input.beforeSeq))).slice(0, Number(input.limit)),
+    );
+  }
+
+  it("restAfter is the first end since, and whether it finished", async () => {
+    const { sdk, harness } = fakeSdk();
+    const threads = bbThreads(sdk);
+    serveLog(harness, [
+      { type: "turn/completed", createdAt: 60, data: { status: "completed" } },
+      { type: "turn/completed", createdAt: 50, data: { status: "interrupted" } },
+      { type: "turn/mainRun/updated", createdAt: 40, data: { state: "running" } },
+      { type: "turn/mainRun/updated", createdAt: 30, data: { state: "idle" } },
+      { type: "turn/completed", createdAt: 20, data: { status: "completed" } },
+    ]);
+    expect(await threads.restAfter("thr_mate", 25)).toEqual({ at: 30, finished: true });
+    expect(await threads.restAfter("thr_mate", 45)).toEqual({ at: 50, finished: false });
+    expect(await threads.restAfter("thr_mate", 61)).toBeNull();
+  });
+
+  it("finds the messages of a run with an open question past a full page of later turns", async () => {
+    const { sdk, harness } = fakeSdk();
+    harness.stub("threads.get", () => makeThreadResponse({ id: "thr_mate", status: "idle" }));
+    harness.stub("threads.interactions.list", () => [{ status: "pending", createdAt: 15 }]);
+    const later = Array.from({ length: 120 }, (_, index) => [
+      { type: "turn/completed", createdAt: 1_000 - index * 2, data: {} },
+      { type: "client/turn/requested", createdAt: 999 - index * 2, data: { input: [{ type: "text", text: "crew" }] } },
+    ]).flat();
+    serveLog(harness, [...later, { type: "turn/completed", createdAt: 20, data: {} }, { type: "client/turn/requested", createdAt: 10, data: { input: [{ type: "text", text: "Yes, ask me." }] } }]);
+    expect(await bbThreads(sdk).textsBeingAnswered("thr_mate")).toEqual(["Yes, ask me."]);
+  });
+
+  it("listWords keeps what only the agent reads out of the shown text, and stops at `since`", async () => {
+    const { sdk, harness } = fakeSdk();
+    const said = (createdAt: number, input: object[]) => ({ type: "client/turn/requested", createdAt, data: { initiator: "user", source: "tell", input } });
+    serveLog(harness, [
+      said(30, [{ type: "text", text: "Look at @card" }, { type: "text", text: "HIDDEN", visibility: "agent-only" }]),
+      said(20, [{ type: "localImage", path: "/x.png" }]),
+      said(10, [{ type: "text", text: "older" }]),
+    ]);
+    const words = await bbThreads(sdk).listWords("thr_mate", () => true, { limit: 9, since: 20 });
+    expect(words?.map(({ text, full }) => [text, full])).toEqual([["Look at @card", "Look at @card\nHIDDEN"], ["(an attachment)", ""]]);
+    expect((await bbThreads(sdk).listWords("thr_mate", () => true, { limit: 9, until: 15 }))?.map(({ text }) => text)).toEqual(["older"]);
+  });
+
+  it("listWords tells a thread bb no longer has from any other failure", async () => {
+    const { sdk, harness } = fakeSdk();
+    const fail = (status: number) => harness.stub("threads.events.list", async () => {
+      throw Object.assign(new Error(`HTTP ${status}`), { status });
+    });
+    fail(404);
+    expect(await bbThreads(sdk).listWords("thr_gone", () => true, { limit: 1 })).toBeNull();
+    fail(500);
+    await expect(bbThreads(sdk).listWords("thr_gone", () => true, { limit: 1 })).rejects.toThrow("HTTP 500");
+  });
+
+  describe("sendNow", () => {
+    async function send(answer: () => unknown, status: "idle" | "active" = "idle", remove: () => unknown = () => ({ ok: true })) {
+      const { sdk, harness } = fakeSdk();
+      harness.stub("threads.send", answer);
+      harness.stub("threads.get", () => makeThreadResponse({ id: "thr_mate", status }));
+      harness.stub("threads.queuedMessages.delete", remove);
+      const result = await bbThreads(sdk).sendNow("thr_mate", "Yes, ask me.").catch((error: Error) => error.message);
+      return { result, harness };
+    }
+    const refuse = (status: number) => async () => {
+      throw Object.assign(new Error(`HTTP ${status}`), { status });
+    };
+
+    it("asks bb to start a turn, never to queue or join one", async () => {
+      const { result, harness } = await send(() => ({ ok: true, delivery: "sent" }));
+      expect(result).toBe("sent");
+      expect(harness.callsTo("threads.send")[0]).toEqual([expect.objectContaining({ threadId: "thr_mate", mode: "start" })]);
+    });
+
+    it("takes back what bb queued, unless it has gone already", async () => {
+      const queued = () => ({ ok: true, delivery: "queued", queuedMessage: { id: "qmsg_1" } });
+      const { result, harness } = await send(queued);
+      expect(result).toBe("held");
+      expect(harness.callsTo("threads.queuedMessages.delete")).toEqual([[{ threadId: "thr_mate", queuedMessageId: "qmsg_1" }]]);
+      expect((await send(queued, "idle", refuse(404))).result).toBe("sent");
+    });
+
+    it("tells a turn under way from any other refusal", async () => {
+      expect((await send(refuse(409), "active")).result).toBe("busy");
+      expect((await send(refuse(409), "idle")).result).toBe("HTTP 409");
+    });
+  });
+
+  it("leaves out queued messages bb will not send by itself, and keeps one it is retrying", async () => {
+    const { sdk, harness } = fakeSdk();
+    const row = (text: string, fields: object) => ({ content: [{ type: "text", text }], waitingOn: null, payload: { kind: "inline" }, ...fields });
+    harness.stub("threads.queuedMessages.list", () => [
+      row("given up", { state: "failed_exhausted" }),
+      row("superseded", { state: "waiting", waitingOn: { kind: "superseded" }, payload: { kind: "retry" } }),
+      row("tomorrow", { state: "scheduled", waitingOn: { kind: "time" } }),
+      row("retrying", { state: "failed_retrying" }),
+      row("retried turn", { state: "scheduled", waitingOn: { kind: "time" }, payload: { kind: "retry" } }),
+      row("behind a question", { state: "waiting", waitingOn: { kind: "interaction" } }),
+    ]);
+    expect(await bbThreads(sdk).queuedTexts("thr_mate")).toEqual(["retrying", "retried turn", "behind a question"]);
+  });
+
+  describe("listWords", () => {
+    const said = (createdAt: number, text: string, data: object = {}) => ({ type: "client/turn/requested", createdAt, data: { initiator: "user", source: "tell", input: [{ type: "text", text }], ...data } });
+    const settled = (createdAt: number, interaction: object) => ({ type: "system/interaction/lifecycle", createdAt, data: { interaction: { status: "resolved", ...interaction } } });
+    const native = (answers: object) => ({ origin: { kind: "provider" }, payload: { kind: "user_question", questions: [{ id: "q1", prompt: "Serif or sans?" }] }, resolution: { kind: "user_answer", answers } });
+    const form = (answers: object) => ({ origin: { kind: "plugin", pluginId: "ask-user-question" }, payload: { kind: "plugin", title: "Font" }, resolution: { kind: "plugin_submitted", description: { payload: { answers } } } });
+
+    async function newest(log: { type: string; createdAt: number; data?: unknown }[]) {
+      const { sdk, harness } = fakeSdk();
+      serveLog(harness, log);
+      return (await bbThreads(sdk).listWords("thr_mate", () => true, { limit: 1 }))?.[0] ?? null;
+    }
+
+    it.each([
+      ["Claude Code's own question", native({ q1: { selected: ["o1"] } }), "Serif or sans?"],
+      ["the plugin's card", form({ "Serif or sans?": "Sans" }), "Serif or sans? Sans"],
+    ])("counts an answer to %s", async (_what, interaction, text) => {
+      expect(await newest([settled(30, interaction), said(10, "older")])).toEqual({ at: 30, kind: "answer", text, full: text, byPlugin: false });
+    });
+
+    it.each([
+      ["a question dismissed", settled(30, { ...native({}), status: "interrupted", resolution: null })],
+      ["a card sent in empty", settled(30, form({}))],
+      ["an approval", settled(30, { origin: { kind: "provider" }, payload: { kind: "approval" }, resolution: { decision: "allow" } })],
+      ["bb's own notice", said(30, "[bb system] completed", { initiator: "system" })],
+      ["another agent's message", said(30, "hi", { initiator: "agent" })],
+      ["the plugin's opening", said(30, "ahoy!", { source: "spawn", originPluginId: "firstmate-crew" })],
+    ])("passes over %s", async (_what, event) => {
+      expect(await newest([event, said(10, "Ship it.")])).toMatchObject({ at: 10, text: "Ship it." });
+    });
+  });
+
   it("reports an archived thread, which get does not, and nothing for a deleted or missing one", async () => {
     const { sdk, harness } = fakeSdk();
     const threads = bbThreads(sdk);

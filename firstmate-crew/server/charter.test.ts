@@ -219,6 +219,51 @@ describe("renderCharter", () => {
   });
 });
 
+describe("the charter's Bearings and Catchup", () => {
+  const section = (charter: string, from: string, to?: string) => {
+    const start = charter.indexOf(from);
+    expect(start).toBeGreaterThan(-1);
+    return charter.slice(start, to === undefined ? undefined : charter.indexOf(to, start)).replace(/\s+/g, " ");
+  };
+
+  it("keeps the two apart: Bearings is the state of everything and no longer a catch-up", async () => {
+    const [charter] = await renderAll();
+    const bearings = section(charter!, "## 10. Bearings", "## 11. Catchup");
+    expect(bearings).not.toMatch(/catch-up/i);
+    expect(bearings).toContain("the state of everything");
+    expect(section(charter!, "## 11. Catchup")).toContain("It is not Bearings");
+  });
+
+  it("says where a catchup starts, what comes before the questions, and what an answer or none is worth", async () => {
+    const [charter] = await renderAll();
+    const catchup = section(charter!, "## 11. Catchup");
+    for (const words of [
+      "`bb firstmate-crew last-words`",
+      "Pass over any that only asks to be caught up, in whatever words",
+      "the buttons of suggestions and holds",
+      "an open question can hold your turn",
+      "Ask every question you offered, most important first, in as many calls as it takes",
+      "only then end your turn",
+      "If they dismiss a call, stop there: the rest stay on the board",
+      "make the next call once the answers are in",
+      "bb's message that your `AskUserQuestion` call has finished",
+      "`bb firstmate-crew offer-questions <how many>`",
+      "End the turn with the summary, and no question in it",
+      "Ask only when they press Yes",
+      "No, or an offer left unanswered, decides nothing",
+      "If nothing happened, say so in one line",
+      "`AskUserQuestion`",
+      "With no such tool, ask in plain text",
+      "never invent a question",
+      "is the captain's word",
+      "within exactly what the question said",
+      "closes unanswered decides nothing",
+    ]) {
+      expect(catchup).toContain(words);
+    }
+  });
+});
+
 describe("the messages to the first mate", () => {
   it("the heading note says bb wrote AGENTS.md", async () => {
     const agents = await readTemplate(TEMPLATES.agents);

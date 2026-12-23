@@ -76,6 +76,24 @@ export interface TurnEvent {
   at: number;
 }
 
+/** What someone said to a thread, and when (epoch milliseconds). */
+export interface Words {
+  at: number;
+  kind: "message" | "answer";
+  /** What shows in the chat. */
+  text: string;
+  /** With what only the agent reads: a mention's resolved text, a watch's full note. */
+  full: string;
+  /** Sent through a plugin rather than typed in the chat. */
+  byPlugin: boolean;
+}
+
+/** How a run of a thread ended: when (epoch milliseconds), and whether it finished rather than failed or was stopped. */
+export interface Rest {
+  at: number;
+  finished: boolean;
+}
+
 /** Where a thread's event log stands at the end of a turn. `at` is epoch milliseconds. */
 export interface TurnEnd {
   seq: number;
@@ -209,6 +227,33 @@ export interface ThreadsPort {
    * turn with no such event.
    */
   turnRequestsSinceLastTurn(id: string): Promise<TurnInitiator[]>;
+  /**
+   * The text of each message waiting its turn in the thread's queue. Rows bb will not send by itself are left
+   * out: given up on, replaced by a newer message, or scheduled for later (a failed turn's retry counts).
+   */
+  queuedTexts(id: string): Promise<string[]>;
+  /**
+   * The text of each message the thread has not finished answering: those of the run under way, and those of
+   * a run that ended with a question still open. bb's ask-user-question plugin lets the turn end while its card
+   * waits, and hands over the answer later; Claude Code's own question holds the turn.
+   */
+  textsBeingAnswered(id: string): Promise<string[]>;
+  /**
+   * The first end of a run at or after `at` (epoch milliseconds): a turn's, or that of the thread's own part of
+   * a turn a background task keeps open. Null when none has ended since.
+   */
+  restAfter(id: string, at: number): Promise<Rest | null>;
+  /**
+   * What a person or a plugin said to the thread, messages and answers to its questions, newest first: those
+   * `accept` takes, at most `limit`, from `since` to `until` (epoch milliseconds). A plugin's message that started
+   * the thread is left out. Null when bb no longer has the thread.
+   */
+  listWords(id: string, accept: (words: Words) => boolean, range: { limit: number; since?: number; until?: number }): Promise<Words[] | null>;
+  /**
+   * Sends only if the thread can start a turn on it at once. `busy`: a turn was under way. `held`: bb would have
+   * queued it, for a limit on running threads say, and it was taken back. Nothing is left waiting either way.
+   */
+  sendNow(id: string, text: string): Promise<"sent" | "busy" | "held">;
   /**
    * The thread's status and whether it is archived; null when bb has no such thread or it is deleted. Unlike
    * `get`, an archived thread is reported: bb lets an archived thread's turn run on for its undo window.

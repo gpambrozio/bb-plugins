@@ -38,9 +38,26 @@ export interface Succession {
   at: number;
 }
 
+/**
+ * The first mate's offer to ask the captain its questions (`catchup.ts`): how many, in which thread, and
+ * when it was made (epoch milliseconds), which also names it. `askedAt`: when the captain
+ * asked for the questions to open by themselves, so no buttons; null when they did not.
+ */
+export interface QuestionOffer {
+  threadId: string;
+  count: number;
+  at: number;
+  askedAt: number | null;
+}
+
+export interface AskMark {
+  threadId: string;
+  at: number;
+}
+
 export interface Store {
   mateThreadId(): Promise<string | null>;
-  /** `null` forgets the first mate. */
+  /** `null` forgets the first mate. Another first mate, or none, ends the last one's offer of questions. */
   setMateThreadId(id: string | null): Promise<void>;
   disabledWatches(): Promise<string[]>;
   setDisabledWatches(names: string[]): Promise<void>;
@@ -55,6 +72,12 @@ export interface Store {
   /** Null until the guide has been considered for this install. */
   introState(): Promise<IntroState | null>;
   setIntroState(state: IntroState): Promise<void>;
+  /** The first mate's open offer to ask its questions, or null. */
+  questionOffer(): Promise<QuestionOffer | null>;
+  setQuestionOffer(offer: QuestionOffer | null): Promise<void>;
+  /** The first mate's thread whose catch-up under way has its questions open by themselves, and when that was asked for; or null. */
+  askAfterSummary(): Promise<AskMark | null>;
+  setAskAfterSummary(mark: AskMark | null): Promise<void>;
   /** The last restart's hand-over, or null when there has been none. */
   succession(): Promise<Succession | null>;
   /**
@@ -71,6 +94,8 @@ const DISABLED_WATCHES = "disabledWatches";
 /** One key per thread, so a large crew never meets kv's 256 KB limit on one value. */
 const COMPACTION_PREFIX = "autoCompaction:";
 const INTRO_STATE = "introState";
+const QUESTION_OFFER = "questionOffer";
+const ASK_AFTER_SUMMARY = "askAfterSummary";
 const SUCCESSION = "succession";
 const RECENT_SUCCESSIONS = "recentSuccessions";
 /** How many hand-overs `recentSuccessions` keeps. */
@@ -80,6 +105,12 @@ function isSuccession(value: unknown): value is Succession {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
   return typeof record.from === "string" && typeof record.to === "string" && typeof record.at === "number";
+}
+
+function isOffer(value: unknown): value is QuestionOffer {
+  if (typeof value !== "object" || value === null) return false;
+  const offer = value as Record<string, unknown>;
+  return typeof offer.threadId === "string" && typeof offer.count === "number" && typeof offer.at === "number";
 }
 
 function isMark(value: unknown): value is CompactionMark {
@@ -107,6 +138,11 @@ export function createStore(kv: PluginKvStorage): Store {
       return typeof id === "string" && id !== "" ? id : null;
     },
     async setMateThreadId(id) {
+      // What was offered or asked for belongs to the first mate before.
+      if (id !== (await kv.get<unknown>(MATE_THREAD_ID))) {
+        await kv.delete(QUESTION_OFFER);
+        await kv.delete(ASK_AFTER_SUMMARY);
+      }
       if (id === null) await kv.delete(MATE_THREAD_ID);
       else await kv.set(MATE_THREAD_ID, id);
     },
@@ -139,6 +175,22 @@ export function createStore(kv: PluginKvStorage): Store {
     },
     async setIntroState(state) {
       await kv.set(INTRO_STATE, state);
+    },
+    async questionOffer() {
+      const offer = await kv.get<unknown>(QUESTION_OFFER);
+      return isOffer(offer) ? { threadId: offer.threadId, count: offer.count, at: offer.at, askedAt: typeof offer.askedAt === "number" ? offer.askedAt : null } : null;
+    },
+    async setQuestionOffer(offer) {
+      if (offer === null) await kv.delete(QUESTION_OFFER);
+      else await kv.set(QUESTION_OFFER, { threadId: offer.threadId, count: offer.count, at: offer.at, askedAt: offer.askedAt });
+    },
+    async askAfterSummary() {
+      const mark = (await kv.get<unknown>(ASK_AFTER_SUMMARY)) as Partial<AskMark> | null | undefined;
+      return typeof mark?.threadId === "string" && typeof mark.at === "number" ? { threadId: mark.threadId, at: mark.at } : null;
+    },
+    async setAskAfterSummary(mark) {
+      if (mark === null) await kv.delete(ASK_AFTER_SUMMARY);
+      else await kv.set(ASK_AFTER_SUMMARY, mark);
     },
     succession: lastSuccession,
     recentSuccessions,

@@ -7,7 +7,7 @@ You tell the first mate what you want done; it sends each task to a worker, a bb
 - **The task on each worker's thread.** A line under its header shows its task, column and last word, and leads back to the board.
 - **Control from each card.** Steer a worker with a word, interrupt its turn, relaunch it in the same worktree, or end it. Ending a worker whose task is not done asks first.
 - **Answers on every card.** A card waiting on your call carries a button for each answer the first mate expects, and every card has a box to type your own words about it; either goes straight to the first mate.
-- **Where things stand, on demand.** Bearings gives the state of everything, from the board or the command palette.
+- **Where things stand, what you missed.** Bearings gives the state of everything; Catchup, what is new and needs you.
 - **Next steps as buttons.** The first mate offers what you will probably want next; pressing one sends it as if you had typed it.
 - **/fm from any thread.** Type `/fm` and a request in any thread, and the first mate gets it word for word with that thread's id, project and branch.
 - **Autocompact, if you want it.** Switch it on for the first mate, the crew or both, and a conversation that has sat idle long enough with a large context is compacted, so the next turn does not resend all of it.

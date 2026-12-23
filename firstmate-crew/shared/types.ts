@@ -33,6 +33,26 @@ export const CrewStateSchema = z.enum([
 ]);
 export type CrewState = z.infer<typeof CrewStateSchema>;
 
+/** What came of asking for a catch-up: sent, or not, because one already waits or is being answered. */
+export const CatchupOutcomeSchema = z.enum(["asked", "already"]);
+export type CatchupOutcome = z.infer<typeof CatchupOutcomeSchema>;
+
+/** What the captain reads for each: the app's toast and the command's one line, which a notification shows. */
+export const CATCHUP_WORDS: Record<CatchupOutcome, string> = {
+  asked: "Asked the first mate for a catch-up.",
+  already: "A catch-up is already under way: the first mate is on it, or has a question for you.",
+};
+
+/** The command's line when the catch-up's questions open by themselves (`catchup --ask`). */
+export const CATCHUP_ASK_WORDS: Record<CatchupOutcome, string> = {
+  asked: "Asked the first mate for a catch-up. Any questions follow the summary.",
+  already: "A catch-up is already under way. Any questions follow its summary.",
+};
+
+/** The first mate's offer to ask the captain its questions, as the banner above its composer shows it. */
+export const ShownOfferSchema = z.object({ id: z.number(), count: z.number().int().positive() });
+export type ShownOffer = z.infer<typeof ShownOfferSchema>;
+
 export const COLUMN_IDS = ["queued", "working", "blocked", "parked", "done", "failed", "idle"] as const;
 export const ColumnIdSchema = z.enum(COLUMN_IDS);
 export type ColumnId = z.infer<typeof ColumnIdSchema>;

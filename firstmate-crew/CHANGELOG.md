@@ -5,6 +5,31 @@ Notable changes to `firstmate`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.16.0
+
+### Added
+
+- **Catchup.** A new button beside Bearings asks the first mate what is new since your last message: what
+  landed, what is ready, what failed, what is still under way and what it did for you. If you never saw a
+  catch-up, the next one tells it again. Pressing twice doesn't ask twice. It is also in the command palette,
+  as FirstMate: catchup.
+- **Yes or No before the questions.** When something is waiting on you, two buttons show under the summary:
+  "Ready for 3 questions?" Yes has the first mate ask all of them, a few at a time, as questions you
+  answer with a tap; dismiss a set and it stops there. No, or leaving them, decides nothing, and the
+  questions stay on the board. Your workers' reports still get through meanwhile.
+- **Catchup from a terminal, a widget or a shortcut.** `bb firstmate-crew catchup` does what the button does
+  and answers at once with one line, so a bb shell widget button or an Apple shortcut can run it. Add
+  `--ask` to skip Yes and No: the questions then open by themselves after the summary, unless you write to
+  the first mate first.
+
+### Changed
+
+- The first mate's charter now tells Bearings, where everything stands, from Catchup, what is new. If you
+  edited your charter, the new one is put beside it to compare: copy its new section, "Catchup", and the
+  opening of "Bearings", which used to call Bearings a catch-up, into yours. Without them the first mate only
+  knows the word, and won't show the buttons.
+- Sending something to a first mate whose thread is archived now says that it is archived.
+
 ## 0.15.0
 
 ### Added

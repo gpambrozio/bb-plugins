@@ -10,7 +10,7 @@ import type { rpcContract as RpcContract } from "../server";
 import { rpcContract } from "../shared/contract";
 import { openIntro } from "./intro-store";
 import { reportError } from "./notify";
-import { deliverToMate } from "./use-mate-sender";
+import { deliverCatchup, deliverToMate } from "./use-mate-sender";
 
 export const PANEL_ACTION_ID = "firstmate";
 
@@ -65,6 +65,11 @@ export function askFirstMate(context: PluginCommandContext, command: "bearings")
     () => callRpc(context, "mate.command", { command, args: "" }),
     () => toast.success("Sent to the first mate."),
   );
+}
+
+/** Asks the first mate what is new, as the board's Catchup button does. */
+export function askCatchup(context: PluginCommandContext): void {
+  deliverCatchup(() => callRpc(context, "mate.catchup", {}));
 }
 
 /** Opens the first-run guide, or goes to the first mate when one is already aboard. */

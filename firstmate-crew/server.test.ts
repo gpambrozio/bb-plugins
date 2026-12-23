@@ -2,7 +2,7 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PluginThreadEventPayloads } from "@get-bb/plugin-sdk";
-import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeMessageDispatchHookContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import plugin, { rpcContract } from "./server";
@@ -129,7 +129,7 @@ describe("server wiring", () => {
   it("registers every method of the contract, the CLI, the watch service and autocompact", async () => {
     const { harness } = await load();
     expect([...harness.registrations.rpcMethods].sort()).toEqual(Object.keys(rpcContract).sort());
-    expect(harness.registrations.rpcMethods).toHaveLength(26);
+    expect(harness.registrations.rpcMethods).toHaveLength(29);
     expect(harness.registrations.cli?.name).toBe("firstmate-crew");
     expect(harness.registrations.services.map((service) => service.name)).toEqual(["watches", "autocompact"]);
   });
@@ -144,6 +144,69 @@ describe("server wiring", () => {
   it("passes a handler's refusal through as its own sentence", async () => {
     const { harness } = await load();
     await expect(harness.callRpc("mate.ask", { text: "hello" })).rejects.toThrow("No first mate aboard. Launch one in FirstMate settings.");
+  });
+
+  it("puts the offer of questions away for what the captain types to the first mate, and nothing else", async () => {
+    const { bb, harness } = await load({ mateId: "thr_mate" });
+    const offer = { threadId: "thr_mate", count: 3, at: 100 };
+    harness.sdk.stub("threads.events.list", () => [{ type: "turn/completed", createdAt: 200, data: {} }]);
+    const dispatch = async (threadId: string, overrides: Parameters<typeof makeMessageDispatchHookContext>[0]) => {
+      await bb.storage.kv.set("questionOffer", offer);
+      await harness.registrations.hooks["message.dispatch"]!(makeMessageDispatchHookContext({ initiator: "user", originPluginId: null, ...overrides, thread: makeThreadResponse({ id: threadId }) }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return harness.callRpc("questions.offer", { threadId: "thr_mate" });
+    };
+    const shown = { id: 100, count: 3 };
+    expect(await dispatch("thr_mate", {})).toBeNull();
+    expect(await dispatch("thr_other", {})).toEqual(shown);
+    // A crewmate's report, and FirstMate's own: a watch's output or a relayed message.
+    expect(await dispatch("thr_mate", { initiator: "system" })).toEqual(shown);
+    expect(await dispatch("thr_mate", { originPluginId: "firstmate-crew" })).toEqual(shown);
+  });
+
+  it("has every banner read the offer again when the first mate goes, and a Yes from an old one sends nothing", async () => {
+    const { bb, harness } = await load({ mateId: "thr_mate" });
+    harness.sdk.stub("threads.events.list", () => [{ type: "turn/completed", createdAt: 200, data: { status: "completed" } }]);
+    await bb.storage.kv.set("questionOffer", { threadId: "thr_mate", count: 3, at: 100, askedAt: null });
+    expect(await harness.callRpc("questions.offer", { threadId: "thr_mate" })).toEqual({ id: 100, count: 3 });
+    const before = harness.experimental_rpcInvalidations.filter((tags) => tags?.includes("offer")).length;
+    await harness.callRpc("mate.release", { threadId: "thr_mate" });
+    expect(harness.experimental_rpcInvalidations.filter((tags) => tags?.includes("offer")).length).toBeGreaterThan(before);
+    await expect(harness.callRpc("questions.answer", { id: 100, yes: true })).rejects.toThrow("no longer open");
+    expect(harness.sdk.calls.filter((call) => call.path === "threads.send")).toEqual([]);
+  });
+
+  it("brings the buttons back for what the captain writes while the crew's message delays a catchup --ask, once per message", async () => {
+    const { bb, harness } = await load({ mateId: "thr_mate" });
+    harness.sdk.stub("threads.events.list", () => [{ type: "turn/completed", createdAt: 200, data: { status: "completed" } }]);
+    await bb.storage.kv.set("questionOffer", { threadId: "thr_mate", count: 3, at: 100, askedAt: 50 });
+    const dispatch = async (queuedMessages: unknown[]) => {
+      const context = makeMessageDispatchHookContext({ initiator: "user", originPluginId: null, thread: makeThreadResponse({ id: "thr_mate" }) });
+      await harness.registrations.hooks["message.dispatch"]!({ ...context, queuedMessages: queuedMessages as typeof context.queuedMessages });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return harness.callRpc("questions.offer", { threadId: "thr_mate" });
+    };
+    expect(await dispatch([])).toEqual({ id: 100, count: 3 });
+    // The same message again, when its turn in the queue comes.
+    expect(await dispatch([{ id: "qmsg_1", initiator: "user", originPluginId: null }])).toEqual({ id: 100, count: 3 });
+    expect(await dispatch([])).toBeNull();
+  });
+
+  it("sends the Yes of a catchup --ask when the first mate comes to rest, and not when a crewmate does", async () => {
+    const { bb, harness } = await load({ mateId: "thr_mate" });
+    const mate = makeThreadResponse({ id: "thr_mate", status: "idle" });
+    harness.sdk.stub("threads.events.list", () => [{ type: "turn/completed", createdAt: 200, data: { status: "completed" } }]);
+    harness.sdk.stub("threads.get", () => mate);
+    harness.sdk.stub("threads.queuedMessages.list", () => []);
+    harness.sdk.stub("threads.send", () => ({ ok: true, delivery: "sent" }));
+    const sends = () => harness.sdk.calls.filter((call) => call.path === "threads.send");
+    await bb.storage.kv.set("questionOffer", { threadId: "thr_mate", count: 3, at: 100, askedAt: 50 });
+    await harness.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: "thr_child", parentThreadId: "thr_mate" }), lastAssistantText: null });
+    expect(sends()).toHaveLength(0);
+    const { errors } = await harness.emitThreadEvent("thread.idle", { thread: mate, lastAssistantText: "Here is what's new." });
+    expect(errors).toEqual([]);
+    expect(sends()).toHaveLength(1);
+    expect(JSON.stringify(sends()[0])).toContain("Yes, ask me.");
   });
 
   it("publishes the fleet only for the first mate and its children", async () => {

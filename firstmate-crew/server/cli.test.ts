@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { CREW_METADATA } from "../shared/types";
-import { MESSAGE_MAX_BYTES, RELAY_PREFIX, firstmateCli } from "./cli";
+import { MESSAGE_MAX_BYTES, firstmateCli } from "./cli";
 import type { MateDeps } from "./mate";
+import { RELAY_PREFIX } from "./relay";
 import { defaultSettings, type FirstmateSettings } from "./settings";
-import { TEMPLATES, readTemplate } from "./templates";
+import { TEMPLATES, message, readTemplate } from "./templates";
 import { fakeLog, fakeProjects, fakeThreads, memoryStore } from "./testing/fakes";
 
 const tempDirs: string[] = [];
@@ -497,8 +498,77 @@ describe("bb firstmate-crew tell", () => {
     threads.archiveNow("thr_mate");
     const result = await cli.run(["tell", "hello"], { threadId: "thr_elsewhere" });
     expect(result.exitCode).not.toBe(0);
-    expect(result.stderr).toContain("No first mate aboard");
+    expect(result.stderr).toContain("The first mate's thread is archived.");
     expect(threads.sent).toEqual([]);
+  });
+});
+
+describe("bb firstmate-crew catchup", () => {
+  it.each([["a terminal", {}], ["a thread", { threadId: "thr_elsewhere" }]])("from %s sends the button's own words, with no relay line", async (_where, ctx) => {
+    const { cli, threads } = await setup();
+    const result = await cli.run(["catchup"], ctx);
+    expect(result).toMatchObject({ exitCode: 0, stdout: "Asked the first mate for a catch-up.\n" });
+    expect(threads.sent).toEqual([{ id: "thr_mate", text: await message(TEMPLATES.catchup), mode: "auto" }]);
+  });
+
+  it("says so, and succeeds, when one is already under way", async () => {
+    const { cli, threads } = await setup();
+    threads.setTexts("thr_mate", { answering: [await message(TEMPLATES.catchup)] });
+    const result = await cli.run(["catchup"], {});
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("already under way");
+    expect(threads.sent).toEqual([]);
+  });
+
+  it("takes no words of the caller's", async () => {
+    const { cli, threads } = await setup();
+    const result = await cli.run(["catchup", "and", "merge", "it"], {});
+    expect(result.exitCode).not.toBe(0);
+    expect(threads.sent).toEqual([]);
+  });
+
+  it("--ask says the questions follow, for a new catch-up and one under way", async () => {
+    const { cli, store, threads } = await setup();
+    expect(await cli.run(["catchup", "--ask"], {})).toMatchObject({ exitCode: 0, stdout: "Asked the first mate for a catch-up. Any questions follow the summary.\n" });
+    expect(await store.askAfterSummary()).toMatchObject({ threadId: "thr_mate" });
+    threads.setTexts("thr_mate", { answering: [await message(TEMPLATES.catchup)] });
+    expect((await cli.run(["catchup", "--ask"], {})).stdout).toBe("A catch-up is already under way. Any questions follow its summary.\n");
+    expect(threads.sent).toHaveLength(1);
+  });
+
+  it("last-words lists the captain's for the first mate alone, as many as asked", async () => {
+    const { cli, threads } = await setup();
+    const said = (minute: number, text: string) => ({ at: Date.UTC(2026, 11, 22, 10, minute), kind: "message" as const, text, full: text, byPlugin: false });
+    threads.say("thr_mate", said(1, "Ship it."), said(2, "catch me up"));
+    expect((await cli.run(["last-words"], { threadId: "thr_elsewhere" })).exitCode).not.toBe(0);
+    expect((await cli.run(["last-words", "--count", "0"], { threadId: "thr_mate" })).exitCode).not.toBe(0);
+    expect((await cli.run(["last-words"], { threadId: "thr_mate" })).stdout).toBe("2026-12-22T10:02:00.000Z wrote: catch me up\n2026-12-22T10:01:00.000Z wrote: Ship it.\n");
+    expect((await cli.run(["last-words", "--count", "1"], { threadId: "thr_mate" })).stdout).toBe("2026-12-22T10:02:00.000Z wrote: catch me up\n");
+  });
+
+  it("offer-questions is for the first mate alone, and takes a whole number", async () => {
+    const { cli, store, threads } = await setup();
+    for (const ctx of [{}, { threadId: "thr_elsewhere" }]) expect((await cli.run(["offer-questions", "3"], ctx)).exitCode).not.toBe(0);
+    for (const count of [[], ["three"], ["1.5"], ["0"]]) expect((await cli.run(["offer-questions", ...count], { threadId: "thr_mate" })).exitCode).not.toBe(0);
+    expect(await store.questionOffer()).toBeNull();
+    expect((await cli.run(["offer-questions", "3"], { threadId: "thr_mate" })).exitCode).toBe(0);
+    expect(await store.questionOffer()).toMatchObject({ threadId: "thr_mate", count: 3 });
+    expect(threads.sent).toEqual([]);
+  });
+
+  it("fails clearly with no first mate, an archived one, and a refusal from bb", async () => {
+    const none = await setup();
+    await none.store.setMateThreadId(null);
+    const archived = await setup();
+    archived.threads.archiveNow("thr_mate");
+    const refused = await setup();
+    refused.threads.failNext("send", new Error("HTTP 409: Thread is stopping"));
+    for (const [{ cli, threads }, words] of [[none, "No first mate aboard"], [archived, "thread is archived"], [refused, "Thread is stopping"]] as const) {
+      const result = await cli.run(["catchup"], {});
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr).toContain(words);
+      expect(threads.sent).toEqual([]);
+    }
   });
 });
 
@@ -506,7 +576,7 @@ describe("help", () => {
   it("declares its commands and answers --help itself", async () => {
     const { cli } = await setup();
     expect(cli.name).toBe("firstmate-crew");
-    expect(cli.commands?.map((command) => command.name)).toEqual(["crew-spawn", "tell"]);
+    expect(cli.commands?.map((command) => command.name)).toEqual(["crew-spawn", "catchup", "offer-questions", "last-words", "tell"]);
     const help = await cli.run(["crew", "spawn", "--help"], {});
     expect(help.exitCode).toBe(0);
     expect(help.stdout).toContain("--prompt-file");

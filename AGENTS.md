@@ -182,7 +182,8 @@ moves the pin backwards. Re-pin with `npm install --save-exact -D @get-bb/plugin
   inside the app bundle: `env -u BB_CLI -u BB_SERVER_URL -u BB_THREAD_ID -u BB_PROJECT_ID -u BB_ENVIRONMENT_ID
   -u BB_HOST_DAEMON_PORT -u BB_THREAD_STORAGE node /Applications/bb.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/dist/bb-app.js
   --data-dir "$TMPDIR/bbdev/data" --server-port 48886 --host-daemon-port 48887 --no-in-app-updates --bundled`
-  (keep the data dir short: it holds sockets). Point a CLI at it with the same `env -u …` plus
+  (keep the data dir short: it holds sockets, and check both ports are free first: with another agent's dev bb
+  on them the start fails, and every CLI call after it changes that bb instead). Point a CLI at it with the same `env -u …` plus
   `BB_SERVER_URL=http://127.0.0.1:48886 BB_HOST_DAEMON_PORT=48887 BB_DATA_DIR=…` and
   `node …/bb-app/host-daemon/dist/bb`. Install, reload and spawn threads there, never in the user's bb. Its
   web app is at the server URL (first load shows a setup screen with *Skip setup*); `playwright-core` with
@@ -388,6 +389,17 @@ What a port only learns by running it:
   A form opened from a tool or the server does not queue messages sent through the SDK or the CLI, but
   in the app it takes the composer's place until it is answered; each one fires `interaction.pending`,
   which push notifications and Herald announce.
+- **A form does not hold an agent's turn; Claude Code's own question does** (bb 0.52). A plugin tool that
+  opens `bb.ui.requestInput` returns to the agent at once ("A successful result will arrive separately"), the
+  turn may end with the card open, and the result comes later as a `system` message ("Your earlier … tool call
+  has finished"); a failed one, a dismissed or expired form included, is dropped when the thread is idle. A
+  provider's own question is bound to its turn (the interaction has a `turnId`): bb queues every message to the
+  thread, its children's outcomes included, with `waitingOn: { kind: "interaction" }` until it is answered.
+- **Only a turn's last message is sure to be shown.** Text a Claude Code agent writes before a tool call can
+  come back from Claude as thinking, which bb folds away as reasoning, whatever the prompt says. What the
+  user must read before a question belongs at the end of a turn, with the question in the next. To let the user
+  say when, draw buttons in a composer banner (`app.composer.customize({ banners })`): it holds no turn and
+  leaves the message box usable, on a phone too (`firstmate-crew/app/question-offer.tsx`).
 - **`fileChange` paths in the event log are absolute**, and on macOS Claude Code reports `/private/var/…`
   for a workspace bb knows as `/var/…` (`learning-exercises/server/signals.ts`, `relativize`).
 - **A plugin can set another provider's environment, per thread.**

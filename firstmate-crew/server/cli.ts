@@ -1,6 +1,6 @@
 /**
- * `bb firstmate-crew` — how the first mate dispatches a crewmate (`crew spawn`) and how anyone reaches the
- * first mate (`tell`).
+ * `bb firstmate-crew` — how the first mate dispatches a crewmate (`crew spawn`), how anyone reaches the
+ * first mate (`tell`), and the board's Catchup button from a terminal, a widget or a shortcut (`catchup`).
  *
  * The plugin never dispatches crew itself: the first mate does, from its own thread, through this
  * command, so a crewmate is always a child of the first mate and always carries the crew metadata the
@@ -12,9 +12,12 @@ import { isAbsolute, resolve } from "node:path";
 
 import { PluginCliError, cliCommand, defineCli, type PluginCliRegistration } from "@get-bb/plugin-sdk";
 
-import { CREW_METADATA } from "../shared/types";
+import { CATCHUP_ASK_WORDS, CATCHUP_WORDS, CREW_METADATA } from "../shared/types";
+import { offerQuestions, requestCatchup } from "./catchup";
 import { askMate, resolveMate, type MateDeps } from "./mate";
-import type { SpawnArgs } from "./ports";
+import { LAST_WORDS, lastWords } from "./last-words";
+import type { SpawnArgs, ThreadInfo } from "./ports";
+import { RELAY_PREFIX } from "./relay";
 
 /** The longest first line of a brief that goes into a default title, in characters. */
 const TITLE_LINE_MAX = 80;
@@ -105,9 +108,6 @@ function decodeMessage(encoded: string): string {
   }
 }
 
-/** How every relayed message begins; the charter names it. */
-export const RELAY_PREFIX = "Relayed by bb firstmate-crew tell";
-
 /**
  * The line every message `tell` delivers opens with, so a relayed message can never pass for the
  * captain's own words in the first mate's chat — not even one whose text begins with a line like this.
@@ -189,7 +189,21 @@ function sessionOptionsOf(values: readonly string[] | undefined): Pick<SpawnArgs
   return { sessionOptions: options };
 }
 
-export function firstmateCli(deps: MateDeps): PluginCliRegistration {
+/** The first mate, when it is the thread running `command`; a refusal otherwise. */
+async function requireCallerIsMate(deps: MateDeps, command: string, threadId: string | undefined): Promise<ThreadInfo> {
+  if (threadId === undefined) {
+    throw new PluginCliError(`${command} must run inside the first mate's thread.`, { code: "not_in_thread" });
+  }
+  const mate = await resolveMate(deps);
+  if (mate === null) throw new PluginCliError("No first mate aboard. Launch one in FirstMate settings.", { code: "no_first_mate" });
+  if (mate.id !== threadId) {
+    throw new PluginCliError(`${command} is only for the first mate (caller ${threadId} is not it).`, { code: "not_first_mate" });
+  }
+  return mate;
+}
+
+/** `onOffer` runs whenever the first mate's offer of questions may have changed. */
+export function firstmateCli(deps: MateDeps, onOffer: () => void = () => {}): PluginCliRegistration {
   return defineCli({
     name: "firstmate-crew",
     summary: "Dispatch crew and talk to the first mate",
@@ -231,14 +245,7 @@ export function firstmateCli(deps: MateDeps): PluginCliRegistration {
         ],
         run: (input, ctx) =>
           guarded(async () => {
-            if (ctx.threadId === undefined) {
-              throw new PluginCliError("crew spawn must run inside the first mate's thread.", { code: "not_in_thread" });
-            }
-            const mate = await resolveMate(deps);
-            if (mate === null) throw new PluginCliError("No first mate aboard. Launch one in FirstMate settings.", { code: "no_first_mate" });
-            if (mate.id !== ctx.threadId) {
-              throw new PluginCliError(`crew spawn is only for the first mate (caller ${ctx.threadId} is not it).`, { code: "not_first_mate" });
-            }
+            const mate = await requireCallerIsMate(deps, "crew spawn", ctx.threadId);
 
             const options = input.options;
             const sessionOptions = sessionOptionsOf(options.option);
@@ -266,6 +273,49 @@ export function firstmateCli(deps: MateDeps): PluginCliRegistration {
               },
             });
             return { exitCode: 0, stdout: `${options.json ? JSON.stringify({ threadId: thread.id }) : thread.id}\n` };
+          }),
+      }),
+      catchup: cliCommand({
+        summary: "Ask the first mate what is new since your last message, as the board's Catchup button does",
+        description:
+          "Sends the button's own words and takes none, so it needs no relay line. Returns at once with one line; the answer comes in the first mate's chat, and with it an offer of any questions waiting on you, or with --ask the questions themselves. Sends nothing when a catch-up is already waiting or being answered; --ask then applies to that one.",
+        options: {
+          ask: { type: "boolean", description: "Open the questions by themselves after the summary, without the Yes and No buttons" },
+        },
+        run: (input) =>
+          guarded(async () => {
+            const { outcome, asks } = await requestCatchup(deps, { ask: input.options.ask === true });
+            onOffer();
+            return { exitCode: 0, stdout: `${(asks ? CATCHUP_ASK_WORDS : CATCHUP_WORDS)[outcome]}\n` };
+          }),
+      }),
+      "offer-questions": cliCommand({
+        summary: "Offer the captain your questions once this turn ends (first mate only)",
+        description:
+          "Shows the captain \"Ready for 3 questions?\" with Yes and No above your chat's message box, once your turn has ended. Yes comes back as a message; No sends nothing.",
+        positionals: [{ name: "count", description: "How many questions wait on the captain", required: true }],
+        run: (input, ctx) =>
+          guarded(async () => {
+            const { count } = input.positionals;
+            if (!/^[1-9]\d{0,2}$/.test(count)) throw new PluginCliError("The count is a whole number from 1, such as 3.", { code: "invalid_value" });
+            const mate = await requireCallerIsMate(deps, "offer-questions", ctx.threadId);
+            await offerQuestions(deps, mate.id, Number(count));
+            onOffer();
+            return { exitCode: 0, stdout: "End this turn with the summary; the captain is offered the questions under it.\n" };
+          }),
+      }),
+      "last-words": cliCommand({
+        summary: "List what the captain last wrote or answered, with the times, newest first (first mate only)",
+        description:
+          "Where a catch-up starts. Looks in this thread, then in those of the first mates before a restart. The button's catch-up requests, watch output, relayed messages and FirstMate's own notices are left out.",
+        options: { count: { type: "string", description: `How many, at most 100; ${LAST_WORDS} unless given`, placeholder: "n" } },
+        run: (input, ctx) =>
+          guarded(async () => {
+            const count = input.options.count ?? String(LAST_WORDS);
+            if (!/^([1-9]\d?|100)$/.test(count)) throw new PluginCliError("--count is a whole number from 1 to 100.", { code: "invalid_value" });
+            const mate = await requireCallerIsMate(deps, "last-words", ctx.threadId);
+            const lines = await lastWords(deps, mate.id, Number(count));
+            return { exitCode: 0, stdout: `${lines.length === 0 ? "The captain has said nothing in this thread or to the first mates before you." : lines.join("\n")}\n` };
           }),
       }),
       tell: cliCommand({

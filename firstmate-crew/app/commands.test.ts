@@ -11,7 +11,7 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.f
 import { toast } from "sonner";
 
 import type { Fleet } from "../shared/types";
-import { PANEL_ACTION_ID, PLUGIN_ID, askFirstMate, getStarted, openFirstMate, openTab } from "./commands";
+import { PANEL_ACTION_ID, PLUGIN_ID, askCatchup, askFirstMate, getStarted, openFirstMate, openTab } from "./commands";
 import { introStore } from "./intro-store";
 
 const TAB = { tab: { id: PANEL_ACTION_ID, context: { kind: "thread" }, availability: "action" } };
@@ -126,5 +126,20 @@ describe("FirstMate: bearings", () => {
     await settle();
     expect(callRpc).toHaveBeenCalledWith(expect.objectContaining({ pluginId: PLUGIN_ID, method: "mate.command", input: { command: "bearings", args: "" } }));
     expect(toast.success).toHaveBeenCalledWith("Sent to the first mate.");
+  });
+});
+
+describe("FirstMate: catchup", () => {
+  it("asks through mate.catchup and says whether it went or one is already under way", async () => {
+    const { ctx, callRpc } = context(null, { "mate.catchup": { outcome: "asked" } });
+    askCatchup(ctx);
+    await settle();
+    expect(callRpc).toHaveBeenCalledWith(expect.objectContaining({ pluginId: PLUGIN_ID, method: "mate.catchup", input: {} }));
+    expect(toast.success).toHaveBeenCalledWith("Asked the first mate for a catch-up.");
+
+    askCatchup(context(null, { "mate.catchup": { outcome: "already" } }).ctx);
+    await settle();
+    expect(toast.info).toHaveBeenCalledWith(expect.stringContaining("already under way"));
+    expect(toast.success).toHaveBeenCalledTimes(1);
   });
 });

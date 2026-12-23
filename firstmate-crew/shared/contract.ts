@@ -11,7 +11,7 @@
 import type { PluginRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import { CardFileSchema, CrewHeaderSchema, FleetSchema, SuggestionSchema, WatchNoteSchema, WatchSummarySchema } from "./types";
+import { CardFileSchema, CatchupOutcomeSchema, CrewHeaderSchema, FleetSchema, ShownOfferSchema, SuggestionSchema, WatchNoteSchema, WatchSummarySchema } from "./types";
 
 const Empty = z.object({});
 const Done = z.null();
@@ -21,6 +21,8 @@ const ThreadRef = z.object({ threadId: z.string().min(1) });
 export const FLEET_TAG = "fleet";
 /** The tag `intro.status` reads carry; invalidated whenever the first-run guide's state may have changed. */
 export const INTRO_TAG = "intro";
+/** The tag `questions.offer` reads carry; invalidated when the first mate's offer may have come or gone. */
+export const OFFER_TAG = "offer";
 /** The tag `mate.succession` reads carry; invalidated when a restart hands the first mate's place to a new thread. */
 export const SUCCESSION_TAG = "succession";
 
@@ -80,6 +82,11 @@ export const rpcContract = {
   "mate.succession": { input: Empty, output: SuccessionReadSchema.nullable(), tags: () => [SUCCESSION_TAG] },
   "mate.compact": { input: Empty, output: Done },
   "mate.command": { input: z.object({ command: z.enum(["bearings"]), args: z.string() }), output: Done },
+  /** The board's Catchup, the palette's and `bb firstmate-crew catchup` (`server/catchup.ts`). */
+  "mate.catchup": { input: Empty, output: z.object({ outcome: CatchupOutcomeSchema }) },
+  /** What the banner above the thread's composer offers: null on every thread but the first mate's. */
+  "questions.offer": { input: ThreadRef, output: ShownOfferSchema.nullable(), tags: () => [OFFER_TAG] },
+  "questions.answer": { input: z.object({ id: z.number(), yes: z.boolean() }), output: Done },
   "mate.ask": { input: z.object({ text: z.string().min(1) }), output: Done },
   "crew.steer": { input: ThreadRef.extend({ text: z.string().min(1) }), output: Done },
   "crew.interrupt": { input: ThreadRef, output: Done },
