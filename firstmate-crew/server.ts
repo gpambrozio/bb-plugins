@@ -388,7 +388,9 @@ export default async function plugin(bb: BbPluginApi) {
     const decision = handover.decide(context);
     // What the captain types in the first mate's chat. FirstMate's own sends are handled where they are made:
     // a watch's output and a relayed message are not the captain's.
-    if (decision.action === "proceed" && context.initiator === "user" && context.originPluginId !== bb.pluginId) {
+    // One that had to wait comes through again when its turn comes, and was handled when it was written.
+    const again = (context.queuedMessages ?? []).length > 0;
+    if (!again && decision.action === "proceed" && context.initiator === "user" && context.originPluginId !== bb.pluginId) {
       void listen("message.dispatch", async () => {
         if (context.thread.id === (await store.mateThreadId())) await onCaptainWrote();
       });

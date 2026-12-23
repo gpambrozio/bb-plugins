@@ -53,9 +53,30 @@ describe("lastWords", () => {
     const retired = await message(TEMPLATES.restartRetired, { threadId: "thr_second", reason: "a crewmate could not be moved" });
     threads.say("thr_first", wrote(3, retired, true));
     threads.say("thr_second", wrote(2, "Catchup, please.", true));
-    await store.setSuccession({ from: "thr_first", to: "thr_second", at: 1 });
-    await store.setSuccession({ from: "thr_second", to: "thr_mate", at: 2 });
+    await store.setSuccession({ from: "thr_first", to: "thr_second", at: AT + 4 * 60_000 });
+    await store.setSuccession({ from: "thr_second", to: "thr_mate", at: AT + 5 * 60_000 });
     expect(await lastWords(deps, "thr_mate")).toEqual(["2026-12-22T10:01:00.000Z wrote, to the first mate before you (thr_first): Dark mode, please."]);
+  });
+
+  it("counts a first mate before only up to its hand-over", async () => {
+    const { threads, store, deps } = await setup();
+    threads.add({ id: "thr_first" });
+    threads.say("thr_first", wrote(1, "Dark mode, please."), wrote(8, "Something for this old chat"));
+    threads.say("thr_mate", wrote(5, "Ship it."));
+    await store.setSuccession({ from: "thr_first", to: "thr_mate", at: AT + 3 * 60_000 });
+    expect((await lastWords(deps, "thr_mate")).map((line) => line.split(": ")[1])).toEqual(["Ship it.", "Dark mode, please."]);
+  });
+
+  it("keeps what it found when a first mate before is deleted, and looks past it", async () => {
+    const { threads, store, deps } = await setup();
+    threads.add({ id: "thr_first" });
+    threads.say("thr_first", wrote(1, "Dark mode, please."));
+    threads.say("thr_mate", wrote(5, "Ship it."));
+    await store.setSuccession({ from: "thr_first", to: "thr_deleted", at: AT + 2 * 60_000 });
+    await store.setSuccession({ from: "thr_deleted", to: "thr_mate", at: AT + 3 * 60_000 });
+    expect((await lastWords(deps, "thr_mate")).map((line) => line.split(": ")[1])).toEqual(["Ship it.", "Dark mode, please."]);
+    threads.failNext("listWords", new Error("bb is unreachable"));
+    await expect(lastWords(deps, "thr_mate")).rejects.toThrow("bb is unreachable");
   });
 
   it("lists the captain's own way of asking, for the first mate to pass over, with what came before", async () => {

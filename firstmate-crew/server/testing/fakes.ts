@@ -354,11 +354,12 @@ export class FakeThreads implements ThreadsPort {
     return end === undefined ? null : { at: end.at, finished: !this.cutShort.has(end.seq) };
   }
 
-  async listWords(id: string, accept: (words: Words) => boolean, { limit, since = -Infinity }: { limit: number; since?: number }): Promise<Words[]> {
+  async listWords(id: string, accept: (words: Words) => boolean, { limit, since = -Infinity, until = Infinity }: { limit: number; since?: number; until?: number }): Promise<Words[] | null> {
     this.record("listWords", id);
     await this.settle("listWords", undefined);
     this.throwIfFailing("listWords");
-    return [...(this.words.get(id) ?? [])].reverse().filter((words) => words.at >= since && accept(words)).slice(0, limit);
+    if (!this.threads.has(id)) return null;
+    return [...(this.words.get(id) ?? [])].reverse().filter((words) => words.at >= since && words.at <= until && accept(words)).slice(0, limit);
   }
 
   async sendNow(id: string, text: string): Promise<"sent" | "busy" | "held"> {

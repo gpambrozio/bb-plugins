@@ -663,7 +663,19 @@ describe("bbThreads.queuedSubmissions and presence", () => {
       said(10, [{ type: "text", text: "older" }]),
     ]);
     const words = await bbThreads(sdk).listWords("thr_mate", () => true, { limit: 9, since: 20 });
-    expect(words.map(({ text, full }) => [text, full])).toEqual([["Look at @card", "Look at @card\nHIDDEN"], ["(an attachment)", ""]]);
+    expect(words?.map(({ text, full }) => [text, full])).toEqual([["Look at @card", "Look at @card\nHIDDEN"], ["(an attachment)", ""]]);
+    expect((await bbThreads(sdk).listWords("thr_mate", () => true, { limit: 9, until: 15 }))?.map(({ text }) => text)).toEqual(["older"]);
+  });
+
+  it("listWords tells a thread bb no longer has from any other failure", async () => {
+    const { sdk, harness } = fakeSdk();
+    const fail = (status: number) => harness.stub("threads.events.list", async () => {
+      throw Object.assign(new Error(`HTTP ${status}`), { status });
+    });
+    fail(404);
+    expect(await bbThreads(sdk).listWords("thr_gone", () => true, { limit: 1 })).toBeNull();
+    fail(500);
+    await expect(bbThreads(sdk).listWords("thr_gone", () => true, { limit: 1 })).rejects.toThrow("HTTP 500");
   });
 
   describe("sendNow", () => {
@@ -722,7 +734,7 @@ describe("bbThreads.queuedSubmissions and presence", () => {
     async function newest(log: { type: string; createdAt: number; data?: unknown }[]) {
       const { sdk, harness } = fakeSdk();
       serveLog(harness, log);
-      return (await bbThreads(sdk).listWords("thr_mate", () => true, { limit: 1 }))[0] ?? null;
+      return (await bbThreads(sdk).listWords("thr_mate", () => true, { limit: 1 }))?.[0] ?? null;
     }
 
     it.each([

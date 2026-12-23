@@ -34,24 +34,39 @@ export async function captainsWords(): Promise<(words: Words) => boolean> {
   };
 }
 
+/** A first mate's thread, and when it handed over to the next (epoch milliseconds); null for the one aboard. */
+interface Tenure {
+  threadId: string;
+  until: number | null;
+}
+
 /** The first mate's thread and those of the first mates before it, newest first, by the recorded restarts. */
-async function lineage(deps: MateDeps, mateId: string): Promise<string[]> {
-  const before = new Map((await deps.store.recentSuccessions()).map(({ from, to }) => [to, from]));
-  const threads = [mateId];
-  for (let from = before.get(mateId); from !== undefined && !threads.includes(from); from = before.get(from)) threads.push(from);
-  return threads;
+async function lineage(deps: MateDeps, mateId: string): Promise<Tenure[]> {
+  const before = new Map((await deps.store.recentSuccessions()).map((succession) => [succession.to, succession]));
+  const tenures: Tenure[] = [{ threadId: mateId, until: null }];
+  for (let last = before.get(mateId); last !== undefined; last = before.get(last.from)) {
+    const { from, at } = last;
+    if (tenures.some(({ threadId }) => threadId === from)) break;
+    tenures.push({ threadId: from, until: at });
+  }
+  return tenures;
 }
 
 /**
  * The captain's last `count` words, one line each, newest first: from the thread of the first mate `mateId`, then
- * those before it. Refused when another first mate took over meanwhile, whose chat they could then be.
+ * those before it, each up to its hand-over; one bb no longer has is passed over. Refused when another first
+ * mate took over meanwhile, whose chat they could then be.
  */
 export async function lastWords(deps: MateDeps, mateId: string, count: number = LAST_WORDS): Promise<string[]> {
   const accept = await captainsWords();
   const lines: string[] = [];
-  for (const threadId of await lineage(deps, mateId)) {
+  for (const { threadId, until } of await lineage(deps, mateId)) {
     if (lines.length >= count) break;
-    const words = await deps.threads.listWords(threadId, accept, { limit: count - lines.length });
+    const words = await deps.threads.listWords(threadId, accept, { limit: count - lines.length, ...(until === null ? {} : { until }) });
+    if (words === null) {
+      if (until === null) throw new Error("bb no longer has this thread.");
+      continue;
+    }
     lines.push(...words.map((one) => lineOf(one, threadId === mateId ? null : threadId)));
   }
   if ((await deps.store.mateThreadId()) !== mateId) throw new Error("You are no longer the first mate.");

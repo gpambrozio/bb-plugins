@@ -91,7 +91,9 @@ Do not break these; each was paid for.
   - Yes sends `messages/catchup-yes.md`; No sends nothing, so the first mate is not told, and the charter has
     it offer once a catch-up. An offer on screen goes when the captain writes to the first mate: the
     `message.dispatch` hook for what they type, the RPCs for the board's buttons. The plugin's own watch
-    output and relayed messages leave it. One whose summary is still being written stays.
+    output and relayed messages leave it. One whose summary is still being written stays, and one of
+    `catchup --ask` turns into the banner. The hook skips a queued message's second pass, which would count
+    it twice.
   - `catchup --ask` leaves a mark (`Store.askAfterSummary`) that the offer takes over as `askedAt`: no banner,
     and `askIfDue` sends the Yes itself each time the first mate comes to rest with nothing queued, so crew
     messages go first. Just before, it reads the log for anything the captain said since `askedAt`, as the

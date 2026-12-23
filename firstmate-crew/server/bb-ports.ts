@@ -441,13 +441,18 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
       const status = first.type === "turn/completed" ? (first.data as { status?: unknown } | null | undefined)?.status : undefined;
       return { at: first.createdAt, finished: status !== "failed" && status !== "interrupted" };
     },
-    async listWords(id, accept, { limit, since = -Infinity }) {
+    async listWords(id, accept, { limit, since = -Infinity, until = Infinity }) {
       const found: Words[] = [];
-      for await (const row of logBackwards(sdk, id, ["client/turn/requested", "system/interaction/lifecycle"])) {
-        if (row.createdAt < since) break;
-        const words = wordsOf(row);
-        if (words !== null && accept(words)) found.push(words);
-        if (found.length >= limit) break;
+      try {
+        for await (const row of logBackwards(sdk, id, ["client/turn/requested", "system/interaction/lifecycle"])) {
+          if (row.createdAt < since) break;
+          const words = row.createdAt > until ? null : wordsOf(row);
+          if (words !== null && accept(words)) found.push(words);
+          if (found.length >= limit) break;
+        }
+      } catch (error) {
+        if (isNotFound(error)) return null;
+        throw error;
       }
       return found;
     },

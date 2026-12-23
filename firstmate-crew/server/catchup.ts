@@ -126,7 +126,7 @@ export function askIfDue(deps: MateDeps): Promise<void> {
     let delivery: "sent" | "busy" | "held";
     try {
       const said = await deps.threads.listWords(mateId, await captainsWords(), { limit: 1, since: offer.askedAt });
-      delivery = said.length > 0 ? "held" : await deps.threads.sendNow(mateId, await message(TEMPLATES.catchupYes));
+      delivery = said === null || said.length > 0 ? "held" : await deps.threads.sendNow(mateId, await message(TEMPLATES.catchupYes));
     } catch (error) {
       await deps.store.setQuestionOffer(buttons);
       throw error;
@@ -159,8 +159,9 @@ export function answerOffer(deps: MateDeps, id: number, yes: boolean): Promise<v
 }
 
 /**
- * The captain wrote something else to the first mate: an offer on screen goes, so an old Yes cannot linger.
- * One still waiting for its summary stays, but its questions no longer open by themselves.
+ * The captain wrote something else to the first mate: buttons on screen go, so an old Yes cannot linger. An
+ * offer whose summary is still being written stays, and one whose questions were to open by themselves shows
+ * its buttons instead, as `askIfDue` does when it finds the message first.
  */
 export function captainWrote(deps: MateDeps): Promise<void> {
   return withMateLock(async () => {
@@ -168,6 +169,6 @@ export function captainWrote(deps: MateDeps): Promise<void> {
     const mateId = await deps.store.mateThreadId();
     const offer = mateId === null ? null : await openOffer(deps, mateId);
     if (offer === null) return;
-    await deps.store.setQuestionOffer(offer.written ? null : { ...offer, askedAt: null });
+    await deps.store.setQuestionOffer(offer.written && offer.askedAt === null ? null : { ...offer, askedAt: null });
   });
 }

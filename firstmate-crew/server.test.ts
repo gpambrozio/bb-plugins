@@ -176,6 +176,22 @@ describe("server wiring", () => {
     expect(harness.sdk.calls.filter((call) => call.path === "threads.send")).toEqual([]);
   });
 
+  it("brings the buttons back for what the captain writes while the crew's message delays a catchup --ask, once per message", async () => {
+    const { bb, harness } = await load({ mateId: "thr_mate" });
+    harness.sdk.stub("threads.events.list", () => [{ type: "turn/completed", createdAt: 200, data: { status: "completed" } }]);
+    await bb.storage.kv.set("questionOffer", { threadId: "thr_mate", count: 3, at: 100, askedAt: 50 });
+    const dispatch = async (queuedMessages: unknown[]) => {
+      const context = makeMessageDispatchHookContext({ initiator: "user", originPluginId: null, thread: makeThreadResponse({ id: "thr_mate" }) });
+      await harness.registrations.hooks["message.dispatch"]!({ ...context, queuedMessages: queuedMessages as typeof context.queuedMessages });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return harness.callRpc("questions.offer", { threadId: "thr_mate" });
+    };
+    expect(await dispatch([])).toEqual({ id: 100, count: 3 });
+    // The same message again, when its turn in the queue comes.
+    expect(await dispatch([{ id: "qmsg_1", initiator: "user", originPluginId: null }])).toEqual({ id: 100, count: 3 });
+    expect(await dispatch([])).toBeNull();
+  });
+
   it("sends the Yes of a catchup --ask when the first mate comes to rest, and not when a crewmate does", async () => {
     const { bb, harness } = await load({ mateId: "thr_mate" });
     const mate = makeThreadResponse({ id: "thr_mate", status: "idle" });

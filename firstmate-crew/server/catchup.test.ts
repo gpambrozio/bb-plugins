@@ -255,8 +255,10 @@ describe("a catch-up asked for with --ask", () => {
     if (when === "after") await captainWrote(deps);
     await askIfDue(deps);
     expect(threads.sent).toEqual([]);
-    // Written during the summary, the questions are still offered.
-    expect((await shownOffer(deps, "thr_mate"))?.count ?? null).toBe(when === "before" ? 3 : null);
+    expect(await shownOffer(deps, "thr_mate")).toMatchObject({ count: 3 });
+    // The buttons then go as any do.
+    await captainWrote(deps);
+    expect(await shownOffer(deps, "thr_mate")).toBeNull();
   });
 
   it("asks nothing when the summary's turn was stopped, nor after a later turn", async () => {
@@ -306,6 +308,7 @@ describe("a catch-up asked for with --ask", () => {
     threads.setStatus("thr_mate", "idle");
     await askIfDue(deps);
     expect(threads.sent).toEqual([]);
+    expect(await shownOffer(deps, "thr_mate")).toMatchObject({ count: 3 });
   });
 
   it.each(["message", "answer"] as const)("shows the buttons when the log has a later %s the plugin never heard of", async (kind) => {

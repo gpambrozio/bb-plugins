@@ -245,10 +245,10 @@ export interface ThreadsPort {
   restAfter(id: string, at: number): Promise<Rest | null>;
   /**
    * What a person or a plugin said to the thread, messages and answers to its questions, newest first: those
-   * `accept` takes, at most `limit`, and none from before `since` (epoch milliseconds). A plugin's message that
-   * started the thread is left out.
+   * `accept` takes, at most `limit`, from `since` to `until` (epoch milliseconds). A plugin's message that started
+   * the thread is left out. Null when bb no longer has the thread.
    */
-  listWords(id: string, accept: (words: Words) => boolean, range: { limit: number; since?: number }): Promise<Words[]>;
+  listWords(id: string, accept: (words: Words) => boolean, range: { limit: number; since?: number; until?: number }): Promise<Words[] | null>;
   /**
    * Sends only if the thread can start a turn on it at once. `busy`: a turn was under way. `held`: bb would have
    * queued it, for a limit on running threads say, and it was taken back. Nothing is left waiting either way.
