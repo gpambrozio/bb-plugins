@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RpcContract } from "../shared/contract";
@@ -710,6 +711,162 @@ describe("the project filters", () => {
     await view.emitRealtime(DREAM_CHANGED, { at: 1 });
     expect(await screen.findByRole("button", { name: "Dry run pending (0)" })).toBeTruthy();
     expect(screen.getByText("No project matches dry run pending.")).toBeTruthy();
+  });
+
+  describe("when the page opens", () => {
+    const waitingOn = (...ids: string[]): Waiting => ({
+      hostId: "host_1",
+      reachable: true,
+      proposals: ids.map((projectId) => ({ projectId, projectName: projectId, stamp: "20261117T010000000Z", createdAt: 1 })),
+    });
+    const selected = () => screen.getAllByRole("button", { pressed: true }).map((button) => button.textContent).find((text) => /\(\d+\)$/.test(text ?? "") && !text?.startsWith("Projects"));
+    /** Moves the open page to another route, as bb does without mounting it anew. */
+    let goTo: (subPath: string) => void = () => {};
+    function RoutedPage(props: PluginNavPanelProps) {
+      const [subPath, setSubPath] = useState(props.subPath);
+      goTo = (next) => act(() => setSubPath(next));
+      return <DreamPage {...props} subPath={subPath} />;
+    }
+    const open = (waiting: () => Waiting | Promise<Waiting>, subPath = "") =>
+      renderSlot<PluginNavPanelProps, RpcContract>({ component: RoutedPage }, { subPath }, {
+        rpc: stubs({
+          overview: () => ({ ...overview, projects }),
+          history: () => [],
+          waiting,
+          proposal: () => ({ stamp: "20261117T010000000Z", createdAt: 1, summary: "A tidy-up.", changes: { added: [], changed: [], deleted: [] }, files: [], danglingLinks: [], target: "/memory" }),
+        }),
+      });
+    /** An answer given when the test says so. */
+    function later() {
+      let answer: (value: Waiting) => void = () => {};
+      let fail: (error: Error) => void = () => {};
+      const promise = new Promise<Waiting>((resolve, reject) => {
+        answer = resolve;
+        fail = reject;
+      });
+      return { promise, answer: (value: Waiting) => answer(value), fail: (error: Error) => fail(error) };
+    }
+
+    it("starts with the dry runs waiting", async () => {
+      open(() => waitingOn("p_off"));
+      expect(await screen.findByText("switched-off")).toBeTruthy();
+      expect(selected()).toBe("Dry run pending (1)");
+      expect(screen.queryByText("due-one")).toBeNull();
+    });
+
+    it("starts with all projects when none waits, and stays there when a dry run finishes", async () => {
+      let waiting = waitingOn();
+      const view = open(() => waiting);
+      expect(await screen.findByText("due-one")).toBeTruthy();
+      expect(selected()).toBe("All projects (3)");
+      waiting = waitingOn("p_off");
+      await view.emitRealtime(DREAM_CHANGED, { at: 1 });
+      expect(await screen.findByRole("button", { name: "Dry run pending (1)" })).toBeTruthy();
+      expect(selected()).toBe("All projects (3)");
+    });
+
+    it("shows no list until the waiting dry runs are known, not even from the last count", async () => {
+      // The last count, kept from an earlier visit, says none waits.
+      const before = open(() => waitingOn());
+      await screen.findByText("due-one");
+      before.unmount();
+
+      const asked = later();
+      open(() => asked.promise);
+      expect(await screen.findByRole("tab", { name: "Projects (3)" })).toBeTruthy();
+      await settle();
+      expect(screen.queryByText("due-one")).toBeNull();
+      expect(screen.queryByRole("group", { name: "Filter projects" })).toBeNull();
+      expect(screen.getByText("Loading…")).toBeTruthy();
+      asked.answer(waitingOn("p_off"));
+      expect(await screen.findByText("switched-off")).toBeTruthy();
+      expect(selected()).toBe("Dry run pending (1)");
+    });
+
+    it("still lists the projects when the waiting dry runs cannot be read", async () => {
+      const before = open(() => waitingOn());
+      await screen.findByText("due-one");
+      before.unmount();
+
+      const asked = later();
+      open(() => asked.promise);
+      await screen.findByRole("tab", { name: "Projects (3)" });
+      asked.fail(new Error("reloading"));
+      expect(await screen.findByText("due-one")).toBeTruthy();
+      expect(selected()).toBe("All projects (3)");
+    });
+
+    it("goes back to all projects once the last dry run it opened on is gone, and not before", async () => {
+      let waiting = waitingOn("p_off", "p_due");
+      const view = open(() => waiting);
+      expect(await screen.findByRole("button", { name: "Dry run pending (2)" })).toBeTruthy();
+      waiting = waitingOn("p_off");
+      await view.emitRealtime(DREAM_CHANGED, { at: 1 });
+      expect(await screen.findByRole("button", { name: "Dry run pending (1)" })).toBeTruthy();
+      expect(selected()).toBe("Dry run pending (1)");
+
+      waiting = waitingOn();
+      await view.emitRealtime(DREAM_CHANGED, { at: 2 });
+      expect(await screen.findByText("due-one")).toBeTruthy();
+      expect(selected()).toBe("All projects (3)");
+
+      // The page is still the same visit: another dry run does not take it back.
+      waiting = waitingOn("p_due");
+      await view.emitRealtime(DREAM_CHANGED, { at: 3 });
+      expect(await screen.findByRole("button", { name: "Dry run pending (1)" })).toBeTruthy();
+      expect(selected()).toBe("All projects (3)");
+    });
+
+    it("keeps the filter the owner picks, whatever waits later", async () => {
+      let waiting = waitingOn("p_off");
+      const view = open(() => waiting);
+      fireEvent.click(await screen.findByRole("button", { name: "With memory (2)" }));
+      waiting = waitingOn();
+      await view.emitRealtime(DREAM_CHANGED, { at: 1 });
+      expect(await screen.findByRole("button", { name: "Dry run pending (0)" })).toBeTruthy();
+      expect(selected()).toBe("With memory (2)");
+      waiting = waitingOn("p_off", "p_due");
+      await view.emitRealtime(DREAM_CHANGED, { at: 2 });
+      expect(await screen.findByRole("button", { name: "Dry run pending (2)" })).toBeTruthy();
+      expect(selected()).toBe("With memory (2)");
+    });
+
+    it("decides again when it is opened again", async () => {
+      const first = open(() => waitingOn("p_off"));
+      fireEvent.click(await screen.findByRole("button", { name: "All projects (3)" }));
+      first.unmount();
+      open(() => waitingOn("p_off"));
+      expect(await screen.findByText("switched-off")).toBeTruthy();
+      expect(selected()).toBe("Dry run pending (1)");
+    });
+
+    it("opens the dry run its route names, and decides when the list is first shown", async () => {
+      // None waits as the page opens on the route; one does by the time the owner goes back to the list.
+      let waiting = waitingOn();
+      const view = open(() => waiting, "p_off");
+      expect(await screen.findByText("A tidy-up.")).toBeTruthy();
+      expect(screen.queryByRole("group", { name: "Filter projects" })).toBeNull();
+      waiting = waitingOn("p_due");
+      await view.emitRealtime(DREAM_CHANGED, { at: 1 });
+      await settle();
+      goTo("");
+      expect(await screen.findByText("due-one")).toBeTruthy();
+      expect(selected()).toBe("Dry run pending (1)");
+    });
+
+    it("does not decide on a dry run that was just applied from its own view", async () => {
+      const asked = later();
+      const answers: Array<Waiting | Promise<Waiting>> = [waitingOn("p_off"), asked.promise];
+      const view = open(() => answers.shift() ?? waitingOn(), "p_off");
+      await screen.findByText("A tidy-up.");
+      await view.emitRealtime(DREAM_CHANGED, { at: 1 });
+      goTo("");
+      await settle();
+      expect(screen.queryByRole("group", { name: "Filter projects" })).toBeNull();
+      asked.answer(waitingOn());
+      expect(await screen.findByText("due-one")).toBeTruthy();
+      expect(selected()).toBe("All projects (3)");
+    });
   });
 });
 

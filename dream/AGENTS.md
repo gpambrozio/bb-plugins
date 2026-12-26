@@ -23,7 +23,7 @@ every plugin shares; this file covers what is specific to `dream`.
 | `server/tweak.ts`, `host/tweak-workspace.ts`, `app/tweak.ts` | The thread an owner opens to tweak a waiting dry run: how it is found again and what it is told, the folder it runs in, and the button. |
 | `shared/warnings.ts` | What a proposal warns about: one source for the view, the CLI and the tweak thread. Pure. |
 | `shared/gate.ts`, `shared/window.ts` | When a project is due, and the nightly window. Pure. |
-| `app/dream-page.tsx`, `app/proposal-view.tsx`, `app/settings-section.tsx` | The page, a dry run's proposal with its per-file Edit and Delete, and the machine and model choices. |
+| `app/dream-page.tsx`, `app/use-project-filter.ts`, `app/proposal-view.tsx`, `app/settings-section.tsx` | The page, the filter it starts with, a dry run's proposal with its per-file Edit and Delete, and the machine and model choices. |
 
 `npm test` runs everything. Generated files: `host/guard-source.ts` and `server/dream-skill.ts`; run
 `npm run embed` after changing `guard/guard.mjs` or `skills/dream/SKILL.md` (a test fails until you do).
@@ -437,6 +437,12 @@ of the plugin carries it on; `loop` calls `recover` every minute, which drives i
   is dropped, since Dream cannot apply that machine's dry runs. The page's *Dry run pending* filter
   reads the same list through `useWaiting` (one module cache), not the overview's `pendingProposal`, so
   its count is always the badge's.
+- **The page chooses its starting filter once per visit** (`app/use-project-filter.ts`): *Dry run pending*
+  when a listed project has a dry run waiting, else all projects. It chooses when the list can first be shown
+  (not while the route shows a dry run) and only once `useWaiting` is `settled`: the module cache can be out
+  of date, and starting from it would show the wrong list. Until then the page says "Loading…". After that
+  only two things change the filter: the owner, for good, or the last waiting dry run going away while the
+  page's own *Dry run pending* is on. Set it while rendering, not in an effect, or the other list flashes.
 - **Never dreamed means every session counts.** The last dream is the later of the lock's mtime (this
   plugin's dreams and native's) and `lastDreamAt` in the host state, which only an applied dry run (its
   start) or a real dream that did not fail sets, so a removed lock does not erase it. With neither, the

@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 
 import type { RpcContract } from "../shared/contract";
 import type { Overview, RunRecord } from "../shared/contract-types";
-import { FILTER_LABELS, matchesFilter, PROJECT_FILTERS, type ProjectFilter } from "../shared/filters";
+import { FILTER_LABELS, matchesFilter, PROJECT_FILTERS } from "../shared/filters";
 import { useWaiting } from "./waiting-badge";
 import { appliedText, changeText, when } from "../shared/format";
 import type { ProjectStatus } from "../shared/types";
@@ -23,6 +23,7 @@ import { openPluginSettings } from "./open-settings";
 import { ProposalView } from "./proposal-view";
 import { navigateToTweak, TWEAK_LABEL } from "./tweak";
 import { errorText, useDream } from "./use-dream";
+import { useProjectFilter } from "./use-project-filter";
 
 export const PANEL_PATH = "dream";
 
@@ -367,15 +368,19 @@ export function DreamPage({ subPath }: PluginNavPanelProps) {
   const navigate = useBbNavigate();
   const { overview, runs, loading, error, refresh } = useDream();
   const [view, setView] = useState<"projects" | "history">("projects");
-  const [filter, setFilter] = useState<ProjectFilter>("all");
   // The badge's own list of waiting dry runs, so "Dry run pending" counts what the badge counts.
-  const waitingList = useWaiting();
-  const waiting = useMemo(() => new Set((waitingList ?? []).map((proposal) => proposal.projectId)), [waitingList]);
+  const { proposals, settled } = useWaiting();
+  const waiting = useMemo(() => new Set((proposals ?? []).map((proposal) => proposal.projectId)), [proposals]);
   // The project whose dry run shows is in the route (`…/dream/<project id>`), not in state: opening a thread
   // beside the page mounts the page anew. It is not looked up in the overview, which can come back without
   // the project (the machine went offline) while the owner is editing a file.
   const viewing = subPath === "" ? null : { projectId: subPath, name: overview?.projects.find((status) => status.projectId === subPath)?.name ?? subPath };
-  const shown = overview ? overview.projects.filter((status) => matchesFilter(status, filter, waiting)) : [];
+  const listed = overview !== null && overview.projects.length > 0;
+  const [filter, setFilter] = useProjectFilter({
+    ready: viewing === null && settled,
+    pending: listed ? overview.projects.filter((status) => matchesFilter(status, "pending", waiting)).length : null,
+  });
+  const shown = overview && filter ? overview.projects.filter((status) => matchesFilter(status, filter, waiting)) : [];
   const busy = overview?.active !== null && overview?.active !== undefined;
 
   return (
@@ -412,7 +417,8 @@ export function DreamPage({ subPath }: PluginNavPanelProps) {
         {view === "projects" && overview && viewing ? (
           <ProposalView key={viewing.projectId} projectId={viewing.projectId} projectName={viewing.name} busy={busy} onClose={() => navigate.toPluginPanel(PANEL_PATH)} onChanged={refresh} />
         ) : null}
-        {view === "projects" && overview && !viewing ? (
+        {view === "projects" && listed && !viewing && filter === null ? <p className="px-4 py-6 text-sm text-muted-foreground">Loading…</p> : null}
+        {view === "projects" && overview && !viewing && !(listed && filter === null) ? (
           overview.projects.length > 0 ? (
             <>
               <div className="flex flex-wrap gap-1 border-b border-border px-4 py-2" role="group" aria-label="Filter projects">
@@ -436,7 +442,7 @@ export function DreamPage({ subPath }: PluginNavPanelProps) {
                   ))}
                 </ul>
               ) : (
-                <p className="px-4 py-6 text-sm text-muted-foreground">No project matches {FILTER_LABELS[filter].toLowerCase()}.</p>
+                <p className="px-4 py-6 text-sm text-muted-foreground">No project matches {FILTER_LABELS[filter ?? "all"].toLowerCase()}.</p>
               )}
             </>
           ) : (
