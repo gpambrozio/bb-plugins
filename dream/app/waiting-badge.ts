@@ -36,9 +36,17 @@ export function nextCount(last: Counted | null, answer: Waiting): Counted {
   return { hostId: answer.hostId, proposals: [] };
 }
 
-export function useWaiting(): WaitingProposal[] | null {
+export interface WaitingList {
+  /** The dry runs waiting, or null before the first answer. */
+  proposals: WaitingProposal[] | null;
+  /** Whether the newest question has been answered (or has failed): until then the list is the last one known. */
+  settled: boolean;
+}
+
+export function useWaiting(): WaitingList {
   const rpc = useRpc<RpcContract>();
   const [waiting, setWaiting] = useState<Counted | null>(cached);
+  const [answered, setAnswered] = useState(-1);
   const [asks, setAsks] = useState(0);
   const generation = useRef(0);
 
@@ -50,10 +58,12 @@ export function useWaiting(): WaitingProposal[] | null {
         if (mine !== generation.current) return;
         cached = nextCount(cached, value);
         setWaiting(cached);
+        setAnswered(asks);
       })
       .catch((error: unknown) => {
         // A plugin mid-reload: keep the count we have rather than clearing the badge.
         console.warn("[dream] could not count the waiting dry runs", error);
+        if (mine === generation.current) setAnswered(asks);
       });
   }, [rpc, asks]);
 
@@ -67,7 +77,7 @@ export function useWaiting(): WaitingProposal[] | null {
     wasConnected.current = connected;
   }, [connection]);
 
-  return waiting?.proposals ?? null;
+  return { proposals: waiting?.proposals ?? null, settled: answered === asks };
 }
 
 /** The badge for `waiting`: its count, the projects in the label, or null when none waits. */
@@ -79,5 +89,5 @@ export function waitingBadge(waiting: readonly WaitingProposal[] | null): Experi
 }
 
 export function useWaitingBadge(): ExperimentalBadge | null {
-  return waitingBadge(useWaiting());
+  return waitingBadge(useWaiting().proposals);
 }

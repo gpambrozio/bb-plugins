@@ -346,9 +346,11 @@ function writeHistory(bb, records) {
   execFileSync("sqlite3", [join(bb.cfg.data, "bb.db")], { input: `PRAGMA busy_timeout = 5000;\nBEGIN;\n${rows.join("\n")}\nCOMMIT;\n` });
 }
 
-/** Waits until the Dream page has read its projects. */
+/** Opens the Dream page, which starts on the waiting dry run, and shows every project. */
 async function openDream(shots, variant) {
   const page = await shots.page(variant, `/plugins/${PLUGIN}/dream`);
+  await page.getByRole("button", { name: "Dry run pending (1)", pressed: true }).waitFor();
+  await page.getByRole("button", { name: /^All projects/ }).click();
   await page.getByText("Acme Web", { exact: true }).first().waitFor();
   await page.getByText("Mobile App", { exact: true }).first().waitFor();
   return page;

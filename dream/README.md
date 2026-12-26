@@ -148,7 +148,9 @@ as bb does.
   memory folder, last dream, sessions since and why it is or is not due, with *Dream now*, *Dry run*,
   and *Apply* / *Discard* for a waiting dry run, filtered to all projects, those with or without memory,
   those the schedule would dream (*Dream eligible*), or those with a dry run waiting to be applied or
-  discarded (*Dry run pending*, the same list the badge counts); *View changes* on a waiting dry run shows each
+  discarded (*Dry run pending*, the same list the badge counts). The page opens on *Dry run pending* when a
+  dry run waits, and on all projects otherwise; once the last one is applied or discarded it goes back to all
+  projects, unless you picked a filter yourself. *View changes* on a waiting dry run shows each
   memory file it would add, change or delete as a diff against the memory now, with *Apply* and
   *Discard*, *Tweak in a thread*, and *Edit*, *Delete* and *Use the dream's version* on each file: the diff, the counts and the
   list of links left pointing at nothing then show what *Apply* will write; and the history of dreams

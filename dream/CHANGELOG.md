@@ -5,6 +5,15 @@ Notable changes to `dream`. The other plugins in this repository version separat
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.4.0
+
+### Changed
+
+- **The Dream page opens on the dry runs waiting for you.** When at least one waits to be applied or discarded,
+  the page starts with the *Dry run pending* filter selected; when none waits, it starts with all projects, as
+  before. Once you apply or discard the last one, it goes back to all projects. A filter you pick stays while
+  the page is open, and a dry run that finishes meanwhile does not change what you are looking at.
+
 ## 0.3.0
 
 ### Added
