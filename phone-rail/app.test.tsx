@@ -13,7 +13,9 @@ import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 
 import type { RpcContract } from "./shared/contract";
 import { LAYOUT_CHANGED_CHANNEL, type NavigationLayout } from "./shared/layout";
+import { SidebarNavigationItemDropdownMenu } from "./app/bb-rail/ItemMenus";
 import { CACHE_KEY, RETRY_DELAY_MS } from "./app/phone-layout";
+import { RailPreferencesProvider } from "./app/rail-preferences";
 
 const app = await loadPluginApp(() => import("./app"));
 const rail = app.experimentalSidebarNavigations.find((registration) => registration.id === "rail");
@@ -85,14 +87,20 @@ function server(initial: NavigationLayout | null, options: { holdReads?: boolean
   };
 }
 
-function renderRail(options: { compact: boolean; layout?: NavigationLayout | null; holdReads?: boolean }) {
+function renderRail(options: {
+  compact: boolean;
+  layout?: NavigationLayout | null;
+  holdReads?: boolean;
+  component?: typeof RowOptions;
+}) {
   const backend = server(options.layout ?? null, { holdReads: options.holdReads ?? false });
   const props: ExperimentalSidebarNavigationProps = {
     isCompactViewport: options.compact,
     placement: "rail",
     experimental_Original: () => null,
   };
-  const view = renderSlot<ExperimentalSidebarNavigationProps, RpcContract>(rail!, props, {
+  const registration = { ...rail!, component: options.component ?? rail!.component };
+  const view = renderSlot<ExperimentalSidebarNavigationProps, RpcContract>(registration, props, {
     rpc: backend.rpc,
     sidebarNavigation: { items: ITEMS, activeItemId: null, isHomeActive: true },
   });
@@ -116,10 +124,39 @@ function openMore() {
   fireEvent.pointerDown(more, { button: 0, ctrlKey: false, pointerType: "mouse" });
 }
 
+/** A row's options menu, which the forked file exports and the rail itself does not draw. */
+function RowOptions({ isCompactViewport }: ExperimentalSidebarNavigationProps) {
+  return (
+    <RailPreferencesProvider isCompactViewport={isCompactViewport}>
+      <SidebarNavigationItemDropdownMenu
+        item={DOCS}
+        surface="sidebar"
+        canOpenInSplit={false}
+        onOpenChange={() => {}}
+        trigger={<button type="button">Docs panel options</button>}
+      />
+    </RailPreferencesProvider>
+  );
+}
+
 beforeEach(() => window.localStorage.clear());
 afterEach(cleanup);
 
 describe("on a wide screen", () => {
+  it.each([
+    { name: "More", component: undefined },
+    { name: "Docs panel options", component: RowOptions },
+  ])("keeps the page interactive while $name is open", async ({ name, component }) => {
+    const { view } = renderRail({ compact: false, component });
+    await settled(view);
+
+    fireEvent.pointerDown(screen.getByRole("button", { name }), { button: 0, pointerType: "mouse" });
+    await screen.findByRole("menu");
+
+    expect.soft(getComputedStyle(document.body).pointerEvents).not.toBe("none");
+    expect(document.body.hasAttribute("data-scroll-locked")).toBe(false);
+  });
+
   it("draws bb's shared preferences, whatever the phone layout says", async () => {
     const { view } = renderRail({ compact: false, layout: PHONE });
     await settled(view);
