@@ -105,6 +105,16 @@ scout report that proposed this plugin.
   there it is still built from the sidebar row, and a thread the list lacks has none. Drop the old branch
   when `engines.bb` reaches 0.51. Tests stand in for an older bb by mocking `./bb-features`
   (`app/rail.test.tsx`, `app/editor.test.tsx`).
+- **Settings → Devices is offered only where bb shows it** (`devicesSettings` in `app/bb-features.ts`). bb
+  0.52 brought the section, behind its `serverRoutes` experiment ("Multiple server routes and device
+  sign-in"); asked for it while that is off, or on bb 0.51, bb silently opens General. bb tells a plugin
+  nothing about its sections, and bb 0.51 has the same experiment without the section, so the check is the
+  experiment (`experimental_useExperiment`, live, and in bb 0.49 too) plus `useSdk().experimental_access`, the SDK area the
+  section is built on, new in the same release. `canRun` greys such a button out in the rail; the editor
+  leaves Devices out of the list but keeps a saved one selected, named as not in this bb, with the reason, and
+  changes nothing until another page is picked. The next section bb adds fails `app/editor-model.test.ts` at
+  the re-pin: add it to `SETTINGS_SECTIONS` and `SETTINGS_SECTION_LABELS`, and to `isSectionAvailable`,
+  since the bbs before it lack it.
 - **Sidebar pages go through a sidebar-footer disclosure** (`app/sidebar-bridge.ts`,
   `app/sidebar-pages-disclosure.tsx`, registered in `app.tsx`). `experimental_useSidebarNavigation()`
   lists the sidebar's pages and activates one, but only inside bb's sidebar; outside it, it returns no
@@ -123,7 +133,9 @@ scout report that proposed this plugin.
   because bb renders under React's `StrictMode`, which unmounts and remounts once in development. The rail's
   unmount (Duo Rail unloading) cancels every waiting request. The sidebar fills its list in steps: bb's own
   pages first, then each plugin's page once that plugin's app has loaded (bb 0.51, the settings page loaded
-  cold: Terminals and Automations about 80 ms after bb's own). A page bb remembers from an earlier visit is
+  cold: Terminals and Automations about 80 ms after bb's own). From bb 0.52 Skills is one of the plugins'
+  pages too: it keeps its id, `__bb__/skills`, but comes from the bundled `bb--skills` and is gone while
+  that is off. A page bb remembers from an earlier visit is
   listed at once with `isLoading`, but a first visit has nothing remembered. So a `list()`, and an `open`'s
   "missing" verdict, wait until the pages have held still for `SETTLE_MS` (400 ms; badges and the active
   page do not count as a change); an `open` whose page is listed goes at once. A list still changing at the
@@ -139,7 +151,9 @@ scout report that proposed this plugin.
   never re-quoted, the exit status is printed inside an OSC sequence, and the wrapper then waits (`sleep
   120`) so the output can be read before bb drops the exited terminal. The app reads the output
   (`terminals.output`, `sinceSeq`), shows its last lines in a toast that replaces the "Running…" one (same
-  `id`), and always force-closes the terminal. In the dev bb,
+  `id`), and always force-closes the terminal. From bb 0.52.1 terminals are the bundled `bb--terminals`
+  plugin's: with it off, `terminals.create` fails and the notice carries bb's own words ("Terminals are off.
+  Turn on the Terminals plugin to use them."). In the dev bb,
   `bb settings cli-command install` links the launcher into the fake HOME only.
 - **The minute is kept on the server's machine, not by the page** (`wrap`). The terminal outlives the
   page, so a command that never ends (`bb plugin logs … -f`) would otherwise run on after the page

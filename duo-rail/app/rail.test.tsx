@@ -19,7 +19,7 @@ vi.mock("./bb-features", async (original) => {
   const actual = await original<typeof import("./bb-features")>();
   return {
     ...actual,
-    useBbFeatures: () => (bb.before051 ? { settings: false, threadRequests: false } : actual.useBbFeatures()),
+    useBbFeatures: () => (bb.before051 ? { settings: false, threadRequests: false, devicesSettings: false } : actual.useBbFeatures()),
     useThreadRequests: () => (bb.before051 ? null : actual.useThreadRequests()),
   };
 });
@@ -431,6 +431,25 @@ describe("bb's Settings and Archive (bb 0.51)", () => {
       { method: "experimental_toSettings", target: { section: "appearance" } },
       { method: "experimental_toSettings", target: undefined },
     ]);
+  });
+
+  it("opens bb's Devices settings while bb shows them, and greys the button and the menu item out while it does not", async () => {
+    const DEVICES = { id: "d", label: "Devices settings", icon: "Settings", action: { kind: "settings", section: "devices" } } as const;
+    const stored = layout([DEVICES, SETTINGS, { id: "m", label: "Menu", icon: "MoreHorizontal", action: { kind: "menu", items: [DEVICES] } }]);
+    const shown = await renderRail({ stored, experiments: ["serverRoutes"] });
+    fireEvent.click(screen.getByRole("button", { name: "Devices settings" }));
+    expect(shown.inspection.navigateCalls).toEqual([{ method: "experimental_toSettings", target: { section: "devices" } }]);
+    cleanup();
+
+    const hidden = await renderRail({ stored });
+    expect(screen.getByRole("button", { name: "Appearance settings" })).toHaveProperty("disabled", false);
+    const button = screen.getByRole("button", { name: "Devices settings" });
+    expect(button).toHaveProperty("disabled", true);
+    fireEvent.click(button);
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Menu" }), { button: 0, ctrlKey: false });
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    expect((await screen.findByRole("menuitem", { name: "Devices settings" })).getAttribute("aria-disabled")).toBe("true");
+    expect(hidden.inspection.navigateCalls).toEqual([]);
   });
 
   it("archives the thread in view through bb's own Archive flow", async () => {

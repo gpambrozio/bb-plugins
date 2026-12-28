@@ -49,9 +49,11 @@ aside: [screenshot](docs/screenshots/cover-drawer-open.png). With a thread's sid
 ## What you need
 
 bb 0.49 or later, and an iPhone Duo with bb's iOS app. The Settings and Archive thread buttons need bb
-0.51: on an older bb the editor does not offer them, and a button that has one shows greyed out. No account, service or API key. A button that
+0.51: on an older bb the editor does not offer them, and a button that has one shows greyed out. The same goes
+for a button that opens bb's **Devices** settings, which bb shows from 0.52 on while "Multiple server routes and
+device sign-in" is on in its Settings → Experiments. No account, service or API key. A button that
 runs a `bb` command also needs bb's command-line tool on the bb server's machine (bb's Settings → General
-→ Command line).
+→ Command line) and, from bb 0.52.1, bb's own Terminals plugin left on.
 
 ## Install
 
@@ -95,7 +97,7 @@ A button can:
 | Recent threads | A menu of your most recent threads (1 to 10). |
 | Open a thread | One thread you pick. |
 | Open a project | One project you pick. |
-| Open bb's Settings | bb's Settings at the section you pick (General, Appearance, Machines, Plugins, …), or Duo Rail's own settings, where these buttons are set. Needs bb 0.51. |
+| Open bb's Settings | bb's Settings at the section you pick (General, Appearance, Machines, Devices, Plugins, …), or Duo Rail's own settings, where these buttons are set. Needs bb 0.51; Devices needs bb 0.52 with device sign-in on. |
 | Archive the open thread | Archives the thread you are looking at, the way bb's thread menu does: bb asks first when its settings say to, and offers Undo. Greyed out where no thread is open. Needs bb 0.51. |
 | Open a sidebar page | A page from bb's sidebar: another plugin's, such as Terminals, or bb's own, such as Search threads, Skills or Automations. The editor lists the pages your sidebar has, and a new button is named after the page. If the page is gone when you press the button (its plugin removed or turned off), the button says so in a notice and stays where you are. |
 | Thread menu action | An action from bb's thread menu, bb's own (Pin, Mark as read, Archive, Copy link, …) or another plugin's, on the thread you are looking at, even one bb's sidebar does not list, such as a side chat (on bb 0.51; earlier, only threads the sidebar lists). Greyed out where no thread is open. An action with choices opens them as a menu. |

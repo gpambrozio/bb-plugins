@@ -16,8 +16,8 @@
 // comes in `BRIDGE_TIMEOUT_MS`, the request fails and the disclosure is closed again, so a footer bb draws
 // later does not open it for a request that has given up.
 //
-// The sidebar fills its list in steps: bb's own pages come first, and each plugin's page joins it when that
-// plugin's app has loaded (bb 0.51, a page loaded cold: Terminals came about 80 ms after bb's own). A page
+// The sidebar fills its list in steps: bb's own pages come first, and each plugin's page (from bb 0.52,
+// Skills too: a bundled plugin's) joins it when that plugin's app has loaded (bb 0.51, a page loaded cold: Terminals came about 80 ms after bb's own). A page
 // bb remembers from an earlier visit is listed at once, loading, but on a first visit there is nothing to
 // remember. So the bridge treats the list as complete only once it has held still for `SETTLE_MS`: a list
 // waits for that, and so does saying a page is missing. Opening a page that is there needs no wait.

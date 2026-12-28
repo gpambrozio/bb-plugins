@@ -279,7 +279,9 @@ What a port only learns by running it:
   its bb 0.48.1 protocol). `start: { mode: "command" }` runs `$SHELL -lc <command>` and the terminal ends
   with it; `openTerminal` refuses an exited terminal and `terminals.list` leaves exited ones out, so a
   quick command is gone before it can be shown. `mode: "argv"` with a wrapper that waits keeps it
-  (`project-actions/server/command.ts`).
+  (`project-actions/server/command.ts`). From bb 0.52.1 terminals are a bundled plugin (`bb--terminals`, no
+  sidebar page) the user can turn off; `create` then fails with "HTTP 501: Terminals are off. Turn on the
+  Terminals plugin to use them.", so show that error.
 - **A `threads.get` row is not a `threads.list` row.** Only list rows carry `queuedWork`,
   `hasPendingInteraction` and the `activity` counts; a get row has `queuedMessageCount` and
   `activeBackgroundAgentCount` instead, and neither says whether an interaction is pending (read
@@ -612,9 +614,11 @@ registered with `app.experimental_sidebarFooter.register({ kind: "disclosure", â
 sidebar while open, and the controller it returns opens it from an overlay or a settings section: with
 the phone drawer closed, the wide sidebar collapsed, or the item hidden from the footer (bb 0.50.1). Its
 component reads the items, activates one and dismisses itself (`duo-rail/app/sidebar-bridge.ts`). The items
-fill in steps: bb's own come at once, and a plugin's page only once that plugin's app has loaded (a page
-remembered from an earlier visit is listed meanwhile with `isLoading`, but a first visit has none). So the
-first non-empty list can lack every plugin page: wait for it to hold still (bb 0.51, #164).
+fill in steps: bb's own (New thread, Search threads, Plugins) come at once, and a plugin's page only once that
+plugin's app has loaded (a page remembered from an earlier visit is listed meanwhile with `isLoading`, but a
+first visit has none). Skills (from bb 0.52) and Automations are pages of bb's bundled plugins, so they come
+with the plugins' pages, under `__bb__/â€¦` ids, and are gone while their plugin is off. So the first non-empty
+list can lack every plugin page: wait for it to hold still (bb 0.51, #164).
 
 **A tab can carry a live status** (bb 0.52.1, SDK 0.6.343): an action tab's `usePresentation` hook returns
 `{ title?, status?, icon? }`, and bb draws "Title (status)" in the tab strip. bb 0.51 ignores the field. bb

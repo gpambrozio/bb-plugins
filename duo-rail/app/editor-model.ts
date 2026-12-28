@@ -63,6 +63,16 @@ export function isAvailable(kind: ActionKind, features: BbFeatures): boolean {
   return needs === undefined || features[needs];
 }
 
+/** Whether this bb shows this settings section (null is Duo Rail's own page, which every bb has). */
+export function isSectionAvailable(section: SettingsSection | null, features: BbFeatures): boolean {
+  return section !== "devices" || features.devicesSettings;
+}
+
+/** Whether this bb can run this very action: one of its kind, at a settings section it shows. */
+export function canRun(action: RailAction, features: BbFeatures): boolean {
+  return isAvailable(action.kind, features) && (action.kind !== "settings" || isSectionAvailable(action.section, features));
+}
+
 /** What the settings picker calls each of bb's sections. */
 export const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
   "ai-services": "AI services",
@@ -70,6 +80,7 @@ export const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
   archived: "Archived threads",
   browser: "Browser",
   community: "Community",
+  devices: "Devices",
   "environment-variables": "Environment variables",
   experiments: "Experiments",
   files: "Files",

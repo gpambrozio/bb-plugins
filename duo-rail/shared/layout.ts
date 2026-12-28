@@ -35,7 +35,8 @@ const icon = z.string().min(1).max(64);
 
 /**
  * bb's settings sections, as `/settings/<section>` names them (the SDK's `ExperimentalSettingsSection`, bb
- * 0.51; app/editor-model.test.ts checks the two agree). A settings button opens one, or Duo Rail's own page.
+ * 0.52.1; app/editor-model.test.ts checks the two agree). A settings button opens one, or Duo Rail's own page.
+ * Not every bb Duo Rail runs on has them all: see `isSectionAvailable` in app/editor-model.ts.
  */
 export const SETTINGS_SECTIONS = [
   "ai-services",
@@ -43,6 +44,7 @@ export const SETTINGS_SECTIONS = [
   "archived",
   "browser",
   "community",
+  "devices",
   "environment-variables",
   "experiments",
   "files",
