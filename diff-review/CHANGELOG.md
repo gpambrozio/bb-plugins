@@ -5,6 +5,21 @@ Notable changes to `diff-review`. The other plugins in this repository version s
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.7.0
+
+### Added
+
+- **The Review tab says how many comments are open.** On bb 0.52.1, the tab reads **Review (3 open)**
+  while its thread's workspace has open review comments, also while another tab is showing, and plain
+  **Review** when there are none. The number changes as comments are added, resolved, dismissed or
+  reopened. bb shows it in wide windows; on a phone its tab bar has only the tab's name, and the line
+  above the message box keeps the count. Older bb keep the plain name.
+
+### Fixed
+
+- Diff Review installs on bb 0.48.0 again; 0.6.0 and 0.6.1 needed 0.48.1.
+- Switching threads no longer shows the previous thread's comment count for a moment.
+
 ## 0.6.1
 
 ### Fixed

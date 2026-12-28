@@ -9,7 +9,7 @@ import { registerReviewHeader } from "./app/header-action";
 import { ReviewPanel } from "./app/review-panel";
 import { OpenReviewOverlay } from "./app/open-overlay";
 import { REVIEWS_PATH, ReviewsPage, ReviewsSidebar, useReviewsBadge, useReviewsPageTitle } from "./app/reviews-page";
-import { contextPanel, openReviewTab, REVIEW_TAB } from "./app/tab";
+import { contextPanel, openReviewTab, REVIEW_TAB, useReviewTabPresentation } from "./app/tab";
 import { registerReviewContext } from "./app/thread-context";
 import { ReviewInfoRow } from "./app/thread-info";
 
@@ -21,6 +21,7 @@ export default definePluginApp((app) => {
     tooltip: "Review this thread's changes",
     layout: "flush",
     component: ReviewPanel,
+    usePresentation: useReviewTabPresentation,
   });
 
   // A Review button of its own in the thread's header (`app/header-action.tsx`).

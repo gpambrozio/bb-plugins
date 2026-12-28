@@ -1,7 +1,8 @@
 // Shot list for Diff Review's Review item in a thread's context, and a thread working across two
 // repositories: the thread context card's Review row with its open comments, the Review tab it opens
-// with the files grouped by repository, and the segment above the composer where no card fits. Run
-// with `npm run shots -- diff-review` in tools/shots; it writes into diff-review/docs/screenshots/.
+// with the files grouped by repository, the segment above the composer where no card fits, and the
+// tab's own open count. Run with `npm run shots -- diff-review` in tools/shots; it writes into
+// diff-review/docs/screenshots/.
 //
 // The thread runs in the project's own checkout (not a worktree), so the extra folder's repository is
 // labelled `../acme-shared`, as bb's Changes panel labels it. Its changes and the review comments are
@@ -153,6 +154,26 @@ export async function shoot({ bb, shots, VARIANTS }) {
       await page.setViewportSize({ width: 1100, height: WIDE.height });
       await page.getByRole("button", { name: /open of 2 comment threads/ }).first().waitFor({ timeout: 20_000 });
       await page.waitForTimeout(2500);
+    },
+    { formats: ["gif"] },
+  );
+
+  // The tab's own count (bb 0.52.1), last because it resolves the seeded comments.
+  await shots.video(
+    "review-tab-count",
+    { ...VARIANTS.desktopLight, name: "tab-count" },
+    async (page) => {
+      await page.goto(new URL(`/threads/${id}`, page.url()).href, { waitUntil: "networkidle" });
+      await page.getByRole("button", { name: /open of 2 comment threads/ }).first().click();
+      const tab = (text) => page.getByRole("button", { name: text, exact: true }).first();
+      await tab("Review (2 open)").or(tab("Review(2 open)")).first().waitFor({ timeout: 20_000 });
+      await page.waitForTimeout(2500);
+      for (const left of ["1 open", null]) {
+        await page.getByRole("button", { name: "Resolve", exact: true }).first().click();
+        if (left !== null) await page.getByText(`(${left})`, { exact: true }).first().waitFor({ timeout: 20_000 });
+        else await page.getByText(/^\(\d+ open\)$/).first().waitFor({ state: "hidden", timeout: 20_000 });
+        await page.waitForTimeout(2500);
+      }
     },
     { formats: ["gif"] },
   );

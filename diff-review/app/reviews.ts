@@ -1,7 +1,8 @@
 /**
- * The reviews across projects and their counts, for the Reviews page, its sidebar badge and a
- * thread's Info row, and the ones no live thread can open, which the page offers to delete. Each re-reads when any review's threads change (`REVIEWS_CHANNEL`) and when the
- * realtime link comes back, since signals sent while it was down are lost.
+ * The reviews across projects and their counts, for the Reviews page, its sidebar badge, a thread's
+ * Info row and context, and the Review tab's status, and the ones no live thread can open, which the
+ * page offers to delete. Each re-reads when any review's threads change (`REVIEWS_CHANNEL`) and when
+ * the realtime link comes back, since signals sent while it was down are lost.
  */
 import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -13,28 +14,29 @@ export { parseReviewSubPath, reviewSubPath } from "../shared/routes";
 
 /**
  * Runs `read` now, on every review change and on a reconnect; the latest answer wins. A new `key`
- * (what `read` asks about) drops the previous answer and reads again.
+ * (what `read` asks about) reads again, and an answer shows only under the key it was asked for: from
+ * the first render of a new key, the previous one's is gone.
  */
 function useLiveRead<T>(read: () => Promise<T>, channel: string, key = ""): { data: T | undefined; error: string | null } {
-  const [state, setState] = useState<{ data: T | undefined; error: string | null }>({ data: undefined, error: null });
+  const [state, setState] = useState<{ key: string; data: T | undefined; error: string | null }>({ key, data: undefined, error: null });
   const generation = useRef(0);
-  const readRef = useRef(read);
-  readRef.current = read;
+  const latest = useRef({ read, key });
+  latest.current = { read, key };
   const refresh = useCallback(() => {
     const mine = ++generation.current;
-    readRef.current().then(
-      (data) => mine === generation.current && setState({ data, error: null }),
-      (error: unknown) => mine === generation.current && setState((previous) => ({ data: previous.data, error: error instanceof Error ? error.message : String(error) })),
+    const asked = latest.current;
+    asked.read().then(
+      (data) => mine === generation.current && setState({ key: asked.key, data, error: null }),
+      (error: unknown) =>
+        mine === generation.current &&
+        setState((previous) => ({
+          key: asked.key,
+          data: previous.key === asked.key ? previous.data : undefined,
+          error: error instanceof Error ? error.message : String(error),
+        })),
     );
   }, []);
-  const shownKey = useRef(key);
-  useEffect(() => {
-    if (shownKey.current !== key) {
-      shownKey.current = key;
-      setState({ data: undefined, error: null });
-    }
-    refresh();
-  }, [refresh, channel, key]);
+  useEffect(() => refresh(), [refresh, channel, key]);
   useRealtime(channel, () => refresh());
   const connection = useRealtimeConnectionState();
   const last = useRef(connection);
@@ -42,7 +44,7 @@ function useLiveRead<T>(read: () => Promise<T>, channel: string, key = ""): { da
     if (connection === "connected" && last.current !== "connected") refresh();
     last.current = connection;
   }, [connection, refresh]);
-  return state;
+  return state.key === key ? state : { data: undefined, error: null };
 }
 
 export function useReviews() {
@@ -60,6 +62,11 @@ export function useOrphanReviews() {
 export function useReviewCounts(environmentId: string | null) {
   const rpc = useRpc<RpcContract>();
   return useLiveRead(() => rpc.call("reviewCounts", environmentId === null ? {} : { environmentId }), REVIEWS_CHANNEL, environmentId ?? "");
+}
+
+/** How many comment threads are open, as the thread context card's row and the Review tab say it. */
+export function openLabel(open: number): string {
+  return `${open} open`;
 }
 
 /** Whether a listed review is the one a subPath names. */

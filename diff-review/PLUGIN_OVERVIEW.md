@@ -28,7 +28,7 @@ and answers each one. It is diffity's review loop on your own working tree, insi
   with GitHub's own Viewed marks, and submit your comments as one review with the verdict you pick.
 - A Reviews page listing every review with comments across projects, with the open count on its
   sidebar entry, and the count in each thread's Info tab and, on bb 0.51, in the thread's context
-  card or above its message box, one click from the Review tab.
+  card or above its message box, one click from the Review tab. On bb 0.52.1, the tab itself shows it.
 - On bb 0.51, a thread working in several repositories (a project's extra folders) reviews them all,
   grouped by repository.
 - Ignore patterns for lockfiles and generated files, in the plugin's settings and in the workspace's

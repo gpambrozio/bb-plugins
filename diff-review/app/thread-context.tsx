@@ -13,8 +13,8 @@
  * keep the Info row only. The slots are experimental, so each is looked up before it is called: a bb
  * without one loses the item, never the plugin's whole app.
  */
+import * as pluginApp from "@get-bb/plugin-sdk/app";
 import {
-  experimental_ThreadContextCardRow as ThreadContextCardRow,
   experimental_THREAD_INFO_ROW_GROUPS,
   experimental_useAppPanel,
   type ExperimentalThreadContextCardProps,
@@ -25,9 +25,16 @@ import {
 
 import { Icon } from "@/components/ui/icon";
 
-import { useReviewCounts } from "./reviews";
+import { openLabel, useReviewCounts } from "./reviews";
 import { openReviewTab } from "./tab";
 import { countsSentence } from "./thread-info";
+
+/**
+ * bb's card row. Read off the module, not imported by name: bb 0.48.0 has no such export, and a named
+ * import of it fails the whole plugin's build there. It is undefined only where the card's slots are
+ * missing too, so nothing draws it.
+ */
+const ThreadContextCardRow = pluginApp.experimental_ThreadContextCardRow;
 
 const OPEN_HINT = "Open the Review tab";
 
@@ -40,7 +47,7 @@ export function ReviewContextCardRow({ environment }: ExperimentalThreadContextC
     <ThreadContextCardRow
       icon="FileDiff"
       label="Review"
-      trailing={data.open === 0 ? "all closed" : `${data.open} open`}
+      trailing={data.open === 0 ? "all closed" : openLabel(data.open)}
       title={`${countsSentence(data)}. ${OPEN_HINT}.`}
       onClick={() => {
         openReviewTab(panel);
