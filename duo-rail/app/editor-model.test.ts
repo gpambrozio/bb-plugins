@@ -9,6 +9,7 @@ import {
   isKnownIcon,
   matchIcons,
   ACTION_CHOICES,
+  canRun,
   isAvailable,
   offeredChoices,
   SETTINGS_SECTION_LABELS,
@@ -76,8 +77,9 @@ describe("the action picker", () => {
 });
 
 describe("what this bb can run", () => {
-  const before051 = { settings: false, threadRequests: false };
-  const on051 = { settings: true, threadRequests: true };
+  const before051 = { settings: false, threadRequests: false, devicesSettings: false };
+  const on051 = { settings: true, threadRequests: true, devicesSettings: false };
+  const on052 = { ...on051, devicesSettings: true };
 
   it("offers Settings and Archive thread only on a bb that has them (0.51)", () => {
     expect(offeredChoices(ACTION_CHOICES, on051, "back")).toEqual(ACTION_CHOICES);
@@ -89,8 +91,18 @@ describe("what this bb can run", () => {
   it("keeps offering an entry's own kind on a bb that lacks it, so the picker still says what it does", () => {
     expect(offeredChoices(ACTION_CHOICES, before051, "settings").map((choice) => choice.kind)).toContain("settings");
     expect(isAvailable("settings", before051)).toBe(false);
-    expect(isAvailable("archiveThread", { settings: true, threadRequests: false })).toBe(false);
+    expect(isAvailable("archiveThread", { ...on051, threadRequests: false })).toBe(false);
     expect(isAvailable("back", before051)).toBe(true);
+  });
+
+  it("can run a Devices settings button only on a bb that shows that section, and the other pages on any with Settings", () => {
+    expect(canRun({ kind: "settings", section: "devices" }, on052)).toBe(true);
+    expect(canRun({ kind: "settings", section: "devices" }, on051)).toBe(false);
+    for (const section of [...SETTINGS_SECTIONS.filter((id) => id !== "devices"), null]) {
+      expect(canRun({ kind: "settings", section }, on051)).toBe(true);
+      expect(canRun({ kind: "settings", section }, before051)).toBe(false);
+    }
+    expect(canRun({ kind: "back" }, before051)).toBe(true);
   });
 
   it("names every one of bb's settings sections, and no other", () => {

@@ -10,7 +10,8 @@
 // layout saved in the Buttons editor reaches the rail, with a thread-menu action and a `bb` command
 // that run, and buttons that open sidebar pages (Terminals, installed from this repository, and bb's
 // Search) through Duo Rail's item in bb's sidebar footer, hidden or not, and bb 0.51's Settings and Archive
-// thread buttons (bb's Settings at a section, and bb's own Archive with its Undo).
+// thread buttons (bb's Settings at a section, and bb's own Archive with its Undo), and bb 0.52's Devices
+// settings, offered and opened only while bb's device sign-in experiment is on.
 
 /** The folded Duo's cover screen, in CSS px (= pt in bb's web view). */
 const COVER = { width: 466, height: 678 };
@@ -112,7 +113,7 @@ const railLabels = (page) => page.getByTestId("duo-rail").locator("button").eval
 /** The debug readout's switch (off by default). Set off for the stills, on for the debug ones. */
 const showDebug = (bb, on) => bb.cli(["plugin", "config", "duo-rail", "set", "showDebugNumbers", String(on)]);
 
-export async function shoot({ bb, shots, VARIANTS }) {
+export async function shoot({ bb, seed, shots, VARIANTS }) {
   showDebug(bb, false);
   // Desktop: never.
   {
@@ -530,7 +531,8 @@ export async function shoot({ bb, shots, VARIANTS }) {
     const box = row.getByRole("combobox", { name: "Command, after bb" });
     await box.focus();
     const list = row.getByRole("listbox", { name: "bb commands" });
-    await list.getByRole("option", { name: /^bb thread list/ }).waitFor({ timeout: 30_000 });
+    // The listing runs bb a few dozen times, and Duo Rail itself gives it a minute: a busy Mac needs more than 30 s.
+    await list.getByRole("option", { name: /^bb thread list/ }).waitFor({ timeout: 75_000 });
     const all = await list.getByRole("option").count();
     check(all > 100, `the command list holds every command, not one (${all})`);
     check((await list.getByRole("option", { name: /^bb automation list/ }).count()) === 1, "it lists a plugin's subcommands (bb automation list)");
@@ -730,6 +732,35 @@ export async function shoot({ bb, shots, VARIANTS }) {
     await editor.getByRole("button", { name: "Save" }).click();
     await editor.getByText("Saved.", { exact: false }).waitFor();
     await shots.closePage(page);
+  }
+  // bb 0.52: Settings → Devices, which bb shows only while its device sign-in experiment is on. The layout
+  // saved above is put back afterwards.
+  {
+    const { layout } = seed.rpc("duo-rail", "layout.get");
+    const deviceSignIn = (on) => bb.cli(["settings", "experiment", "serverRoutes", String(on)]);
+    deviceSignIn(true);
+    const editorPage = await shots.page(VARIANTS.desktopLight, "/settings/plugins/duo-rail");
+    const editor = editorPage.getByTestId("duo-rail-editor");
+    await editor.waitFor();
+    await editor.getByRole("button", { name: "Edit Appearance settings" }).click();
+    await editor.getByLabel("Settings page").selectOption({ label: "Devices" });
+    await editor.getByRole("button", { name: "Save" }).click();
+    await editor.getByText("Saved.", { exact: false }).waitFor();
+
+    const page = await shots.page({ ...VARIANTS.phoneLight, viewport: COVER }, threadPath());
+    await withInsets(page, DUO_RIGHT);
+    const button = page.getByTestId("duo-rail").getByRole("button", { name: "Devices settings" });
+    await button.click();
+    await page.waitForURL(/\/settings\/devices/);
+    check(true, "a Devices settings button, picked in the editor, opens bb's Devices settings");
+    deviceSignIn(false);
+    await page.locator('[aria-label="Devices settings"]:disabled').waitFor();
+    check(true, "it greys out as soon as bb's device sign-in is turned off");
+    const offered = await editor.getByLabel("Settings page").locator("option").allTextContents();
+    check(offered.includes("Devices (not in this bb's Settings)") && !offered.includes("Devices"), "the editor then keeps the saved page, named as not in this bb");
+    await shots.closePage(page);
+    await shots.closePage(editorPage);
+    seed.rpc("duo-rail", "layout.set", { layout });
   }
   {
     const page = await shots.page({ ...VARIANTS.phoneLight, viewport: COVER }, threadPath());

@@ -30,6 +30,7 @@ import {
   type LeafAction,
   type MenuItem,
   type RailButton,
+  type SettingsSection,
 } from "../shared/layout";
 import type { RpcContract } from "../shared/contract";
 import {
@@ -42,6 +43,7 @@ import {
   iconOptions,
   isAvailable,
   isKnownIcon,
+  isSectionAvailable,
   matchIcons,
   MENU_ITEM_CHOICES,
   moveAt,
@@ -283,6 +285,35 @@ function SidebarPageField({ pageId, sidebar, onChange }: { pageId: string; sideb
 /** bb's settings sections, by name. */
 const SETTINGS_OPTIONS = SETTINGS_SECTIONS.map((section) => ({ value: section, label: SETTINGS_SECTION_LABELS[section] })).sort((a, b) => a.label.localeCompare(b.label));
 
+/** A settings button's page: the sections this bb shows, and a saved one it does not, named as such. */
+function SettingsPageField({ section, onChange }: { section: SettingsSection | null; onChange(section: SettingsSection | null): void }) {
+  const features = useBbFeatures();
+  const available = isSectionAvailable(section, features);
+  return (
+    <div className="flex flex-col gap-1">
+      <Field label="Settings page" hint="Opens bb's Settings at this section, or Duo Rail's own settings, where these buttons are set.">
+        {(id) => (
+          <PickOne
+            id={id}
+            value={section ?? ""}
+            options={SETTINGS_OPTIONS.filter((option) => isSectionAvailable(option.value, features))}
+            missing={section === null ? "" : `${SETTINGS_SECTION_LABELS[section]} (not in this bb's Settings)`}
+            none="Duo Rail's settings"
+            onChange={(value) => onChange(value === "" ? null : (value as SettingsSection))}
+          />
+        )}
+      </Field>
+      {/* On a bb before 0.51 the whole action is unavailable, and the entry says so itself. */}
+      {!available && features.settings && (
+        <p role="alert" className="text-xs text-destructive">
+          This bb does not show its Devices settings: they need bb 0.52 or newer, with "Multiple server routes and device sign-in" on in bb's Settings → Experiments. The button shows greyed out
+          until then.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function ActionFields({ action, choices, onChange }: { action: LeafAction; choices: Choices; onChange(action: LeafAction): void }) {
   const projectOptions = choices.projects.map((project) => ({ value: project.id, label: project.name }));
   switch (action.kind) {
@@ -356,20 +387,7 @@ function ActionFields({ action, choices, onChange }: { action: LeafAction; choic
         </Field>
       );
     case "settings":
-      return (
-        <Field label="Settings page" hint="Opens bb's Settings at this section, or Duo Rail's own settings, where these buttons are set.">
-          {(id) => (
-            <PickOne
-              id={id}
-              value={action.section ?? ""}
-              options={SETTINGS_OPTIONS}
-              missing={action.section ?? ""}
-              none="Duo Rail's settings"
-              onChange={(value) => onChange({ ...action, section: value === "" ? null : (value as typeof action.section) })}
-            />
-          )}
-        </Field>
-      );
+      return <SettingsPageField section={action.section} onChange={(section) => onChange({ ...action, section })} />;
     case "archiveThread":
       return (
         <p className="text-xs text-muted-foreground">

@@ -16,7 +16,7 @@ vi.mock("./bb-features", async (original) => {
   const actual = await original<typeof import("./bb-features")>();
   return {
     ...actual,
-    useBbFeatures: () => (bb.before051 ? { settings: false, threadRequests: false } : actual.useBbFeatures()),
+    useBbFeatures: () => (bb.before051 ? { settings: false, threadRequests: false, devicesSettings: false } : actual.useBbFeatures()),
     useThreadRequests: () => (bb.before051 ? null : actual.useThreadRequests()),
   };
 });
@@ -94,7 +94,7 @@ async function drawFooterDisclosure(items = SIDEBAR_PAGES) {
 
 
 /** Renders the Buttons section over a fake server store that starts with `stored` (the default when omitted). */
-async function renderEditor(stored: { layout: Layout; problem?: string } = { layout: defaultLayout() }) {
+async function renderEditor(stored: { layout: Layout; problem?: string } = { layout: defaultLayout() }, { experiments = [] }: { experiments?: readonly string[] } = {}) {
   let server = { layout: stored.layout, problem: stored.problem ?? null };
   const layoutSet = vi.fn((input: unknown) => {
     const { layout } = input as { layout: Layout };
@@ -106,6 +106,7 @@ async function renderEditor(stored: { layout: Layout; problem?: string } = { lay
   if (section === undefined) throw new Error("no Buttons settings section");
   const slot = await renderSlot(section, {}, {
     pluginId: "duo-rail",
+    experiments,
     experimental_rpcContract: rpcContract,
     rpc: { "layout.get": () => server, "layout.set": layoutSet },
     sdk: {
@@ -210,6 +211,35 @@ describe("the button editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => expect(layoutSet).toHaveBeenCalledOnce());
     expect(saved(layoutSet).folded.buttons.at(-1)).toEqual({ id: "newThread", label: "Machines settings", icon: "Settings", action: { kind: "settings", section: "machines" } });
+  });
+
+  it("offers bb's Devices settings while bb shows them", async () => {
+    const { layoutSet } = await renderEditor(undefined, { experiments: ["serverRoutes"] });
+    fireEvent.click(screen.getByRole("button", { name: "Add button" }));
+    const row = screen.getAllByRole("listitem", { name: "New thread" }).at(-1) as HTMLElement;
+    fireEvent.change(within(row).getByLabelText("Action"), { target: { value: "settings" } });
+    fireEvent.change(within(row).getByLabelText("Settings page"), { target: { value: "devices" } });
+    expect((within(row).getByLabelText("Name") as HTMLInputElement).value).toBe("Devices settings");
+    expect(within(row).queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(layoutSet).toHaveBeenCalledOnce());
+    expect(saved(layoutSet).folded.buttons.at(-1)).toEqual({ id: "newThread", label: "Devices settings", icon: "Settings", action: { kind: "settings", section: "devices" } });
+  });
+
+  it("does not offer Devices on a bb without it, but keeps a saved one, named as such, until another is picked", async () => {
+    const layout = defaultLayout();
+    layout.folded.buttons = [{ id: "d", label: "Devices settings", icon: "Settings", action: { kind: "settings", section: "devices" } }];
+    const { layoutSet } = await renderEditor({ layout });
+    fireEvent.click(screen.getByRole("button", { name: "Edit Devices settings" }));
+    const row = screen.getByRole("listitem", { name: "Devices settings" });
+    const pick = within(row).getByLabelText("Settings page") as HTMLSelectElement;
+    expect(pick.value).toBe("devices");
+    expect(pick.selectedOptions[0]?.textContent).toBe("Devices (not in this bb's Settings)");
+    expect(within(row).getByRole("alert").textContent).toMatch(/need bb 0\.52 or newer/);
+    expect(layoutSet).not.toHaveBeenCalled();
+    fireEvent.change(pick, { target: { value: "machines" } });
+    expect(Array.from(pick.options).map((option) => option.value)).not.toContain("devices");
+    expect(within(row).queryByRole("alert")).toBeNull();
   });
 
   it("offers Archive thread, for the thread in view", async () => {

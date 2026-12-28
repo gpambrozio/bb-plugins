@@ -35,7 +35,7 @@ import { cancelBbRuns, runBbCommand } from "./bb-command";
 import { useBbFeatures, useThreadRequests } from "./bb-features";
 import { useCovered } from "./covered";
 import { DebugReadout } from "./debug";
-import { isAvailable } from "./editor-model";
+import { canRun } from "./editor-model";
 import { PROBE_STYLE, useViewport } from "./insets";
 import { openThreadTarget, type ThreadTarget } from "./open-thread";
 import { recentThreads } from "./recent";
@@ -227,8 +227,8 @@ function MenuRows({ items }: { items: readonly MenuItem[] }) {
         const separated = index > 0 && (isSection(item) || isSection(items[index - 1] as MenuItem));
         let row: ReactNode;
         const { action } = item;
-        // A kind this bb cannot run (a layout saved on a newer bb) is drawn, greyed out.
-        if (!isAvailable(action.kind, features)) row = <DisabledRow item={item} />;
+        // What this bb cannot run (a layout saved on a newer bb) is drawn, greyed out.
+        if (!canRun(action, features)) row = <DisabledRow item={item} />;
         else if (action.kind === "recentThreads") row = <RecentThreadsSection count={action.count} />;
         else if (action.kind === "archiveThread") row = <ArchiveThreadRow item={item} />;
         else if (action.kind === "threadAction")
@@ -292,7 +292,7 @@ function RailItem({ button, size, side }: { button: RailButtonConfig; size: numb
   const thread = useOpenThread();
   const features = useBbFeatures();
   const { action } = button;
-  if (!isAvailable(action.kind, features)) return <RailButton label={button.label} size={size} disabled><ActionIcon icon={button.icon} /></RailButton>;
+  if (!canRun(action, features)) return <RailButton label={button.label} size={size} disabled><ActionIcon icon={button.icon} /></RailButton>;
   if (action.kind === "archiveThread") return <ArchiveThreadButton button={button} size={size} />;
   if (action.kind === "menu") return <MenuButton label={button.label} icon={button.icon} items={action.items} size={size} side={side} />;
   if (action.kind === "recentThreads") return <MenuButton label={button.label} icon={button.icon} items={[{ ...button, action }]} size={size} side={side} />;

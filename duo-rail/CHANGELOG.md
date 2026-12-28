@@ -5,6 +5,16 @@ Notable changes to `duo-rail`. The other plugins in this repository version sepa
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.5.0
+
+### Added
+
+- **A button for bb's Devices settings**, where you sign in other browsers, phones and computers. Pick
+  **Devices** as a Settings button's page. bb has that page from version 0.52 on, while "Multiple server
+  routes and device sign-in" is on in its Settings → Experiments. Where bb does not show it, the editor does
+  not offer it, and a button you already have for it stays, greyed out, until bb shows the page again. The
+  editor says why.
+
 ## 0.4.0
 
 ### Added

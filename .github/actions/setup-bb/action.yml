@@ -26,7 +26,7 @@ runs:
       env:
         # The bb release that ships @get-bb/plugin-sdk 0.6.216, the newest SDK a plugin pins. It also
         # builds the plugins pinned to older SDKs, with only the older-pin warning.
-        BB_VERSION: 0.51.0
+        BB_VERSION: 0.52.1
       # `--ignore-scripts`: the package's native install scripts serve the desktop app's terminals
       # and file watching, not the plugin build, which works without them.
       run: |

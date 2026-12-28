@@ -25,4 +25,4 @@ Opening the sidebar itself and bb's command palette: bb gives plugins no way to 
 
 ## Requirements
 
-bb 0.49 or later and an iPhone Duo with bb's iOS app; the Settings and Archive thread buttons need bb 0.51. No account, service or API key. A button that runs a `bb` command needs bb's command-line tool on the bb server's machine (bb's Settings → General → Command line).
+bb 0.49 or later and an iPhone Duo with bb's iOS app; the Settings and Archive thread buttons need bb 0.51, and a button for bb's Devices settings bb 0.52 with its device sign-in experiment on. No account, service or API key. A button that runs a `bb` command needs bb's command-line tool on the bb server's machine (bb's Settings → General → Command line).
