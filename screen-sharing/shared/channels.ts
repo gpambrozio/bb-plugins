@@ -140,6 +140,31 @@ export const ScreenStatusSchema = ScreenCheckSchema.extend({
 
 export type ScreenStatus = z.infer<typeof ScreenStatusSchema>;
 
+/**
+ * What bb knows of a machine: what it is and what it runs, as bb's machine icon
+ * wants them. Null until the machine has reported them, on a bb before 0.52,
+ * which has neither, and for a value this version does not know.
+ */
+export const MachineSchema = z.object({
+  kind: z.enum(["laptop", "desktop", "server", "cloud"]).nullable().catch(null),
+  os: z
+    .object({
+      family: z.enum(["macos", "windows", "linux", "other"]),
+      /** The distribution, on Linux, e.g. "ubuntu", and the ones it derives from. */
+      id: z.string().nullable(),
+      idLike: z.array(z.string()),
+    })
+    .nullable()
+    .catch(null),
+});
+
+export type Machine = z.infer<typeof MachineSchema>;
+
+/** Whether bb knows the machine is no Mac. False for one whose system is unknown: only a check can tell. */
+export function knownNotMac(machine: Machine): boolean {
+  return machine.os !== null && machine.os.family !== "macos";
+}
+
 /** One machine enrolled in this bb, as the host picker lists it. */
 export const HostEntrySchema = z.object({
   id: z.string(),
@@ -148,6 +173,7 @@ export const HostEntrySchema = z.object({
   connected: z.boolean(),
   /** The machine running the bb server. */
   isServer: z.boolean(),
+  machine: MachineSchema,
 });
 
 export type HostEntry = z.infer<typeof HostEntrySchema>;

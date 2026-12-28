@@ -5,6 +5,21 @@ Notable changes to `screen-sharing`. The other plugins in this repository versio
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.6.0
+
+### Added
+
+- On bb 0.52 or newer, each machine in the picker has the same icon bb gives it elsewhere: a laptop, a
+  desktop, a server or a cloud machine, with the mark of its system (macOS, Windows or a Linux). On an
+  older bb the picker looks as before.
+
+### Changed
+
+- The picker lists your Macs first. A machine that bb already knows is not a Mac is marked **Not a Mac**
+  straight away and listed after the others, even while it is offline, and is no longer asked about
+  Screen Sharing. A machine whose system bb does not know yet, and every machine on a bb before 0.52,
+  is checked as before.
+
 ## 0.5.1
 
 ### Fixed

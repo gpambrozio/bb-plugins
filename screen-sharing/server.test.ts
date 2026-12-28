@@ -11,7 +11,7 @@ import { createFakePluginHost, makeHostResponse } from "@get-bb/plugin-sdk/testi
 import { afterEach, describe, expect, it } from "vitest";
 
 import plugin from "./server";
-import { CloseCode, FLOW_VERSION, SESSIONS_CHANGED, VNC_ROUTE } from "./shared/channels";
+import { CloseCode, FLOW_VERSION, SESSIONS_CHANGED, VNC_ROUTE, type HostList, type ScreenStatus } from "./shared/channels";
 import { SETTINGS } from "./shared/settings";
 
 const hosts: { harness: { dispose(): Promise<void> } }[] = [];
@@ -43,6 +43,85 @@ describe("the screen-sharing plugin", () => {
   it("offers the scroll speed in its settings", async () => {
     const { harness } = await load();
     expect(harness.registrations.settingsDescriptors).toEqual(SETTINGS);
+  });
+
+  describe("which machines are Macs", () => {
+    const os = (family: "macos" | "windows" | "linux" | "other", id: string | null = null) => ({ family, id, idLike: [], name: null, version: null });
+
+    /** The plugin on a bb with these machines, and every call it makes to one. */
+    async function loadWith(machines: unknown[]) {
+      const calls: string[] = [];
+      const host = createFakePluginHost({
+        pluginId: "screen-sharing",
+        experimental_callHostRpc: ({ hostId }) => {
+          calls.push(hostId);
+          return { state: "unsupported", rfbVersion: null, securityTypes: [], signInSupported: false, refusedReason: null };
+        },
+      });
+      hosts.push(host);
+      host.harness.sdk.stub("system.config", () => ({ primaryHostId: "host_mini" }));
+      host.harness.sdk.stub("hosts.list", () => machines as never);
+      await plugin(host.bb);
+      const list = async () => ((await host.harness.callRpc("hosts", {})) as HostList).hosts;
+      const status = async (hostId: string) => (await host.harness.callRpc("status", { hostId })) as ScreenStatus;
+      return { calls, list, status };
+    }
+
+    const mini = makeHostResponse({ id: "host_mini", name: "MacMini", kind: "desktop", os: os("macos") });
+    const linux = makeHostResponse({ id: "host_linux", name: "buildbox", kind: "server", os: os("linux", "ubuntu") });
+    const laptop = makeHostResponse({ id: "host_laptop", name: "MacBook Pro", kind: "laptop", os: os("macos") });
+    const unknown = makeHostResponse({ id: "host_new", name: "New machine" });
+
+    it("lists the machines known not to be Macs last, and the rest in the usual order", async () => {
+      const windows = makeHostResponse({ id: "host_windows", name: "Arcade", kind: "desktop", os: os("windows") });
+      const { list, calls } = await loadWith([linux, unknown, windows, laptop, mini]);
+      expect((await list()).map((host) => host.name)).toEqual(["MacMini", "MacBook Pro", "New machine", "Arcade", "buildbox"]);
+      expect(calls).toEqual([]);
+    });
+
+    it("tells the app each machine's kind and system", async () => {
+      const { list } = await loadWith([mini, linux, unknown]);
+      expect((await list()).map((host) => host.machine)).toEqual([
+        { kind: "desktop", os: { family: "macos", id: null, idLike: [] } },
+        { kind: null, os: null },
+        { kind: "server", os: { family: "linux", id: "ubuntu", idLike: [] } },
+      ]);
+    });
+
+    it("answers for a machine known not to be a Mac without calling it, even while it is offline", async () => {
+      const asleep = makeHostResponse({ id: "host_asleep", name: "Arcade", status: "disconnected", os: os("windows") });
+      const { status, calls } = await loadWith([mini, linux, asleep]);
+      expect(await status("host_linux")).toMatchObject({ hostName: "buildbox", state: "unsupported" });
+      expect(await status("host_asleep")).toMatchObject({ hostName: "Arcade", state: "unsupported" });
+      expect(calls).toEqual([]);
+    });
+
+    it("still asks a Mac, and a machine whose system bb does not know yet", async () => {
+      const { status, calls } = await loadWith([mini, laptop, unknown]);
+      await status("host_laptop");
+      await status("host_new");
+      expect(calls).toEqual(["host_laptop", "host_new"]);
+    });
+
+    it("works on a bb whose machines have no kind or system: the usual order, and every one asked", async () => {
+      const older = [linux, laptop, mini].map(({ kind: _kind, os: _os, ...host }) => host);
+      const { list, status, calls } = await loadWith(older);
+      expect((await list()).map((host) => [host.name, host.machine])).toEqual([
+        ["MacMini", { kind: null, os: null }],
+        ["buildbox", { kind: null, os: null }],
+        ["MacBook Pro", { kind: null, os: null }],
+      ]);
+      await status("host_linux");
+      expect(calls).toEqual(["host_linux"]);
+    });
+
+    it("takes a kind or system it does not know as unknown", async () => {
+      const odd = { ...linux, kind: "watch", os: { ...os("linux"), family: "plan9" } };
+      const { list, status, calls } = await loadWith([mini, odd]);
+      expect((await list())[1]?.machine).toEqual({ kind: null, os: null });
+      await status("host_linux");
+      expect(calls).toEqual(["host_linux"]);
+    });
   });
 
   it("gives the app a ticket for the server's Mac", async () => {

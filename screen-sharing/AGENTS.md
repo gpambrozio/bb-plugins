@@ -28,8 +28,9 @@ findings are summarised under *Decisions*.
 | `shared/settings.ts` | The settings form (Scroll speed), declared by the server and read only by the app; a type-only SDK import, so the app may import it. |
 | `shared/host-contract.ts`, `shared/limits.ts` | The server ⇄ host contract and signals, and the numbers both ends share (port, windows, keepalive). The app imports neither. |
 | `app/screen-panel.tsx` | The page: the toolbar row (the picker, then View only, Connect/Disconnect and the keys), the picked Mac's status and System Settings guidance; the title bar's right side (`SessionsHeader`: open sessions, Close all). |
+| `app/bb-features.ts` | What this bb's app offers beyond the oldest bb supported: bb 0.52's machine icon names, read so that an older bb still builds the plugin. |
 | `app/hosts.ts` | The machines, their statuses and the picked Mac, outside React, so the picker, the page and other windows' visits share them. |
-| `app/host-picker.tsx` | The picker at the left of the toolbar row: a dot and the picked Mac's name, opening bb's dropdown menu of every machine with its state (a sheet on a compact viewport). |
+| `app/host-picker.tsx` | The picker at the left of the toolbar row: a dot, bb's machine icon and the picked Mac's name, opening bb's dropdown menu of every machine with its state (a sheet on a compact viewport). |
 | `app/session-store.ts` | One session per Mac per window, outside React: ticket → WebSocket → noVNC into an element it owns; the input-idle disconnect; the local-cursor CSS; why it ended. `screenSessions` holds them. |
 | `app/flow.ts` | The page's acknowledgements of what it received. |
 | `app/liveness.ts` | The page's pings, and the session called lost when the relay stops answering with its socket still open. |
@@ -45,6 +46,10 @@ findings are summarised under *Decisions*.
 | `app/cursor.ts` | The arrow-fallback CSS and the attribute that switches it off once the Mac sends a cursor. |
 | `app/sessions.tsx` | The open sessions as the app sees them; the sidebar entry's LIVE badge and the Close all toast. |
 | `app/novnc.d.ts` | Types for the part of noVNC's `RFB` used here; noVNC ships none. |
+
+The README's picker images come from `shots/shots.mjs` (`npm run shots -- screen-sharing` in `tools/shots`),
+with made-up machines and no session or port 5900 involved; the images of a live session were taken by
+hand, and agents must not retake them.
 
 `npm test` runs everything. The tests never touch this machine's real port 5900: the relay, the host
 relay and the probe run against fake TCP servers (`testing/fake-vnc.ts`), and the fake-host test
@@ -482,6 +487,14 @@ server's Mac the check runs in the server; for any other the server asks its hos
 timeout), answers `offline` for a machine bb is not connected to without calling it, and
 `unreachable` with the error when the call fails (an old bb on that machine, say). The host entry
 answers `unsupported` off macOS.
+
+**A machine bb knows is not a Mac is never called.** From bb 0.52 a host row carries `kind` and `os`;
+`hosts` passes them on as `machine`, sorts the machines with a known system other than macOS last (the
+order is otherwise the server first, then by name), and `status` answers `unsupported` for them itself,
+offline or not. A null `os` means *unknown*, not "not a Mac": the machine's daemon has not reported it,
+or bb is older than 0.52, whose rows have neither field. Those keep their place and are probed.
+`MachineSchema` reads both cases, and a kind or family bb adds later, as null, so a new value can never
+fail the whole list.
 
 The check itself is read-only and needs no root. The RFB probe reads the version line, answers with the
 highest version it speaks that the server offers (3.8 for Apple's `003.889`, never more than the
