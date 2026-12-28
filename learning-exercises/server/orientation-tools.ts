@@ -8,6 +8,7 @@ import type { BbPluginApi, PluginAgentToolResult } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 import { ORIENT_LIMITS, OrientationSummarySchema } from "../shared/orientation";
+import { listedToolRegistrar } from "./listed-tools";
 import { OrientationError, type OrientationService } from "./orientation";
 
 export const ORIENT_TOOL_NAMES = ["orient_chapter", "orient_note", "orient_listing", "orient_pop", "orient_summary", "orient_finish"] as const;
@@ -22,7 +23,8 @@ async function guarded(work: () => Promise<string>): Promise<PluginAgentToolResu
 }
 
 export function registerOrientationTools(bb: BbPluginApi, orientations: OrientationService): void {
-  bb.agents.registerTool({
+  const registerTool = listedToolRegistrar(bb);
+  registerTool({
     name: "orient_chapter",
     description: "Start a new chapter of the walkthrough with a short title.",
     presentation: { label: { pending: "Adding a chapter", completed: "Added a chapter" }, icon: { glyph: "Brain" } },
@@ -30,7 +32,7 @@ export function registerOrientationTools(bb: BbPluginApi, orientations: Orientat
     execute: ({ title }, ctx) => guarded(() => orientations.chapter(ctx.threadId, title)),
   });
 
-  bb.agents.registerTool({
+  registerTool({
     name: "orient_note",
     description:
       "Add a prose note to the walkthrough, in Markdown. A note takes no fenced code (use orient_listing for code) and no line that starts with an image.",
@@ -39,7 +41,7 @@ export function registerOrientationTools(bb: BbPluginApi, orientations: Orientat
     execute: ({ markdown }, ctx) => guarded(() => orientations.note(ctx.threadId, markdown)),
   });
 
-  bb.agents.registerTool({
+  registerTool({
     name: "orient_listing",
     description:
       "Add a listing: the plugin reads the lines from the file and captures the code itself, so never paste code. Name the file, the lines and a caption.",
@@ -52,7 +54,7 @@ export function registerOrientationTools(bb: BbPluginApi, orientations: Orientat
     execute: ({ path, lines, caption }, ctx) => guarded(() => orientations.listing(ctx.threadId, { path, lines, caption })),
   });
 
-  bb.agents.registerTool({
+  registerTool({
     name: "orient_pop",
     description: "Remove the last block you added to the walkthrough.",
     presentation: { label: { pending: "Removing the last block", completed: "Removed the last block" }, icon: { glyph: "Brain" } },
@@ -60,7 +62,7 @@ export function registerOrientationTools(bb: BbPluginApi, orientations: Orientat
     execute: (_input, ctx) => guarded(() => orientations.pop(ctx.threadId)),
   });
 
-  bb.agents.registerTool({
+  registerTool({
     name: "orient_summary",
     description: "Record the orientation's summary: purpose, languages, stages, key files, concepts, gotchas, exercises and sources.",
     presentation: { label: { pending: "Recording the summary", completed: "Recorded the summary" }, icon: { glyph: "Brain" } },
@@ -68,7 +70,7 @@ export function registerOrientationTools(bb: BbPluginApi, orientations: Orientat
     execute: (summary, ctx) => guarded(() => orientations.summary(ctx.threadId, summary)),
   });
 
-  bb.agents.registerTool({
+  registerTool({
     name: "orient_finish",
     description: "Finish the orientation. Call this last, after the summary and every chapter.",
     presentation: { label: { pending: "Finishing the orientation", completed: "Finished the orientation" }, icon: { glyph: "Brain" } },

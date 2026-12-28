@@ -117,6 +117,7 @@ this" and spaced retrieval are later phases.
 | `server/tools.ts`, `server/cli.ts` | `learning_ask` / `learning_feedback` / `learning_finish`, and `bb learning ask|feedback|finish|principles` |
 | `server/bb-ports.ts` | Everything from bb behind `Ports` (`server/ports.ts`); tests use `server/testing/fake-ports.ts` |
 | `server/store.ts` | SQLite: offers, sessions, exercises, per-thread state, global values. Migrations are append-only |
+| `server/listed-tools.ts`, `server/form-parameter.ts` | Registering the tools as always listed (Antigravity, bb 0.52), and the compact answer form `learning_ask` describes to agents (below) |
 | `server/content.ts` | The brief from `content/` through `server/content.generated.ts` (`npm run gen:content`; a test fails when they differ) |
 | `app/banner.tsx`, `app/offer-card.tsx` | The composer banner (thread scope; only while idle) |
 | `app/card.tsx`, `app/settled-row.tsx` | The `exercise` pending interaction and its timeline row |
@@ -457,6 +458,26 @@ lives on the server with the question (`exercises.draft`, migration 15), not in 
 - `saveDraft` is a change, so another plugin is refused; `cardDraft` and `openQuestions` are reads and
   stay open, like the history's answers. Neither invalidates `LEARNING_TAG`: typing must not refetch every view.
 
+## Listed on Antigravity
+
+bb 0.52 lists only marked tools (`experimental_alwaysListed`) to Antigravity, while they fit 16,000 bytes
+of `{ name, description, inputSchema }` JSON, and serves the rest through `bb_search_tools` and
+`bb_call_tool` (bb's `packages/provider-bridge-acp/src/bridge/deferred-tools.ts`). Other agents list all.
+
+- **The budget is shared, in plugin-id order.** bb's own marked tools take 4,650 bytes on bb 0.52.1
+  (`update_environment_directory` 1,150, `AskUserQuestion` 3,500). The session tools take 7,241 and the
+  orientation tools 4,134, never in one thread, so both sets are marked. A tool that does not fit is
+  searched for instead, silently: keep the schemas small. `listed-tools.test.ts` caps each set at 8,000.
+- **`learning_ask` describes the form compactly** (`form-parameter.ts`): one item shape with every kind's
+  keys once. With `AnswerFormSchema`, which repeats the shared keys for each kind, it was 16,667 bytes:
+  never listed, marked or not, and the search answered "Its input schema is too large to show here". The
+  brief says which keys each kind takes, and `SessionService.ask` still checks the form against
+  `AnswerFormSchema` and refuses it with the reasons. A key added to a kind goes in both; the test fails
+  until it does.
+- **An older bb refuses the mark.** `registerTool` before bb 0.52 throws "contains unknown field" for an
+  `experimental_` key it does not know, which would stop the plugin loading. `listedToolRegistrar` tries
+  with the mark and falls back on exactly that error; any other error still throws.
+
 ## What bb 0.48.1 does that this relies on (the spike's evidence)
 
 - **The minimum is bb 0.48.1 (SDK 0.6.104).** bb 0.48.0 ships SDK 0.6.94 (0.6.88 was never published):
@@ -464,11 +485,15 @@ lives on the server with the question (`exercises.draft`, migration 15), not in 
   `experimental_usePanelTabs` or the panel controller's `getTabs` / `closeTab`, which
   `useOneLearningTab` calls from the composer banner.
 
-- **Codex forks get no plugin tools** (spike S2): `configure` runs and returns them, but a Codex fork's
-  agent has none, even after a session restart. A spawned Codex thread does get them. So the brief in
+- **Codex forks do not get the plugin tools offered to them** (spike S2, and again on bb 0.52.1 with Codex
+  0.180.0): `configure` runs and returns them, but the fork keeps the tools its *source* thread started
+  with, and a work thread never has the session tools. A spawned Codex thread does get them. So the brief in
   a fork names the tools first and the `bb learning` commands as the fallback, and `bb learning ask`
   opens the same card from the server and forwards the answer with a send. Do not remove that path
-  until a bb fixes Codex forks. Claude Code, acp-omp and acp-hermes-agent forks get the tools.
+  until a bb fixes Codex forks. **A Codex fork does get an MCP server the plugin contributes to it alone**
+  (`bb.agents.experimental_contributeMcpServers`, bb 0.52; tried for issue #169, not built): it listed and
+  called the server's tools, with the fork's thread id in a header the plugin set. In `accept-edits` Codex
+  asked the user before a tool with no annotations and not before one marked read-only. Claude Code, acp-omp and acp-hermes-agent forks get the tools.
 - **Placement is by capability:** `providers.list()` `supportsFork` → fork, otherwise "here". No
   provider is listed by id. acp-cursor (no fork) and pi could not run on the spike machine; the gate
   handles them without a special case.
