@@ -376,10 +376,17 @@ What a port only learns by running it:
   attention, or when the user becomes active, so a send the person made through a plugin leaves an
   already unread thread unread beside them. Call `threads.markRead` after a send that relays the
   person's own words (`diff-review/server/review.ts`).
-- **Codex forks get no plugin tools** (bb 0.48.1): `configure` runs for the fork and returns them, but
-  the fork's agent has none, even after a session restart; a *spawned* Codex thread gets them, and so do
-  Claude Code and ACP forks. A fork that needs a plugin's capability in Codex has to reach it through
-  the plugin's CLI (`learning-exercises/AGENTS.md`). `configure` also runs on a fork before
+- **bb 0.52's new registration fields break older bb.** `registerTool` throws "contains unknown field" for an
+  `experimental_` key it does not know (`experimental_alwaysListed` before bb 0.52), and the plugin does not
+  load: try with the field and fall back on that error (`learning-exercises/server/listed-tools.ts`). Marked
+  tools stay in Antigravity's tool list only while all plugins' together fit 16,000 bytes of name,
+  description and input schema (4,650 are bb's own), so measure a tool before marking it.
+- **Codex forks do not get the plugin tools offered to them** (bb 0.48.1 and 0.52.1): `configure` runs for
+  the fork and returns them, but the fork keeps the tools its source thread started with, even after a
+  session restart; a *spawned* Codex thread gets them, and so do Claude Code and ACP forks. A fork that
+  needs a plugin's capability in Codex reaches it through the plugin's CLI, or from bb 0.52 through an MCP
+  server from `bb.agents.experimental_contributeMcpServers`, which does reach the fork
+  (`learning-exercises/AGENTS.md`). `configure` also runs on a fork before
   `threads.fork` returns its id, so a check that the session is bound to that thread id fails on the
   first pass.
 - **A `threads.send` with only an agent-only part shows no user message**: the agent's reply appears

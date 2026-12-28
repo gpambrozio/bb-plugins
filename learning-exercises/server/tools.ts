@@ -8,8 +8,9 @@
 import type { BbPluginApi, PluginAgentToolResult } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import { AnswerFormSchema } from "../shared/answer-form";
 import { EXERCISE_TYPES, FEEDBACK_MAX_CHARS, QUESTION_MAX_CHARS, VERDICTS } from "../shared/types";
+import { AnswerFormParameter } from "./form-parameter";
+import { listedToolRegistrar } from "./listed-tools";
 import { SessionError, type SessionService } from "./sessions";
 
 export const TOOL_NAMES = ["learning_ask", "learning_feedback", "learning_finish"] as const;
@@ -26,7 +27,8 @@ async function guarded(work: () => Promise<string>): Promise<PluginAgentToolResu
 const concepts = z.array(z.string().min(1).max(80)).max(20).optional().describe("Concepts the question exercised, a few words each");
 
 export function registerTools(bb: BbPluginApi, sessions: SessionService): void {
-  bb.agents.registerTool({
+  const registerTool = listedToolRegistrar(bb);
+  registerTool({
     name: "learning_ask",
     description:
       "Show the learner one exercise question in a card and wait for their answer, which comes back as this tool's result. Ask exactly one question per call, then end your turn and add nothing. The question must stand on its own: the card is all the learner sees while answering.",
@@ -43,14 +45,14 @@ export function registerTools(bb: BbPluginApi, sessions: SessionService): void {
           "The full question, in Markdown, self-contained: include any code it relies on as a fenced code block (code not in the files as they are now, such as an earlier version, must be here), and never point to \"above\" or an earlier message. Write file references as workspace-relative paths in backticks, with a line or range when you mean one (`src/a.ts:42`), so they open as links",
         ),
       files: z.array(z.string().min(1).max(500)).max(10).optional().describe("Workspace-relative paths the learner should open, each with an optional line or range: src/a.ts, src/a.ts:42, src/a.ts:40-60"),
-      form: AnswerFormSchema.optional().describe(
+      form: AnswerFormParameter.optional().describe(
         "Optional answer form, for a question with several parts or a shape a text box serves badly. Leave it out for one plain text answer (the default). Pick the simplest control that fits; see the brief's 'Answer forms'. An invalid form is refused with the reasons and nothing is shown",
       ),
     }),
     execute: ({ type, question, files, form }, ctx) => guarded(() => sessions.ask(ctx.threadId, { type, question, files: files ?? [], form }, "tool", ctx.signal)),
   });
 
-  bb.agents.registerTool({
+  registerTool({
     name: "learning_feedback",
     description:
       "Give the learner your feedback on their last answer and record your verdict, the gap you saw, and the concepts involved. Put the feedback itself in `feedback`, not in a message: the plugin shows it in the chat as a card with the verdict, above the next question, and in the session's history. Then ask the next question or finish the session.",
@@ -70,7 +72,7 @@ export function registerTools(bb: BbPluginApi, sessions: SessionService): void {
     execute: ({ verdict, feedback, gap, concepts: named }, ctx) => guarded(() => sessions.feedback(ctx.threadId, { verdict, feedback: feedback ?? null, gap: gap ?? null, concepts: named ?? [] })),
   });
 
-  bb.agents.registerTool({
+  registerTool({
     name: "learning_finish",
     description: "End the learning session with a two-sentence summary of what was covered and how it went.",
     presentation: { label: { pending: "Finishing the learning session", completed: "Finished the learning session" }, icon: { glyph: "Brain" } },

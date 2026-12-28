@@ -197,6 +197,9 @@ project** are listed under the settings, each with Undo.
 - While a card is open it takes the composer's place in that thread: answer, skip or pause it.
 - In a thread run "here", the session's instructions stay in that thread's history (even after a
   compaction) until the session finishes; the side-thread default avoids that.
+- On Antigravity, bb lists only a few tools to the agent and leaves the rest to a search. From bb 0.52 the
+  plugin asks bb to keep a session's tools (and an orientation builder's) among those shown. They share
+  that space with other plugins' tools, so with many of those installed the agent may still have to search.
 - Your answers are stored on this machine only, in the plugin's database. Delete a session from the
   Learning tab to remove them.
 - Commits made in the same workspace by another thread at the same time are not offered, since the

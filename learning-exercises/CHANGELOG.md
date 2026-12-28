@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+- **Sessions work better on Antigravity.** On bb 0.52, Antigravity's agent sees only a few of bb's tools and has
+  to search for the rest, and the one that asks you a question was too big even for the search to describe.
+  The tools a session uses, and the ones that build an orientation, are now small enough to be shown to it
+  from the start, so it can ask with the question card right away.
+
 ## 0.4.0
 
 - **Exercises in a sub-agent thread stay with you.** From bb 0.50.1, a question waiting in a sub-agent
