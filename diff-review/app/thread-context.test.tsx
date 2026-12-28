@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { experimental_THREAD_INFO_ROW_GROUPS, type ExperimentalThreadContextSegmentInput } from "@get-bb/plugin-sdk/app";
@@ -33,6 +36,13 @@ describe("the Review item in the thread's context", () => {
 
   it("registers nothing on a bb with neither slot, and does not throw", () => {
     expect(registerReviewContext({} as never)).toBe("none");
+  });
+
+  it("does not import bb's card row by name, which fails the build on bb 0.48.0", () => {
+    const source = readFileSync(join(import.meta.dirname, "thread-context.tsx"), "utf8");
+    const named = [...source.matchAll(/import \{([^}]*)\} from "@get-bb\/plugin-sdk\/app"/g)].map((match) => match[1]).join();
+    expect(named).toContain("experimental_useAppPanel");
+    expect(named).not.toContain("experimental_ThreadContextCardRow");
   });
 
   it("prefers the context item when bb has both slots", () => {

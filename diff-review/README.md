@@ -107,6 +107,10 @@ _On bb 0.51, the **Review** row in the thread's context card opens the Review ta
   it opens the Review tab. Where no card fits (a narrow window, a phone, a thread inside a panel), the
   line above the message box shows the open comments while there are any, and opens the tab too. bb
   0.50 shows the row in its card only (for those who have the card); older bb keep the Info tab's count.
+- **The open count on the tab.** On bb 0.52.1, the tab itself reads **Review (3 open)** while the
+  workspace has open review comments, also while another tab is showing, and plain **Review** when none
+  are open. bb's phone-sized tab bar shows only the tab's name; there the line above the message box
+  has the count. Older bb show the plain name everywhere.
 - **More than one repository.** When a thread's project has extra folders, or its folder holds
   several repositories (bb 0.51), their changes are in the Review tab too, under a heading per
   repository as in bb's Changes panel, each file written `<repository>/<path>` as bb lists it.
