@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PluginThreadEventPayloads } from "@get-bb/plugin-sdk";
@@ -129,7 +129,7 @@ describe("server wiring", () => {
   it("registers every method of the contract, the CLI, the watch service and autocompact", async () => {
     const { harness } = await load();
     expect([...harness.registrations.rpcMethods].sort()).toEqual(Object.keys(rpcContract).sort());
-    expect(harness.registrations.rpcMethods).toHaveLength(29);
+    expect(harness.registrations.rpcMethods).toHaveLength(30);
     expect(harness.registrations.cli?.name).toBe("firstmate-crew");
     expect(harness.registrations.services.map((service) => service.name)).toEqual(["watches", "autocompact"]);
   });
@@ -332,6 +332,100 @@ describe("server wiring", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("does not read the FirstMate tab's count again on the open boards' timer", async () => {
+    vi.useFakeTimers();
+    try {
+      const { harness } = await load({ mateId: "thr_mate" });
+      await harness.setSettings({ refreshSeconds: 5 });
+      const before = harness.experimental_rpcInvalidations.length;
+      const unwatch = harness.experimental_watchRpc("fleet.load", { input: {} });
+      await vi.advanceTimersByTimeAsync(10_000);
+      unwatch();
+      expect(harness.experimental_rpcInvalidations.slice(before)).toEqual([["fleet"], ["fleet"]]);
+      await harness.emitThreadEvent("thread.active", { thread: makeThreadResponse({ id: "thr_mate" }) });
+      expect(harness.experimental_rpcInvalidations.at(-1)).toEqual(["fleet", "waiting"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe("following the FirstMate tab's count", () => {
+    type ThreadChange = { id?: string; changes: string[] };
+
+    /** The plugin with a first mate, a crewmate and a stranger, and bb's realtime feed in the test's hands. */
+    async function followed() {
+      const loaded = await load({ mateId: "thr_mate" });
+      await mkdir(join(loaded.home, "data"));
+      const listeners = new Set<(event: ThreadChange) => void>();
+      loaded.harness.sdk.stub("subscribe", ({ callback }: { callback: (event: ThreadChange) => void }) => {
+        listeners.add(callback);
+        return () => listeners.delete(callback);
+      });
+      const threads = [
+        makeThreadResponse({ id: "thr_mate", environmentId: null }),
+        makeThreadResponse({ id: "thr_crew", parentThreadId: "thr_mate" }),
+        makeThreadResponse({ id: "thr_stranger" }),
+      ];
+      loaded.harness.sdk.stub("threads.get", ({ threadId }: { threadId: string }) => threads.find(({ id }) => id === threadId));
+      loaded.harness.sdk.stub("threads.list", () => []);
+      const change = (event: ThreadChange) => {
+        for (const listener of listeners) listener(event);
+      };
+      return { ...loaded, listeners, change };
+    }
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+
+    it("publishes a hold written to the backlog, whatever saves it, with no thread event", async () => {
+      const { home, harness } = await followed();
+      const backlog = join(home, "data", "backlog.md");
+      const unwatch = harness.experimental_watchRpc("fleet.waiting", { input: { threadId: "thr_mate" } });
+      expect(await harness.callRpc("fleet.waiting", { threadId: "thr_mate" })).toBe(0);
+      await settle();
+      const before = fleetSignals(harness);
+
+      await writeFile(join(home, "data", "learnings.md"), "Something else.\n");
+      await settle();
+      expect(fleetSignals(harness)).toBe(before);
+
+      await writeFile(backlog, "## Queued\n- [ ] pick-db - Choose (kind: captain) (hold: Postgres or SQLite?)\n");
+      await vi.waitFor(() => expect(fleetSignals(harness)).toBe(before + 1));
+      expect(await harness.callRpc("fleet.waiting", { threadId: "thr_mate" })).toBe(1);
+
+      await writeFile(`${backlog}.tmp`, "## Queued\n");
+      await rename(`${backlog}.tmp`, backlog);
+      await vi.waitFor(() => expect(fleetSignals(harness)).toBe(before + 2));
+      expect(await harness.callRpc("fleet.waiting", { threadId: "thr_mate" })).toBe(0);
+
+      // The last tab closed: nothing is followed any more.
+      unwatch();
+      await writeFile(backlog, "## Queued\n- [ ] later - Later (hold: now?)\n");
+      await settle();
+      expect(fleetSignals(harness)).toBe(before + 2);
+    });
+
+    it("publishes when a crewmate's prompt is answered, and for no other thread or change", async () => {
+      const { harness, listeners, change } = await followed();
+      expect(listeners.size).toBe(0);
+      const unwatch = harness.experimental_watchRpc("fleet.waiting", { input: { threadId: "thr_mate" } });
+      const unwatchOther = harness.experimental_watchRpc("fleet.waiting", { input: { threadId: "thr_crew" } });
+      await vi.waitFor(() => expect(listeners.size).toBe(1));
+      const before = fleetSignals(harness);
+
+      change({ id: "thr_stranger", changes: ["interactions-changed"] });
+      change({ id: "thr_crew", changes: ["events-appended"] });
+      change({ id: "thr_crew", changes: ["interactions-changed"] });
+      await vi.waitFor(() => expect(fleetSignals(harness)).toBe(before + 1));
+      await settle();
+      expect(fleetSignals(harness)).toBe(before + 1);
+
+      unwatch();
+      await settle();
+      expect(listeners.size).toBe(1);
+      unwatchOther();
+      await vi.waitFor(() => expect(listeners.size).toBe(0));
+    });
   });
 
   it("publishes nothing while no first mate is stored", async () => {

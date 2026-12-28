@@ -5,6 +5,17 @@ Notable changes to `firstmate`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.17.0
+
+### Added
+
+- **The FirstMate tab says how many are waiting on you.** Beside the first mate's chat, the tab reads
+  "FirstMate (2 waiting)" when two cards need you, so you notice without looking through the board. It counts the cards held
+  for you and the workers with a question or an approval nobody has answered, and goes back to plain
+  "FirstMate" when nothing waits. It changes as soon as something starts or stops waiting, also while the
+  board is closed or another tab is in front. On a phone the tab has less room and reads "FirstMate (2)".
+  This needs bb 0.52.1; on an older bb the tab stays as it was.
+
 ## 0.16.0
 
 ### Added

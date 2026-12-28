@@ -232,6 +232,14 @@ Press **FirstMate** on the first mate's thread. Each card is a worker, a backlog
   same way, and every card has the box, so you can tell the first mate something about any task or
   worker; a worker with no task id is named by its thread id. The words in front of what the first mate
   needs ("Captain's call") are yours to change in the settings.
+- **How many wait on you, on the tab.** On the first mate's thread the FirstMate tab says how many cards are
+  waiting on you: "FirstMate (2 waiting)", or "FirstMate (2)" at phone width, where bb leaves less room. With
+  none waiting it is plain "FirstMate". It counts every card that is not Done and that the first mate holds
+  for you (the captain's call, or a decision of yours), and every worker with a question or an approval
+  nobody has answered ("Waiting on an answer"); a card that is both counts once. A worker that only ended on
+  "Blocked" or "Needs a decision" is not counted: that goes to the first mate first, which holds the card if
+  it needs you. The number follows each change as it happens, also with the board closed. It needs bb
+  0.52.1; on an older bb the tab keeps its plain title.
 - **Latest.** A Queued or In flight card shows the newest note the first mate left on its backlog line,
   without a date at its start, so the card says where the task stands. A Done card shows how it ended
   instead.

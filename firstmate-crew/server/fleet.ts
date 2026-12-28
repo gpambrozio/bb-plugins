@@ -21,6 +21,7 @@ import {
   type FleetCard,
   type WatchSummary,
 } from "../shared/types";
+import { countWaiting, isAsking, isHeld } from "../shared/waiting";
 import { summarizeCardFiles } from "./card-files";
 import { readCharterState } from "./charter-file";
 import { parseCrewReport, reportUrl } from "./crew-report";
@@ -95,7 +96,7 @@ export class ReportCache {
  * says so, and until then the first mate still has work to do with it.
  */
 export function crewColumn(crew: CrewSummary, report: CrewReport | null): ColumnId {
-  if (crew.pendingInteractions > 0) return "blocked";
+  if (isAsking(crew)) return "blocked";
   switch (crew.status) {
     case "error":
       return "failed";
@@ -126,7 +127,7 @@ export function crewColumn(crew: CrewSummary, report: CrewReport | null): Column
 export function backlogColumn(item: BacklogItem): ColumnId {
   if (item.section === "done") return "done";
   if (item.section === "in-flight") return "idle";
-  if (item.kind === "captain" || item.hold !== null) return "blocked";
+  if (isHeld(item)) return "blocked";
   return "queued";
 }
 
@@ -247,6 +248,13 @@ async function crewMetadata(threads: ThreadsPort, children: ThreadInfo[], log: L
   );
 }
 
+/** The first mate's child threads, as the board needs them. */
+async function readCrew(threads: ThreadsPort, mateId: string, log: Log): Promise<CrewSummary[]> {
+  const children = await threads.children(mateId);
+  const metadata = await crewMetadata(threads, children, log);
+  return Promise.all(children.map((child) => summarizeCrew(threads, child, metadata.get(child.id) ?? {}, log)));
+}
+
 /** The state the board shows for a charter it could not read: nothing the captain needs to act on. */
 const UNTOUCHED_CHARTER: CharterState = { edited: false, outdated: false };
 
@@ -290,6 +298,27 @@ export async function loadCrewHeader(deps: Pick<FleetDeps, "threads" | "projects
 }
 
 /**
+ * How many cards of the board on this thread wait on the captain (`shared/waiting.ts`), for its FirstMate
+ * tab: the board's own cards, from the backlog and the crew, without the status lines, files, suggestions
+ * and watches that say nothing about it. 0 on any thread but the first mate's, for one kv read.
+ * `onHome` hears which home the count comes from, before its backlog is read.
+ */
+export async function loadWaiting(
+  deps: Pick<FleetDeps, "threads" | "projects" | "store" | "settings" | "log">,
+  threadId: string,
+  onHome: (home: string) => void = () => {},
+): Promise<number> {
+  if ((await deps.store.mateThreadId()) !== threadId || (await resolveMate(deps)) === null) return 0;
+  const home = await activeHome(deps);
+  onHome(home);
+  const [backlog, crew] = await Promise.all([
+    orFallback(deps.log, "the backlog", [], () => readBacklog(home), home),
+    readCrew(deps.threads, threadId, deps.log),
+  ]);
+  return countWaiting(buildCards(backlog, crew.map((summary) => ({ summary, report: null }))));
+}
+
+/**
  * The whole board. A first mate that is gone leaves the backlog on the board with no crew joined to it.
  * The home's files and the watches are read one by one: one that cannot be read is logged with the home
  * and shown as empty, so the rest of the board still loads.
@@ -307,14 +336,12 @@ export async function loadFleet(deps: FleetDeps): Promise<Fleet> {
     orFallback(deps.log, "the hold label setting", DEFAULT_HOLD_LABEL, async () => holdLabelText((await deps.settings()).holdLabel)),
   ]);
 
-  const children = mate === null ? [] : await deps.threads.children(mate.id);
-  deps.reports.retain(new Set(children.map((child) => child.id)));
-  const metadata = await crewMetadata(deps.threads, children, deps.log);
+  const summaries = mate === null ? [] : await readCrew(deps.threads, mate.id, deps.log);
+  deps.reports.retain(new Set(summaries.map((summary) => summary.threadId)));
   const crew = await Promise.all(
-    children.map(async (child) => {
-      const summary = await summarizeCrew(deps.threads, child, metadata.get(child.id) ?? {}, deps.log);
+    summaries.map(async (summary) => {
       const report = await deps.reports.report(summary).catch((error: unknown) => {
-        deps.log.error(`Could not read the status line of ${child.id}: ${errorText(error)}`);
+        deps.log.error(`Could not read the status line of ${summary.threadId}: ${errorText(error)}`);
         return null;
       });
       return { summary, report };

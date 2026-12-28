@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CREW_METADATA, NO_FILES, type BacklogItem, type CrewReport, type CrewSummary, type ThreadStatus, type WatchSummary } from "../shared/types";
 import { parseBacklog } from "./backlog";
-import { ReportCache, backlogColumn, buildCards, crewColumn, loadCrewHeader, loadFleet, type FleetDeps } from "./fleet";
+import { ReportCache, backlogColumn, buildCards, crewColumn, loadCrewHeader, loadFleet, loadWaiting, type FleetDeps } from "./fleet";
+import { countWaiting } from "../shared/waiting";
 import { defaultSettings, type FirstmateSettings } from "./settings";
 import { fakeLog, fakeProjects, fakeThreads, memoryStore } from "./testing/fakes";
 
@@ -329,6 +330,57 @@ describe("loadFleet", () => {
     });
     expect(byKey.get("crew:thr_b")).toMatchObject({ column: "blocked", taskId: null, crew: { task: null, pendingInteractions: 1 } });
     expect(fleet.cards.find((card) => card.taskId === "next")).toMatchObject({ column: "queued", crew: null });
+  });
+
+  describe("loadWaiting", () => {
+    const BACKLOG = [
+      "## In flight",
+      "- [ ] fix-login - Fix the login (hold: merge web#42?)",
+      "- [ ] dark-mode - Add dark mode",
+      "- [ ] orphan - Nobody on it (hold: relaunch it?)",
+      "## Queued",
+      "- [ ] pick-db - Choose the database (kind: captain)",
+      "- [ ] search - Add search (blocked-by: pick-db)",
+      "## Done",
+      "- [x] old - Landed with its hold left on (hold: merge?) (done 2026-12-01)",
+      "",
+    ].join("\n");
+
+    it("counts what the board shows as waiting on the captain, card for card, and reads no status line", async () => {
+      const { deps, store, threads } = await setup({ "data/backlog.md": BACKLOG });
+      const mate = threads.add({ id: "thr_mate" });
+      await store.setMateThreadId(mate.id);
+      // Held and asking: one card. Two workers on one task, both asking: two cards.
+      for (const [id, task, pending] of [
+        ["thr_login", "fix-login", 1],
+        ["thr_dark_old", "dark-mode", 1],
+        ["thr_dark", "dark-mode", 2],
+        ["thr_quiet", "search", 0],
+      ] as const) {
+        threads.add({ id, parentThreadId: mate.id });
+        threads.setMetadata(id, { [CREW_METADATA.task]: task });
+        threads.setPendingInteractions(id, pending);
+      }
+      // Stuck, but on the first mate: it has not held the task for the captain.
+      threads.setText("thr_quiet", "blocked: need a deploy key");
+
+      expect(await loadWaiting(deps, mate.id)).toBe(5);
+      expect(threads.callsTo("lastText")).toEqual([]);
+      const { cards } = await loadFleet(deps);
+      expect(countWaiting(cards)).toBe(5);
+
+      threads.setPendingInteractions("thr_dark", 0);
+      expect(await loadWaiting(deps, mate.id)).toBe(4);
+    });
+
+    it("is 0 off the first mate's thread, asking bb nothing, and once the first mate is gone", async () => {
+      const { deps, store, threads } = await setup({ "data/backlog.md": BACKLOG });
+      expect(await loadWaiting(deps, "thr_mate")).toBe(0);
+      await store.setMateThreadId("thr_mate");
+      expect(await loadWaiting(deps, "thr_other")).toBe(0);
+      expect(threads.calls).toEqual([]);
+      expect(await loadWaiting(deps, "thr_mate")).toBe(0);
+    });
   });
 
   describe("loadCrewHeader", () => {

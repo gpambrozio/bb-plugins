@@ -9,16 +9,17 @@ import { join } from "node:path";
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
-import { FLEET_TAG, INTRO_TAG, OFFER_TAG, rpcContract, SUCCESSION_TAG } from "./shared/contract";
+import { FLEET_TAG, INTRO_TAG, OFFER_TAG, rpcContract, SUCCESSION_TAG, WAITING_TAG } from "./shared/contract";
 import { STATE_DIR } from "./shared/types";
 import { AUTOCOMPACT_INTERVAL_MS, checkAutoCompact, FailureLog } from "./server/autocompact";
 import { bbProjects, bbThreads } from "./server/bb-ports";
+import { createBacklogWatch } from "./server/backlog-watch";
 import { listCardFiles } from "./server/card-files";
 import { answerOffer, askIfDue, captainWrote, requestCatchup, shownOffer } from "./server/catchup";
 import { acknowledgeCharter, NEW_CHARTER_FILE, writeNewCharter } from "./server/charter-file";
 import { firstmateCli } from "./server/cli";
 import { endCrew, interruptCrew, noteCrew, relaunchCrew, steerCrew } from "./server/crew";
-import { loadCrewHeader, loadFleet, ReportCache } from "./server/fleet";
+import { loadCrewHeader, loadFleet, loadWaiting, ReportCache } from "./server/fleet";
 import { dismissSuggestion, isHomeReady, prepareHome, removeSuggestion } from "./server/home";
 import { considerIntro, dismissIntro, finishIntro, introStatus, startIntro, type IntroDeps } from "./server/intro";
 import {
@@ -97,10 +98,13 @@ export default async function plugin(bb: BbPluginApi) {
   /** The first mate's own home while one is aboard, else the setting's (`activeHome`). */
   const currentHome = () => activeHome(deps);
 
-  /** Every open board reads the fleet again (bb's live reads, tag `fleet`). */
+  /** Every open board and every FirstMate tab's count read again (bb's live reads, tags `fleet` and `waiting`). */
   function publishFleet(): void {
-    bb.rpc.experimental_invalidate([FLEET_TAG]);
+    bb.rpc.experimental_invalidate([FLEET_TAG, WAITING_TAG]);
   }
+
+  /** Tells of a hold put on or taken off in the backlog, while a FirstMate tab is open (`holdWaiting`). */
+  const backlogWatch = createBacklogWatch(publishFleet, bb.log);
 
   /** Every banner above a composer reads the first mate's offer of questions again. */
   function publishOffer(): void {
@@ -409,6 +413,7 @@ export default async function plugin(bb: BbPluginApi) {
         log: bb.log,
       }),
     "crew.header": ({ threadId }) => loadCrewHeader({ ...deps, reports: reportCache(), log: bb.log }, threadId),
+    "fleet.waiting": ({ threadId }) => loadWaiting(deps, threadId, backlogWatch.follow),
     "intro.status": () => introStatus(introDeps),
     "intro.dismiss": async () => {
       await dismissIntro(deps);
@@ -551,13 +556,41 @@ export default async function plugin(bb: BbPluginApi) {
           wait = DEFAULT_REFRESH_SECONDS * 1000;
         }
         await pause(wait, signal);
-        if (!signal.aborted) publishFleet();
+        // Not the tabs' counts, which follow the changes themselves (`holdWaiting`).
+        if (!signal.aborted) bb.rpc.experimental_invalidate([FLEET_TAG]);
       }
     },
     (error) => bb.log.warn(`The board refresh stopped: ${reason(error)}`),
   );
   bb.rpc.experimental_whileWatched("fleet.load", (_read, signal) => holdRefresh(signal));
   bb.rpc.experimental_whileWatched("crew.header", (_read, signal) => holdRefresh(signal));
+
+  /**
+   * While any FirstMate tab is open, its panel closed or not, the two changes to its count that no plugin
+   * event reports: a write to the backlog (a hold put on or taken off), and a crewmate's prompt answered,
+   * which bb only says on its realtime feed. Both wait to be told; nothing is polled.
+   */
+  const holdWaiting = sharedLoop(
+    async (signal) => {
+      const stopListening = bb.sdk.subscribe({
+        event: "thread:changed",
+        callback: ({ id, changes }) => {
+          if (id === undefined || !changes.includes("interactions-changed")) return;
+          void listen("interactions-changed", async () => {
+            const thread = await deps.threads.get(id);
+            if (thread !== null && (await roleOf(thread)) !== null) publishFleet();
+          });
+        },
+      });
+      try {
+        await backlogWatch.run(signal);
+      } finally {
+        stopListening();
+      }
+    },
+    (error) => bb.log.warn(`The FirstMate tab's count is no longer followed: ${reason(error)}`),
+  );
+  bb.rpc.experimental_whileWatched("fleet.waiting", (_read, signal) => holdWaiting(signal));
 
   bb.cli.register(firstmateCli(deps, publishOffer));
 

@@ -8,17 +8,19 @@ import { Panel } from "./app/panel";
 import { QuestionOffer } from "./app/question-offer";
 import { MateFollower } from "./app/restart";
 import { SettingsSection } from "./app/settings-section";
+import { TAB_TITLE, useWaitingStatus } from "./app/waiting-status";
 import { WatchNoteExpander } from "./app/watch-note-expander";
 
 export default definePluginApp((app) => {
   app.slots.experimental_tab({
     id: PANEL_ACTION_ID,
-    title: "FirstMate",
+    title: TAB_TITLE,
     icon: SHIP_ICON,
     layout: "padded",
     context: { kind: "thread" },
     availability: "action",
     component: Panel,
+    usePresentation: useWaitingStatus,
   });
   app.slots.settingsSection({ id: "firstmate", component: SettingsSection });
   app.slots.experimental_appOverlay({ id: "watch-notes", component: WatchNoteExpander });
