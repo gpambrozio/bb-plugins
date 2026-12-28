@@ -5,6 +5,14 @@ Notable changes to `phone-rail`. The other plugins in this repository version se
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.1.1
+
+### Fixed
+
+- On a wide screen, the page stays usable while the rail's **More** menu is open: you can scroll it, and
+  one click on it closes the menu and does what you clicked. Before, the page did not scroll and the
+  first click only closed the menu.
+
 ## 0.1.0
 
 ### Added

@@ -4,6 +4,11 @@
  * e003e9510cbfd3bb6c26a28630b46ffb1c242a44; unchanged at desktop-v0.49.0),
  * plugins/navigation/app/ItemMenus.tsx. MIT licence, notice in ./LICENSE.
  *
+ * Ported since: `modal={false}` on the row options and More dropdowns, so an
+ * open one does not lock the page on a wide screen. Source: desktop-v0.52.1
+ * (https://github.com/get-bb/bb/pull/10364, commit
+ * 63705c47da28f650204639523b765fc865a7d523).
+ *
  * Changes from bb's copy:
  * - Hide from rail and Customize navigation go through `useRailPreferences`,
  *   so on a phone they change the phone layout and open the phone editor.
@@ -165,7 +170,7 @@ export function SidebarNavigationItemDropdownMenu({
   trigger: ReactNode;
 }) {
   return (
-    <DropdownMenu onOpenChange={onOpenChange}>
+    <DropdownMenu modal={false} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent
         side="right"
@@ -202,7 +207,7 @@ export function SidebarNavigationMoreMenu({
   const { actions } = experimental_useSidebarNavigation();
   const preferences = useRailPreferences();
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent
         side={side}
