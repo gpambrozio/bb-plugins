@@ -1,6 +1,6 @@
 {
   "name": "@gpambrozio/bb-plugin-screen-sharing",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "keywords": [
     "vnc",
     "remote-desktop",
@@ -72,7 +72,7 @@
     "zod": "^4.3.6"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.79",
+    "@get-bb/plugin-sdk": "0.6.343",
     "@pierre/diffs": "^1.5.2",
     "@radix-ui/react-alert-dialog": "^1.1.24",
     "@radix-ui/react-context-menu": "^2.3.8",

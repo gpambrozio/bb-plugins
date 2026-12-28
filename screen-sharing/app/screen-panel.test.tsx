@@ -13,7 +13,7 @@ import type { PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { renderSlot, type PluginRpcTestHandlers } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CloseCode, LOST_AFTER_MS, PING_EVERY_MS, PING_FRAME, PONG_FRAME, SESSIONS_CHANGED, type HostEntry, type ScreenStatus } from "../shared/channels";
+import { CloseCode, LOST_AFTER_MS, PING_EVERY_MS, PING_FRAME, PONG_FRAME, SESSIONS_CHANGED, type HostEntry, type Machine, type ScreenStatus } from "../shared/channels";
 import type { RpcContract } from "../shared/contract";
 import { ScreenPanel, SessionsHeader } from "./screen-panel";
 import { hostDirectory } from "./hosts";
@@ -93,6 +93,13 @@ vi.mock("./rfb", () => ({
   releaseRemoteButtons: () => {},
 }));
 
+const bb = vi.hoisted(() => ({ hasMachineIcons: true }));
+
+vi.mock("./bb-features", async (original) => {
+  const actual = await original<typeof import("./bb-features")>();
+  return { machineIconName: (machine: Machine) => (bb.hasMachineIcons ? actual.machineIconName(machine) : null) };
+});
+
 const sockets = fakes.sockets as FakeSocket[];
 const rfbs = fakes.rfbs as FakeRfb[];
 
@@ -121,7 +128,9 @@ const ready: ScreenStatus = {
   unreachableReason: null,
 };
 
-const mini: HostEntry = { id: "host_mini", name: "MacMini", connected: true, isServer: true };
+/** What bb before 0.52 says of a machine: neither its kind nor its system. */
+const unknownMachine: Machine = { kind: null, os: null };
+const mini: HostEntry = { id: "host_mini", name: "MacMini", connected: true, isServer: true, machine: unknownMachine };
 
 function stubs(handlers: Partial<PluginRpcTestHandlers<RpcContract>>): PluginRpcTestHandlers<RpcContract> {
   return {
@@ -465,10 +474,10 @@ describe("the Screen Sharing page", () => {
 });
 
 describe("the Mac picker, at the left of the toolbar", () => {
-  const laptop: HostEntry = { id: "host_laptop", name: "MacBook Pro", connected: true, isServer: false };
-  const desk: HostEntry = { id: "host_desk", name: "DeskMac", connected: true, isServer: false };
-  const linux: HostEntry = { id: "host_linux", name: "buildbox", connected: true, isServer: false };
-  const away: HostEntry = { id: "host_away", name: "Travel MacBook", connected: false, isServer: false };
+  const laptop: HostEntry = { id: "host_laptop", name: "MacBook Pro", connected: true, isServer: false, machine: unknownMachine };
+  const desk: HostEntry = { id: "host_desk", name: "DeskMac", connected: true, isServer: false, machine: unknownMachine };
+  const linux: HostEntry = { id: "host_linux", name: "buildbox", connected: true, isServer: false, machine: unknownMachine };
+  const away: HostEntry = { id: "host_away", name: "Travel MacBook", connected: false, isServer: false, machine: unknownMachine };
   const statuses: Record<string, ScreenStatus> = {
     host_mini: ready,
     host_laptop: { ...ready, hostId: "host_laptop", hostName: "MacBook Pro", isServer: false },
@@ -514,6 +523,10 @@ describe("the Mac picker, at the left of the toolbar", () => {
     fireEvent.click(within(menu).getByRole("menuitem", { name }));
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   }
+
+  /** The machine icons drawn in `within`, by the name bb gives each. */
+  const machineIcons = (within: HTMLElement) =>
+    Array.from(within.querySelectorAll('[data-icon^="machine:"]')).map((icon) => icon.getAttribute("data-icon"));
 
   /** The menu's entries, each as "<name> <state>". */
   async function entries(): Promise<string[]> {
@@ -571,6 +584,51 @@ describe("the Mac picker, at the left of the toolbar", () => {
     await connectButtons();
     await waitFor(() => expect(screen.getByRole("button", { name: "Mac: MacMini, On" })).toBeTruthy());
     expect(screen.getAllByRole("button", { name: /^Mac: / })).toHaveLength(1);
+  });
+
+  it("marks a machine known not to be a Mac as soon as it is listed, before any check answers", async () => {
+    const known: HostEntry = { ...linux, machine: { kind: "server", os: { family: "linux", id: "ubuntu", idLike: ["debian"] } } };
+    renderWithTitleBar({ hosts: () => ({ hosts: [mini, laptop, known] }), status: () => new Promise<ScreenStatus>(() => {}) });
+    await waitFor(() => expect(picker()).toBeTruthy());
+    expect(await entries()).toEqual(["MacMini Checking…", "MacBook Pro Checking…", "buildbox Not a Mac"]);
+  });
+
+  it("draws bb's machine icon beside each name", async () => {
+    const macbook: HostEntry = { ...laptop, machine: { kind: "laptop", os: { family: "macos", id: null, idLike: [] } } };
+    const ubuntu: HostEntry = { ...linux, machine: { kind: "server", os: { family: "linux", id: "ubuntu", idLike: ["debian"] } } };
+    renderWithTitleBar({ hosts: () => ({ hosts: [mini, macbook, ubuntu] }) });
+    await waitFor(() => expect(picker()).toBeTruthy());
+    expect(machineIcons(picker())).toEqual(["machine:unknown"]);
+    expect(machineIcons(await openPicker())).toEqual(["machine:unknown", "machine:laptop:apple", "machine:server:ubuntu"]);
+  });
+
+  it("draws no machine icon on a bb that has none", async () => {
+    bb.hasMachineIcons = false;
+    try {
+      renderWithTitleBar();
+      await waitFor(() => expect(picker()).toBeTruthy());
+      expect(machineIcons(picker())).toEqual([]);
+      expect(machineIcons(await openPicker())).toEqual([]);
+    } finally {
+      bb.hasMachineIcons = true;
+    }
+  });
+
+  it("shows a list from before the update, which says nothing of what the machines are", async () => {
+    const { machine: _machine, ...before } = mini;
+    renderWithTitleBar({ hosts: () => ({ hosts: [before as HostEntry] }) });
+    await waitFor(() => expect(picker().getAttribute("aria-label")).toBe("Mac: MacMini, On"));
+  });
+
+  it("keeps the machine picked when the list comes back in another order", async () => {
+    let list = [mini, linux, laptop];
+    const first = renderWithTitleBar({ hosts: () => ({ hosts: list }) });
+    await waitFor(() => expect(picker()).toBeTruthy());
+    await pick(/buildbox/);
+    first.unmount();
+    list = [mini, laptop, { ...linux, machine: { kind: "server", os: { family: "linux", id: null, idLike: [] } } }];
+    renderWithTitleBar({ hosts: () => ({ hosts: list }) });
+    await waitFor(() => expect(picker().getAttribute("aria-label")).toBe("Mac: buildbox, Not a Mac"));
   });
 
   it("trusts a newer check over the list when a Mac comes online", async () => {

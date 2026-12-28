@@ -12,7 +12,7 @@
 import { useSyncExternalStore } from "react";
 import type { useRpc } from "@get-bb/plugin-sdk/app";
 
-import type { HostEntry, ScreenStatus } from "../shared/channels";
+import { knownNotMac, type HostEntry, type ScreenStatus } from "../shared/channels";
 import type { RpcContract } from "../shared/contract";
 
 type Rpc = Pick<ReturnType<typeof useRpc<RpcContract>>, "call">;
@@ -56,7 +56,8 @@ export class HostDirectory {
     rpc
       .call("hosts", {})
       .then(({ hosts }) => {
-        this.set({ hosts });
+        // Right after an update the previous version's server may still answer, without `machine`.
+        this.set({ hosts: hosts.map((host) => ({ ...host, machine: host.machine ?? { kind: null, os: null } })) });
         for (const host of hosts) this.check(rpc, host.id);
       })
       .catch((error: unknown) => this.set({ listError: errorText(error) }));
@@ -117,9 +118,12 @@ export function currentHost(snapshot: HostsSnapshot, liveHere: string[]): HostEn
 
 export type Tone = "live" | "on" | "warning" | "neutral";
 
+const NOT_A_MAC: { text: string; tone: Tone } = { text: "Not a Mac", tone: "neutral" };
+
 /** A Mac's state in a word or two, for the picker. */
 export function hostNote(host: HostEntry, check: HostCheck | undefined, live: boolean): { text: string; tone: Tone } {
   if (live) return { text: "Live", tone: "live" };
+  if (knownNotMac(host.machine)) return NOT_A_MAC;
   // The latest check knows better than the list read when the page opened.
   const status = check?.status ?? null;
   if (status === null && !host.connected) return { text: "Offline", tone: "neutral" };
@@ -133,7 +137,7 @@ export function hostNote(host: HostEntry, check: HostCheck | undefined, live: bo
     case "refused":
       return { text: "Refusing", tone: "warning" };
     case "unsupported":
-      return { text: "Not a Mac", tone: "neutral" };
+      return NOT_A_MAC;
     case "offline":
       return { text: "Offline", tone: "neutral" };
     case "unreachable":

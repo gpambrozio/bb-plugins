@@ -103,14 +103,16 @@ function acknowledging(ws: WsSession, everyMs = 20): () => void {
 describe("the host picker", () => {
   it("lists every enrolled machine, the server's first, with whether bb can reach it", async () => {
     const { harness } = await setup();
+    // What bb knows of a machine that has reported neither its kind nor its system.
+    const machine = { kind: null, os: null };
     expect(await harness.callRpc("hosts", {})).toEqual({
       hosts: [
-        { id: "host_mini", name: "MacMini", connected: true, isServer: true },
-        { id: "host_linux", name: "buildbox", connected: true, isServer: false },
-        { id: "host_desk", name: "DeskMac", connected: true, isServer: false },
-        { id: "host_laptop", name: "MacBook Pro", connected: true, isServer: false },
-        { id: "host_broken", name: "Old bb", connected: true, isServer: false },
-        { id: "host_away", name: "Travel MacBook", connected: false, isServer: false },
+        { id: "host_mini", name: "MacMini", connected: true, isServer: true, machine },
+        { id: "host_linux", name: "buildbox", connected: true, isServer: false, machine },
+        { id: "host_desk", name: "DeskMac", connected: true, isServer: false, machine },
+        { id: "host_laptop", name: "MacBook Pro", connected: true, isServer: false, machine },
+        { id: "host_broken", name: "Old bb", connected: true, isServer: false, machine },
+        { id: "host_away", name: "Travel MacBook", connected: false, isServer: false, machine },
       ],
     });
   });

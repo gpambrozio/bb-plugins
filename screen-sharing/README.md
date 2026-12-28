@@ -8,7 +8,9 @@ extra is installed on any Mac and no port is opened to the internet.
 - The **Screen Sharing** page in the sidebar has a Mac picker at the left of its toolbar: the Mac on show,
   with a coloured dot for its state, and a menu of every machine enrolled in bb with whether its
   Screen Sharing is on, off, not a Mac or offline (a sheet on a phone-sized window). Pick one; if its
-  Screen Sharing is off, the page says where on that Mac to turn it on.
+  Screen Sharing is off, the page says where on that Mac to turn it on. With bb 0.52 or later each
+  machine also has bb's own icon for it (a laptop, a desktop, a server, with its system's mark), and the
+  ones bb knows are not Macs come last, marked at once without being asked.
 - **Connect** asks for a macOS user name and password — each time you connect; bb does not keep
   them — and then shows the screen, scaled to fit. Click into it to type and use the mouse. macOS
   itself hangs up on a connection that has not signed in within 4 minutes; connect again if that
@@ -45,9 +47,13 @@ extra is installed on any Mac and no port is opened to the internet.
 
 ## Screenshots
 
-![The Screen Sharing page with the Mac picker open, listing which Macs are live or have Screen Sharing off](docs/screenshots/mac-picker.png)
+![The Screen Sharing page with the Mac picker open: four Macs that are on, off or offline, then a Windows PC and a Linux server marked Not a Mac, each with its machine icon](docs/screenshots/mac-picker.png)
 
-_Pick a Mac: each enrolled Mac shows whether it is live or has Screen Sharing off._
+_Pick a Mac: each one shows whether its Screen Sharing is on, off or offline, and machines that are not Macs come last._
+
+![The same picker on a phone, as a sheet at the bottom of the page](docs/screenshots/mac-picker-phone.png)
+
+_On a phone the picker is a sheet._
 
 ![A Screen Sharing session showing a MacBook's desktop inside bb](docs/screenshots/macbook-session.png)
 

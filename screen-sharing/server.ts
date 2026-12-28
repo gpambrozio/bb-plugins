@@ -13,6 +13,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import {
   CloseCode,
+  knownNotMac,
+  MachineSchema,
   SESSION_LIMITS,
   SESSIONS_CHANGED,
   VNC_ROUTE,
@@ -143,6 +145,8 @@ export default async function plugin(bb: BbPluginApi) {
     const host = hosts.find((entry) => entry.id === hostId && usable(entry));
     if (host === undefined) throw new Error("bb has no such machine");
     const known = { hostId, hostName: host.name, isServer: hostId === primary, unreachableReason: null };
+    const nothing = { rfbVersion: null, securityTypes: [], signInSupported: false, refusedReason: null };
+    if (knownNotMac(MachineSchema.parse(host))) return { ...known, ...nothing, state: "unsupported" };
     if (known.isServer) {
       const check = await checkScreenSharing({
         platform: process.platform,
@@ -151,7 +155,6 @@ export default async function plugin(bb: BbPluginApi) {
       });
       return { ...known, ...check };
     }
-    const nothing = { rfbVersion: null, securityTypes: [], signInSupported: false, refusedReason: null };
     if (!connected(host)) return { ...known, ...nothing, state: "offline" };
     try {
       const check = await hostClient.call("status", {}, { hostId, timeoutMs: HOST_STATUS_TIMEOUT_MS });
@@ -166,8 +169,19 @@ export default async function plugin(bb: BbPluginApi) {
       const [primary, hosts] = await Promise.all([primaryHostId(), bb.sdk.hosts.list()]);
       const listed: HostEntry[] = hosts
         .filter(usable)
-        .map((host) => ({ id: host.id, name: host.name, connected: connected(host), isServer: host.id === primary }))
-        .sort((a, b) => Number(b.isServer) - Number(a.isServer) || a.name.localeCompare(b.name));
+        .map((host) => ({
+          id: host.id,
+          name: host.name,
+          connected: connected(host),
+          isServer: host.id === primary,
+          machine: MachineSchema.parse(host),
+        }))
+        .sort(
+          (a, b) =>
+            Number(knownNotMac(a.machine)) - Number(knownNotMac(b.machine)) ||
+            Number(b.isServer) - Number(a.isServer) ||
+            a.name.localeCompare(b.name),
+        );
       return { hosts: listed };
     },
     status: ({ hostId }) => status(hostId),
