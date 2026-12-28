@@ -19,6 +19,11 @@ const ThreadRef = z.object({ threadId: z.string().min(1) });
 
 /** The tag `fleet.load` reads carry; invalidating it makes every open board read the fleet again. */
 export const FLEET_TAG = "fleet";
+/**
+ * The tag `fleet.waiting` reads carry. Invalidated with `fleet` for every change the server hears of, but not
+ * by the open boards' timer: bb keeps this read alive with the board closed, so it must not become a poll.
+ */
+export const WAITING_TAG = "waiting";
 /** The tag `intro.status` reads carry; invalidated whenever the first-run guide's state may have changed. */
 export const INTRO_TAG = "intro";
 /** The tag `questions.offer` reads carry; invalidated when the first mate's offer may have come or gone. */
@@ -51,6 +56,8 @@ export const rpcContract = {
   "fleet.load": { input: Empty, output: FleetSchema, tags: () => [FLEET_TAG] },
   /** One crewmate's card, for the row under its thread's header; null for any other thread. */
   "crew.header": { input: ThreadRef, output: CrewHeaderSchema.nullable(), tags: () => [FLEET_TAG] },
+  /** How many cards on this thread's board wait on the captain, for its FirstMate tab; 0 on any thread but the first mate's. */
+  "fleet.waiting": { input: ThreadRef, output: z.number().int().nonnegative(), tags: () => [WAITING_TAG] },
   "intro.status": {
     input: Empty,
     output: z.object({ offer: z.boolean(), homeDirectory: z.string() }),

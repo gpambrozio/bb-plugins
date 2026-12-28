@@ -212,7 +212,7 @@ not a subprocess's. The surface a port uses most:
 | Push to the app | `bb.realtime.publish(channel, payload)` — broadcast, not persisted; the app re-fetches on reconnect |
 | Long-running work | `bb.background.service(name, { start(signal) })` — sleeps must wake on abort or reload reports "degraded" |
 | Cron | `bb.background.schedule(name, "m h dom mon dow", fn)` — server-local time, only while loaded |
-| React to threads | `bb.events.on("thread.idle" \| "thread.failed" \| "interaction.pending" \| …, handler)` — observe only. bb 0.51's `experimental_thread.settled` is one event for every way a thread's work ends (`completed`, `failed`, `cancelled`, `archived`, `deleted`); don't listen to it beside the events it stands for, or each lands twice (`firstmate-crew/server.ts`). There is no event for an interaction being *answered*: read `threads.interactions.get`, or `hasPendingInteraction` from `experimental_useSidebarThreads` in the app |
+| React to threads | `bb.events.on("thread.idle" \| "thread.failed" \| "interaction.pending" \| …, handler)` — observe only. bb 0.51's `experimental_thread.settled` is one event for every way a thread's work ends (`completed`, `failed`, `cancelled`, `archived`, `deleted`); don't listen to it beside the events it stands for, or each lands twice (`firstmate-crew/server.ts`). There is no event for an interaction being *answered*: `bb.sdk.subscribe({ event: "thread:changed", callback })` tells of it, with `interactions-changed` among its `changes` (`firstmate-crew/server.ts`, `holdWaiting`), or read `threads.interactions.get`, or `hasPendingInteraction` from `experimental_useSidebarThreads` in the app |
 | Gate a send | `bb.experimental_hooks.on("message.dispatch", …)` — fails closed, 10 s limit; runs for every message in bb, bb's own notices included (`initiator: "system"`), and a `reject` shows its `message` to the sender. An explicit Send now on a queued message and an edited message's re-send bypass every hook, and the re-send records no `client/turn/requested` event; that event's `initiator` says who asked for each other turn. A retry of a failed turn (`threads.retry`, bb's own retry policies) is `initiator: "system"` like bb's notices (bb 0.52): its request carries `retryOfRequestId` and `retryAttempt`, and its queued row `payload.kind: "retry"`, which tell it apart (`firstmate-crew/server/handover.ts`, `restart.ts`, `bb-ports.ts`) |
 | Settings | `bb.settings.define({...})` → `get()`, `experimental_set()`, `onChange()`; the host renders the form; `secret: true` never reaches the app |
 | Storage | `bb.storage.kv` (JSON, 256 KB per value) or `bb.storage.database()` (own SQLite) with append-only `bb.storage.migrate` |
@@ -608,6 +608,12 @@ component reads the items, activates one and dismisses itself (`duo-rail/app/sid
 fill in steps: bb's own come at once, and a plugin's page only once that plugin's app has loaded (a page
 remembered from an earlier visit is listed meanwhile with `isLoading`, but a first visit has none). So the
 first non-empty list can lack every plugin page: wait for it to hold still (bb 0.51, #164).
+
+**A tab can carry a live status** (bb 0.52.1, SDK 0.6.343): an action tab's `usePresentation` hook returns
+`{ title?, status?, icon? }`, and bb draws "Title (status)" in the tab strip. bb 0.51 ignores the field. bb
+runs the hook for every open tab, panel closed or not, so give its read a tag no timer invalidates. The phone's
+tab pager draws only the title, cut at 144 px with its close button, whatever the SDK docs say, so put a short
+form there under `(max-width: 767px)` (`firstmate-crew/app/waiting-status.ts`).
 
 **An app overlay's panel controller opens no pane's side panel.** `experimental_useAppPanel()` belongs to
 the surface the component renders in, and an `experimental_appOverlay` renders in none: after

@@ -19,7 +19,8 @@ Files (0.12.0) against bb 0.50.1, shot live in the screenshot harness's dev bb; 
 settled event and the palette's callback context (0.13.0) against bb 0.51.0 and SDK 0.6.216, which it
 needs since 0.13.0 (unit-tested and built, not staged live); restart into a new thread (0.14.0) against bb
 0.52.0 and the same SDK, live in the screenshot harness's dev bb with its scripted agent, and what a
-cleared thread keeps against bb 0.52.0 with Claude Code 2.1.
+cleared thread keeps against bb 0.52.0 with Claude Code 2.1; the tab's count (0.17.0) against bb 0.52.1 and
+SDK 0.6.343, live, and on bb 0.51.0, which ignores `usePresentation` and keeps the plain title.
 
 ## Orientation
 
@@ -31,6 +32,7 @@ cleared thread keeps against bb 0.52.0 with Claude Code 2.1.
 | `server/restart.ts`, `server/tab-carry.ts`, `server/handover.ts` | Restart: a new first mate in a new thread, the crew moved to it, the previous thread's side-panel tabs copied over and the previous thread archived; `mateAgent` for the picker; direct sends to the previous thread refused while it hands over. |
 | `server/crew.ts` | Steer, interrupt, end, relaunch, board note. |
 | `server/fleet.ts` | The first mate's children joined to backlog items on `task`; the seven columns; `ReportCache`. |
+| `shared/waiting.ts`, `app/waiting-status.ts`, `server/backlog-watch.ts` | What waits on the captain, one rule for the columns, the cards and the FirstMate tab's count (`loadWaiting` in `server/fleet.ts`); the tab's `usePresentation` hook; the watch on `data/backlog.md` that keeps the count live. |
 | `server/catchup.ts` | Catchup, for the board, the palette and the CLI alike: the one fixed request, refused while one is out, and the offer of questions behind its Yes and No. |
 | `server/last-words.ts` | What the captain last said, through the threads of the first mates before a restart; which words are theirs. |
 | `server/cli.ts` | `bb firstmate-crew crew spawn`, `tell` (words or `--message-base64`, always under the relay line), `catchup` (the button's words, no relay line; `--ask`), `offer-questions` and `last-words` (first mate only). |
@@ -65,6 +67,12 @@ Do not break these; each was paid for.
 
 - **The first mate is found only by `Store.mateThreadId()`.** Never by metadata, title or a list. Its
   `pluginMetadata {role: "first-mate"}` is for display, so a released first mate stays released.
+- **The tab's count is told, never polled** (0.17.0). bb runs `usePresentation` for every open FirstMate tab all
+  the time, panel closed or not. So its read, `fleet.waiting`, has a tag of its own, which the boards'
+  `refreshSeconds` timer leaves out (sharing `fleet` re-read it every 10 s with the panel closed, live on bb
+  0.52.1), and `holdWaiting` in `server.ts` follows what no plugin event reports, only while a tab is open: a
+  write to the backlog, and a prompt answered (`interactions-changed` on `bb.sdk.subscribe`'s
+  `thread:changed`). bb 0.52.1's phone pager draws no `status`, so at phone width the number is in the title.
 - **Sends never interrupt.** The captain's words go with mode `"auto"` (crew steer: `"steer"`); watch
   output goes with `"queue-if-active"`, so a turn that started meanwhile holds it. The one exception to
   the mode is `"compact-first"` (`server/compact-first.ts`), which only a thread at rest and due for

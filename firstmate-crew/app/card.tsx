@@ -18,6 +18,7 @@ import { Textarea } from "../components/ui/textarea";
 import { cn } from "../lib/utils";
 import type { rpcContract } from "../server";
 import { DEFAULT_HOLD_LABEL, type BacklogAction, type ColumnId, type FleetCard } from "../shared/types";
+import { isAsking } from "../shared/waiting";
 import { useAutoGrow } from "./auto-grow";
 import { CardFilesButton } from "./card-files";
 import { ClampedText } from "./clamped-text";
@@ -191,7 +192,7 @@ function CardBody({ card, onChanged, mateThreadId = null, showOpen = true, holdL
       {crew === null && backlog?.section === "in-flight" ? (
         <div className="text-xs text-muted-foreground">No worker is running for this item.</div>
       ) : null}
-      {crew !== null && crew.pendingInteractions > 0 ? (
+      {crew !== null && isAsking(crew) ? (
         <div className="text-xs text-destructive">
           Waiting on {crew.pendingInteractions === 1 ? "an answer" : `${crew.pendingInteractions} answers`}
         </div>
