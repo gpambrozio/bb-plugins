@@ -325,7 +325,7 @@ describe("a question stands on its own", () => {
     const open = { ...Q2, question: "The earlier version:\n\n```swift\nif spilled { return }\n\nWhen does the map jump back?" };
     await expect(sessions.ask(threadId, open, "tool")).rejects.toThrow("code block opened on line 3 never closes");
     expect(ports.cards).toHaveLength(0);
-    await expect(sessions.ask(threadId, open, "cli")).rejects.toThrow("Nothing was shown to the learner");
+    await expect(sessions.ask(threadId, open, "message")).rejects.toThrow("Nothing was shown to the learner");
   });
 
   it("is refused when it is longer than the card takes, and a question carrying its code is accepted", async () => {

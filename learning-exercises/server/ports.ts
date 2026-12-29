@@ -164,6 +164,8 @@ export interface Ports {
   pullRequest(environmentId: string): Promise<PullRequestInfo | null>;
   /** Whether the provider says it can fork a thread. */
   canFork(providerId: string): Promise<boolean>;
+  /** Whether a fork of this provider gets the session tools from the plugin's MCP server (`session-mcp.ts`). */
+  forkGetsMcp(providerId: string): boolean;
   fork(request: ForkRequest): Promise<{ threadId: string }>;
   /** Sends one visible line and an agent-only part; starts a turn, or joins the running one. */
   send(threadId: string, visible: string, agentOnly: string): Promise<void>;

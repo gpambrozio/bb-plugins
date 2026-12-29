@@ -55,6 +55,15 @@ describe("buildBrief", () => {
     expect(brief).toContain("at most 8 questions");
   });
 
+  it("in a Codex fork, says the answer arrives as a message, and keeps the commands for when the server is out of reach", () => {
+    const brief = buildBrief({ ...base, mode: "fork", mcp: true });
+    expect(brief).toContain("`learning_ask` tool of the `learning` MCP server");
+    expect(brief).toContain("end your turn right after it");
+    expect(brief).not.toContain("the tool's result");
+    expect(brief).not.toContain("do not receive plugin tools");
+    expect(brief.indexOf("Only if its tools are missing")).toBeLessThan(brief.indexOf("bb learning ask"));
+  });
+
   it("in the work thread, names only the commands and says when the rules end", () => {
     const brief = buildBrief({ ...base, mode: "here" });
     expect(brief).not.toContain("`learning_ask` tool");

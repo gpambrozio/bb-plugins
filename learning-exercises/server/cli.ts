@@ -159,7 +159,7 @@ export function learningCli(sessions: SessionService, orientations: OrientationS
             const question = decodeQuestion(input.options["question-base64"]);
             const encodedForm = input.options["form-base64"];
             const form = encodedForm === undefined ? undefined : decodeForm(encodedForm);
-            return sessions.ask(threadId, { type: input.options.type as ExerciseType, question, files: input.options.file ?? [], form }, "cli");
+            return sessions.ask(threadId, { type: input.options.type as ExerciseType, question, files: input.options.file ?? [], form }, "message");
           }),
       }),
       feedback: cliCommand({

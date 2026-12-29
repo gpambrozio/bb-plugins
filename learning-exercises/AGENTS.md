@@ -94,6 +94,13 @@ this" and spaced retrieval are later phases.
    `dispose()`, no continuation of that copy writes anything (`alive()`); a fork whose id never reached
    the store is found again on Resume (`ports.forkOf`). A card that fails to open, or whose caller went,
    pauses the session so Resume can show the question again.
+   The agent's three calls are all refused while the session is paused, and each reads it again
+   (`stillActive`) after its last await and before it writes, so a session paused, ended or deleted meanwhile
+   stays so. The refusal (`PAUSED`) says to wait: it must not name the commands or sound like an end. Feedback
+   refused that way is asked for by Resume. Ask and finish hold the thread's lock (ask only until its card is
+   reserved, never while it is open); feedback has a queue of its own, which both drain last before they
+   write, so feedback sent together with either lands whichever came first. Feedback must never take the
+   thread's lock: ask and finish wait for it while holding that lock.
 6. **Every send has a visible line.** A `threads.send` with only an agent-only part shows the reply with
    no user message above it (spike S5). `ports.send` always takes both.
 7. **The brief is agent-only and is the only instruction text.** It reaches the fork as
@@ -105,6 +112,7 @@ this" and spaced retrieval are later phases.
    the caller's `BB_THREAD_ID` names, and bb's CLI context carries no verified identity, so this scopes
    cooperatively and does not authenticate: a process that names another session thread can act there.
    That is within bb's model (agents and plugins on the machine are trusted); do not describe it as more.
+   The MCP route is the exception: a secret decides the session there, never a thread id (*Codex forks*, below).
 
 ## How it fits together
 
@@ -115,6 +123,7 @@ this" and spaced retrieval are later phases.
 | `server/policy.ts` | The gate, the caps, the snooze, the back-off, `projectKey` |
 | `server/sessions.ts` | Start (fork or here), the card (tool or CLI), verdicts, pause / resume / finish, reload safety |
 | `server/tools.ts`, `server/cli.ts` | `learning_ask` / `learning_feedback` / `learning_finish`, and `bb learning ask|feedback|finish|principles` |
+| `server/session-mcp.ts` | The same three tools as an MCP server, for Codex forks (below) |
 | `server/bb-ports.ts` | Everything from bb behind `Ports` (`server/ports.ts`); tests use `server/testing/fake-ports.ts` |
 | `server/store.ts` | SQLite: offers, sessions, exercises, per-thread state, global values. Migrations are append-only |
 | `server/listed-tools.ts`, `server/form-parameter.ts` | Registering the tools as always listed (Antigravity, bb 0.52), and the compact answer form `learning_ask` describes to agents (below) |
@@ -478,6 +487,39 @@ of `{ name, description, inputSchema }` JSON, and serves the rest through `bb_se
   `experimental_` key it does not know, which would stop the plugin loading. `listedToolRegistrar` tries
   with the mark and falls back on exactly that error; any other error still throws.
 
+## Codex forks: the session tools over MCP
+
+A Codex fork keeps its source thread's plugin tools and gets none of its own, but it does get an MCP server a
+plugin contributes (bb 0.52, `bb.agents.experimental_contributeMcpServers`). So `session-mcp.ts` serves the
+session tools on a route, contributed only to a Codex thread that is an open `fork` session (`sessionOf` in
+`server.ts`, the check `configure` makes). Claude Code and ACP forks, spawned Codex threads and "here"
+sessions are as before.
+
+- **One definition of the tools** (`sessionTools`), for bb's plugin tools and for MCP; the commands call the
+  same `SessionService` methods. Over MCP `learning_ask` uses the `message` channel, as `bb learning ask`
+  does: Codex ends an MCP call after 900 seconds and a card stays open for 30 minutes.
+- **The secret.** 256 random bits per session thread, in a header bb hands to that thread's Codex. Only its
+  SHA-256 is stored (`session_secrets`), so the database, the logs and the timeline never hold it. A running
+  Codex keeps the header it started with while a reloaded plugin has forgotten the secret, so the plugin
+  makes another one and both hashes admit; bb asks the callback on every turn, so within a load the answer
+  must be the same. `threadOfSecret` admits only while the session is open in the thread the secret was made
+  for: a paused one too, so its tools can say to wait instead of the 403 sending the agent to the commands. When
+  the session ends, its hashes and the copies in memory go (`forgetSecrets`).
+- **The refusal names the commands** (`REFUSAL`). Codex shows a 403's body to its agent. When it said only that
+  no learning session was open, a live agent whose secret had stopped working took the session for over and
+  gave up; with the commands named it went on through them.
+- **Annotations are honest, and enough.** The tools write (`readOnlyHint: false`) but only add to the
+  plugin's own record (`destructiveHint: false`; a second verdict on a question replaces the agent's own
+  first) and reach nothing outside bb (`openWorldHint: false`). Codex 0.180.0 asks for a tool that is not
+  read-only unless it is both (`requires_mcp_tool_approval`), so `accept-edits` asks nothing. A user whose
+  Codex configuration asks for every MCP tool is still asked.
+- **Another machine.** bb gives the fork the route at its own machine's daemon, which signs and forwards it:
+  the address `bb` commands use there. A daemon or bb too old for this contributes nothing, and the brief
+  sends the agent to the commands.
+- **Checked live** on bb 0.52.1 with Codex 0.180.0: questions with forms answered and skipped, one open for 81
+  seconds, a plugin reload and a bb restart mid-session, a fork on a second daemon (same Mac, its own data
+  folder), a revoked secret, a pause between an answer and its feedback, and another thread calling with no secret, a wrong one and the thread's id.
+
 ## What bb 0.48.1 does that this relies on (the spike's evidence)
 
 - **The minimum is bb 0.48.1 (SDK 0.6.104).** bb 0.48.0 ships SDK 0.6.94 (0.6.88 was never published):
@@ -487,13 +529,11 @@ of `{ name, description, inputSchema }` JSON, and serves the rest through `bb_se
 
 - **Codex forks do not get the plugin tools offered to them** (spike S2, and again on bb 0.52.1 with Codex
   0.180.0): `configure` runs and returns them, but the fork keeps the tools its *source* thread started
-  with, and a work thread never has the session tools. A spawned Codex thread does get them. So the brief in
-  a fork names the tools first and the `bb learning` commands as the fallback, and `bb learning ask`
-  opens the same card from the server and forwards the answer with a send. Do not remove that path
-  until a bb fixes Codex forks. **A Codex fork does get an MCP server the plugin contributes to it alone**
-  (`bb.agents.experimental_contributeMcpServers`, bb 0.52; tried for issue #169, not built): it listed and
-  called the server's tools, with the fork's thread id in a header the plugin set. In `accept-edits` Codex
-  asked the user before a tool with no annotations and not before one marked read-only. Claude Code, acp-omp and acp-hermes-agent forks get the tools.
+  with, and a work thread never has the session tools. A spawned Codex thread does get them, and so do Claude
+  Code, acp-omp and acp-hermes-agent forks. From bb 0.52 a Codex fork gets them over MCP (above). The brief in
+  every fork names the tools first and the `bb learning` commands as the way back; `bb learning ask` opens the
+  same card from the server and forwards the answer with a send. Keep that path: it serves bb before 0.52,
+  "here" sessions, and a fork that cannot reach the MCP route.
 - **Placement is by capability:** `providers.list()` `supportsFork` → fork, otherwise "here". No
   provider is listed by id. acp-cursor (no fork) and pi could not run on the spike machine; the gate
   handles them without a special case.

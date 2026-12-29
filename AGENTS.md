@@ -388,7 +388,10 @@ What a port only learns by running it:
   session restart; a *spawned* Codex thread gets them, and so do Claude Code and ACP forks. A fork that
   needs a plugin's capability in Codex reaches it through the plugin's CLI, or from bb 0.52 through an MCP
   server from `bb.agents.experimental_contributeMcpServers`, which does reach the fork
-  (`learning-exercises/AGENTS.md`). `configure` also runs on a fork before
+  (`learning-exercises/server/session-mcp.ts`). A running Codex keeps the headers it started with across a
+  plugin reload, so a credential in one must be checkable from storage (a hash will do). Codex asks the user
+  before an MCP tool that is not read-only unless it declares both `destructiveHint: false` and
+  `openWorldHint: false`, and it shows its agent the body of a refused request, so say there what to do instead. `configure` also runs on a fork before
   `threads.fork` returns its id, so a check that the session is bound to that thread id fails on the
   first pass.
 - **A `threads.send` with only an agent-only part shows no user message**: the agent's reply appears

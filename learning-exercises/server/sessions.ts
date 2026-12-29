@@ -11,10 +11,10 @@
  *
  * Two ways to ask, one state machine:
  * - `tool`: the `learning_ask` tool awaits the card and returns the answer as its result.
- * - `cli`: `bb learning ask` returns at once; when the learner answers, the plugin sends the answer to
- *   the session thread (one visible line, the answer agent-only). Used in "here" mode, and in forks of
- *   providers whose forks do not get plugin tools (Codex in bb 0.48.1, spike S2). A card the plugin
- *   reopens on Resume answers the same way.
+ * - `message`: the call returns at once; when the learner answers, the plugin sends the answer to the
+ *   session thread (one visible line, the answer agent-only). `bb learning ask` works this way ("here"
+ *   mode, and the way back everywhere), and so does `learning_ask` over MCP in a Codex fork, which gets no
+ *   plugin tools (`session-mcp.ts`). A card the plugin reopens on Resume answers the same way.
  *
  * A card dies with a reload or a restart (spike S3), so on load every `awaiting-answer` session is
  * paused, and Resume reopens its question from the store.
@@ -57,7 +57,24 @@ const FORK_ONLY_HERE = "In a sub-agent thread a session runs only in a side thre
 
 export { ORIENTATION_MAX_QUESTIONS };
 
-export type AskChannel = "tool" | "cli";
+export type AskChannel = "tool" | "message";
+
+/**
+ * What every agent call answers while the session is paused. It must not send the agent to the `bb learning`
+ * commands (they refuse as well) nor let it take the session for ended: it waits, and Resume writes to it.
+ */
+const PAUSED =
+  "The learning session is paused and nothing was recorded. It goes on when the learner resumes it from the Learning tab, and a message tells you when they do. Until then make no more calls for it, with these tools or from the shell: end your turn with one short line saying they can resume it there.";
+
+/** The queue of one thread's feedback calls (`feedbackSettled`). */
+const feedbackKey = (threadId: string) => `feedback:${threadId}`;
+
+interface FeedbackInput {
+  verdict: Verdict;
+  gap: string | null;
+  concepts: readonly string[];
+  feedback?: string | null;
+}
 
 export interface AskInput {
   type: ExerciseType;
@@ -169,11 +186,31 @@ export class SessionService {
     return bound2?.threadId === threadId ? bound2 : null;
   }
 
+  /** The session in a thread, for an agent's call: refused when there is none or it is paused. */
   private async requireActive(threadId: string): Promise<SessionRow> {
-    const session = await this.sessionIn(threadId);
-    if (session === null) throw new SessionError("There is no learning session in this thread.");
-    if (session.state === "paused") throw new SessionError("The learning session is paused. Wait for the learner to resume it from the Learning tab; do not ask anything.");
+    return this.stillActive((await this.sessionIn(threadId))?.id ?? null);
+  }
+
+  /**
+   * The session as it is now. An agent's call reads it again after its last await and before it writes:
+   * the learner may have paused or ended the session, or deleted its thread, while the call waited on bb.
+   */
+  private stillActive(sessionId: string | null): SessionRow {
+    this.alive();
+    const session = sessionId === null ? null : this.store.session(sessionId);
+    if (session === null || !OPEN_STATES.includes(session.state)) throw new SessionError("There is no learning session in this thread.");
+    if (session.state === "paused") throw new SessionError(PAUSED);
     return session;
+  }
+
+  /**
+   * Waits for the feedback calls already made in a thread. Ask and finish do so last before they write, so
+   * feedback an agent sends together with either is on the next card, or in the finished session, whichever
+   * of the two arrived first. Feedback has a queue of its own and never waits for the thread's lock, so ask
+   * and finish can wait for it while they hold that lock.
+   */
+  private async feedbackSettled(threadId: string): Promise<void> {
+    await this.locks.get(feedbackKey(threadId));
   }
 
   // ── start ─────────────────────────────────────────────────────────────────
@@ -221,7 +258,7 @@ export class SessionService {
     const session = this.reserve(source, key, { mode, topic: input.topic, trigger: input.trigger, refs: input.refs, offerId: input.offerId });
     const visible = startLine(input.topic, input.trigger, input.refs);
     const brief = (forMode: "fork" | "here") =>
-      buildBrief({ mode: forMode, topic: input.topic, trigger: input.trigger, refs: input.refs, learnerProfile: settings.learnerProfile, maxQuestions: settings.questionsPerSession });
+      buildBrief({ mode: forMode, topic: input.topic, trigger: input.trigger, refs: input.refs, learnerProfile: settings.learnerProfile, maxQuestions: settings.questionsPerSession, mcp: this.ports.forkGetsMcp(source.providerId) });
     let threadId = source.id;
     if (mode === "fork") {
       try {
@@ -329,7 +366,7 @@ export class SessionService {
 
   /**
    * Opens a card with a new question. The tool channel waits for the answer and returns what the agent
-   * reads next; the CLI channel returns at once and the answer is sent to the thread later. The check
+   * reads next; the message channel returns at once and the answer is sent to the thread later. The check
    * and the reservation run under the thread's lock with no await between them, so two calls never
    * open two cards.
    */
@@ -354,10 +391,8 @@ export class SessionService {
       const workspace = await workspaceOf(this.ports, thread);
       // The agent's feedback on the previous answer, before bb folds it away with the turn that wrote it.
       const reply = await this.readReply(session);
-      this.alive();
-      const current = this.store.session(session.id);
-      if (current === null || !OPEN_STATES.includes(current.state)) throw new SessionError("There is no learning session in this thread.");
-      if (current.state === "paused") throw new SessionError("The learning session is paused. Wait for the learner to resume it from the Learning tab; do not ask anything.");
+      await this.feedbackSettled(threadId);
+      const current = this.stillActive(session.id);
       if (current.state === "awaiting-answer" || this.cards.has(current.id)) {
         throw new SessionError("A question is already waiting for the learner. End your turn now and add nothing.");
       }
@@ -543,38 +578,46 @@ export class SessionService {
    * last message (bb folds the rest of the turn away), the next card shows it above its question, and the
    * history keeps it. An agent that passes no text (one briefed before the argument existed) wrote its
    * feedback as a message: that is read from the log instead, as before.
+   *
+   * Refused while the session is paused, like every agent call: Resume then asks for it (`resumeLocked`).
    */
-  async feedback(threadId: string, input: { verdict: Verdict; gap: string | null; concepts: readonly string[]; feedback?: string | null }): Promise<string> {
-    const session = await this.sessionIn(threadId);
-    if (session === null) throw new SessionError("There is no learning session in this thread.");
+  feedback(threadId: string, input: FeedbackInput): Promise<string> {
+    return this.exclusive(feedbackKey(threadId), () => this.feedbackLocked(threadId, input));
+  }
+
+  private async feedbackLocked(threadId: string, input: FeedbackInput): Promise<string> {
+    const session = await this.requireActive(threadId);
     const text = input.feedback?.trim() || null;
     if (text !== null && text.length > FEEDBACK_MAX_CHARS) {
       throw new SessionError(`The feedback is ${text.length.toLocaleString("en-US")} characters; at most ${FEEDBACK_MAX_CHARS.toLocaleString("en-US")} are kept. Shorten it and record the verdict again.`);
     }
     const turnId = session.threadId === null ? null : await this.ports.currentTurn(session.threadId);
-    this.alive();
+    const current = this.stillActive(session.id);
     const ordinal = this.store.recordVerdict(session.id, input.verdict, input.gap?.trim() || null, undefined, { text, turnId });
     this.store.addConcepts(session.id, cleanConcepts(input.concepts));
     // Without the text, the feedback was written as a message by now, as a rule: keep it from the log, so
     // the chat card and the history have it even if no question follows.
     if (text === null) await this.captureReply(session.id);
-    this.ports.changed();
+    if (!this.disposed) this.ports.changed();
     if (ordinal === null) return "Recorded the concepts. No answered question to attach the verdict to yet.";
-    const left = this.questionLimit(session) - session.asked;
+    const left = this.questionLimit(current) - current.asked;
     return left > 0 ? `Recorded your verdict on question ${ordinal}. ${left} question${left === 1 ? "" : "s"} left at most.` : `Recorded your verdict on question ${ordinal}. That was the last question: finish the session now.`;
   }
 
-  async finishFromAgent(threadId: string, input: { summary: string | null; concepts: readonly string[] }): Promise<string> {
-    const session = await this.sessionIn(threadId);
-    if (session === null) throw new SessionError("There is no learning session in this thread.");
-    await this.captureReply(session.id);
-    this.alive();
-    this.cards.get(session.id)?.abort();
-    this.store.finishSession(session.id, input.summary?.trim() || null, [...session.concepts, ...cleanConcepts(input.concepts)], this.ports.now());
-    this.ports.changed();
-    return session.mode === "here"
-      ? "The learning session is finished. You are back to the user's normal work: the session's rules no longer apply. Close with one short line."
-      : "The learning session is finished. Thank the learner in one short line; keep talking only if they ask.";
+  /** Ends the session for the agent; refused while it is paused, so a paused session can always be resumed. */
+  finishFromAgent(threadId: string, input: { summary: string | null; concepts: readonly string[] }): Promise<string> {
+    return this.exclusive(`thread:${threadId}`, async () => {
+      const session = await this.requireActive(threadId);
+      await this.captureReply(session.id);
+      await this.feedbackSettled(threadId);
+      const current = this.stillActive(session.id);
+      this.store.finishSession(current.id, input.summary?.trim() || null, [...current.concepts, ...cleanConcepts(input.concepts)], this.ports.now());
+      this.cards.get(current.id)?.abort();
+      this.ports.changed();
+      return current.mode === "here"
+        ? "The learning session is finished. You are back to the user's normal work: the session's rules no longer apply. Close with one short line."
+        : "The learning session is finished. Thank the learner in one short line; keep talking only if they ask.";
+    });
   }
 
   // ── the user's controls (tab, card) ───────────────────────────────────────
@@ -667,10 +710,14 @@ export class SessionService {
     }
     if (!this.store.transition(sessionId, ["paused"], "active", this.ports.now())) throw new SessionError("The session changed meanwhile; check the Learning tab.");
     this.ports.changed();
+    const last = this.store.exercises(sessionId).at(-1);
+    const owed = last !== undefined && last.answer !== null && last.verdict === null;
     await this.ports.send(
       thread.id,
       "Resumed the learning session.",
-      "The learner resumed the learning session. Pick up where it stopped: give feedback if an answer is waiting for it, otherwise ask the next question, or finish if the topic is covered.",
+      owed
+        ? `The learner resumed the learning session. Your feedback on question ${last.ordinal} is not recorded yet: give it first, with your verdict, the way the brief says, even if you tried before. Then ask the next question, or finish if the topic is covered.`
+        : "The learner resumed the learning session. Pick up where it stopped: ask the next question, or finish if the topic is covered.",
     );
   }
 

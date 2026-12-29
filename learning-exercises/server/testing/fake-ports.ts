@@ -63,6 +63,8 @@ export class FakePorts implements Ports {
   pulls = new Map<string, PullRequestInfo>();
   forkable = new Set<string>(["claude-code", "codex"]);
   forkFails = false;
+  /** Whether bb takes MCP servers from plugins (bb 0.52), which Codex forks then get. */
+  mcp = true;
   /** Runs after bb made the fork but before `fork` answers: the fork's agent acting early, or a held fork. */
   duringFork: ((threadId: string) => Promise<void>) | null = null;
   /** `card` throws instead of opening. */
@@ -228,6 +230,10 @@ export class FakePorts implements Ports {
 
   async pullRequest(environmentId: string) {
     return this.pulls.get(environmentId) ?? null;
+  }
+
+  forkGetsMcp(providerId: string) {
+    return this.mcp && providerId === "codex";
   }
 
   async canFork(providerId: string) {

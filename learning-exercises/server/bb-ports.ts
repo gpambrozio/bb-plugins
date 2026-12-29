@@ -35,6 +35,14 @@ export const PR_STATUS_PLUGIN_ID = "bb--github-pr-status";
 /** The key the session id is seeded under on a session thread's plugin metadata. */
 export const SESSION_METADATA_KEY = "session";
 
+/** The provider whose forks get no plugin tools of their own, so the session tools reach them over MCP. */
+export const MCP_FORK_PROVIDER = "codex";
+
+/** Whether a fork of this provider gets the session tools over MCP (`session-mcp.ts`): Codex, from bb 0.52. */
+export function forkGetsMcp(bb: BbPluginApi, providerId: string): boolean {
+  return providerId === MCP_FORK_PROVIDER && typeof (bb.agents as Partial<BbPluginApi["agents"]>).experimental_contributeMcpServers === "function";
+}
+
 const commitSchema = z.object({ sha: z.string(), subject: z.string() });
 const workspaceStatusSchema = z.discriminatedUnion("outcome", [
   z.object({
@@ -393,6 +401,8 @@ export function bbPorts(bb: BbPluginApi, changed: () => void): Ports {
         return false;
       }
     },
+
+    forkGetsMcp: (providerId) => forkGetsMcp(bb, providerId),
 
     async fork(request: ForkRequest) {
       const forked = await sdk().threads.fork({
