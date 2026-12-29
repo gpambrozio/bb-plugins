@@ -8,7 +8,7 @@
  * session thread, 256 random bits, and lives only in memory here and in what bb hands that thread's agent:
  * the store keeps its SHA-256. A Codex process keeps the secret it started with, so the hash still admits
  * it after a plugin reload, and a process started later gets a new one beside it. A session that ends takes
- * its secrets with it (`LearningStore.threadOfSecret`).
+ * its secrets with it, the hashes and the ones in memory (`LearningStore.forgetSecrets`).
  */
 import { createHash, randomBytes } from "node:crypto";
 
@@ -89,8 +89,9 @@ export function registerSessionMcp(
 ): void {
   if (!forkGetsMcp(bb, MCP_FORK_PROVIDER)) return;
   const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
-  /** This load's secret per session thread: bb asks on every turn and must get the same answer. */
-  const secrets = new Map<string, string>();
+  /** This load's secret per session and thread: bb asks on every turn and must get the same answer. */
+  const secrets = new Map<string, Map<string, string>>();
+  deps.store.onSecretsForgotten = (sessionId) => void secrets.delete(sessionId);
 
   bb.http.route("POST", MCP_ROUTE, async (c) => {
     // Looked up by its hash, so how long the lookup takes says nothing about a secret.
@@ -114,12 +115,12 @@ export function registerSessionMcp(
   bb.agents.experimental_contributeMcpServers((context) => {
     const session = context.provider.id === MCP_FORK_PROVIDER ? deps.sessionOf(context) : null;
     if (session === null || session.mode !== "fork") return null;
-    const key = `${session.id} ${context.thread.id}`;
-    let secret = secrets.get(key);
+    const ofSession = secrets.get(session.id) ?? new Map<string, string>();
+    let secret = ofSession.get(context.thread.id);
     if (secret === undefined) {
       secret = randomBytes(32).toString("base64url");
       deps.store.addSecret(hash(secret), session.id, context.thread.id);
-      secrets.set(key, secret);
+      secrets.set(session.id, ofSession.set(context.thread.id, secret));
     }
     return [{ name: MCP_SERVER_NAME, route: MCP_ROUTE, headers: { [SECRET_HEADER]: secret } }];
   });

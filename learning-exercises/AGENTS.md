@@ -94,6 +94,13 @@ this" and spaced retrieval are later phases.
    `dispose()`, no continuation of that copy writes anything (`alive()`); a fork whose id never reached
    the store is found again on Resume (`ports.forkOf`). A card that fails to open, or whose caller went,
    pauses the session so Resume can show the question again.
+   The agent's three calls are all refused while the session is paused, and each reads it again
+   (`stillActive`) after its last await and before it writes, so a session paused, ended or deleted meanwhile
+   stays so. The refusal (`PAUSED`) says to wait: it must not name the commands or sound like an end. Feedback
+   refused that way is asked for by Resume. Ask and finish hold the thread's lock (ask only until its card is
+   reserved, never while it is open); feedback has a queue of its own, which both drain last before they
+   write, so feedback sent together with either lands whichever came first. Feedback must never take the
+   thread's lock: ask and finish wait for it while holding that lock.
 6. **Every send has a visible line.** A `threads.send` with only an agent-only part shows the reply with
    no user message above it (spike S5). `ports.send` always takes both.
 7. **The brief is agent-only and is the only instruction text.** It reaches the fork as
@@ -495,7 +502,9 @@ sessions are as before.
   SHA-256 is stored (`session_secrets`), so the database, the logs and the timeline never hold it. A running
   Codex keeps the header it started with while a reloaded plugin has forgotten the secret, so the plugin
   makes another one and both hashes admit; bb asks the callback on every turn, so within a load the answer
-  must be the same. `threadOfSecret` admits only while the session is open in the thread the secret was made for.
+  must be the same. `threadOfSecret` admits only while the session is open in the thread the secret was made
+  for: a paused one too, so its tools can say to wait instead of the 403 sending the agent to the commands. When
+  the session ends, its hashes and the copies in memory go (`forgetSecrets`).
 - **The refusal names the commands** (`REFUSAL`). Codex shows a 403's body to its agent. When it said only that
   no learning session was open, a live agent whose secret had stopped working took the session for over and
   gave up; with the commands named it went on through them.
@@ -509,7 +518,7 @@ sessions are as before.
   sends the agent to the commands.
 - **Checked live** on bb 0.52.1 with Codex 0.180.0: questions with forms answered and skipped, one open for 81
   seconds, a plugin reload and a bb restart mid-session, a fork on a second daemon (same Mac, its own data
-  folder), a revoked secret, and another thread calling with no secret, a wrong one and the thread's id.
+  folder), a revoked secret, a pause between an answer and its feedback, and another thread calling with no secret, a wrong one and the thread's id.
 
 ## What bb 0.48.1 does that this relies on (the spike's evidence)
 

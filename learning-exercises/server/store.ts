@@ -476,6 +476,9 @@ export function publicSession(row: SessionRow): Session {
 }
 
 export class LearningStore {
+  /** Told of each session whose secrets are dropped, so `session-mcp.ts` forgets its own copies. */
+  onSecretsForgotten: (sessionId: string) => void = () => undefined;
+
   constructor(private readonly db: Database.Database) {}
 
   // ── offers ────────────────────────────────────────────────────────────────
@@ -625,12 +628,13 @@ export class LearningStore {
    */
   transition(sessionId: string, from: readonly SessionState[], to: SessionState, now: number, pauseReason: string | null = null): boolean {
     const placeholders = from.map(() => "?").join(", ");
-    const finished = to === "finished" || to === "abandoned" ? now : null;
-    return (
+    const ended = !OPEN_STATES.includes(to);
+    const moved =
       this.db
         .prepare(`UPDATE sessions SET state = ?, pause_reason = ?, updated_at = ?, finished_at = COALESCE(?, finished_at) WHERE id = ? AND state IN (${placeholders})`)
-        .run(to, to === "paused" ? pauseReason : null, now, finished, sessionId, ...from).changes > 0
-    );
+        .run(to, to === "paused" ? pauseReason : null, now, ended ? now : null, sessionId, ...from).changes > 0;
+    if (moved && ended) this.forgetSecrets(sessionId);
+    return moved;
   }
 
   /** Binds a session to its thread unless it is bound already. */
@@ -648,16 +652,18 @@ export class LearningStore {
 
   /** Moves a session to `state`; `pauseReason` is kept only for `paused`. */
   setSessionState(sessionId: string, state: SessionState, now: number, pauseReason: string | null = null): void {
-    const finished = state === "finished" || state === "abandoned" ? now : null;
+    const ended = !OPEN_STATES.includes(state);
     this.db
       .prepare(`UPDATE sessions SET state = ?, pause_reason = ?, updated_at = ?, finished_at = COALESCE(?, finished_at) WHERE id = ?`)
-      .run(state, state === "paused" ? pauseReason : null, now, finished, sessionId);
+      .run(state, state === "paused" ? pauseReason : null, now, ended ? now : null, sessionId);
+    if (ended) this.forgetSecrets(sessionId);
   }
 
   finishSession(sessionId: string, summary: string | null, concepts: readonly string[], now: number): void {
     this.db
       .prepare(`UPDATE sessions SET state = 'finished', summary = COALESCE(?, summary), concepts = ?, pause_reason = NULL, updated_at = ?, finished_at = ? WHERE id = ?`)
       .run(summary, JSON.stringify([...new Set(concepts)].slice(0, 50)), now, now, sessionId);
+    this.forgetSecrets(sessionId);
   }
 
   addConcepts(sessionId: string, concepts: readonly string[]): void {
@@ -668,12 +674,19 @@ export class LearningStore {
   }
 
   deleteSession(sessionId: string): boolean {
+    this.forgetSecrets(sessionId);
     return this.db.prepare(`DELETE FROM sessions WHERE id = ?`).run(sessionId).changes > 0;
   }
 
   /** Remembers a secret made for a session thread, by its hash. */
   addSecret(hash: string, sessionId: string, threadId: string): void {
     this.db.prepare(`INSERT INTO session_secrets (hash, session_id, thread_id) VALUES (?, ?, ?)`).run(hash, sessionId, threadId);
+  }
+
+  /** Drops the secrets of a session that ends, here and wherever they are kept in the clear (`onSecretsForgotten`). */
+  private forgetSecrets(sessionId: string): void {
+    this.db.prepare(`DELETE FROM session_secrets WHERE session_id = ?`).run(sessionId);
+    this.onSecretsForgotten(sessionId);
   }
 
   /** The thread a secret was made for, while its session is open there (or not bound to a thread yet). */

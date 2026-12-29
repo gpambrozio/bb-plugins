@@ -3,13 +3,14 @@
  * question asked there answers at once and delivers its answer as a message. The plugin runs whole, over
  * the SDK's fake host; a second plugin over the same store stands for a reload.
  */
-import { createFakePluginHost, makePluginAgentConfigurationContext } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makePluginAgentConfigurationContext, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { learningPlugin } from "../server";
 import { MCP_ROUTE, REFUSAL, SECRET_HEADER } from "./session-mcp";
-import { FakePorts, thread } from "./testing/fake-ports";
+import { ABANDON_AFTER_MS } from "./sessions";
+import { FakePorts, flush, thread } from "./testing/fake-ports";
 import { TOOL_NAMES } from "./tools";
 
 const WORK = "thr_work";
@@ -66,6 +67,8 @@ async function secretOf(plugin: Loaded, threadId: string, sessionId: string): Pr
 }
 
 const QUESTION = { type: "prediction", question: "What does `median([])` do?" };
+/** A thread as bb's thread events carry it. */
+const threadEvent = (id: string) => makeThreadResponse({ id, originPluginId: "learning-exercises" });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("who gets the server", () => {
@@ -81,6 +84,8 @@ describe("who gets the server", () => {
     db.prepare("UPDATE sessions SET mode = 'spawn' WHERE id = ?").run(sessionId);
     expect(await plugin.servers(fork, sessionId)).toEqual([]);
     db.prepare("UPDATE sessions SET mode = 'fork' WHERE id = ?").run(sessionId);
+    // A fork of the session's fork, which bb gives a copy of its metadata.
+    expect(await plugin.servers("thr_fork_of_fork", sessionId, "codex", fork)).toEqual([]);
     // Another thread that writes the session's id into its own metadata.
     expect(await plugin.servers("thr_other", sessionId)).toEqual([]);
     await plugin.harness.callRpc("finishSession", { sessionId });
@@ -129,13 +134,58 @@ describe("the secret", () => {
     expect((await reloaded.call(next, "learning_ask", QUESTION)).text).toContain("already waiting");
   });
 
-  it("ends with the session, finished or deleted", async () => {
+  it.each(["the agent's finish", "the user's finish", "its thread deleted", "30 days paused", "the session deleted"])("ends with the session, and is forgotten: %s", async (how) => {
     const plugin = await load();
-    const { sessionId, secret } = await startSession(plugin);
-    expect((await plugin.call(secret, "learning_finish", { summary: "Covered medians." })).text).toContain("finished");
+    const { sessionId, fork, secret } = await startSession(plugin);
+    if (how === "the agent's finish") expect((await plugin.call(secret, "learning_finish", { summary: "Covered medians." })).text).toContain("finished");
+    if (how === "the user's finish") await plugin.harness.callRpc("finishSession", { sessionId });
+    if (how === "its thread deleted") await plugin.harness.emitThreadEvent("thread.deleted", { thread: threadEvent(fork) });
+    if (how === "30 days paused") {
+      await plugin.harness.callRpc("pauseSession", { sessionId });
+      ports.advance(ABANDON_AFTER_MS);
+      await plugin.harness.runSchedule("hourly-sweep");
+    }
+    if (how === "the session deleted") await plugin.harness.callRpc("deleteSession", { sessionId });
     expect((await plugin.post(secret, { method: "tools/list" })).status).toBe(403);
-    await plugin.harness.callRpc("deleteSession", { sessionId });
     expect(db.prepare("SELECT COUNT(*) AS n FROM session_secrets").get()).toEqual({ n: 0 });
+    if (how === "the session deleted") return;
+    // Memory forgot it too: were the session open again, its thread would get another one.
+    db.prepare("UPDATE sessions SET state = 'active' WHERE id = ?").run(sessionId);
+    expect(await secretOf(plugin, fork, sessionId)).not.toBe(secret);
+  });
+
+  it("sent twice in one request is refused", async () => {
+    const plugin = await load();
+    const { secret } = await startSession(plugin);
+    const headers = new Headers({ "content-type": "application/json", [SECRET_HEADER]: secret });
+    headers.append(SECRET_HEADER, secret);
+    expect((await plugin.harness.fetchHttp("POST", MCP_ROUTE, { headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) })).status).toBe(403);
+  });
+
+  it("works before bb has answered with the fork's id, and binds the session to that thread", async () => {
+    const plugin = await load();
+    let asked: { text: string } | null = null;
+    ports.duringFork = async (fork) => {
+      const { sessionId } = ports.forks.at(-1)!;
+      // Another fork of this fork, as early: not the work thread's.
+      expect(await plugin.servers("thr_other", sessionId, "codex", fork)).toEqual([]);
+      asked = await plugin.call(await secretOf(plugin, fork, sessionId), "learning_ask", QUESTION);
+    };
+    const { fork } = await startSession(plugin);
+    expect(asked).toMatchObject({ text: expect.stringContaining("End your turn now") });
+    expect(ports.cards.map(({ request }) => request.threadId)).toEqual([fork]);
+  });
+
+  it.each(["paused", "archived"])("still opens a session that is %s, whose tools say to wait for Resume", async (how) => {
+    const plugin = await load();
+    const { sessionId, fork, secret } = await startSession(plugin);
+    if (how === "paused") await plugin.harness.callRpc("pauseSession", { sessionId });
+    else await plugin.harness.emitThreadEvent("thread.archived", { thread: threadEvent(fork) });
+    expect((await plugin.post(secret, { method: "tools/list" })).status).toBe(200);
+    for (const [name, args] of [["learning_ask", QUESTION], ["learning_feedback", { verdict: "correct", feedback: "Yes." }], ["learning_finish", { summary: "Covered medians." }]] as const) {
+      expect(await plugin.call(secret, name, args)).toMatchObject({ isError: true, text: expect.stringContaining("resumes it from the Learning tab") });
+    }
+    expect(db.prepare("SELECT state FROM sessions").get()).toEqual({ state: "paused" });
   });
 });
 
@@ -165,6 +215,41 @@ describe("the tools", () => {
     await settle();
     expect(ports.sends).toEqual([{ threadId: fork, visible: "Answered question 1.", agentOnly: expect.stringContaining('"It raises"') }]);
     expect((await plugin.call(secret, "learning_feedback", { verdict: "correct", feedback: "Yes." })).text).toContain("Recorded your verdict on question 1");
+  });
+
+  it("two calls sent together: the feedback is on the next question's card, and only one of two questions opens", async () => {
+    const plugin = await load();
+    const { secret } = await startSession(plugin);
+    await plugin.call(secret, "learning_ask", QUESTION);
+    ports.cards[0]!.resolve({ outcome: "submitted", value: { action: "answer", answer: "It raises", confidence: 4 } });
+    await settle();
+    // Reading the feedback's turn is a request to bb, slower than all the question needs.
+    ports.currentTurn = async () => (await flush(), null);
+    const [, ...asked] = await Promise.all([
+      plugin.call(secret, "learning_feedback", { verdict: "correct", feedback: "Yes." }),
+      plugin.call(secret, "learning_ask", QUESTION),
+      plugin.call(secret, "learning_ask", QUESTION),
+    ]);
+    expect(asked.map(({ isError }) => isError).sort()).toEqual([false, true]);
+    expect(ports.cards).toHaveLength(2);
+    expect(ports.cards[1]!.request.payload.previous).toEqual({ ordinal: 1, answered: true, reply: "Yes." });
+  });
+
+  it("a notification runs nothing, and a body that is no request is refused", async () => {
+    const plugin = await load();
+    const { secret } = await startSession(plugin);
+    const call = { method: "tools/call", params: { name: "learning_ask", arguments: QUESTION } };
+    expect((await plugin.post(secret, { ...call, id: undefined })).status).toBe(202);
+    const raw = (body: string) => plugin.harness.fetchHttp("POST", MCP_ROUTE, { headers: { "content-type": "application/json", [SECRET_HEADER]: secret }, body });
+    for (const body of ["", "{", "null", JSON.stringify([{ jsonrpc: "2.0", id: 1, ...call }]), JSON.stringify({ ...call, id: null }), JSON.stringify({ id: 1 })]) {
+      const response = await raw(body);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ id: null, error: { code: -32600 } });
+    }
+    await settle();
+    expect(ports.cards).toHaveLength(0);
+    // 0 is an id like any other.
+    expect(await (await plugin.post(secret, { id: 0, method: "ping" })).json()).toEqual({ jsonrpc: "2.0", id: 0, result: {} });
   });
 
   it("refuses bad arguments and a bad form with the reasons, and an unknown tool or method", async () => {

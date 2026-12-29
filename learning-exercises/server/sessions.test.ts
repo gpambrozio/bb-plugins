@@ -271,6 +271,142 @@ describe("pause, resume and finish", () => {
   });
 });
 
+describe("the agent's reports against a session that moves", () => {
+  const FEEDBACK = { verdict: "partly" as const, gap: null, concepts: ["empty input"], feedback: "It raises, it does not return 0." };
+  const FINISH = { summary: "Covered mean().", concepts: ["mean"] };
+
+  /** A session whose question 1 is answered and has no feedback yet: what the agent reads before its next call. */
+  async function answered() {
+    const test = setup();
+    const { threadId, sessionId } = await test.start();
+    const reply = test.sessions.ask(threadId, ASK, "tool");
+    await flush();
+    test.ports.answer({ action: "answer", answer: "0", confidence: 2 });
+    await reply;
+    return { ...test, threadId, sessionId };
+  }
+  /** Keeps `method`'s calls waiting until the returned function runs. */
+  function hold(ports: FakePorts, method: "currentTurn" | "agentMessages"): () => void {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const real = ports[method].bind(ports) as (...args: unknown[]) => Promise<never>;
+    ports[method] = async (...args: unknown[]) => {
+      await gate;
+      return real(...args);
+    };
+    return release;
+  }
+  const endings = {
+    paused: ({ sessions, sessionId }) => sessions.pause(sessionId, "user"),
+    finished: ({ sessions, sessionId }) => void sessions.finishFromUser(sessionId),
+    abandoned: ({ sessions, threadId }) => sessions.threadDeleted(threadId),
+  } satisfies Record<string, (test: Awaited<ReturnType<typeof answered>>) => void>;
+
+  it("a paused session refuses feedback and the finish, and says to wait for Resume", async () => {
+    const { store, sessions, threadId, sessionId } = await answered();
+    sessions.pause(sessionId, "user");
+    for (const call of [() => sessions.feedback(threadId, FEEDBACK), () => sessions.finishFromAgent(threadId, FINISH), () => sessions.ask(threadId, ASK, "message")]) {
+      const refusal = await call().then(
+        () => "accepted",
+        (error: unknown) => (error instanceof SessionError ? error.message : "not a refusal"),
+      );
+      expect(refusal).toContain("paused");
+      expect(refusal).toContain("resumes it from the Learning tab");
+      expect(refusal).not.toMatch(/bb learning|is over|no learning session/);
+    }
+    expect(store.session(sessionId)).toMatchObject({ state: "paused", pauseReason: "you paused it", summary: null, concepts: [] });
+    expect(store.exercises(sessionId)[0]).toMatchObject({ verdict: null, reply: null });
+  });
+
+  it("feedback refused by a pause is asked for on Resume, and reaches the next card", async () => {
+    const { ports, sessions, threadId, sessionId } = await answered();
+    sessions.pause(sessionId, "user");
+    await expect(sessions.feedback(threadId, FEEDBACK)).rejects.toThrow("paused");
+    await sessions.resume(sessionId);
+    expect(ports.sends.at(-1)).toMatchObject({ visible: "Resumed the learning session.", agentOnly: expect.stringContaining("feedback on question 1 is not recorded yet") });
+    await sessions.feedback(threadId, FEEDBACK);
+    await sessions.ask(threadId, ASK, "message");
+    expect(ports.cards.at(-1)!.request.payload.previous).toEqual({ ordinal: 1, answered: true, reply: FEEDBACK.feedback });
+    // Nothing owed any more: a later Resume does not ask for it again.
+    ports.answer({ action: "skip" });
+    await flush();
+    sessions.pause(sessionId, "user");
+    await sessions.resume(sessionId);
+    expect(ports.sends.at(-1)!.agentOnly).not.toContain("not recorded yet");
+  });
+
+  it.each(Object.keys(endings) as (keyof typeof endings)[])("a session %s while feedback waits on bb stays so, with no verdict", async (state) => {
+    const test = await answered();
+    const release = hold(test.ports, "currentTurn");
+    const call = test.sessions.feedback(test.threadId, FEEDBACK);
+    const refused = expect(call).rejects.toBeInstanceOf(SessionError);
+    await flush();
+    endings[state](test);
+    release();
+    await refused;
+    await flush();
+    expect(test.store.session(test.sessionId)).toMatchObject({ state, concepts: [] });
+    expect(test.store.exercises(test.sessionId)[0]).toMatchObject({ verdict: null, reply: null });
+  });
+
+  it.each(Object.keys(endings) as (keyof typeof endings)[])("a session %s while the finish waits on bb stays so", async (state) => {
+    const test = await answered();
+    const release = hold(test.ports, "agentMessages");
+    const call = test.sessions.finishFromAgent(test.threadId, FINISH);
+    const refused = expect(call).rejects.toBeInstanceOf(SessionError);
+    await flush();
+    endings[state](test);
+    release();
+    await refused;
+    expect(test.store.session(test.sessionId)).toMatchObject({ state, summary: null, concepts: [] });
+  });
+
+  it.each(["feedback", "ask"])("feedback sent together with the next question is on its card, whichever arrives first (%s)", async (first) => {
+    const { ports, sessions, threadId } = await answered();
+    // Reading the turn is a request to bb, slower than all the question needs.
+    const release = hold(ports, "currentTurn");
+    const calls = [() => sessions.feedback(threadId, FEEDBACK), () => sessions.ask(threadId, ASK, "message")];
+    const both = Promise.all((first === "ask" ? calls.reverse() : calls).map((call) => call()));
+    await flush();
+    release();
+    await both;
+    expect(ports.cards).toHaveLength(2);
+    expect(ports.cards[1]!.request.payload.previous).toEqual({ ordinal: 1, answered: true, reply: FEEDBACK.feedback });
+  });
+
+  it.each(["feedback", "finish"])("feedback sent together with the finish is kept, whichever arrives first (%s)", async (first) => {
+    const { store, sessions, threadId, sessionId } = await answered();
+    const calls = [() => sessions.feedback(threadId, FEEDBACK), () => sessions.finishFromAgent(threadId, FINISH)];
+    await Promise.all((first === "finish" ? calls.reverse() : calls).map((call) => call()));
+    expect(store.session(sessionId)).toMatchObject({ state: "finished", summary: FINISH.summary, concepts: ["empty input", "mean"] });
+    expect(store.exercises(sessionId)[0]).toMatchObject({ verdict: "partly", reply: FEEDBACK.feedback });
+  });
+
+  it("an open card holds up neither feedback nor the finish", async () => {
+    const { ports, store, sessions, threadId, sessionId } = await answered();
+    const open = sessions.ask(threadId, ASK, "tool");
+    await flush();
+    expect(ports.cards).toHaveLength(2);
+    expect(await sessions.feedback(threadId, FEEDBACK)).toContain("question 1");
+    expect(await sessions.finishFromAgent(threadId, FINISH)).toContain("finished");
+    expect(await open).toContain("ended the session");
+    expect(store.session(sessionId)?.state).toBe("finished");
+  });
+
+  it("a reload while feedback reads the log leaves the verdict and touches bb no more", async () => {
+    const { ports, store, sessions, threadId, sessionId } = await answered();
+    const release = hold(ports, "agentMessages");
+    const call = sessions.feedback(threadId, { ...FEEDBACK, feedback: null });
+    await flush();
+    const before = ports.changes;
+    sessions.dispose();
+    release();
+    await call;
+    expect(ports.changes).toBe(before);
+    expect(store.exercises(sessionId)[0]?.verdict).toBe("partly");
+  });
+});
+
 describe("lifecycle", () => {
   it("on load, a session left waiting for a card (a reload or a restart) is paused", async () => {
     const { start, store, ports } = setup();
