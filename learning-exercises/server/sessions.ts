@@ -11,10 +11,10 @@
  *
  * Two ways to ask, one state machine:
  * - `tool`: the `learning_ask` tool awaits the card and returns the answer as its result.
- * - `cli`: `bb learning ask` returns at once; when the learner answers, the plugin sends the answer to
- *   the session thread (one visible line, the answer agent-only). Used in "here" mode, and in forks of
- *   providers whose forks do not get plugin tools (Codex in bb 0.48.1, spike S2). A card the plugin
- *   reopens on Resume answers the same way.
+ * - `message`: the call returns at once; when the learner answers, the plugin sends the answer to the
+ *   session thread (one visible line, the answer agent-only). `bb learning ask` works this way ("here"
+ *   mode, and the way back everywhere), and so does `learning_ask` over MCP in a Codex fork, which gets no
+ *   plugin tools (`session-mcp.ts`). A card the plugin reopens on Resume answers the same way.
  *
  * A card dies with a reload or a restart (spike S3), so on load every `awaiting-answer` session is
  * paused, and Resume reopens its question from the store.
@@ -57,7 +57,7 @@ const FORK_ONLY_HERE = "In a sub-agent thread a session runs only in a side thre
 
 export { ORIENTATION_MAX_QUESTIONS };
 
-export type AskChannel = "tool" | "cli";
+export type AskChannel = "tool" | "message";
 
 export interface AskInput {
   type: ExerciseType;
@@ -221,7 +221,7 @@ export class SessionService {
     const session = this.reserve(source, key, { mode, topic: input.topic, trigger: input.trigger, refs: input.refs, offerId: input.offerId });
     const visible = startLine(input.topic, input.trigger, input.refs);
     const brief = (forMode: "fork" | "here") =>
-      buildBrief({ mode: forMode, topic: input.topic, trigger: input.trigger, refs: input.refs, learnerProfile: settings.learnerProfile, maxQuestions: settings.questionsPerSession });
+      buildBrief({ mode: forMode, topic: input.topic, trigger: input.trigger, refs: input.refs, learnerProfile: settings.learnerProfile, maxQuestions: settings.questionsPerSession, mcp: this.ports.forkGetsMcp(source.providerId) });
     let threadId = source.id;
     if (mode === "fork") {
       try {
@@ -329,7 +329,7 @@ export class SessionService {
 
   /**
    * Opens a card with a new question. The tool channel waits for the answer and returns what the agent
-   * reads next; the CLI channel returns at once and the answer is sent to the thread later. The check
+   * reads next; the message channel returns at once and the answer is sent to the thread later. The check
    * and the reservation run under the thread's lock with no await between them, so two calls never
    * open two cards.
    */

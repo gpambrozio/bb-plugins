@@ -173,7 +173,7 @@ describe("asking through the CLI", () => {
     const { start, ports, store, sessions } = setup();
     const { threadId, sessionId } = await start("here");
     ports.sends.length = 0;
-    const reply = await sessions.ask(threadId, ASK, "cli");
+    const reply = await sessions.ask(threadId, ASK, "message");
     expect(reply).toContain("End your turn now");
     ports.answer({ action: "answer", answer: "ValueError", confidence: 2 });
     await flush();
@@ -185,7 +185,7 @@ describe("asking through the CLI", () => {
     const { start, ports, sessions } = setup();
     const { threadId } = await start("here");
     ports.sends.length = 0;
-    await sessions.ask(threadId, ASK, "cli");
+    await sessions.ask(threadId, ASK, "message");
     ports.answer({ action: "pause" });
     await flush();
     expect(ports.sends).toEqual([]);
@@ -313,7 +313,7 @@ describe("answer forms", () => {
     const refused = sessions.ask(threadId, { ...ASK, form: { items: [{ kind: "text", id: "a", label: "A" }, { kind: "text", id: "a", label: "B" }] } }, "tool");
     await expect(refused).rejects.toBeInstanceOf(SessionError);
     await expect(sessions.ask(threadId, { ...ASK, form: { items: "no" } }, "tool")).rejects.toThrow(/answer form was refused.*items/);
-    await expect(sessions.ask(threadId, { ...ASK, form: { items: [{ kind: "text", id: "a", label: "A" }, { kind: "text", id: "a", label: "B" }] } }, "cli")).rejects.toThrow('two fields have the id "a"');
+    await expect(sessions.ask(threadId, { ...ASK, form: { items: [{ kind: "text", id: "a", label: "A" }, { kind: "text", id: "a", label: "B" }] } }, "message")).rejects.toThrow('two fields have the id "a"');
     expect(ports.cards).toEqual([]);
     expect(store.exercises(sessionId)).toEqual([]);
     expect(store.session(sessionId)?.state).toBe("active");
@@ -381,7 +381,7 @@ describe("answer forms", () => {
     const { start, ports, sessions } = setup();
     const { threadId } = await start("here");
     ports.sends.length = 0;
-    await sessions.ask(threadId, { ...ASK, form: FORM }, "cli");
+    await sessions.ask(threadId, { ...ASK, form: FORM }, "message");
     ports.answer({ action: "answer", answer: "x", confidence: 2, fields: { safe: false, why: "" } });
     await flush();
     expect(ports.sends).toEqual([{ threadId: WORK, visible: "Answered question 1.", agentOnly: expect.stringContaining('{"safe":false,"why":""}') }]);

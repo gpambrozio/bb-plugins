@@ -6,7 +6,7 @@
 // repo orientation in a hidden builder thread on request and runs an orientation session on it; and keeps
 // the record in the plugin's own SQLite. Nothing reaches an agent until the user starts a session or a
 // build: no skills, no tools and no instructions for any other thread. See AGENTS.md.
-import { experimental_PluginRpcRefusal, type BbPluginApi, type ExperimentalPluginRpcHandlerContext } from "@get-bb/plugin-sdk";
+import { experimental_PluginRpcRefusal, type BbPluginApi, type ExperimentalPluginRpcHandlerContext, type PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 
 import { LEARNING_TAG, rpcContract } from "./shared/contract";
 import { LearningApi } from "./server/api";
@@ -19,10 +19,11 @@ import { OrientationApi } from "./server/orientation-api";
 import { ORIENT_TOOL_NAMES, registerOrientationTools } from "./server/orientation-tools";
 import { OrientationStore } from "./server/orientation-store";
 import type { Ports } from "./server/ports";
+import { registerSessionMcp } from "./server/session-mcp";
 import { SessionError, SessionService } from "./server/sessions";
 import { readSettings, SETTINGS } from "./server/settings";
-import { LearningStore, MIGRATIONS, OPEN_STATES, reconcileOpenSessions } from "./server/store";
-import { registerTools, TOOL_NAMES } from "./server/tools";
+import { LearningStore, MIGRATIONS, OPEN_STATES, reconcileOpenSessions, type SessionRow } from "./server/store";
+import { registerTools, sessionTools, TOOL_NAMES } from "./server/tools";
 import { LIVE_ORIENTATION_STATUSES, type OrientationStatus } from "./shared/orientation";
 import { PLUGIN_ID } from "./shared/types";
 
@@ -120,26 +121,32 @@ async function plugin(bb: BbPluginApi, deps: { ports?: (bb: BbPluginApi, changed
   });
 
   bb.cli.register(learningCli(sessions, orientations));
-  registerTools(bb, sessions);
+  const tools = sessionTools(sessions);
+  registerTools(bb, tools);
   registerOrientationTools(bb, orientations);
+
+  /** The open session this thread was made for, or null. */
+  const sessionOf = (context: PluginAgentConfigurationContext): SessionRow | null => {
+    const sessionId = context.pluginMetadata[SESSION_METADATA_KEY];
+    const session = typeof sessionId === "string" ? store.session(sessionId) : null;
+    if (session === null || !OPEN_STATES.includes(session.state)) return null;
+    // Unbound: a fork may resolve before `fork` answers (bound by its source), a spawned session thread
+    // before `spawn` answers (only while the session is starting).
+    const bound =
+      session.threadId === context.thread.id ||
+      (session.threadId === null && session.mode === "fork" && session.sourceThreadId === context.thread.sourceThreadId) ||
+      (session.threadId === null && session.mode === "spawn" && session.state === "starting");
+    return bound && (session.mode === "fork" || session.mode === "spawn") ? session : null;
+  };
+  registerSessionMcp(bb, { store, tools, sessionOf });
 
   // Zero context upfront: no skill folder, no instructions, and tools only for a session's own thread
   // and for an orientation's builder. The metadata is only a hint (any client can write it); the store
   // decides, and the tools check the calling thread again on every call.
   bb.agents.configure((context) => {
     const none = { tools: [], skills: [] };
-    const sessionId = context.pluginMetadata[SESSION_METADATA_KEY];
-    if (typeof sessionId === "string") {
-      const session = store.session(sessionId);
-      if (session === null || !OPEN_STATES.includes(session.state)) return none;
-      // Unbound: a fork may resolve before `fork` answers (bound by its source), a spawned session thread
-      // before `spawn` answers (only while the session is starting).
-      const bound =
-        session.threadId === context.thread.id ||
-        (session.threadId === null && session.mode === "fork" && session.sourceThreadId === context.thread.sourceThreadId) ||
-        (session.threadId === null && session.mode === "spawn" && session.state === "starting");
-      if (!bound || (session.mode !== "fork" && session.mode !== "spawn")) return none;
-      return { tools: [...TOOL_NAMES], skills: [], instructions: SESSION_INVARIANT };
+    if (typeof context.pluginMetadata[SESSION_METADATA_KEY] === "string") {
+      return sessionOf(context) === null ? none : { tools: [...TOOL_NAMES], skills: [], instructions: SESSION_INVARIANT };
     }
     const orientationId = context.pluginMetadata[ORIENTATION_METADATA_KEY];
     if (typeof orientationId === "string") {

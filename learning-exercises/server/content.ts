@@ -25,6 +25,9 @@ export const ORIENTATION_SESSION = file("orientation-session.md");
 /** The ids `learning_ask` and `bb learning ask` take, with what each means. */
 export const EXERCISE_TYPE_HELP = "prediction, generation, trace, debug, teach-back, retrieval or other";
 
+/** The name of the plugin's MCP server in an agent (`session-mcp.ts`). */
+export const MCP_SERVER_NAME = "learning";
+
 export interface BriefInput {
   mode: SessionMode;
   topic: string;
@@ -32,6 +35,8 @@ export interface BriefInput {
   refs: Refs;
   learnerProfile: string;
   maxQuestions: number;
+  /** The fork gets the session tools from the plugin's MCP server (`session-mcp.ts`), not as plugin tools. */
+  mcp?: boolean;
 }
 
 /** A value from outside (a commit subject, a path, the learner's profile) quoted so it reads as data. */
@@ -85,8 +90,11 @@ const CLI_BLOCK = [
   "```",
 ].join("\n");
 
-/** The "How to ask" section for a session of this mode: the tools first, the commands as the fallback. */
-export function howToAsk(mode: SessionMode): string {
+/**
+ * The "How to ask" section for a session of this mode: the tools first, the commands as the fallback. With
+ * `mcp` a fork's tools come from the plugin's MCP server, where an answer arrives as a message.
+ */
+export function howToAsk(mode: SessionMode, mcp = false): string {
   const commands = [
     "`bb learning ask` shows the learner a card and answers at once; **end your turn right after it**. The learner's",
     "answer arrives as your next message. `--file` is repeatable and names a workspace path to open, with an optional",
@@ -99,17 +107,27 @@ export function howToAsk(mode: SessionMode): string {
     return [
       "## How to ask",
       "",
-      `Ask every question with the \`learning_ask\` tool: \`type\` (${EXERCISE_TYPE_HELP}), \`question\` (the full question,`,
+      `Ask every question with the \`learning_ask\` tool${mcp ? ` of the \`${MCP_SERVER_NAME}\` MCP server` : ""}: \`type\` (${EXERCISE_TYPE_HELP}), \`question\` (the full question,`,
       "Markdown) and `files` (workspace paths to open, each with an optional line or range such as `src/a.ts:42` or",
       "`src/a.ts:40-60`), and optionally `form` (an answer form, see \"Answer forms\"). It shows the learner a card and",
-      "returns their answer as",
-      "the tool's result. Never use any other question tool: only this card records the learner's confidence. After each",
+      ...(mcp
+        ? ["returns at once: **end your turn right after it**, and the learner's answer arrives as your next message."]
+        : ["returns their answer as", "the tool's result."]),
+      "Never use any other question tool: only this card records the learner's confidence. After each",
       "answer, call `learning_feedback` with your feedback in `feedback` (Markdown; not as a message), your verdict",
       "(`correct`, `partly`, `incorrect` or `skipped`), the gap you saw, and the concepts involved. When the topic is",
       "covered or the question limit is reached, call `learning_finish` with a two-sentence summary.",
       "",
-      "If `learning_ask` is not among your tools (some providers' forks do not receive plugin tools), use the same",
-      "commands from the shell instead:",
+      ...(mcp
+        ? [
+            `\`learning_feedback\` and \`learning_finish\` are tools of the same server. Only if its tools are missing, or a call to`,
+            "them fails with a connection or HTTP error (not when a tool refuses a call and says why), do the same step with",
+            "these commands from the shell instead, and go on with them:",
+          ]
+        : [
+            "If `learning_ask` is not among your tools (some providers' forks do not receive plugin tools), use the same",
+            "commands from the shell instead:",
+          ]),
       "",
       commands,
     ].join("\n");
@@ -127,7 +145,7 @@ export function howToAsk(mode: SessionMode): string {
 }
 
 export function buildBrief(input: BriefInput): string {
-  return [BRIEF_CORE.trim(), sessionSection(input), howToAsk(input.mode)].join("\n\n") + "\n";
+  return [BRIEF_CORE.trim(), sessionSection(input), howToAsk(input.mode, input.mcp)].join("\n\n") + "\n";
 }
 
 /** The standing rule for a session thread, from `configure` (it outlives a compaction). */

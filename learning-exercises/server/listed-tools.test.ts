@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AnswerFormSchema, FormItemSchema, parseAnswerForm } from "../shared/answer-form";
 import { AnswerFormParameter, FormItemParameter } from "./form-parameter";
 import { ORIENT_TOOL_NAMES, registerOrientationTools } from "./orientation-tools";
-import { registerTools, TOOL_NAMES } from "./tools";
+import { registerTools, sessionTools, TOOL_NAMES } from "./tools";
 
 function register(refuseMark = false) {
   const { bb, harness } = createFakePluginHost({ pluginId: "learning-exercises" });
@@ -16,7 +16,7 @@ function register(refuseMark = false) {
     registerTool(tool as never);
     if (tool.experimental_alwaysListed === true) marked.push(tool.name);
   }) as never);
-  registerTools(bb, {} as never);
+  registerTools(bb, sessionTools({} as never));
   registerOrientationTools(bb, {} as never);
   return { tools: harness.registrations.agentTools, marked };
 }
@@ -45,7 +45,7 @@ describe("the tools' listing on Antigravity", () => {
     vi.spyOn(bb.agents, "registerTool").mockImplementation(() => {
       throw new Error("invalid tool name");
     });
-    expect(() => registerTools(bb, {} as never)).toThrow("invalid tool name");
+    expect(() => registerTools(bb, sessionTools({} as never))).toThrow("invalid tool name");
   });
 
   // bb 0.52 lists 16,000 bytes of marked tools, bb's own and every plugin's together.

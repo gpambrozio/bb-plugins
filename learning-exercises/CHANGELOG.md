@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- **Sessions in a Codex side thread use the question card directly.** Codex used to run a shell command for
+  every question, every piece of feedback and the end of a session. On bb 0.52 it has proper tools for them,
+  as Claude Code does, so the thread shows those steps instead of long commands. Codex does not ask you to
+  approve them. The cards, forms and answers are the same, and a session keeps working when the plugin
+  updates or bb restarts.
+- If those tools cannot be reached, Codex goes back to the commands by itself. An older bb works as before.
+
 ## 0.4.1
 
 - **Sessions work better on Antigravity.** On bb 0.52, Antigravity's agent sees only a few of bb's tools and has

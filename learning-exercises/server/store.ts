@@ -224,6 +224,12 @@ export const MIGRATIONS: string[] = [
   // 0.4.0: the message the chat's feedback card sits above (bb's `messageSeq`, bb 0.51), as the app reports it,
   // so the Learning tab's links open the thread at that message.
   `ALTER TABLE exercises ADD COLUMN feedback_seq INTEGER`,
+  // 0.5.0: the secrets a Codex fork calls the session tools with (`session-mcp.ts`), as SHA-256 only.
+  `CREATE TABLE session_secrets (
+     hash TEXT PRIMARY KEY,
+     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+     thread_id TEXT NOT NULL
+   )`,
 ];
 
 const ReplyProgressSchema = z.object({
@@ -663,6 +669,23 @@ export class LearningStore {
 
   deleteSession(sessionId: string): boolean {
     return this.db.prepare(`DELETE FROM sessions WHERE id = ?`).run(sessionId).changes > 0;
+  }
+
+  /** Remembers a secret made for a session thread, by its hash. */
+  addSecret(hash: string, sessionId: string, threadId: string): void {
+    this.db.prepare(`INSERT INTO session_secrets (hash, session_id, thread_id) VALUES (?, ?, ?)`).run(hash, sessionId, threadId);
+  }
+
+  /** The thread a secret was made for, while its session is open there (or not bound to a thread yet). */
+  threadOfSecret(hash: string): string | null {
+    const placeholders = OPEN_STATES.map(() => "?").join(", ");
+    const row = this.db
+      .prepare(
+        `SELECT k.thread_id AS threadId FROM session_secrets k JOIN sessions s ON s.id = k.session_id
+         WHERE k.hash = ? AND s.mode = 'fork' AND s.state IN (${placeholders}) AND (s.thread_id IS NULL OR s.thread_id = k.thread_id)`,
+      )
+      .get(hash, ...OPEN_STATES) as { threadId: string } | undefined;
+    return row?.threadId ?? null;
   }
 
   // ── exercises ─────────────────────────────────────────────────────────────

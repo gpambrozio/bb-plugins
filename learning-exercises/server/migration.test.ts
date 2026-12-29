@@ -83,6 +83,9 @@ const V0_3_0_HASHES = [
 const V0_4_0_HASHES = [
   "503bad2287078e2eb4071b918f00ff4c2d97685bdd6b925dcce18aafa063e6a7", // exercises.feedback_seq
 ];
+const V0_5_0_HASHES = [
+  "53ccbfa82c5438a2a6a940bc4cd6fae637337001d46663a27ee98338cb839ca4", // session_secrets
+];
 /** 0.2.0's last statement (the answered-offer seed); everything after it is newer. */
 const SEED_INDEX = 20;
 
@@ -120,7 +123,7 @@ describe("migrations", () => {
   });
 
   it("keeps 0.4.0's statements unchanged, and adds nothing unpinned after them", () => {
-    expect(MIGRATIONS.slice(21 + V0_3_0_HASHES.length).map(sha)).toEqual(V0_4_0_HASHES);
+    expect(MIGRATIONS.slice(21 + V0_3_0_HASHES.length).map(sha)).toEqual([...V0_4_0_HASHES, ...V0_5_0_HASHES]);
   });
 
   it("an e54db75 store with duplicate open sessions loads: one survives, the others are kept as history", async () => {

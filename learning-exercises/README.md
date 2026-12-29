@@ -206,6 +206,9 @@ project** are listed under the settings, each with Undo.
   plugin cannot tell whose they are.
 - Answers are capped at 20,000 characters; the card says so when you reach it. A form's text fields
   have their own, smaller limits, and a form has at most 24 fields and tables of at most 60 cells.
+- With Codex, the side thread gets the question card's tools from bb 0.52 on, and Codex does not ask you to
+  approve them. On an older bb, or if they stop working, the agent asks through `bb learning` commands
+  instead; the cards are the same.
 - The `bb learning` commands act on the session of the thread they say they come from (`BB_THREAD_ID`);
   bb gives a plugin command no way to verify that, so they trust it, like everything on your machine
   that bb trusts. Other plugins cannot change your offers or sessions.
