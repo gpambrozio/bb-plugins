@@ -1,0 +1,102 @@
+# AGENTS.md
+
+A bb plugin that lets the user talk with bb: a voice says what the agents are doing, reads their
+replies and questions, and carries the user's spoken answers and directions to them. It is new here,
+not a Paseo port.
+
+The repository root `AGENTS.md` covers what every plugin here shares. This file covers only what is
+specific to `voice-pilot`.
+
+**The plugin is being built in slices.** The design below is the whole plugin's; the code holds only
+what the *Orientation* table lists. A folder this file names that is not in the table arrives with a
+later slice. Keep the table, and this file, in step with each slice.
+
+## Orientation
+
+| File | What it owns |
+| --- | --- |
+| `server.ts` | Wiring only. Registers the RPC contract; `session.view` answers `null` (no session) and refuses a caller that is not bb's own client. |
+| `app.tsx` | Registrations only. The Voice page in the sidebar, which shows the plugin's name. |
+| `server.test.ts` | The plugin loads in the SDK's fake host, registers its contract and refuses another plugin. |
+
+## The design in short
+
+**The voice model talks; the plugin's server decides.** The model has no tool that changes anything, so
+there is nothing to check after the fact.
+
+1. **Audio goes from the window straight to the voice service** (WebRTC). The bb server places the call
+   for the window, so no credential reaches a device, and it holds a second, control connection to the
+   same call. Every decision is made from what arrives on that control connection, in the order it
+   arrives.
+2. **The server starts every reply.** The service is told never to answer by itself, so the server knows
+   why each reply exists: the user asked something, or the server has a sentence to say.
+3. **The model can read, show and propose.** A proposal is a request to the server ("the user wants to
+   stop this thread"). The server checks it, writes the read-back sentence itself, and has the voice say
+   exactly that sentence in a reply that sees nothing else. It then compares the words the voice spoke
+   with the sentence, and waits for the service to report that the audio played to its end.
+4. **The yes is a fixed rule over the user's written words, not the model's judgement:** the next thing
+   the user says after the read-back ended, complete, within thirty seconds, and nothing but a plain
+   yes. Then the server itself carries out exactly what it stored when it wrote the read-back. Anything
+   else drops the proposal.
+5. **The server can carry out a fixed list of direct actions and nothing else.** Handing work to an
+   agent is, to the server, one more message to a thread, with its own read-back and a record that
+   follows it to its outcome in bb.
+6. **The whole session is one state machine with no I/O in it:** events in (the control connection, the
+   window, bb, the clock), effects out. Each acceptance scenario is a test that plays events into it,
+   and a generated-order test asserts the one rule that must never break: no change without a heard
+   read-back and a plain yes for exactly that change.
+
+Two shapes were considered and rejected; do not drift back into them:
+
+- **The model speaks the read-back and calls the changing tool, and the server checks afterwards.** The
+  model may call any tool with any id at any moment, so every guard becomes a reconstruction of intent
+  from the timing of events, and each review finds another order of events that slips through.
+- **The server relays all audio**, which would allow a separate, exact text-to-speech for read-backs.
+  It adds delay over a remote link, a plugin socket cannot tell that a client is falling behind, the
+  truth about what was played would come from the page instead of the service, and a phone in the
+  background needs its audio element fed by a media stream. It stays the fallback if WebRTC is blocked
+  or the voice stops saying server-written sentences exactly.
+
+## Invariants
+
+The tests name these principles by their ids. None of them may rest on the model behaving: each is kept
+by code that never reads the prompt.
+
+| | Principle | Kept by | How |
+| --- | --- | --- | --- |
+| P-1 | The user's words are the only authority | `server/core/` | A proposal is accepted only inside a reply the server started for a written user utterance that is not noise. A change happens only by the yes rule on a later utterance. No tool and no control in a window carries anything out. |
+| P-2 | The voice has no dangerous tools | the actions port, the build test | The port holds only the direct actions. Handing work over is a message. A test scans this folder's source for the bb calls listed under *Calls this plugin never makes*. |
+| P-3 | Unknown words are not consent | `server/core/`, the utterance ledger | Every stretch of speech between the read-back's end and the decision must have its written form. One failed or late transcript means nothing is done and the voice asks again. The same holds for answers. |
+| P-4 | Words are used once | `server/core/` | A request's words are marked used when they produce a proposal. The yes must be a later utterance and is spent when used. An answer belongs to the one item read last. |
+| P-5 | What is read is information | `server/core/` | A request that read content cannot propose. Replies nobody asked for have tools off. |
+| P-6 | Unprompted speech does nothing | `server/core/` | Greetings, announcements, outcomes and the check-in are replies with tools off. A proposal needs a user request. |
+| P-7 | The voice says only what happened | `server/core/`, the follow-ups | "Sent", "Done" and "Not done" are sentences the server writes, spoken after bb answered or bb's state was read. |
+| P-8 | Brief, never raw | `server/reading/`, handles | The model is given session-scoped handles, never bb ids or paths. A sentence the server writes holds no bb id, path, code or address. |
+| P-9 | The latest intent wins | `server/session/`, `app/controller.ts` | Every control from a window is numbered and the server applies only the newest. Every call belongs to a numbered attempt; an answer for an older attempt is thrown away and its call hung up. End and Mute act on the device before the network. |
+| P-10 | Rules the user cannot edit away | the fixed prompt core, and all of the above | The user's editable text goes into a marked "how to speak" part of the prompt. No check above reads the prompt. |
+
+**Where enforcement stops.** P-7 and P-8 hold for everything the server writes, which is every sentence
+that reports a change. The model's own sentences (a summary, small talk) cannot be forced: the prompt
+tells it, and the session log marks a reply that claims a change the server did not make. Do not
+describe them as stronger than that.
+
+### Rules that follow for the code
+
+- **Every RPC handler refuses a caller that is not `{ kind: "client" }`** (PS-3 in the tests). Only bb's own app and
+  command line start a session or read its log; another plugin is refused.
+- **No credential reaches the app, the log or the voice.** The server places the call; the window gets
+  only what it needs to carry audio.
+- **Words the user hears that the product's wording fixes are copied exactly,** never rephrased: the
+  read-backs, the outcome sentences, the announcements, the reasons a session ended.
+- **The app never imports the SDK root at run time.** What the app needs at run time lives in a module
+  that imports only zod; the RPC contract is imported as a type.
+- **`server.ts` and `app.tsx` stay wiring and registrations.** Logic belongs in the folders above,
+  where it is tested without bb.
+
+### Calls this plugin never makes
+
+No file in this folder calls `threads.archive`, `threads.delete`, `archiveAll`,
+`interactions.resolve` with an allow decision, the pull request plugin's `merge`, `bb.sdk.terminals`,
+`files.write`, `files.mkdir`, automations, or `plugins.updateSettings` of another plugin, and none
+starts a `bb` process. A capability missing from the direct actions is reached by asking an agent in
+a message, which the user confirms like any other change, never by adding one of these.
