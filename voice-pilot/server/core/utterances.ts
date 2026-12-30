@@ -1,0 +1,64 @@
+// What the user said: one entry per stretch of speech, keyed by the service's audio item id. The service
+// reports a stretch in pieces (speech began, the audio was committed, its written form arrived or
+// failed), and the pieces of two stretches can interleave, so every piece joins its entry by item id.
+// Plain data and pure functions: each returns a new ledger, and every time is an argument.
+
+export interface Utterance {
+  itemId: string;
+  /** When the service heard speech begin; null when it never said. */
+  startedAt: number | null;
+  /** When the audio was committed, which is the order things were said in; null until then. */
+  committedAt: number | null;
+  /** The written form, as the service gave it; null until it arrives. */
+  text: string | null;
+  /** The service could not write this one down. */
+  failed: boolean;
+}
+
+export interface Utterances {
+  byId: Record<string, Utterance>;
+  /** Item ids in the order they were first seen. */
+  order: string[];
+}
+
+export const noUtterances: Utterances = { byId: {}, order: [] };
+
+function change(u: Utterances, itemId: string, fields: Partial<Omit<Utterance, "itemId">>): Utterances {
+  const known = Object.hasOwn(u.byId, itemId);
+  const before: Utterance = known ? u.byId[itemId] : { itemId, startedAt: null, committedAt: null, text: null, failed: false };
+  return { byId: { ...u.byId, [itemId]: { ...before, ...fields } }, order: known ? u.order : [...u.order, itemId] };
+}
+
+export function speechStarted(u: Utterances, itemId: string, at: number): Utterances {
+  return change(u, itemId, { startedAt: at });
+}
+
+export function committed(u: Utterances, itemId: string, at: number): Utterances {
+  return change(u, itemId, { committedAt: at });
+}
+
+export function transcribed(u: Utterances, itemId: string, text: string): Utterances {
+  return change(u, itemId, { text });
+}
+
+export function transcriptFailed(u: Utterances, itemId: string): Utterances {
+  return change(u, itemId, { failed: true });
+}
+
+type Committed = Utterance & { committedAt: number };
+
+function committedOnes(u: Utterances): Committed[] {
+  return u.order.map((itemId) => u.byId[itemId]).filter((utterance): utterance is Committed => utterance.committedAt !== null);
+}
+
+/** Committed items whose written form has neither arrived nor failed. */
+export function awaitingWords(u: Utterances): Utterance[] {
+  return committedOnes(u).filter((utterance) => utterance.text === null && !utterance.failed);
+}
+
+/** Committed after `at`, oldest first. */
+export function since(u: Utterances, at: number): Utterance[] {
+  return committedOnes(u)
+    .filter((utterance) => utterance.committedAt > at)
+    .sort((a, b) => a.committedAt - b.committedAt);
+}

@@ -1,0 +1,196 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  asked,
+  audioCleared,
+  audioEnded,
+  audioStarted,
+  created,
+  finished,
+  heardToItsEnd,
+  noSpeech,
+  saidWords,
+  type Reply,
+  type Speech,
+} from "./speech";
+
+/** A reply the server asked for and the service started: key "k1", response "r1". */
+const started = created(asked(noSpeech, { key: "k1", purpose: "request", requestId: 1, askedAt: 100 }), "k1", "r1");
+
+const reply = (s: Speech, key = "k1"): Reply => {
+  const found = s.byKey[key];
+  if (found === undefined) throw new Error(`no reply ${key}`);
+  return found;
+};
+
+it("starts with nothing said and no reply active", () => {
+  expect(noSpeech).toEqual({ byKey: {}, order: [], activeKey: null });
+});
+
+describe("asking for a reply", () => {
+  it("adds it with nothing said yet, and makes it the active one", () => {
+    const s = asked(noSpeech, { key: "k1", purpose: "greeting", requestId: null, askedAt: 100 });
+    expect(reply(s)).toEqual({
+      key: "k1",
+      responseId: null,
+      purpose: "greeting",
+      requestId: null,
+      askedAt: 100,
+      said: "",
+      done: false,
+      completed: false,
+      audioStartedAt: null,
+      heardAt: null,
+      cut: false,
+    });
+    expect(s.order).toEqual(["k1"]);
+    expect(s.activeKey).toBe("k1");
+  });
+
+  it("refuses a key it already holds", () => {
+    const over = audioEnded(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1", 120);
+    expect(() => asked(over, { key: "k1", purpose: "request", requestId: 2, askedAt: 200 })).toThrow('The reply "k1" was already asked for.');
+  });
+
+  it("refuses a second reply while one is active: the service speaks one at a time", () => {
+    expect(() => asked(started, { key: "k2", purpose: "script", requestId: null, askedAt: 200 })).toThrow(
+      'The reply "k2" was asked for while "k1" is still active.',
+    );
+  });
+});
+
+it("the service's response id joins the reply by its key", () => {
+  expect(reply(started).responseId).toBe("r1");
+  expect(created(started, "unknown", "r9")).toBe(started);
+});
+
+describe("the reply's words", () => {
+  it("are what the service wrote down for it", () => {
+    expect(reply(saidWords(started, "r1", "Three threads are waiting.")).said).toBe("Three threads are waiting.");
+  });
+
+  it("are all kept when the service writes a reply down in two parts", () => {
+    const s = saidWords(saidWords(started, "r1", "Sure."), "r1", "Stop the login thread?");
+    expect(reply(s).said).toBe("Sure. Stop the login thread?");
+  });
+});
+
+describe("heard to its end", () => {
+  it("a reply is heard to its end only after its audio ended", () => {
+    let s = audioStarted(started, "r1", 110);
+    expect(reply(s).audioStartedAt).toBe(110);
+    s = finished(s, "r1", "completed");
+    expect(reply(s)).toMatchObject({ done: true, completed: true, heardAt: null });
+    expect(heardToItsEnd(reply(s))).toBe(false);
+    s = audioEnded(s, "r1", 150);
+    expect(reply(s).heardAt).toBe(150);
+    expect(heardToItsEnd(reply(s))).toBe(true);
+  });
+
+  it("audio that ended is not enough while the service has not reported the reply done", () => {
+    const s = audioEnded(audioStarted(started, "r1", 110), "r1", 150);
+    expect(heardToItsEnd(reply(s))).toBe(false);
+  });
+
+  it("a cut reply is never heard to its end", () => {
+    const cleared = audioEnded(audioCleared(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1"), "r1", 150);
+    expect(reply(cleared)).toMatchObject({ cut: true, heardAt: null });
+    expect(heardToItsEnd(reply(cleared))).toBe(false);
+
+    const clearedFirst = finished(audioEnded(audioCleared(audioStarted(started, "r1", 110), "r1"), "r1", 150), "r1", "completed");
+    expect(reply(clearedFirst)).toMatchObject({ cut: true, heardAt: null });
+    expect(heardToItsEnd(reply(clearedFirst))).toBe(false);
+
+    const cancelled = audioEnded(finished(audioStarted(started, "r1", 110), "r1", "cancelled"), "r1", 150);
+    expect(reply(cancelled)).toMatchObject({ done: true, completed: false, cut: true });
+    expect(heardToItsEnd(reply(cancelled))).toBe(false);
+  });
+
+  it.each(["cancelled", "failed", "incomplete"])("a reply the service reports as %s is cut", (status) => {
+    expect(reply(finished(started, "r1", status))).toMatchObject({ done: true, completed: false, cut: true });
+  });
+
+  it("a reply cleared after its audio ended is still not counted as heard", () => {
+    const s = audioCleared(audioEnded(audioStarted(started, "r1", 110), "r1", 150), "r1");
+    expect(heardToItsEnd(reply(finished(s, "r1", "completed")))).toBe(false);
+  });
+});
+
+describe("which reply an audio event belongs to", () => {
+  it("audio events without a response id belong to the active reply", () => {
+    let s = audioStarted(started, null, 110);
+    expect(reply(s).audioStartedAt).toBe(110);
+    s = audioEnded(finished(s, "r1", "completed"), null, 150);
+    expect(heardToItsEnd(reply(s))).toBe(true);
+
+    const cut = audioCleared(audioStarted(started, null, 110), null);
+    expect(reply(cut).cut).toBe(true);
+  });
+
+  it("an event that names a response belongs to that reply, active or not", () => {
+    let s = audioEnded(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1", 150);
+    s = created(asked(s, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200 }), "k2", "r2");
+    s = audioCleared(s, "r1");
+    expect(reply(s, "k1").cut).toBe(true);
+    expect(reply(s, "k2").cut).toBe(false);
+    expect(s.order).toEqual(["k1", "k2"]);
+  });
+
+  it("an event for a response this ledger does not hold changes nothing", () => {
+    expect(saidWords(started, "r9", "words")).toBe(started);
+    expect(finished(started, "r9", "completed")).toBe(started);
+    expect(audioStarted(started, "r9", 110)).toBe(started);
+    expect(audioEnded(started, "r9", 150)).toBe(started);
+    expect(audioCleared(started, "r9")).toBe(started);
+  });
+
+  it("an audio event without a response id changes nothing when no reply is active", () => {
+    expect(audioStarted(noSpeech, null, 110)).toBe(noSpeech);
+    expect(audioEnded(noSpeech, null, 150)).toBe(noSpeech);
+    expect(audioCleared(noSpeech, null)).toBe(noSpeech);
+  });
+});
+
+describe("the active reply", () => {
+  it("stays active while its audio plays, though the service reported it done", () => {
+    const s = finished(audioStarted(started, "r1", 110), "r1", "completed");
+    expect(s.activeKey).toBe("k1");
+  });
+
+  it("stays active while the service has not reported it done, though its audio ended", () => {
+    expect(audioEnded(audioStarted(started, "r1", 110), "r1", 150).activeKey).toBe("k1");
+    expect(audioCleared(audioStarted(started, "r1", 110), "r1").activeKey).toBe("k1");
+  });
+
+  it("is over once it is done and its audio ended", () => {
+    expect(audioEnded(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1", 150).activeKey).toBeNull();
+    expect(finished(audioEnded(audioStarted(started, "r1", 110), "r1", 150), "r1", "completed").activeKey).toBeNull();
+  });
+
+  it("is over once it is done and was cut, in either order", () => {
+    expect(finished(audioCleared(audioStarted(started, "r1", 110), "r1"), "r1", "cancelled").activeKey).toBeNull();
+    expect(audioCleared(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1").activeKey).toBeNull();
+    expect(finished(audioStarted(started, "r1", 110), "r1", "cancelled").activeKey).toBeNull();
+  });
+
+  it("is over when it is done and made no sound, as a reply that only calls a tool", () => {
+    expect(finished(started, "r1", "completed").activeKey).toBeNull();
+  });
+
+  it("an event for an earlier reply leaves the active one active", () => {
+    let s = finished(started, "r1", "completed");
+    s = created(asked(s, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200 }), "k2", "r2");
+    expect(audioCleared(s, "r1").activeKey).toBe("k2");
+  });
+});
+
+it("changes nothing it was given", () => {
+  const before = audioStarted(started, "r1", 110);
+  const copy = structuredClone(before);
+  saidWords(before, "r1", "words");
+  finished(before, "r1", "completed");
+  audioEnded(before, "r1", 150);
+  audioCleared(before, "r1");
+  expect(before).toEqual(copy);
+  expect(noSpeech).toEqual({ byKey: {}, order: [], activeKey: null });
+});
