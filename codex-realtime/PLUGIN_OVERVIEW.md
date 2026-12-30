@@ -7,8 +7,8 @@ so your voice chats run on your ChatGPT subscription instead.
 - Voice Mode voice chats with no OpenAI API key. Voice Mode stays on its default Connection: auto
   setting and picks this plugin up by itself.
 - A Realtime model setting, gpt-realtime-2.1 to begin with.
-- A list of the plugins allowed to use your sign-in: only Voice Mode to begin with. The bb app, the
-  command line and agents in threads never receive it.
+- A list of the plugins allowed to use your sign-in: Voice Mode and Voice Pilot to begin with. The bb
+  app, the command line and agents in threads never receive it.
 
 ## What it never does
 

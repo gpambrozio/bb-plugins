@@ -15,7 +15,7 @@ export const rpcContract = defineRpcContract({
   realtimeConnection: { input: RealtimeConnectionInput, output: RealtimeConnectionOutput },
 });
 
-export const DEFAULT_ALLOWED_PLUGINS = "voice-mode";
+export const DEFAULT_ALLOWED_PLUGINS = "voice-mode, voice-pilot";
 
 /** Plugin ids from the setting: separated by commas or white space. */
 export function parseAllowedPlugins(value: string | undefined): Set<string> {

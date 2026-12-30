@@ -38,7 +38,9 @@ one may take over.
 - **Never pose as the Codex app.** No Codex OAuth client id, no Codex user agent or originator headers:
   the token goes out as a plain `authorization: Bearer`, as an API key would.
 - **The token reaches only allowed plugins.** The handler refuses any caller that is not
-  `{ kind: "plugin" }` with an id in the `allowedPlugins` setting. bb sets `experimental_caller` to
+  `{ kind: "plugin" }` with an id in the `allowedPlugins` setting. The default list is `voice-mode` and
+  this repository's `voice-pilot`; a default names a plugin id, not an author, so add one only for an id
+  whose marketplace listing is known. A stored list replaces the default whole. bb sets `experimental_caller` to
   `{ kind: "plugin", pluginId }` only for a loaded plugin's own `callRpc`, verified with a per-load
   token, and to `{ kind: "client" }` for the app, the CLI and agents — so `bb plugin rpc call
   codex-realtime realtimeConnection` cannot print the token into a transcript. A bb that passes no

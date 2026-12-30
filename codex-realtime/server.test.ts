@@ -103,6 +103,19 @@ describe("realtimeConnection", () => {
     await expect(call({}, { experimental_caller: { kind: "client" } } as never)).rejects.toThrow(/only to another plugin/u);
   });
 
+  it("allows Voice Mode and Voice Pilot until the setting says otherwise", async () => {
+    const { call } = await load();
+    const voicePilot = { experimental_caller: { kind: "plugin" as const, pluginId: "voice-pilot" } };
+    await expect(call({})).resolves.toMatchObject({ protocol: "openai-realtime" });
+    await expect(call({}, voicePilot)).resolves.toMatchObject({ protocol: "openai-realtime" });
+  });
+
+  it("a list the user set replaces the default one", async () => {
+    const { call } = await load({ settings: { allowedPlugins: "voice-mode" } });
+    const voicePilot = { experimental_caller: { kind: "plugin" as const, pluginId: "voice-pilot" } };
+    await expect(call({}, voicePilot)).rejects.toThrow(/voice-pilot is not allowed/u);
+  });
+
   it("hands the token only to plugins on the allow list", async () => {
     const { call, host } = await load();
     const other = { experimental_caller: { kind: "plugin" as const, pluginId: "someone-else" } };
