@@ -7,8 +7,8 @@ import type { ServiceEvent } from "../core/types";
 import { ConnectionError } from "./credentials";
 import type { RealtimePort } from "./ports";
 
-export const OPENAI_API = "https://api.openai.com/v1";
-export const OPENAI_REALTIME_WSS = "wss://api.openai.com/v1/realtime";
+const OPENAI_API = "https://api.openai.com/v1";
+const OPENAI_REALTIME_WSS = "wss://api.openai.com/v1/realtime";
 
 /** The most of the service's own reason an error message carries. */
 const REASON_MAX = 300;

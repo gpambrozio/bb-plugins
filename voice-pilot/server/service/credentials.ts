@@ -22,8 +22,7 @@ export class ConnectionError extends Error {
 }
 
 const NO_KEY = "Voice Pilot's connection is set to the OpenAI API key, and no key is set. Add one in Voice Pilot's settings.";
-const NOT_HANDED_OVER =
-  "The codex-realtime plugin did not hand over the ChatGPT sign-in. Try again; if it keeps failing, reload codex-realtime or use an OpenAI API key instead.";
+const NOT_HANDED_OVER = "The codex-realtime plugin did not hand over the ChatGPT sign-in. Try again, and reload codex-realtime if it keeps failing.";
 
 /**
  * Why the subscription cannot be used, told from what the call to codex-realtime threw: bb's own answer for

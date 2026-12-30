@@ -184,5 +184,12 @@ describe("Review Focus 2: a subscription that cannot be used", () => {
         "Or add an OpenAI API key in Voice Pilot's settings.",
     );
     expect((failed.cause as Error).message).toBe('HTTP 404: unknown plugin "codex-realtime"');
+
+    const unknown = await failure(ask("auto", " ", throwing("HTTP 500: fetch failed")).bearer);
+    expect(unknown.message).toBe(
+      "No OpenAI API key is set, so Voice Pilot tried the ChatGPT subscription. " +
+        "The codex-realtime plugin did not hand over the ChatGPT sign-in. Try again, and reload codex-realtime if it keeps failing. " +
+        "Or add an OpenAI API key in Voice Pilot's settings.",
+    );
   });
 });
