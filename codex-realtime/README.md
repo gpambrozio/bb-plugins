@@ -66,7 +66,8 @@ In bb's **Settings → Plugins → ChatGPT Realtime Connection**.
 is installed, Voice Mode's own model setting does not apply; its voice setting still does.
 
 **Plugins that may use the sign-in.** Plugin ids, separated by commas, that may receive your ChatGPT
-token. `voice-mode` by default. Add another only if you trust it with your sign-in.
+token. `voice-mode` and `voice-pilot` (this repository's Voice Pilot) by default; a list you set yourself
+stays as you set it. Add another only if you trust it with your sign-in.
 
 ## When it stops working
 
