@@ -9,6 +9,7 @@ import {
   finished,
   heardToItsEnd,
   noSpeech,
+  refused,
   saidWords,
   type Reply,
   type Speech,
@@ -114,6 +115,12 @@ describe("heard to its end", () => {
     const s = audioCleared(audioEnded(audioStarted(started, "r1", 110), "r1", 150), "r1");
     expect(heardToItsEnd(reply(finished(s, "r1", "completed")))).toBe(false);
   });
+
+  it("a reply cleared after its audio ended keeps the time its audio ended: heardAt alone does not say it was heard", () => {
+    const s = finished(audioCleared(audioEnded(audioStarted(started, "r1", 110), "r1", 150), "r1"), "r1", "completed");
+    expect(reply(s)).toMatchObject({ heardAt: 150, cut: true, completed: true });
+    expect(heardToItsEnd(reply(s))).toBe(false);
+  });
 });
 
 describe("which reply an audio event belongs to", () => {
@@ -181,6 +188,54 @@ describe("the active reply", () => {
     let s = finished(started, "r1", "completed");
     s = created(asked(s, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200 }), "k2", "r2");
     expect(audioCleared(s, "r1").activeKey).toBe("k2");
+  });
+});
+
+describe("a reply the service refused to make", () => {
+  const waiting = asked(noSpeech, { key: "k1", purpose: "request", requestId: 1, askedAt: 100 });
+
+  it("is taken out of the ledger, and no reply is active", () => {
+    expect(refused(waiting, "k1")).toEqual(noSpeech);
+  });
+
+  it("can be asked for again under the same key", () => {
+    const again = asked(refused(waiting, "k1"), { key: "k1", purpose: "request", requestId: 1, askedAt: 300 });
+    expect(reply(again)).toMatchObject({ key: "k1", responseId: null, askedAt: 300, done: false });
+    expect(again.order).toEqual(["k1"]);
+    expect(again.activeKey).toBe("k1");
+    expect(reply(created(again, "k1", "r1")).responseId).toBe("r1");
+  });
+
+  it("leaves room for another reply", () => {
+    const other = asked(refused(waiting, "k1"), { key: "k2", purpose: "script", requestId: null, askedAt: 300 });
+    expect(other.order).toEqual(["k2"]);
+    expect(other.activeKey).toBe("k2");
+    expect(Object.hasOwn(other.byKey, "k1")).toBe(false);
+  });
+
+  it("keeps the replies made before it, in their order", () => {
+    const earlier = finished(started, "r1", "completed");
+    const second = asked(earlier, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200 });
+    const after = refused(second, "k2");
+    expect(after).toEqual(earlier);
+  });
+
+  it("changes nothing for a reply the service did create", () => {
+    expect(refused(started, "k1")).toBe(started);
+    const over = audioEnded(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1", 150);
+    expect(refused(over, "k1")).toBe(over);
+  });
+
+  it("changes nothing for a key this ledger does not hold", () => {
+    expect(refused(waiting, "k9")).toBe(waiting);
+    expect(refused(noSpeech, "k1")).toBe(noSpeech);
+    expect(refused(waiting, "constructor")).toBe(waiting);
+  });
+
+  it("changes nothing it was given", () => {
+    const copy = structuredClone(waiting);
+    refused(waiting, "k1");
+    expect(waiting).toEqual(copy);
   });
 });
 

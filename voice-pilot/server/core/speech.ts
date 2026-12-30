@@ -4,7 +4,8 @@
 // Plain data and pure functions: each returns a new ledger, and every time is an argument.
 //
 // One reply is active at a time: from the moment it is asked for until the service has reported it done
-// and its audio is no longer playing (it ended, it was cut, or the reply made no sound).
+// and its audio is no longer playing (it ended, it was cut, or the reply made no sound), or until the
+// service refused to make it.
 
 export type ReplyPurpose = "greeting" | "request" | "after-tool" | "script";
 
@@ -23,7 +24,11 @@ export interface Reply {
   /** It finished with the status "completed". */
   completed: boolean;
   audioStartedAt: number | null;
-  /** When its audio had played to the end; null until then, and for good once it is cut. */
+  /**
+   * When its audio played to the end; null until then, and it stays null for a reply cut first. A reply
+   * cleared after its audio ended keeps this time and is marked cut, so to know whether a reply was heard
+   * read `heardToItsEnd`, not this.
+   */
   heardAt: number | null;
   /** Its audio was cleared, or it finished any other way than completed. */
   cut: boolean;
@@ -80,6 +85,18 @@ export function asked(s: Speech, reply: Pick<Reply, "key" | "purpose" | "request
 /** The service created the reply asked for under `key`, and named it. */
 export function created(s: Speech, key: string, responseId: string): Speech {
   return change(s, Object.hasOwn(s.byKey, key) ? s.byKey[key] : null, { responseId });
+}
+
+/**
+ * The service refused to make the reply asked for under `key`, so it never got a response id. The reply
+ * leaves the ledger and no longer counts as active: the same key can be asked for again, or another reply.
+ * A reply the service did create is left as it is, and so is a key this ledger does not hold: the same
+ * ledger comes back.
+ */
+export function refused(s: Speech, key: string): Speech {
+  if (!Object.hasOwn(s.byKey, key) || s.byKey[key].responseId !== null) return s;
+  const byKey = Object.fromEntries(Object.entries(s.byKey).filter(([held]) => held !== key));
+  return { byKey, order: s.order.filter((held) => held !== key), activeKey: s.activeKey === key ? null : s.activeKey };
 }
 
 /** The service wrote down what the reply said. A reply written down in parts keeps them all, in order. */
