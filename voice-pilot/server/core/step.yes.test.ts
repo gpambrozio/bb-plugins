@@ -361,6 +361,8 @@ describe("AC-CF-1: given the read-back \"Stop Fix the login test in web?\", noth
     expect(NOT_CAUGHT).toBe("I did not catch that. Please answer in a few words.");
     const againKey = keyOf(first);
     expect(first.state.proposal).toMatchObject({ id: 1, key: againKey, heardAt: null, again: true });
+    // D-1: the log says that the action is read again, and why.
+    expect(logs(first)).toEqual(["Ignored: Um.", "Asked again: The answer could not be understood."]);
     // The window opens anew when the second read-back was heard to its end.
     const again = readBack(first.state, againKey, "rb2", `${NOT_CAUGHT} ${STOP.readBack}`, 7_100, 11_000);
     expect(again.state.proposal).toMatchObject({ heardAt: 11_000 });
@@ -669,6 +671,7 @@ describe("a plain yes that begins less than half a second after the read-back's 
     expect(scripts(out)).toEqual([AGAIN]);
     expect(out.state.proposal).toMatchObject({ again: true, heardAt: null });
     expect(logs(out, "heard")).toEqual(["Heard: Yep.", `A yes too soon to count: Yep., ${after} ms after the read-back`]);
+    expect(logs(out, "session")).toEqual(["Asked again: A yes began too soon after the read-back's end to be told from the voice's own sound."]);
     expect(sent(out, "conversation.item.delete")).toEqual([{ type: "conversation.item.delete", item_id: "a1" }]);
     expect(out.state.openRequest).toBeNull();
     expect(out.state.waitingReplies).toEqual([]);
@@ -789,6 +792,21 @@ describe("P-3: an answer that is unclear is asked for once more, and never taken
     const over = play(sounding, said("a2", "Yes.", 8_000));
     expect(ran(over)).toEqual([]);
     expect(over.state.proposal).toBeNull();
+  });
+
+  it("a sound and then a yes, the yes begun before the sound was written down: nothing is done, the second asking is never said, and the log says what happened", () => {
+    const out = play(waiting, [began("a1", 8_000), committed("a1", 8_300), began("a2", 8_600), wrote("a1", "Um.", 8_700), committed("a2", 8_900), wrote("a2", "Yes.", 9_000)]);
+    expect(ran(out)).toEqual([]);
+    expect(out.state.proposal).toBeNull();
+    expect(logs(out, "session")).toEqual(["Asked again: The answer could not be understood.", "Not confirmed: The user spoke on before it could be read back again."]);
+    // The yes is a new request, and nothing is read back before its answer.
+    expect(scripts(out)).toEqual([]);
+    expect(out.state.speech.byKey[keyOf(out)]).toMatchObject({ purpose: "request" });
+    expect(out.state.answering?.itemIds).toEqual(["a2"]);
+    // Over the second read-back's sound it is talked over, as over the first.
+    const first = play(waiting, said("a1", "Um.", 7_000));
+    const sounding = play(first.state, [created(keyOf(first), "rb2", 7_100), sound("started", "rb2", 7_150)]).state;
+    expect(logs(play(sounding, said("a2", "Yes.", 8_000)), "session")).toEqual(["Not confirmed: The user spoke before it was read back to its end."]);
   });
 
   it("a sound the service commits nothing of is not an answer: the window stays open", () => {

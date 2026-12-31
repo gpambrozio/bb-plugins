@@ -27,12 +27,17 @@ const SAID_MORE = "The user said more before this could be read back. Answer wha
 const NO_WORDS = "What the user said could not be written down. Ask them to say it again.";
 /** Why a proposal was dropped, as the log says it. */
 const TALKED_OVER = "The user spoke before it was read back to its end.";
+const SPOKE_ON = "The user spoke on before it could be read back again.";
 const WORDED_DIFFERENTLY = "The voice did not read it back word for word.";
 const NOT_HEARD = "The read-back was not heard to its end.";
 const SILENT = "No answer came within thirty seconds.";
 const SAID_ELSE = "The voice said something else.";
-const UNCLEAR_TWICE = "The answer could not be understood, twice.";
-const TOO_SOON_TWICE = "The answer was a yes too soon after the read-back, and the second that could not be taken.";
+/** Why an answer could not be taken, as the log says it: when the action is read again for it, and when it is dropped at the second. */
+const UNCLEAR = { once: "The answer could not be understood.", twice: "The answer could not be understood, twice." };
+const TOO_SOON = {
+  once: "A yes began too soon after the read-back's end to be told from the voice's own sound.",
+  twice: "The answer was a yes too soon after the read-back, and the second that could not be taken.",
+};
 
 type Waiting = NonNullable<State["proposal"]>;
 
@@ -139,21 +144,21 @@ function lost(state: State, waiting: Waiting): boolean {
  * leaves the open one, and the conversation unless it left that as noise already. The first time the voice asks
  * once more, in a way that invites a longer answer than a word the service may write in another script, and
  * reads the action back again as one script; the window opens anew at its end. The second time the proposal is
- * dropped, and `twice` is what the log says of it.
+ * dropped. `why` is what the log says of either (D-1).
  */
-function unclear(state: State, waiting: Waiting, answer: Utterance[], at: number, twice: string): Out {
+function unclear(state: State, waiting: Waiting, answer: Utterance[], at: number, why: typeof UNCLEAR): Out {
   const noise = (piece: Utterance): boolean => !piece.failed && piece.text !== null && isNoise(piece.text);
   const gone: Effect[] = answer.filter((piece) => !noise(piece)).map((piece) => ({ type: "service.send", event: { type: "conversation.item.delete", item_id: piece.itemId } }));
   const rest = answer.reduce((held, piece) => answeredBy(held, piece.itemId), state);
   if (waiting.again) {
-    const out = dropped(rest, at, twice, { say: NOTHING_DONE });
+    const out = dropped(rest, at, why.twice, { say: NOTHING_DONE });
     return { state: out.state, effects: [...gone, ...out.effects] };
   }
   const again = queued(rest, "script", null, "front", 0, `${NOT_CAUGHT} ${waiting.proposal.readBack}`);
   const proposal: Waiting = { ...waiting, key: again.waitingReplies[0].key, heardAt: null, again: true };
   // What answers the second asking begins after the last stretch of this answer.
   const answersFrom = state.utterances.order.indexOf(answer[answer.length - 1].itemId) + 1;
-  return { state: { ...again, proposal, answersFrom }, effects: gone };
+  return { state: { ...again, proposal, answersFrom }, effects: [...gone, log("session", "Asked again", why.once)] };
 }
 
 /**
@@ -179,7 +184,7 @@ function decided(state: State, waiting: Waiting, heardAt: number, at: number): O
   const answer = pieces[first];
   if (answer.startedAt === null || answer.startedAt > closes) return dropped(state, at, SILENT);
   const words = answer.failed ? null : answer.text;
-  if (words === null || isNoise(words) || !hasEnglishLetter(words)) return unclear(state, waiting, [answer], at, UNCLEAR_TWICE);
+  if (words === null || isNoise(words) || !hasEnglishLetter(words)) return unclear(state, waiting, [answer], at, UNCLEAR);
   // What the user goes on to say belongs to the answer: nothing is decided while that is not known.
   const after = known.slice(first + 1);
   if (after.includes(null)) return same(state);
@@ -190,7 +195,7 @@ function decided(state: State, waiting: Waiting, heardAt: number, at: number): O
   const heard = `${said}${afterReadBack(answer.startedAt, heardAt)}`;
   // A plain yes that soon may be the end of the voice's own sound, written down as a yes: it is not acted on.
   if (answer.startedAt < heardAt + YES_AFTER_MS) {
-    const asked = unclear(state, waiting, whole, at, TOO_SOON_TWICE);
+    const asked = unclear(state, waiting, whole, at, TOO_SOON);
     return { state: asked.state, effects: [log("heard", "A yes too soon to count", heard), ...asked.effects] };
   }
   // The yes is no request: nothing answers it, and bb's answer is what the voice says next (P-7).
@@ -217,8 +222,11 @@ export function weigh(before: State, at: number): Out {
   const { heardAt } = waiting;
   const early = (piece: Utterance): boolean => heardAt === null || piece.startedAt === null || piece.startedAt < heardAt;
   const over = answers(state).find((piece) => early(piece) && verdict(state, piece) === "user");
-  if (over !== undefined) return dropped(state, at, TALKED_OVER, { over: over.itemId });
   const reply = readBackOf(state, waiting);
+  // D-1: after an unclear answer the read-back was heard to its end once. What the user says before the second
+  // one makes a sound did not talk over it: they spoke on ("um", and then "yes"), and CF-5 drops it all the same.
+  const spokeOn = waiting.again && (reply === null || reply.audioStartedAt === null);
+  if (over !== undefined) return dropped(state, at, spokeOn ? SPOKE_ON : TALKED_OVER, { over: over.itemId });
   const sentence = plain(reply?.script ?? "");
   if (reply !== null && !sentence.startsWith(plain(reply.said))) return dropped(state, at, WORDED_DIFFERENTLY, { say: NOT_RIGHT });
   if (lost(state, waiting)) return dropped(state, at, NOT_HEARD, { say: NOT_RIGHT });
