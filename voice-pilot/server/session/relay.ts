@@ -40,7 +40,7 @@ export interface RelayPorts {
   connected(): void;
   /** What the window played of a reply: the core's event `sound` (core/types.ts). */
   sound(sound: { what: "started" | "ended" | "cut"; responseId: string; playedMs: number; itemId: string | null }): void;
-  /** The window's socket closed, and not by the session's end. */
+  /** The window's socket closed by itself, with this code. */
   lost(code: number): void;
   note(title: string, text: string | null): void;
 }
@@ -109,8 +109,11 @@ export class Relay {
     else this.microphone(data);
   }
 
+  /** The window's socket closed by itself: nothing more is sent to it or taken from it, and the session is told. */
   windowClosed(socket: WindowSocket, code: number): void {
-    if (!this.closed && socket === this.window) this.ports.lost(code);
+    if (this.closed || socket !== this.window) return;
+    this.stop();
+    this.ports.lost(code);
   }
 
   /** Takes the service's two sound events; false for any other event, which is the core's. */
@@ -168,10 +171,14 @@ export class Relay {
   /** The session ended: the window's socket is closed, and nothing is sent, said or waited for any more. */
   close(): void {
     if (this.closed) return;
+    this.stop();
+    this.window?.close(1000, "The voice session ended");
+  }
+
+  private stop(): void {
     this.closed = true;
     if (this.timer !== null) this.ports.clock.clearTimeout(this.timer);
     this.timer = null;
-    this.window?.close(1000, "The voice session ended");
   }
 
   private microphone(frame: Uint8Array): void {

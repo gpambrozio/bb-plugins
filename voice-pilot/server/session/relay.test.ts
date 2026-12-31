@@ -91,10 +91,25 @@ describe("the window's socket", () => {
     expect(told).toEqual(["connected"]);
   });
 
-  it("a window that closes is told to the session, with the close's code", () => {
+  it("a window that closes is told to the session, with the close's code, and is sent nothing more", async () => {
     relay.attach(window);
+    delta("resp_1", 5_000);
+    expect(clock.waiting).toBe(1);
+    const before = window.sent.length;
+    // The window's own close: the server's side of the socket is still there to write to, and must not be.
+    relay.windowClosed(window, 1006);
     relay.windowClosed(window, 1006);
     expect(told).toEqual(["connected", "lost 1006"]);
+    expect(clock.waiting).toBe(0);
+    delta("resp_1", 1_000);
+    relay.hold("resp_1");
+    relay.fromWindow(window, microphone(7));
+    await clock.advance(1_000);
+    expect(window.sent).toHaveLength(before);
+    expect(toService).toEqual([]);
+    // Nothing is left to close at the session's end.
+    relay.close();
+    expect(window.closedWith).toBeNull();
   });
 
   it("is closed normally at the session's end, and nothing is said or sent after that", async () => {
