@@ -689,6 +689,14 @@ describe("propose", () => {
       expect(await refusal({ action: "undo" })).toBe("There is nothing to undo.");
     });
 
+    it("M-3: after a rename that cannot be put back by voice, says that, and not that there is nothing to undo", async () => {
+      ctx.lastDone = { undo: null, noUndo: "That rename cannot be undone by voice." };
+      expect(await refusal({ action: "undo" })).toBe("That rename cannot be undone by voice.");
+      // Whatever is done next says anew what can be undone.
+      ctx.lastDone = { undo: null, noUndo: null };
+      expect(await refusal({ action: "undo" })).toBe("There is nothing to undo.");
+    });
+
     it("is a new proposal with its own read-back, which names the thread as it is called now", async () => {
       reads.rows[1].title = "Login error path";
       ctx.lastDone.undo = renamed;

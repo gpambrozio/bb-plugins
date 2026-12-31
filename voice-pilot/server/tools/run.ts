@@ -30,8 +30,12 @@ export interface ToolContext {
    * now (T-1, T-3). Null for no thread on screen.
    */
   screen: { selected(beganAt: number): { then: string | null; now: string | null } };
-  /** What "undo that" would propose: set by whoever carried out the last action, null when there is nothing to undo. */
-  lastDone: { undo: ActionOutcome["undo"] };
+  /**
+   * What "undo that" would propose: set by whoever carried out the last action, from its outcome. With a null
+   * `undo` there is nothing to undo, unless `noUndo` holds the sentence that says why what was done cannot be
+   * put back by voice.
+   */
+  lastDone: { undo: ActionOutcome["undo"]; noUndo?: string | null };
 }
 
 /** What a tool call is about: the request it answers. */
@@ -256,7 +260,7 @@ async function projectNamed(said: string | undefined, ctx: ToolContext): Promise
  */
 async function propose(args: z.infer<typeof ProposeArgs>, ctx: ToolContext, about: ToolAbout): Promise<ToolResult> {
   const undo = args.action.trim().toLowerCase() === "undo" ? ctx.lastDone.undo : undefined;
-  if (undo === null) return refused(NOTHING_TO_UNDO);
+  if (undo === null) return refused(ctx.lastDone.noUndo ?? NOTHING_TO_UNDO);
   const entry = entryOf(undo?.action ?? args.action);
   if (entry === null) return refused(NOT_AN_ACTION);
 

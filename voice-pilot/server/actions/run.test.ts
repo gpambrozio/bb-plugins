@@ -36,9 +36,9 @@ function proposal(action: ActionId, fields: Partial<Proposal> = {}): Proposal {
 const done = (action: ActionId, fields: Partial<Proposal> = {}) => carryOut(port, proposal(action, fields), reads);
 
 /** The whole outcome of an action that was done: what is said, and what would undo it. */
-const did = (sentence: string, undo: ActionOutcome["undo"] = null) => ({ ok: true, sentence, undo, fault: null });
+const did = (sentence: string, undo: ActionOutcome["undo"] = null, noUndo: string | null = null) => ({ ok: true, sentence, undo, noUndo, fault: null });
 /** The whole outcome of one that was not: "Not done: …", nothing to undo, and the error's own message for the log. */
-const notDone = (reason: string, fault: string | null = null) => ({ ok: false, sentence: `Not done: ${reason}.`, undo: null, fault });
+const notDone = (reason: string, fault: string | null = null) => ({ ok: false, sentence: `Not done: ${reason}.`, undo: null, noUndo: null, fault });
 
 describe("carryOut: a message, a new thread, a stop", () => {
   it("S-2: the note says the message came by voice and quotes that request's words, and only those", () => {
@@ -100,9 +100,13 @@ describe("carryOut: the light actions (ACT-6)", () => {
     ["a bb id in it", "Follow thr_abc123", "Follow an id"],
     ["two lines", "One\ntwo", "One two"],
     ["more than a title may have", "t".repeat(201), `${"t".repeat(80)}…`],
-  ])("an old title that could not be read back as it would be written (%s) is said, and is not offered to undo", async (_, old, said) => {
+    // M-3: propose trims a title, so what undo wrote would not be the title bb had.
+    ["spaces at its ends", "  Padded title ", "Padded title"],
+    ["a character that is not said", "Do\u{200B}cs", "Do\u{200B}cs"],
+  ])("an old title that could not be read back as it would be written (%s) is said, and the outcome says that it cannot be undone", async (_, old, said) => {
     reads.rows[0].title = old;
-    expect(await done("rename", { text: "New" })).toEqual(did(`Renamed: it was ${said}, it is now New.`));
+    // M-3: "There is nothing to undo." would not be so: something was done, and the voice cannot put it back.
+    expect(await done("rename", { text: "New" })).toEqual(did(`Renamed: it was ${said}, it is now New.`, null, "That rename cannot be undone by voice."));
   });
 
   it("renames nothing when the thread is gone, or bb cannot be read for its title", async () => {

@@ -1,7 +1,7 @@
 // Carries out a proposal the user said yes to, through the port, and says what became of it. The outcome's
 // sentence is all the voice says of it (P-7), a failure included (F-3), and a light action's outcome holds what
 // "undo that" would propose (ACT-6). Nothing here decides whether to act: whoever calls it has heard the yes.
-import { TITLE_MAX, asSentence } from "../catalog/catalog";
+import { asSentence, textRefusal } from "../catalog/catalog";
 import type { ActionId, ActionOutcome, Proposal } from "../catalog/types";
 import type { BbReads } from "../reading/bb-reads";
 import { spokenTitle } from "../reading/briefing";
@@ -31,6 +31,11 @@ export function voiceNote(words: string): string {
  */
 export interface Carried extends ActionOutcome {
   fault: string | null;
+  /**
+   * Beside a null `undo`: the sentence for "undo that" when the action was done and the voice cannot put it
+   * back, so that it is not answered with "There is nothing to undo.". Null when `undo` says it all.
+   */
+  noUndo: string | null;
 }
 
 /**
@@ -59,20 +64,21 @@ function held<T>(value: T | null): T {
 
 /**
  * Whether a title bb had can be proposed again as it is: read back whole and then written exactly so (ACT-6).
- * One with an id, a path or an address in it is never said (P-8), so renaming back to it is not offered.
+ * So it must be a title propose would take, and one it would not change: propose trims. One with an id, a path
+ * or an address in it is never said (P-8), so renaming back to it is not offered either.
  */
 function canBeReadBack(title: string): boolean {
-  return title.trim() !== "" && title.length <= TITLE_MAX && !/[\r\n]/.test(title) && scrub(title) === title;
+  return title.trim() === title && scrub(title) === title && textRefusal("title", title) === null;
 }
 
-async function run(port: ActionsPort, proposal: Proposal, reads: BbReads, wanted: () => boolean): Promise<ActionOutcome> {
+async function run(port: ActionsPort, proposal: Proposal, reads: BbReads, wanted: () => boolean): Promise<Omit<Carried, "fault">> {
   const where = `${proposal.threadTitle} in ${proposal.projectName}`;
   // The port for one call that changes bb, given only while the action is still wanted: asked just before each.
   const bb = (): ActionsPort => {
     if (!wanted()) throw new NotDone("it was no longer wanted");
     return port;
   };
-  const done = (sentence: string, undo: ActionOutcome["undo"] = null): ActionOutcome => ({ ok: true, sentence, undo });
+  const done = (sentence: string, undo: ActionOutcome["undo"] = null, noUndo: string | null = null) => ({ ok: true, sentence, undo, noUndo });
   const undo = (action: ActionId, text: string | null = null, threadTitle = proposal.threadTitle): ActionOutcome["undo"] => ({
     action,
     threadId: proposal.threadId,
@@ -102,8 +108,10 @@ async function run(port: ActionsPort, proposal: Proposal, reads: BbReads, wanted
       const row = (await reads.threads()).rows.find((each) => each.id === threadId);
       if (row === undefined) throw new NotDone("that thread is no longer there");
       await bb().rename(threadId, title);
+      // A row's title is bb's title or, without one, its fallback: putting that back writes the fallback as the
+      // title, since the port has no call that takes a title away.
       const back = canBeReadBack(row.title) ? undo("rename", row.title, spokenTitle({ title })) : null;
-      return done(`Renamed: it was ${spokenTitle(row)}, it is now ${asSentence(title)}`, back);
+      return done(`Renamed: it was ${spokenTitle(row)}, it is now ${asSentence(title)}`, back, back === null ? "That rename cannot be undone by voice." : null);
     }
     case "pin":
       await bb().pin(held(proposal.threadId));
@@ -133,6 +141,6 @@ export async function carryOut(port: ActionsPort, proposal: Proposal, reads: BbR
   try {
     return { ...(await run(port, proposal, reads, wanted)), fault: null };
   } catch (error) {
-    return { ok: false, sentence: `Not done: ${reasonOf(error)}.`, undo: null, fault: faultOf(error) };
+    return { ok: false, sentence: `Not done: ${reasonOf(error)}.`, undo: null, noUndo: null, fault: faultOf(error) };
   }
 }
