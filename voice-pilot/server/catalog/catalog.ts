@@ -41,8 +41,8 @@ export function spokenProject(name: string): string {
   return project === "" ? "an unnamed project" : cut(project, PROJECT_NAME_MAX);
 }
 
-/** The text as a sentence of its own: whole, with a full stop only where it does not end one itself. */
-function sentence(text: string): string {
+/** The text as the end of a sentence: whole, with a full stop only where it does not end one itself. */
+export function asSentence(text: string): string {
   return /[.!?…]$/.test(text) ? text : `${text}.`;
 }
 
@@ -54,8 +54,8 @@ export interface ReadBackOf {
 }
 
 const READ_BACKS: Record<ActionId, (of: ReadBackOf) => string> = {
-  send: (of) => `The message is: ${sentence(of.text ?? "")} Send it to ${of.thread} in ${of.project}?`,
-  start: (of) => `The request is: ${sentence(of.text ?? "")} Start it as a new thread in ${of.project}?`,
+  send: (of) => `The message is: ${asSentence(of.text ?? "")} Send it to ${of.thread} in ${of.project}?`,
+  start: (of) => `The request is: ${asSentence(of.text ?? "")} Start it as a new thread in ${of.project}?`,
   stop: (of) => `Stop ${of.thread} in ${of.project}?`,
   rename: (of) => `Rename ${of.thread} in ${of.project} to ${of.text}?`,
   pin: (of) => `Pin ${of.thread} in ${of.project}?`,

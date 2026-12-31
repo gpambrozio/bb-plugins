@@ -1,6 +1,7 @@
 // Plain stand-ins for the outside world, for tests of everything above the ports: bb as it is read, time, the
 // voice service, and the holding window's end of the sound socket.
 import { DOWN_HEADER_BYTES, SOUND_RATE, type ToWindow } from "../../shared/sound";
+import type { ActionsPort } from "../actions/port";
 import type { ServiceEvent } from "../core/types";
 import type { BbReads, ThreadRow } from "../reading/bb-reads";
 import type { Clock, RealtimePort, VoiceSocket } from "../service/ports";
@@ -76,6 +77,34 @@ export class FakeBbReads implements BbReads {
     if (this.unreadable !== null) throw this.unreadable;
     return [...this.projectList];
   }
+}
+
+/** bb as it is acted on: every call the port was asked for, in order, and what a test makes it answer. */
+export class FakeActions implements ActionsPort {
+  /** Every call that went through, oldest first: its name, then what it was given. */
+  readonly calls: unknown[][] = [];
+  /** What `send` answers. */
+  delivery: "sent" | "queued" = "sent";
+  /** By call, what that call rejects with, as when bb refuses it. */
+  readonly fails = new Map<keyof ActionsPort, unknown>();
+
+  private async call(name: keyof ActionsPort, ...given: unknown[]): Promise<void> {
+    if (this.fails.has(name)) throw this.fails.get(name);
+    this.calls.push([name, ...given]);
+  }
+
+  async send(a: { threadId: string; text: string; note: string }): Promise<"sent" | "queued"> {
+    await this.call("send", a);
+    return this.delivery;
+  }
+
+  start = (a: { projectId: string; text: string; note: string }): Promise<void> => this.call("start", a);
+  stop = (threadId: string): Promise<void> => this.call("stop", threadId);
+  rename = (threadId: string, title: string): Promise<void> => this.call("rename", threadId, title);
+  pin = (threadId: string): Promise<void> => this.call("pin", threadId);
+  unpin = (threadId: string): Promise<void> => this.call("unpin", threadId);
+  markRead = (threadId: string): Promise<void> => this.call("markRead", threadId);
+  markUnread = (threadId: string): Promise<void> => this.call("markUnread", threadId);
 }
 
 // --- Time ------------------------------------------------------------------------------------------
