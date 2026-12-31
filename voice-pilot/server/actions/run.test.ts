@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { ActionId, Proposal } from "../catalog/types";
+import type { ActionId, ActionOutcome, Proposal } from "../catalog/types";
 import { FakeActions, FakeBbReads } from "../testing/fakes";
 import type { ActionsPort } from "./port";
 import { NotDone, carryOut, voiceNote } from "./run";
@@ -35,6 +35,11 @@ function proposal(action: ActionId, fields: Partial<Proposal> = {}): Proposal {
 
 const done = (action: ActionId, fields: Partial<Proposal> = {}) => carryOut(port, proposal(action, fields), reads);
 
+/** The whole outcome of an action that was done: what is said, and what would undo it. */
+const did = (sentence: string, undo: ActionOutcome["undo"] = null) => ({ ok: true, sentence, undo, fault: null });
+/** The whole outcome of one that was not: "Not done: …", nothing to undo, and the error's own message for the log. */
+const notDone = (reason: string, fault: string | null = null) => ({ ok: false, sentence: `Not done: ${reason}.`, undo: null, fault });
+
 describe("carryOut: a message, a new thread, a stop", () => {
   it("S-2: the note says the message came by voice and quotes that request's words, and only those", () => {
     expect(voiceNote(WORDS)).toBe(NOTE);
@@ -42,7 +47,7 @@ describe("carryOut: a message, a new thread, a stop", () => {
 
   // M-9: marking a thread read is an action of its own, with its own read-back (ACT-1), so a send does not do it.
   it("CF-8: sends the text the proposal stored, with the note, and does nothing else: the thread is not marked read", async () => {
-    expect(await done("send", { text: "Add tests." })).toEqual({ ok: true, sentence: "Sent to Fix the login test in web.", undo: null });
+    expect(await done("send", { text: "Add tests." })).toEqual(did("Sent to Fix the login test in web."));
     expect(port.calls).toEqual([["send", { threadId: "thr_login", text: "Add tests.", note: NOTE }]]);
   });
 
@@ -54,31 +59,32 @@ describe("carryOut: a message, a new thread, a stop", () => {
   ])("S-1: a queued message is said to wait for what bb said it waits for (%s)", async (waitsFor, sentence) => {
     port.delivery = "queued";
     port.waitsFor = waitsFor;
-    expect(await done("send", { text: "Add tests." })).toEqual({ ok: true, sentence, undo: null });
+    expect(await done("send", { text: "Add tests." })).toEqual(did(sentence));
   });
 
   it("S-3: starts a new thread in the project with the request and the note", async () => {
-    expect(await done("start", { threadId: null, threadTitle: null, text: "Write the release notes." })).toEqual({
-      ok: true,
-      sentence: "Started a new thread in web.",
-      undo: null,
-    });
+    expect(await done("start", { threadId: null, threadTitle: null, text: "Write the release notes." })).toEqual(did("Started a new thread in web."));
     expect(port.calls).toEqual([["start", { projectId: "proj_web", text: "Write the release notes.", note: NOTE }]]);
   });
 
   it("S-3: stops the thread, and has nothing to undo", async () => {
-    expect(await done("stop")).toEqual({ ok: true, sentence: "Stopped Fix the login test in web.", undo: null });
+    expect(await done("stop")).toEqual(did("Stopped Fix the login test in web."));
     expect(port.calls).toEqual([["stop", "thr_login"]]);
   });
 });
 
 describe("carryOut: the light actions (ACT-6)", () => {
   it("renames, says what the title was and is, and can rename back", async () => {
-    expect(await done("rename", { text: "Login error path" })).toEqual({
-      ok: true,
-      sentence: "Renamed: it was Fix the login test, it is now Login error path.",
-      undo: { action: "rename", threadId: "thr_login", threadTitle: "Login error path", projectId: "proj_web", projectName: "web", text: "Fix the login test" },
-    });
+    expect(await done("rename", { text: "Login error path" })).toEqual(
+      did("Renamed: it was Fix the login test, it is now Login error path.", {
+        action: "rename",
+        threadId: "thr_login",
+        threadTitle: "Login error path",
+        projectId: "proj_web",
+        projectName: "web",
+        text: "Fix the login test",
+      }),
+    );
     expect(port.calls).toEqual([["rename", "thr_login", "Login error path"]]);
   });
 
@@ -96,14 +102,14 @@ describe("carryOut: the light actions (ACT-6)", () => {
     ["more than a title may have", "t".repeat(201), `${"t".repeat(80)}…`],
   ])("an old title that could not be read back as it would be written (%s) is said, and is not offered to undo", async (_, old, said) => {
     reads.rows[0].title = old;
-    expect(await done("rename", { text: "New" })).toEqual({ ok: true, sentence: `Renamed: it was ${said}, it is now New.`, undo: null });
+    expect(await done("rename", { text: "New" })).toEqual(did(`Renamed: it was ${said}, it is now New.`));
   });
 
   it("renames nothing when the thread is gone, or bb cannot be read for its title", async () => {
     reads.rows = [];
-    expect(await done("rename", { text: "New" })).toEqual({ ok: false, sentence: "Not done: that thread is no longer there.", undo: null });
+    expect(await done("rename", { text: "New" })).toEqual(notDone("that thread is no longer there"));
     reads.unreadable = new Error("HTTP 503: bb is restarting");
-    expect(await done("rename", { text: "New" })).toEqual({ ok: false, sentence: "Not done: bb answered: bb is restarting.", undo: null });
+    expect(await done("rename", { text: "New" })).toEqual(notDone("bb answered: bb is restarting", "HTTP 503: bb is restarting"));
     expect(port.calls).toEqual([]);
   });
 
@@ -113,11 +119,7 @@ describe("carryOut: the light actions (ACT-6)", () => {
     ["mark_read", "markRead", "Marked Fix the login test in web as read.", "mark_unread"],
     ["mark_unread", "markUnread", "Marked Fix the login test in web as unread.", "mark_read"],
   ])("%s: one call, what was done, and its inverse to undo", async (action, call, sentence, inverse) => {
-    expect(await done(action)).toEqual({
-      ok: true,
-      sentence,
-      undo: { action: inverse, threadId: "thr_login", threadTitle: "Fix the login test", projectId: "proj_web", projectName: "web", text: null },
-    });
+    expect(await done(action)).toEqual(did(sentence, { action: inverse, threadId: "thr_login", threadTitle: "Fix the login test", projectId: "proj_web", projectName: "web", text: null }));
     expect(port.calls).toEqual([[call, "thr_login"]]);
   });
 });
@@ -136,7 +138,7 @@ describe("carryOut: what fails (F-3)", () => {
 
   it.each(ALL)("%s: a failure is an outcome that says so, with nothing to undo, and is never thrown", async (action, call, fields) => {
     port.fails.set(call, new Error("HTTP 409: The thread is archived."));
-    expect(await done(action, fields)).toEqual({ ok: false, sentence: "Not done: bb answered: The thread is archived.", undo: null });
+    expect(await done(action, fields)).toEqual(notDone("bb answered: The thread is archived", "HTTP 409: The thread is archived."));
   });
 
   it("P-8: bb's reason is said plain: no id, no path, no address, one line, and not at length", async () => {
@@ -148,16 +150,33 @@ describe("carryOut: what fails (F-3)", () => {
     expect(sentence.endsWith("….")).toBe(true);
   });
 
-  it("says so when bb gave no reason, or failed with something that is no error", async () => {
-    port.fails.set("pin", new Error(""));
-    expect((await done("pin")).sentence).toBe("Not done: bb gave no reason.");
-    port.fails.set("pin", "nope");
-    expect(await done("pin")).toEqual({ ok: false, sentence: "Not done: bb gave no reason.", undo: null });
+  it("says so when bb refused and gave no reason", async () => {
+    for (const refusal of ["HTTP 500: ", "HTTP 502"]) {
+      port.fails.set("pin", new Error(refusal));
+      expect(await done("pin")).toEqual(notDone("bb gave no reason", refusal));
+    }
+  });
+
+  // M-8: only what bb answered is bb's to quote. An error of the plugin's own is JavaScript's words, not for speech.
+  it.each<[string, unknown, string]>([
+    ["a fault of the plugin's own", new TypeError("Cannot read properties of undefined (reading 'rows')"), "Cannot read properties of undefined (reading 'rows')"],
+    ["a failure that never reached bb", new Error("fetch failed"), "fetch failed"],
+    ["an error that says nothing", new RangeError(""), "RangeError"],
+    ["something that is no error", "nope", "nope"],
+  ])("what failed without bb's answer (%s) is not said in its own words, and the outcome keeps them for the log", async (_, thrown, fault) => {
+    port.fails.set("pin", thrown);
+    expect(await done("pin")).toEqual(notDone("it could not be carried out", fault));
+  });
+
+  it("the same for a fault while a rename reads what the title was: nothing is renamed", async () => {
+    reads.unreadable = new TypeError("Cannot read properties of undefined (reading 'rows')");
+    expect(await done("rename", { text: "New" })).toEqual(notDone("it could not be carried out", "Cannot read properties of undefined (reading 'rows')"));
+    expect(port.calls).toEqual([]);
   });
 
   it("a reason the port words itself is said as it is", async () => {
     port.fails.set("stop", new NotDone("bb has not confirmed the stop yet"));
-    expect((await done("stop")).sentence).toBe("Not done: bb has not confirmed the stop yet.");
+    expect(await done("stop")).toEqual(notDone("bb has not confirmed the stop yet"));
   });
 
   it.each<[ActionId, Partial<Proposal>]>([
@@ -167,12 +186,12 @@ describe("carryOut: what fails (F-3)", () => {
     ["rename", { text: null }],
     ["stop", { threadId: null }],
   ])("a proposal that lacks what %s needs does nothing", async (action, fields) => {
-    expect(await done(action, fields)).toEqual({ ok: false, sentence: "Not done: the proposal was not whole.", undo: null });
+    expect(await done(action, fields)).toEqual(notDone("the proposal was not whole"));
     expect(port.calls).toEqual([]);
   });
 
   it("an action that is in no catalog does nothing", async () => {
-    expect(await done("archive" as ActionId)).toEqual({ ok: false, sentence: "Not done: the proposal was not whole.", undo: null });
+    expect(await done("archive" as ActionId)).toEqual(notDone("the proposal was not whole"));
     expect(port.calls).toEqual([]);
   });
 });

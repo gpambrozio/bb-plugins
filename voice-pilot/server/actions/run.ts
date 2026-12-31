@@ -25,11 +25,30 @@ export function voiceNote(words: string): string {
   return `This message came by voice through Voice Pilot. The user's words were: “${words}”`;
 }
 
-/** Why it failed, to say after "Not done:". bb's own words are other people's text: plain, cut, and named as bb's. */
+/**
+ * What became of a proposal, with what the voice does not say: `fault` is the message of the error that stopped
+ * it, for whoever keeps the log; null when it was done, or was not done for a reason this plugin words itself.
+ */
+export interface Carried extends ActionOutcome {
+  fault: string | null;
+}
+
+/**
+ * Why it failed, to say after "Not done:". What bb refused comes through its SDK as "HTTP 409: …", and only
+ * that is bb's to quote: other people's text, so plain, cut, and named as bb's. Any other error is a fault of
+ * this plugin or of the way to bb, in a program's words, which are not for speech (M-8).
+ */
 function reasonOf(error: unknown): string {
   if (error instanceof NotDone) return error.message;
-  const said = error instanceof Error ? cut(plain(error.message.replace(/^HTTP \d+:\s*/, "")), REASON_MAX).replace(/[.!?]+$/, "") : "";
+  if (!(error instanceof Error) || !error.message.startsWith("HTTP ")) return "it could not be carried out";
+  const said = cut(plain(error.message.replace(/^HTTP \d*:?\s*/, "")), REASON_MAX).replace(/[.!?]+$/, "");
   return said === "" ? "bb gave no reason" : `bb answered: ${said}`;
+}
+
+/** The error's own message, whole, for the log; an error that says nothing is known by its name. */
+function faultOf(error: unknown): string | null {
+  if (error instanceof NotDone) return null;
+  return error instanceof Error ? error.message || error.name : String(error);
 }
 
 /** What a proposal must hold for its action. One that lacks it is not carried out in part. */
@@ -100,12 +119,13 @@ async function run(port: ActionsPort, proposal: Proposal, reads: BbReads): Promi
 
 /**
  * Carries out exactly what the proposal holds, once (CF-4). Never rejects: a failure is an outcome, "Not done: …"
- * (F-3). `reads` is for a rename alone, which says what the title was.
+ * (F-3), with the error's message beside it for the log. `reads` is for a rename alone, which says what the
+ * title was.
  */
-export async function carryOut(port: ActionsPort, proposal: Proposal, reads: BbReads): Promise<ActionOutcome> {
+export async function carryOut(port: ActionsPort, proposal: Proposal, reads: BbReads): Promise<Carried> {
   try {
-    return await run(port, proposal, reads);
+    return { ...(await run(port, proposal, reads)), fault: null };
   } catch (error) {
-    return { ok: false, sentence: `Not done: ${reasonOf(error)}.`, undo: null };
+    return { ok: false, sentence: `Not done: ${reasonOf(error)}.`, undo: null, fault: faultOf(error) };
   }
 }
