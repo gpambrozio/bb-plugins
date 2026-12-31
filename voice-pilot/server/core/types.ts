@@ -99,8 +99,9 @@ export interface State {
   paceUntil: number | null;
   /**
    * While a proposal waited, the voice said something that is not its read-back: the service made a reply this
-   * session did not ask for, or another reply's sound started in the window. The proposal is dropped for it
-   * (proposal.ts, weigh), at once or as soon as its read-back can be silenced. False when no proposal waits.
+   * session did not ask for, or another reply's sound started after the read-back's had ended. The proposal is
+   * dropped for it (proposal.ts, weigh), at once or as soon as its read-back can be silenced. False when no
+   * proposal waits.
    */
   saidElse: boolean;
 }

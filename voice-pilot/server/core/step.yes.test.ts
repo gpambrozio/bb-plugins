@@ -626,6 +626,15 @@ describe("CF-3: nothing is said by the voice between the read-back and the yes",
     expect(logs(out, "session")).toEqual(["Not confirmed: The voice said something else."]);
   });
 
+  it("the same for the sound of a reply the session never heard of: the relay plays whatever the service sends", () => {
+    const out = play(waiting, [sound("started", "r_unknown", 6_000), ...said("a1", "Yes.", 7_000)]);
+    expect(ran(out)).toEqual([]);
+    expect(logs(out, "session")).toEqual(["Not confirmed: The voice said something else."]);
+    // Its end or its cut tells of no new sound, and with no read-back heard there is nothing to drop.
+    expect(play(waiting, [sound("ended", "r_unknown", 6_000), sound("cut", "r_unknown", 6_010)]).state.proposal).not.toBeNull();
+    expect(play(greeted, [sound("started", "r_unknown", 6_000)]).state.saidElse).toBe(false);
+  });
+
   it("what the service tells again of the read-back itself is nothing else said", () => {
     const out = play(waiting, [svc("response.created", { response: { id: "rb1" } }, 6_000), sound("started", "rb1", 6_010)]);
     expect(out.state.proposal).toMatchObject({ heardAt: HEARD });

@@ -590,15 +590,17 @@ export function settleHold(state: State, at: number): Out {
  */
 export function onSound(state: State, sound: Extract<Event, { type: "sound" }>): Out {
   const reply = replyOf(state.speech, sound.responseId);
-  if (reply === null) return same(state);
+  // CF-3: another reply's sound that starts between a read-back's end and the yes is something else said, also
+  // that of a reply the session never heard of: the relay plays whatever the service sends. The end is the
+  // relay's word for it, whether or not the service has called the read-back done yet.
+  const key = state.proposal?.key ?? null;
+  const readBack = key !== null && Object.hasOwn(state.speech.byKey, key) ? state.speech.byKey[key] : null;
+  const other = sound.what === "started" && readBack !== null && readBack.heardAt !== null && readBack.key !== reply?.key;
+  if (reply === null) return same(other ? { ...state, saidElse: true } : state);
   switch (sound.what) {
     case "started": {
       const started = spoke(state, audioStarted(state.speech, sound.responseId, sound.at));
-      // CF-3: another reply's sound that starts between a read-back's end and the yes is something else said.
-      // The end is the relay's word for it, whether or not the service has called the read-back done yet.
-      const key = state.proposal?.key ?? null;
-      const readBack = key !== null && Object.hasOwn(state.speech.byKey, key) ? state.speech.byKey[key] : null;
-      const sounding = readBack !== null && readBack.heardAt !== null && readBack.key !== reply.key ? { ...started, saidElse: true } : started;
+      const sounding = other ? { ...started, saidElse: true } : started;
       // G-2: the greeting is said once its sound started.
       return same(reply.purpose === "greeting" ? { ...sounding, greeting: "said" } : sounding);
     }

@@ -290,10 +290,10 @@ function record(tape: Tape, event: Event): void {
     return;
   }
   if (event.type === "sound") {
-    const reply = tape.replies.get(tape.ids.get(event.responseId) ?? "");
-    // A report about a reply the service never made tells of no sound.
-    if (reply === undefined) return;
+    // The sound of any reply, also of one the session was never told of: the relay plays whatever the service sends.
     if (event.what === "started") tape.voice.push({ step: tape.step, id: event.responseId });
+    const reply = tape.replies.get(tape.ids.get(event.responseId) ?? "");
+    if (reply === undefined) return;
     if (event.what === "started" && reply.soundAt === null) reply.soundAt = event.at;
     if (event.what === "ended" && reply.endedAt === null) [reply.endedAt, reply.endedStep] = [event.at, tape.step];
     if (event.what === "cut") reply.cut = true;
