@@ -108,18 +108,41 @@ function replyRequest(state: State, reply: WaitingReply): Record<string, unknown
   return { metadata, tool_choice: "none", instructions: state.greetingInstructions };
 }
 
+/** Whether a reply of that purpose, for that request, is among those waiting. */
+function waits(state: State, purpose: ReplyPurpose, requestId: number | null): boolean {
+  return state.waitingReplies.some((reply) => reply.purpose === purpose && reply.requestId === requestId);
+}
+
+/** Whether a waiting reply may be asked for now, as far as it is itself concerned. */
+function mayStart(state: State, reply: WaitingReply): boolean {
+  // N-1: a request still open when its turn comes may have got another piece, whose words are not in yet.
+  if (reply.purpose === "request" && state.openRequest?.id === reply.requestId) return requestReady(state);
+  return true;
+}
+
 /**
- * Asks the service for the reply that waited longest, when it may be asked: no reply is active, the service
- * did not just refuse one, and the user is not talking, whatever the reply is for. A request whose words are
- * all in joins those waiting first. The key goes out twice: the service gives the metadata back with the
- * reply it creates, and the event id with a refusal.
+ * Asks the service for the reply that waited longest among those that may start, when one may be asked for:
+ * no reply is active, the service did not just refuse one, and the user is not talking, whatever the reply is
+ * for. A request that can be answered gets its reply among those waiting first, and stays open until that
+ * reply is asked for: what the user adds before then is the same request (N-1). The key goes out twice: the
+ * service gives the metadata back with the reply it creates, and the event id with a refusal.
  */
 export function startNextReply(state: State, at: number): Out {
-  const ready = state.openRequest !== null && requestReady(state) ? queued({ ...state, openRequest: null }, "request", state.openRequest.id) : state;
-  const [next, ...waitingReplies] = ready.waitingReplies;
-  if (next === undefined || ready.speech.activeKey !== null || ready.serviceBusy || talking(ready)) return same(ready);
-  const speech = asked(ready.speech, { ...next, askedAt: at });
-  return { state: { ...ready, speech, waitingReplies }, effects: [send({ type: "response.create", event_id: next.key, response: replyRequest(ready, next) })] };
+  const open = state.openRequest;
+  const answerable = open !== null && !waits(state, "request", open.id) && requestReady(state);
+  const ready = answerable ? queued(state, "request", open.id) : state;
+  if (ready.speech.activeKey !== null || ready.serviceBusy || talking(ready)) return same(ready);
+  const next = ready.waitingReplies.find((reply) => mayStart(ready, reply));
+  if (next === undefined) return same(ready);
+  const started: State = {
+    ...ready,
+    speech: asked(ready.speech, { ...next, askedAt: at }),
+    waitingReplies: ready.waitingReplies.filter((reply) => reply !== next),
+    // The request is closed by its reply being asked for: what is committed from now on is the next request.
+    openRequest: next.purpose === "request" && open?.id === next.requestId ? null : open,
+  };
+  const create = send({ type: "response.create", event_id: next.key, response: replyRequest(ready, next) });
+  return { state: started, effects: [create] };
 }
 
 /** When the active reply must have moved on, whatever else happens; null when no deadline runs. */

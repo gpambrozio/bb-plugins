@@ -328,6 +328,61 @@ describe("one reply at a time", () => {
     expect(over.state.waitingReplies).toEqual([]);
   });
 
+  it("N-1: a piece committed while the request's reply waits its turn joins it, and one reply is asked for", () => {
+    const speaking = play(asked.state, [created(askedKey, "r1"), svc("output_audio_buffer.started", { response_id: "r1" })]);
+    const first = play(speaking.state, [
+      svc("input_audio_buffer.committed", { item_id: "i2" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i2", transcript: "And the tests," }),
+    ]);
+    expect(first.state.waitingReplies).toEqual([{ key: expect.any(String), purpose: "request", requestId: 2 }]);
+    // The reply has not been asked for, so what the user adds is still the same request.
+    const more = play(first.state, [
+      svc("input_audio_buffer.committed", { item_id: "i3" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i3", transcript: "do they pass?" }),
+    ]);
+    expect(more.state.requestSeq).toBe(2);
+    expect(more.state.openRequest).toEqual({ id: 2, itemIds: ["i2", "i3"] });
+    expect(more.state.waitingReplies).toEqual(first.state.waitingReplies);
+
+    const over = play(more.state, [done("r1"), svc("output_audio_buffer.stopped", { response_id: "r1" })]);
+    expect(over.state.speech.byKey[keyOf(over)]).toMatchObject({ purpose: "request", requestId: 2 });
+    expect(over.state.openRequest).toBeNull();
+    expect(over.state.waitingReplies).toEqual([]);
+    // Once the reply was asked for the request is closed: what is committed now is the next one.
+    const next = play(over.state, [svc("input_audio_buffer.committed", { item_id: "i4" })]);
+    expect(next.state.openRequest).toEqual({ id: 3, itemIds: ["i4"] });
+  });
+
+  it("N-1: a request whose turn has come still waits for the words of a piece that joined it", () => {
+    const waiting = play(asked.state, [
+      created(askedKey, "r1"),
+      ...said("i2", "And the tests,"),
+      svc("input_audio_buffer.committed", { item_id: "i3" }),
+      done("r1"),
+    ]);
+    expect(waiting.state.speech.activeKey).toBeNull();
+    expect(creates(waiting)).toHaveLength(0);
+    const written = play(waiting.state, [
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i3", transcript: "do they pass?" }),
+    ]);
+    expect(written.state.speech.byKey[keyOf(written)]).toMatchObject({ purpose: "request", requestId: 2 });
+    expect(written.state.requestSeq).toBe(2);
+  });
+
+  it("a reply that cannot start yet does not hold back the one behind it", () => {
+    const first = play(live, said("i1", "What is waiting on me?"));
+    // A second request waits its turn, then the greeting behind it, and the user adds to the request.
+    const queue = play(first.state, [
+      ...said("i2", "And the tests,"),
+      { type: "greeting.facts", at: 12, facts: "FACTS" },
+      svc("input_audio_buffer.committed", { item_id: "i3" }),
+    ]);
+    expect(queue.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["request", "greeting"]);
+    const turn = play(queue.state, [created(keyOf(first), "r1"), done("r1")]);
+    expect(turn.state.speech.byKey[keyOf(turn)].purpose).toBe("greeting");
+    expect(turn.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["request"]);
+  });
+
   it("a waiting reply to the user does not start while the user is talking again", () => {
     const waiting = play(asked.state, [...said("i2", "And the tests?"), svc("input_audio_buffer.speech_started", { item_id: "i3" })]);
     expect(waiting.state.waitingReplies).toHaveLength(1);
@@ -335,9 +390,13 @@ describe("one reply at a time", () => {
     const over = play(waiting.state, [created(askedKey, "r1"), done("r1")]);
     expect(over.state.speech.activeKey).toBeNull();
     expect(creates(over)).toHaveLength(0);
-    const stopped = play(over.state, [svc("input_audio_buffer.committed", { item_id: "i3" })]);
+    const stopped = play(over.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i3" })]);
     expect(creates(stopped)).toHaveLength(1);
     expect(stopped.state.speech.byKey[keyOf(stopped)]).toMatchObject({ requestId: 2 });
+    // Committed instead, what they said joins the request, which then waits for its words.
+    const joined = play(over.state, [svc("input_audio_buffer.committed", { item_id: "i3" })]);
+    expect(creates(joined)).toHaveLength(0);
+    expect(joined.state.openRequest).toEqual({ id: 2, itemIds: ["i2", "i3"] });
   });
 
   it("a refused response.create is asked for again and not lost", () => {
