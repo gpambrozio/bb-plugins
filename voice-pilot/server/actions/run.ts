@@ -65,8 +65,13 @@ function canBeReadBack(title: string): boolean {
   return title.trim() !== "" && title.length <= TITLE_MAX && !/[\r\n]/.test(title) && scrub(title) === title;
 }
 
-async function run(port: ActionsPort, proposal: Proposal, reads: BbReads): Promise<ActionOutcome> {
+async function run(port: ActionsPort, proposal: Proposal, reads: BbReads, wanted: () => boolean): Promise<ActionOutcome> {
   const where = `${proposal.threadTitle} in ${proposal.projectName}`;
+  // The port for one call that changes bb, given only while the action is still wanted: asked just before each.
+  const bb = (): ActionsPort => {
+    if (!wanted()) throw new NotDone("it was no longer wanted");
+    return port;
+  };
   const done = (sentence: string, undo: ActionOutcome["undo"] = null): ActionOutcome => ({ ok: true, sentence, undo });
   const undo = (action: ActionId, text: string | null = null, threadTitle = proposal.threadTitle): ActionOutcome["undo"] => ({
     action,
@@ -80,36 +85,37 @@ async function run(port: ActionsPort, proposal: Proposal, reads: BbReads): Promi
     case "send": {
       // The send alone: bb leaves the thread unread after it, and marking it read is an action of its own, with
       // its own read-back (ACT-1). A reply the user never heard keeps its mark.
-      const sent = await port.send({ threadId: held(proposal.threadId), text: held(proposal.text), note: voiceNote(proposal.words) });
+      const sent = await bb().send({ threadId: held(proposal.threadId), text: held(proposal.text), note: voiceNote(proposal.words) });
       return done(sent.delivery === "queued" ? `Queued for ${where}${QUEUED[sent.waitsFor ?? "other"]}` : `Sent to ${where}.`);
     }
     case "start":
-      await port.start({ projectId: held(proposal.projectId), text: held(proposal.text), note: voiceNote(proposal.words) });
+      await bb().start({ projectId: held(proposal.projectId), text: held(proposal.text), note: voiceNote(proposal.words) });
       return done(`Started a new thread in ${proposal.projectName}.`);
     case "stop":
-      await port.stop(held(proposal.threadId));
+      await bb().stop(held(proposal.threadId));
       return done(`Stopped ${where}.`);
     case "rename": {
       const threadId = held(proposal.threadId);
       const title = held(proposal.text);
       // The title it has now, not the one the read-back named: it is what "it was" says and what undo writes.
+      // This read can be slow, so whether the rename is still wanted is asked after it, not before.
       const row = (await reads.threads()).rows.find((each) => each.id === threadId);
       if (row === undefined) throw new NotDone("that thread is no longer there");
-      await port.rename(threadId, title);
+      await bb().rename(threadId, title);
       const back = canBeReadBack(row.title) ? undo("rename", row.title, spokenTitle({ title })) : null;
       return done(`Renamed: it was ${spokenTitle(row)}, it is now ${asSentence(title)}`, back);
     }
     case "pin":
-      await port.pin(held(proposal.threadId));
+      await bb().pin(held(proposal.threadId));
       return done(`Pinned ${where}.`, undo("unpin"));
     case "unpin":
-      await port.unpin(held(proposal.threadId));
+      await bb().unpin(held(proposal.threadId));
       return done(`Unpinned ${where}.`, undo("pin"));
     case "mark_read":
-      await port.markRead(held(proposal.threadId));
+      await bb().markRead(held(proposal.threadId));
       return done(`Marked ${where} as read.`, undo("mark_unread"));
     case "mark_unread":
-      await port.markUnread(held(proposal.threadId));
+      await bb().markUnread(held(proposal.threadId));
       return done(`Marked ${where} as unread.`, undo("mark_read"));
     default:
       // The catalog has no such action, whatever the proposal says: the port is never reached.
@@ -120,11 +126,12 @@ async function run(port: ActionsPort, proposal: Proposal, reads: BbReads): Promi
 /**
  * Carries out exactly what the proposal holds, once (CF-4). Never rejects: a failure is an outcome, "Not done: …"
  * (F-3), with the error's message beside it for the log. `reads` is for a rename alone, which says what the
- * title was.
+ * title was. `wanted` is asked just before bb is changed: once it says no (the action's time is up, the session
+ * has ended), nothing is written, so that an action the voice has called unknown is not carried out afterwards.
  */
-export async function carryOut(port: ActionsPort, proposal: Proposal, reads: BbReads): Promise<Carried> {
+export async function carryOut(port: ActionsPort, proposal: Proposal, reads: BbReads, wanted: () => boolean = () => true): Promise<Carried> {
   try {
-    return { ...(await run(port, proposal, reads)), fault: null };
+    return { ...(await run(port, proposal, reads, wanted)), fault: null };
   } catch (error) {
     return { ok: false, sentence: `Not done: ${reasonOf(error)}.`, undo: null, fault: faultOf(error) };
   }

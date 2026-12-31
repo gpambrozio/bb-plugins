@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ActionId, ActionOutcome, Proposal } from "../catalog/types";
 import { FakeActions, FakeBbReads } from "../testing/fakes";
@@ -188,6 +188,34 @@ describe("carryOut: what fails (F-3)", () => {
   ])("a proposal that lacks what %s needs does nothing", async (action, fields) => {
     expect(await done(action, fields)).toEqual(notDone("the proposal was not whole"));
     expect(port.calls).toEqual([]);
+  });
+
+  // M-10: the yes was for now. Once the action's time is up or the session has ended, whoever asked says so, and
+  // nothing is written to bb after that, however late a read comes back.
+  it.each(ALL)("%s: asks whether it is still wanted before it changes bb, and writes nothing when it is not", async (action, _call, fields) => {
+    expect(await carryOut(port, proposal(action, fields), reads, () => false)).toEqual(notDone("it was no longer wanted"));
+    expect(port.calls).toEqual([]);
+  });
+
+  it("a rename asks after it has read what the title was: a read that outlasts the action's time renames nothing", async () => {
+    let wanted = true;
+    vi.spyOn(reads, "threads").mockImplementation(async () => {
+      wanted = false;
+      return { rows: [...reads.rows], complete: true };
+    });
+    expect(await carryOut(port, proposal("rename", { text: "New" }), reads, () => wanted)).toEqual(notDone("it was no longer wanted"));
+    expect(port.calls).toEqual([]);
+  });
+
+  it.each(ALL)("%s: asks once, before its one call, and carries out what is still wanted", async (action, call, fields) => {
+    const callsWhenAsked: number[] = [];
+    const outcome = await carryOut(port, proposal(action, fields), reads, () => {
+      callsWhenAsked.push(port.calls.length);
+      return true;
+    });
+    expect(outcome.ok).toBe(true);
+    expect(callsWhenAsked).toEqual([0]);
+    expect(port.calls.map(([name]) => name)).toEqual([call]);
   });
 
   it("an action that is in no catalog does nothing", async () => {
