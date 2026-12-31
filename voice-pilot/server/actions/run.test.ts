@@ -76,14 +76,8 @@ describe("carryOut: a message, a new thread, a stop", () => {
 describe("carryOut: the light actions (ACT-6)", () => {
   it("renames, says what the title was and is, and can rename back", async () => {
     expect(await done("rename", { text: "Login error path" })).toEqual(
-      did("Renamed: it was Fix the login test, it is now Login error path.", {
-        action: "rename",
-        threadId: "thr_login",
-        threadTitle: "Login error path",
-        projectId: "proj_web",
-        projectName: "web",
-        text: "Fix the login test",
-      }),
+      // Of what would undo it, only what propose reads: the action, the thread and the text. The names are bb's, read anew.
+      did("Renamed: it was Fix the login test, it is now Login error path.", { action: "rename", threadId: "thr_login", threadTitle: null, projectId: null, projectName: null, text: "Fix the login test" }),
     );
     expect(port.calls).toEqual([["rename", "thr_login", "Login error path"]]);
   });
@@ -123,7 +117,7 @@ describe("carryOut: the light actions (ACT-6)", () => {
     ["mark_read", "markRead", "Marked Fix the login test in web as read.", "mark_unread"],
     ["mark_unread", "markUnread", "Marked Fix the login test in web as unread.", "mark_read"],
   ])("%s: one call, what was done, and its inverse to undo", async (action, call, sentence, inverse) => {
-    expect(await done(action)).toEqual(did(sentence, { action: inverse, threadId: "thr_login", threadTitle: "Fix the login test", projectId: "proj_web", projectName: "web", text: null }));
+    expect(await done(action)).toEqual(did(sentence, { action: inverse, threadId: "thr_login", threadTitle: null, projectId: null, projectName: null, text: null }));
     expect(port.calls).toEqual([[call, "thr_login"]]);
   });
 });

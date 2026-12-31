@@ -683,7 +683,8 @@ describe("propose", () => {
   });
 
   describe("undo (ACT-6)", () => {
-    const renamed: ActionOutcome["undo"] = { action: "rename", threadId: "thr_login", threadTitle: "Login error path", projectId: "proj_web", projectName: "web", text: "Fix the login test" };
+    // As carryOut leaves it: the action, the thread and the text. The names in the read-back are bb's, read anew.
+    const renamed: ActionOutcome["undo"] = { action: "rename", threadId: "thr_login", threadTitle: null, projectId: null, projectName: null, text: "Fix the login test" };
 
     it("with nothing to undo, says so", async () => {
       expect(await refusal({ action: "undo" })).toBe("There is nothing to undo.");

@@ -79,14 +79,9 @@ async function run(port: ActionsPort, proposal: Proposal, reads: BbReads, wanted
     return port;
   };
   const done = (sentence: string, undo: ActionOutcome["undo"] = null, noUndo: string | null = null) => ({ ok: true, sentence, undo, noUndo });
-  const undo = (action: ActionId, text: string | null = null, threadTitle = proposal.threadTitle): ActionOutcome["undo"] => ({
-    action,
-    threadId: proposal.threadId,
-    threadTitle,
-    projectId: proposal.projectId,
-    projectName: proposal.projectName,
-    text,
-  });
+  // What "undo that" would propose: the action, the thread and the text are all propose reads of it. The names
+  // it takes from bb anew, as they are then, so none is kept here.
+  const undo = (action: ActionId, text: string | null = null): ActionOutcome["undo"] => ({ action, threadId: proposal.threadId, threadTitle: null, projectId: null, projectName: null, text });
   switch (proposal.action) {
     case "send": {
       // The send alone: bb leaves the thread unread after it, and marking it read is an action of its own, with
@@ -110,7 +105,7 @@ async function run(port: ActionsPort, proposal: Proposal, reads: BbReads, wanted
       await bb().rename(threadId, title);
       // A row's title is bb's title or, without one, its fallback: putting that back writes the fallback as the
       // title, since the port has no call that takes a title away.
-      const back = canBeReadBack(row.title) ? undo("rename", row.title, spokenTitle({ title })) : null;
+      const back = canBeReadBack(row.title) ? undo("rename", row.title) : null;
       return done(`Renamed: it was ${spokenTitle(row)}, it is now ${asSentence(title)}`, back, back === null ? "That rename cannot be undone by voice." : null);
     }
     case "pin":
