@@ -4,6 +4,7 @@
 // a refusal is one sentence under "error".
 import type { z } from "zod";
 
+import type { ActionOutcome, Proposal } from "../catalog/types";
 import type { BbReads, ThreadRow } from "../reading/bb-reads";
 import { HANDLE_ROOM, briefing, briefingOrder, repliesNotRead, waiting } from "../reading/briefing";
 import { findThreads } from "../reading/find";
@@ -22,13 +23,34 @@ export interface ToolContext {
    * more between two of them, so the later parts come from here and not from bb.
    */
   replies: Map<string, { at: number; parts: string[] }>;
+  /**
+   * What the holding window showed: the thread on screen when the request's words began, and the one on screen
+   * now (T-1, T-3). Null for no thread on screen.
+   */
+  screen: { selected(beganAt: number): { then: string | null; now: string | null } };
+  /** What "undo that" would propose: set by whoever carried out the last action, null when there is nothing to undo. */
+  lastDone: { undo: ActionOutcome["undo"] };
 }
+
+/** What a tool call is about: the request it answers. */
+export interface ToolAbout {
+  /** The request's written words, every piece of it, for the note that goes with a message (S-2). */
+  words: string;
+  /** When the request's first words began, for "the selected thread" (T-1). */
+  beganAt: number;
+}
+
+/**
+ * What the session is to do once a tool's answer is given. The tool itself has changed nothing: a proposal is
+ * only stored and read back, and it is the user's yes that carries it out.
+ */
+export type ToolControl = "end" | "mute" | { propose: Proposal } | { show: string } | null;
 
 export interface ToolResult {
   /** What the voice model is given: JSON. */
   output: string;
   /** What the session is to do once the answer is given. The tool itself has done nothing. */
-  control: "end" | "mute" | null;
+  control: ToolControl;
 }
 
 /** The most characters in an answer, measured on the JSON. */

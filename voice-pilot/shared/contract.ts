@@ -72,7 +72,16 @@ export const rpcContract = defineRpcContract({
    * The holding window shows it is still there; `live` is false once the session is not. `muted` is the
    * microphone as the server has it: a window that is told muted mutes its own, and nothing unmutes from it.
    */
-  "session.alive": { input: z.object({ sessionId: Id }), output: z.object({ live: z.boolean(), muted: z.boolean() }) },
+  "session.alive": {
+    input: z.object({ sessionId: Id }),
+    /** `reason` is why that session ended, when it is one of the kept sessions and has ended; null otherwise. */
+    output: z.object({ live: z.boolean(), muted: z.boolean(), reason: EndReasonSchema.nullable() }),
+  },
+  /**
+   * The thread the holding window shows, or null for none, each time it changes: numbered by the window, and
+   * only the newest counts (P-9). It only ever proposes a target (T-4).
+   */
+  "session.screen": { input: z.object({ sessionId: Id, seq: z.number().int().min(1), threadId: Id.nullable() }), output: z.object({ ok: z.literal(true) }) },
   /** The session as it now is, for a window that just loaded; null when there is none. */
   "session.view": { input: z.object({}), output: SessionViewSchema.nullable() },
   /** The sessions whose logs are kept, newest first (D-2). */

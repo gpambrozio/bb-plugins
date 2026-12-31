@@ -1,6 +1,8 @@
 // The session core's vocabulary: the state of one voice session, the events that reach it and the
 // effects it asks for. Plain data only, so a session can be played in a test from a list of events.
 import type { LogKind, Phase, Signal } from "../../shared/protocol";
+import type { Proposal } from "../catalog/types";
+import type { ToolControl } from "../tools/run";
 import type { Reply, Speech } from "./speech";
 import type { Utterances } from "./utterances";
 
@@ -70,6 +72,20 @@ export interface State {
   cutAsked: { responseId: string; at: number } | null;
   /** The user said goodbye: the session ends once nothing is being said and nothing waits to be said. */
   endingByVoice: boolean;
+  /**
+   * The one action that waits for a yes (CF-6): stored when it was proposed, read back by the reply `key`,
+   * and carried out only by a plain yes that follows the read-back heard to its end (CF-3). `heardAt` is when
+   * the read-back's sound ended, null until then; `again` once the voice has asked a second time after words
+   * it could not take for a yes or a no. Null when nothing waits.
+   */
+  proposal: { id: number; proposal: Proposal; requestId: number; key: string | null; heardAt: number | null; again: boolean } | null;
+  proposalSeq: number;
+  /** The request whose reply read what a thread said: it may no longer propose or look for an action (P-5). */
+  readContent: number | null;
+  /** The request that has proposed already: its words are used (P-4). */
+  proposed: number | null;
+  /** When actions were carried out, the newest last, for the pace (CF-7). */
+  actions: number[];
 }
 
 /** An event from the session's connection to the voice service, as the service sent it. Sound itself does not come this way: the relay takes it. */
@@ -98,7 +114,9 @@ export type Event =
   | { type: "takeover"; at: number }
   | { type: "dispose"; at: number }
   | { type: "greeting.facts"; at: number; facts: string | null }
-  | { type: "tool.done"; at: number; callId: string; output: string; control: "end" | "mute" | null }
+  | { type: "tool.done"; at: number; callId: string; output: string; control: ToolControl }
+  /** bb answered for the action the user said yes to: `sentence` is what the voice says of it (P-7). */
+  | { type: "action.done"; at: number; proposalId: number; ok: boolean; sentence: string }
   | { type: "tick"; at: number };
 
 /** What one step gives back: the session as it now is, and what its shell must do about it. */
@@ -111,7 +129,10 @@ export interface Out {
 export type Effect =
   | { type: "service.send"; event: Record<string, unknown> }
   | { type: "greeting.gather" }
-  | { type: "tool.run"; callId: string; name: string; args: string; requestId: number }
+  /** `words` are the request's written words and `beganAt` when its first words began: what a tool may need of the request. */
+  | { type: "tool.run"; callId: string; name: string; args: string; requestId: number; words: string; beganAt: number }
+  /** Carries out the stored proposal, exactly, once: asked for only after a plain yes (CF-8). Answered by `action.done`. */
+  | { type: "action.run"; proposalId: number; proposal: Proposal }
   | { type: "window.signal"; signal: Signal }
   /** Closes the session's connection to the voice service, which ends its voice time. */
   | { type: "service.close" }
