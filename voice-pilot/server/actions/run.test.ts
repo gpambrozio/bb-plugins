@@ -62,6 +62,12 @@ describe("carryOut: a message, a new thread, a stop", () => {
     expect(await done("send", { text: "Add tests." })).toMatchObject({ ok: true, sentence: "Sent to Fix the login test in web." });
   });
 
+  it("P-7: says that the message went as soon as bb answered the send, though marking the thread read never answers", async () => {
+    port.hangs.add("markRead");
+    expect(await done("send", { text: "Add tests." })).toMatchObject({ ok: true, sentence: "Sent to Fix the login test in web." });
+    expect(port.calls.map(([call]) => call)).toEqual(["send", "markRead"]);
+  });
+
   it("S-3: starts a new thread in the project with the request and the note", async () => {
     expect(await done("start", { threadId: null, threadTitle: null, text: "Write the release notes." })).toEqual({
       ok: true,

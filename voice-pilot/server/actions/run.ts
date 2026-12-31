@@ -56,9 +56,9 @@ async function run(port: ActionsPort, proposal: Proposal, reads: BbReads): Promi
     case "send": {
       const threadId = held(proposal.threadId);
       const delivery = await port.send({ threadId, text: held(proposal.text), note: voiceNote(proposal.words) });
-      // bb leaves a thread unread after a plugin's send; these were the user's own words. The message went
-      // whatever becomes of this, and a thread that stays unread is not a failure to tell.
-      await port.markRead(threadId).catch(() => undefined);
+      // bb leaves a thread unread after a plugin's send; these were the user's own words. It is not waited for:
+      // the message went whatever becomes of this, and a thread that stays unread is not a failure to tell.
+      void port.markRead(threadId).catch(() => undefined);
       return done(delivery === "queued" ? `Queued for ${where}: it waits for the running turn to end.` : `Sent to ${where}.`);
     }
     case "start":

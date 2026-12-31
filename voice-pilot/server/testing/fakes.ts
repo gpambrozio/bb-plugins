@@ -87,10 +87,13 @@ export class FakeActions implements ActionsPort {
   delivery: "sent" | "queued" = "sent";
   /** By call, what that call rejects with, as when bb refuses it. */
   readonly fails = new Map<keyof ActionsPort, unknown>();
+  /** The calls that are taken and never answered, as when bb hangs. */
+  readonly hangs = new Set<keyof ActionsPort>();
 
   private async call(name: keyof ActionsPort, ...given: unknown[]): Promise<void> {
     if (this.fails.has(name)) throw this.fails.get(name);
     this.calls.push([name, ...given]);
+    if (this.hangs.has(name)) await new Promise<never>(() => {});
   }
 
   async send(a: { threadId: string; text: string; note: string }): Promise<"sent" | "queued"> {
