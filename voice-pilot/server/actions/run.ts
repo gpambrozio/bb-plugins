@@ -59,11 +59,9 @@ async function run(port: ActionsPort, proposal: Proposal, reads: BbReads): Promi
   });
   switch (proposal.action) {
     case "send": {
-      const threadId = held(proposal.threadId);
-      const sent = await port.send({ threadId, text: held(proposal.text), note: voiceNote(proposal.words) });
-      // bb leaves a thread unread after a plugin's send; these were the user's own words. It is not waited for:
-      // the message went whatever becomes of this, and a thread that stays unread is not a failure to tell.
-      void port.markRead(threadId).catch(() => undefined);
+      // The send alone: bb leaves the thread unread after it, and marking it read is an action of its own, with
+      // its own read-back (ACT-1). A reply the user never heard keeps its mark.
+      const sent = await port.send({ threadId: held(proposal.threadId), text: held(proposal.text), note: voiceNote(proposal.words) });
       return done(sent.delivery === "queued" ? `Queued for ${where}${QUEUED[sent.waitsFor ?? "other"]}` : `Sent to ${where}.`);
     }
     case "start":

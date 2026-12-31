@@ -40,12 +40,10 @@ describe("carryOut: a message, a new thread, a stop", () => {
     expect(voiceNote(WORDS)).toBe(NOTE);
   });
 
-  it("AC-CF-2: sends exactly the text that was read back, with the note, and then marks the thread read", async () => {
+  // M-9: marking a thread read is an action of its own, with its own read-back (ACT-1), so a send does not do it.
+  it("CF-8: sends the text the proposal stored, with the note, and does nothing else: the thread is not marked read", async () => {
     expect(await done("send", { text: "Add tests." })).toEqual({ ok: true, sentence: "Sent to Fix the login test in web.", undo: null });
-    expect(port.calls).toEqual([
-      ["send", { threadId: "thr_login", text: "Add tests.", note: NOTE }],
-      ["markRead", "thr_login"],
-    ]);
+    expect(port.calls).toEqual([["send", { threadId: "thr_login", text: "Add tests.", note: NOTE }]]);
   });
 
   // I-2: a turn ends by itself and a question does not, so the voice says only what bb said the message waits for.
@@ -57,17 +55,6 @@ describe("carryOut: a message, a new thread, a stop", () => {
     port.delivery = "queued";
     port.waitsFor = waitsFor;
     expect(await done("send", { text: "Add tests." })).toEqual({ ok: true, sentence, undo: null });
-  });
-
-  it("a message that went is sent, whatever became of marking its thread read", async () => {
-    port.fails.set("markRead", new Error("HTTP 500: no"));
-    expect(await done("send", { text: "Add tests." })).toMatchObject({ ok: true, sentence: "Sent to Fix the login test in web." });
-  });
-
-  it("P-7: says that the message went as soon as bb answered the send, though marking the thread read never answers", async () => {
-    port.hangs.add("markRead");
-    expect(await done("send", { text: "Add tests." })).toMatchObject({ ok: true, sentence: "Sent to Fix the login test in web." });
-    expect(port.calls.map(([call]) => call)).toEqual(["send", "markRead"]);
   });
 
   it("S-3: starts a new thread in the project with the request and the note", async () => {
