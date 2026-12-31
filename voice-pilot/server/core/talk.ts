@@ -287,6 +287,12 @@ function onCommitted(before: State, itemId: string, at: number): Out {
  * the reply's last words: once the sound has ended nothing else of it can still be coming back, so "No." from
  * the middle of a read-back, said after it, is the user's. Slice 1 had no such rule, and the voice answered its
  * own greeting. A reply's words are known once the service wrote them down, and a script's from the start.
+ *
+ * What the user says over a reply in the reply's own words is therefore taken for its echo (N-2): "Stop!" over
+ * "Stop Fix the login test in web?" pauses it and it goes on. The core does not know how far the sound has
+ * got: the service writes a reply's words down well ahead of its sound, and a script's are known before any
+ * of it, so a word the voice has not reached yet counts like one it just said. Telling them apart needs the
+ * window's word on what was played when the stretch began.
  */
 function ownSound(state: State, itemId: string, words: string): boolean {
   const began = state.utterances.byId[itemId]?.startedAt ?? null;
