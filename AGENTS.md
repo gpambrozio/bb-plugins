@@ -236,7 +236,11 @@ What a port only learns by running it:
   into a checked-in `.ts` file, a test fails when the two differ), as `firstmate-crew` does.
 - **A plugin WebSocket has no `bufferedAmount`.** `bb.http.experimental_websocket`'s socket offers
   `send`, `close` and `readyState` only, so the server cannot tell that a client is falling behind; a
-  route that streams needs the client to acknowledge what it received (`screen-sharing/app/flow.ts`).
+  route that streams needs the client to acknowledge what it received (`screen-sharing/app/flow.ts`). A route
+  carries sound well enough for a conversation (binary frames both ways; a message and back took 111 to 150 ms
+  through bb Connect, 250 ms at times), but a lead counted against the client's reports is short by a whole
+  round trip: the report is one way old and the data takes one way back (`voice-pilot/server/session/relay.ts`).
+  With `auth: "local"` a page of another origin is refused for its Origin, a bb Connect port share included.
   The fake host closes route sockets with 1012 before running dispose hooks, as bb does.
 - **`bb.storage.kv` is 256 KB per value.** A queue or a log that can outgrow that belongs in a file
   beside the data it describes, or in `bb.storage.database()`.
