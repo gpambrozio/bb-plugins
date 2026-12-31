@@ -213,10 +213,10 @@ function decided(state: State, waiting: Waiting, heardAt: number, at: number): O
 
 /**
  * What was heard and said is weighed against the proposal that waits, after every event (step.ts). In this
- * order: something else said by the voice drops it; the user's words that began before the read-back's end talk over it; a read-back whose written words
- * are not the sentence, or that can no longer be heard to its end, drops it with a sentence saying so; the
- * relay's report that its sound ended opens the window, which the service's "done" never does; and then the
- * answer decides.
+ * order: something else said by the voice drops it; the user's words that began before the read-back's end talk
+ * over it; a read-back whose written words are not the sentence, or that can no longer be heard to its end,
+ * drops it with a sentence saying so; the relay's report that its sound ended opens the window, which the
+ * service's "done" never does; and then the answer decides.
  */
 export function weigh(before: State, at: number): Out {
   const state = before.paceUntil !== null && at >= before.paceUntil ? { ...before, paceUntil: null } : before;
@@ -246,7 +246,8 @@ export function weigh(before: State, at: number): Out {
 
 /**
  * bb answered for an action the user said yes to. Its sentence is logged, told to the conversation as a quote
- * (scripts.ts, toldOutcome), and said as a script (P-7); an answer for an action that is not being carried out says nothing.
+ * (scripts.ts, toldOutcome), and said as a script (P-7); an answer for an action that is not being carried out
+ * says nothing.
  *
  * The sentence is said when its turn comes, whatever was confirmed meanwhile. While the next action waits for
  * its yes nothing but its read-back is said (CF-6), so an answer that arrives then is said right after that
