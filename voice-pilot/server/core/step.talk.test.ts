@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { cardTitle, type Phase } from "../../shared/protocol";
 import { play } from "../testing/play";
 import { heardToItsEnd } from "./speech";
+import { AUDIO_END_TIMEOUT_MS, REPLY_START_TIMEOUT_MS } from "./deadlines";
 import { ALIVE_TIMEOUT_MS, initial, nextWake, step } from "./step";
-import { AUDIO_END_TIMEOUT_MS, REPLY_START_TIMEOUT_MS } from "./talk";
 import type { Effect, Event, State } from "./types";
 
 type Played = { state: State; effects: Effect[] };

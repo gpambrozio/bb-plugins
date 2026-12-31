@@ -4,10 +4,12 @@
 //
 // This file is the dispatcher, and holds a session's phases: the call connecting, the window's intents
 // (End, Mute, Unmute), the window's sign of life, and every way a session ends. Hearing, answering, the
-// greeting and the tools are in talk.ts; what follows each of their changes is settled here.
+// greeting and the tools are in talk.ts, and their deadlines in deadlines.ts; what follows each of their
+// changes is settled here.
 import type { Client, EndReason } from "../../shared/protocol";
+import { onDeadlines, replyDeadline } from "./deadlines";
 import { noSpeech } from "./speech";
-import { activityOf, onDeadlines, onGreetingFacts, onService, onToolDone, replyDeadline, startNextReply } from "./talk";
+import { activityOf, onGreetingFacts, onService, onToolDone, startNextReply } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
 import { noUtterances } from "./utterances";
 

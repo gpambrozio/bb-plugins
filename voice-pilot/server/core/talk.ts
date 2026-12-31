@@ -12,17 +12,12 @@ import type { Effect, Event, LogKind, Out, ServiceEvent, State } from "./types";
 import { committed, speechStarted, transcribed, transcriptFailed } from "./utterances";
 import { isNoise } from "./words";
 
-/** How long the service has to start a reply it was asked for. After that the reply is dropped, not asked for again. */
-export const REPLY_START_TIMEOUT_MS = 20_000;
-/** How long a reply's sound has to end, or be cleared, once the service reported the reply done. */
-export const AUDIO_END_TIMEOUT_MS = 5 * 60_000;
-
 /** The service's code for a response.create it refused because a reply is under way. */
 const ACTIVE_RESPONSE = "conversation_already_has_active_response";
 
 type WaitingReply = State["waitingReplies"][number];
 
-function same(state: State): Out {
+export function same(state: State): Out {
   return { state, effects: [] };
 }
 
@@ -30,7 +25,7 @@ function send(event: Record<string, unknown>): Effect {
   return { type: "service.send", event };
 }
 
-function log(kind: LogKind, title: string, text: string | null): Effect {
+export function log(kind: LogKind, title: string, text: string | null): Effect {
   return { type: "log", kind, title, text };
 }
 
@@ -58,7 +53,7 @@ function spoke(state: State, speech: Speech): State {
   return speech === state.speech ? state : { ...state, speech };
 }
 
-function activeReply(state: State): Reply | null {
+export function activeReply(state: State): Reply | null {
   return state.speech.activeKey === null ? null : state.speech.byKey[state.speech.activeKey];
 }
 
@@ -152,29 +147,6 @@ export function startNextReply(state: State, at: number): Out {
   };
   const create = send({ type: "response.create", event_id: next.key, response: replyRequest(ready, next) });
   return { state: started, effects: [create] };
-}
-
-/** When the active reply must have moved on, whatever else happens; null when no deadline runs. */
-export function replyDeadline(state: State): number | null {
-  const reply = activeReply(state);
-  if (reply === null) return null;
-  if (reply.responseId === null) return reply.askedAt + REPLY_START_TIMEOUT_MS;
-  if (reply.done && reply.audioStartedAt !== null && state.replyDone?.key === reply.key) return state.replyDone.at + AUDIO_END_TIMEOUT_MS;
-  return null;
-}
-
-/** Releases the active reply once its deadline has passed, so that the replies behind it are not held for good. */
-export function onDeadlines(state: State, at: number): Out {
-  const reply = activeReply(state);
-  const deadline = replyDeadline(state);
-  if (reply === null || deadline === null || at < deadline) return same(state);
-  if (reply.responseId === null) {
-    const dropped = `The voice service did not start a reply within ${REPLY_START_TIMEOUT_MS / 1000} seconds. The reply was dropped.`;
-    return { state: { ...state, speech: refused(state.speech, reply.key) }, effects: [log("error", "A reply did not start", dropped)] };
-  }
-  // Its sound never ended as far as the service told, so it does not count as heard.
-  const unheard = `The voice service did not report the end of a reply's sound within ${AUDIO_END_TIMEOUT_MS / 60_000} minutes. The reply counts as not heard.`;
-  return { state: { ...state, speech: audioCleared(state.speech, reply.responseId) }, effects: [log("error", "A reply's sound did not end", unheard)] };
 }
 
 /** G-1, G-2: the greeting's facts arrived, null when the threads could not be read (G-3). It is asked for once. */
