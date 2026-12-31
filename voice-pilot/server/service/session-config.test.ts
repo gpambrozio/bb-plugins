@@ -1,42 +1,65 @@
 import { describe, expect, it } from "vitest";
 
 import { sessionConfig } from "../settings";
-import { callSession } from "./session-config";
+import { sessionUpdate } from "./session-config";
 
 const config = sessionConfig({});
 
-describe("the session a call is made with", () => {
-  it("the session turns the service's own answering off and keeps interruption on", () => {
-    const s = callSession(config, "RULES") as any;
-    expect(s.audio.input.turn_detection).toEqual({ type: "semantic_vad", eagerness: "auto", create_response: false, interrupt_response: true });
-    expect(s.audio.input.transcription).toEqual({ model: "gpt-4o-mini-transcribe", language: "en" });
-    expect(s.audio.input.noise_reduction).toEqual({ type: "far_field" });
-    expect(s.instructions).toBe("RULES");
+function session(update: Record<string, unknown>): any {
+  return update.session;
+}
+
+describe("the settings a session is opened with", () => {
+  it("is the one event the service is sent once its socket is open", () => {
+    const update = sessionUpdate(config, "RULES");
+    expect(Object.keys(update)).toEqual(["type", "session"]);
+    expect(update.type).toBe("session.update");
+    expect(session(update).type).toBe("realtime");
+    expect(session(update).instructions).toBe("RULES");
   });
 
-  it("carries the model, the reasoning, the voice and how soon it answers from the settings", () => {
+  it("asks for sound only, as 16-bit samples at 24 kHz both ways", () => {
+    const s = session(sessionUpdate(config, "RULES"));
+    expect(s.output_modalities).toEqual(["audio"]);
+    expect(s.audio.input.format).toEqual({ type: "audio/pcm", rate: 24000 });
+    expect(s.audio.output.format).toEqual({ type: "audio/pcm", rate: 24000 });
+  });
+
+  it("has the user's words written down as English, and takes the room's noise out", () => {
+    const s = session(sessionUpdate(config, "RULES"));
+    expect(s.audio.input.transcription).toEqual({ model: "gpt-4o-mini-transcribe", language: "en" });
+    expect(s.audio.input.noise_reduction).toEqual({ type: "far_field" });
+  });
+
+  it("turns off the service's own answering and its own interrupting: the server starts and stops every reply", () => {
+    const s = session(sessionUpdate(config, "RULES"));
+    expect(s.audio.input.turn_detection).toEqual({ type: "semantic_vad", eagerness: "auto", create_response: false, interrupt_response: false });
+  });
+
+  it("carries the reasoning, the voice and how soon it answers from the settings, and the model nowhere: that is in the address", () => {
     const chosen = sessionConfig({ model: "gpt-realtime-2.1-mini", reasoning: "medium", voice: "cedar", eagerness: "high" });
-    const s = callSession(chosen, "RULES") as any;
-    expect(s.type).toBe("realtime");
-    expect(s.model).toBe("gpt-realtime-2.1-mini");
+    const update = sessionUpdate(chosen, "RULES");
+    const s = session(update);
     expect(s.reasoning).toEqual({ effort: "medium" });
-    expect(s.audio.output).toEqual({ voice: "cedar" });
+    expect(s.audio.output.voice).toBe("cedar");
     expect(s.audio.input.turn_detection.eagerness).toBe("high");
+    expect(JSON.stringify(update)).not.toContain("gpt-realtime");
   });
 
   it("gives the model the tools it is handed and lets it choose among them", () => {
     const tools = [{ type: "function", name: "get_briefing", description: "What is going on.", parameters: { type: "object", properties: {} } }];
-    const s = callSession(config, "RULES", tools) as any;
+    const s = session(sessionUpdate(config, "RULES", tools));
     expect(s.tools).toEqual(tools);
     expect(s.tool_choice).toBe("auto");
-    expect((callSession(config, "RULES") as any).tools).toEqual([]);
+    expect(session(sessionUpdate(config, "RULES")).tools).toEqual([]);
   });
 
   it("holds nothing that is not the service's: no key, no connection, no setting of the window", () => {
     const withKey = sessionConfig({ openaiApiKey: "sk-test-key", connection: "api-key", headphoneMutePauses: true, style: "STYLE" });
-    const sent = JSON.stringify(callSession(withKey, "RULES"));
+    const update = sessionUpdate(withKey, "RULES");
+    const sent = JSON.stringify(update);
     expect(sent).not.toContain("sk-test-key");
-    expect(Object.keys(callSession(withKey, "RULES")).sort()).toEqual(["audio", "instructions", "model", "reasoning", "tool_choice", "tools", "type"]);
+    expect(Object.keys(session(update)).sort()).toEqual(["audio", "instructions", "output_modalities", "reasoning", "tool_choice", "tools", "type"]);
     expect(sent).not.toContain("STYLE");
   });
 });
