@@ -99,7 +99,8 @@ class FakeSocket {
   onmessage: ((event: { data: unknown }) => void) | null = null;
   onclose: ((event: { code: number }) => void) | null = null;
   readonly sent: unknown[] = [];
-  closedByTheWindow = false;
+  /** The code the window closed it with; null while it has not, or when it gave none. */
+  closedWith: number | null = null;
 
   constructor(readonly address: string) {
     FakeSocket.made.push(this);
@@ -109,8 +110,8 @@ class FakeSocket {
     this.sent.push(data);
   }
 
-  close(): void {
-    this.closedByTheWindow = true;
+  close(code?: number): void {
+    this.closedWith = code ?? null;
     this.readyState = 3;
   }
 
@@ -390,15 +391,15 @@ describe("one sound connection", () => {
       expect(FakeSocket.made).toHaveLength(0);
     });
 
-    it("fails when the server has not said ready after fifteen seconds", async () => {
-      expect(READY_WAIT_MS).toBe(15_000);
+    it("fails when the server has not said ready after eight seconds, before the server's own ten for it have passed", async () => {
+      expect(READY_WAIT_MS).toBe(8_000);
       vi.useFakeTimers();
       const { open } = await opening();
       socket().opens();
       await vi.advanceTimersByTimeAsync(READY_WAIT_MS - 1);
       expect(open.outcome).toBe("pending");
       await vi.advanceTimersByTimeAsync(1);
-      expect((open.outcome as Error).message).toBe("The sound connection had not come up after 15 seconds.");
+      expect((open.outcome as Error).message).toBe("The sound connection had not come up after 8 seconds.");
       // A "ready" that comes all the same opens nothing: the microphone still goes nowhere.
       socket().says(JSON.stringify({ t: "ready" }));
       worklet("vp-capture").port.says(new Float32Array(UP_FRAME_SAMPLES));
@@ -561,7 +562,8 @@ describe("one sound connection", () => {
       const { sound } = await up();
       const live = socket();
       sound.close();
-      expect(live.closedByTheWindow).toBe(true);
+      // 1000 is the window letting go itself: the server waits for its word of why before it calls the connection lost.
+      expect(live.closedWith).toBe(1000);
       expect(context().state).toBe("closed");
       expect(FakeWorklet.made.every((node) => node.disconnected)).toBe(true);
       expect(context().gains.every((node) => node.disconnected)).toBe(true);
@@ -594,7 +596,7 @@ describe("one sound connection", () => {
       sound.close();
       await settled();
       expect((open.outcome as Error).message).toBe("The sound connection was closed before it came up.");
-      expect(socket().closedByTheWindow).toBe(true);
+      expect(socket().closedWith).toBe(1000);
       expect(onLost).not.toHaveBeenCalled();
     });
 

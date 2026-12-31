@@ -17,8 +17,11 @@ export interface Sound {
   close(): void;
 }
 
-/** How long a sound connection has to come up, from `open` to the server's "ready". */
-export const READY_WAIT_MS = 15_000;
+/**
+ * How long a sound connection has to come up, from `open` to the server's "ready". Shorter than the ten seconds
+ * the server gives it: a connection that hangs fails here first, with the sentence that says what to do.
+ */
+export const READY_WAIT_MS = 8_000;
 
 /** How much of a reply the player keeps before it plays it: 120 ms, as in the device test. */
 const JITTER_SAMPLES = 2880;
@@ -179,7 +182,8 @@ export function makeSound(): Sound {
       if (socket !== null) {
         socket.onmessage = null;
         socket.onclose = null;
-        socket.close();
+        // 1000 says the window let go itself: the server waits for its word of why before it calls the connection lost.
+        socket.close(1000);
       }
       socket = null;
       for (const node of nodes) node.disconnect();
