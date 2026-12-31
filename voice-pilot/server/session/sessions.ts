@@ -4,9 +4,10 @@
 //
 // A Talk goes: the settings are read, once, and are the session's for its whole life (ST-1); the bearer is
 // asked for; the session before it is ended and its call hung up; the window's offer is posted with the session
-// the call is made with; the control connection is opened; the windows are told. A Talk that fails at any step
-// rejects with a sentence to show, and leaves nothing behind but its entry in the log (SE-3): no session, no
-// call, and no window was told of anything.
+// the call is made with; the control connection is opened; the session's log is opened and the windows are told.
+// A Talk that fails at any step rejects with a sentence to show and leaves nothing behind (SE-3): no session, no
+// call, no window was told of anything, and no session log, so that Talks which fail cannot push the logs of real
+// sessions out of the five that are kept (D-2). Why it failed is said in bb's own log of the plugin.
 //
 // The credential is held here for one call's life (the offer, the control connection, the hang-up) and goes
 // nowhere else: not to a window, not into the log.
@@ -15,7 +16,7 @@ import { type EndReason, type SessionView, type Signal, endingSentence } from ".
 import { initial } from "../core/step";
 import type { State } from "../core/types";
 import { standingInstructions } from "../instructions";
-import type { LogStore } from "../log/store";
+import { type LogStore, kept } from "../log/store";
 import type { BbReads } from "../reading/bb-reads";
 import { greetingFacts } from "../reading/briefing";
 import { newHandles } from "../reading/handles";
@@ -31,7 +32,7 @@ import { type Happening, type LogEntry, Runner, type Shell } from "./runner";
 export const HANGUP_WAIT_MS = 5_000;
 
 /** What a Talk is told when it failed for a reason that is not the connection's own, and so has no sentence. */
-const START_FAILED = "Voice Pilot could not start the voice session. The session log says why.";
+const START_FAILED = "Voice Pilot could not start the voice session. bb's log of the plugin says why.";
 
 export interface SessionsDeps {
   realtime: RealtimePort;
@@ -42,6 +43,8 @@ export interface SessionsDeps {
   /** The bearer for the next call, or a ConnectionError whose sentence says what to do. */
   bearer(config: SessionConfig): Promise<string>;
   publish(signal: Signal): void;
+  /** bb's own log of the plugin: where a Talk that never became a session says what failed. */
+  warn(message: string): void;
   log: LogStore;
   newId(): string;
 }
@@ -80,7 +83,8 @@ class Session implements Shell {
   private hangingUp: Promise<void> = Promise.resolve();
   /**
    * Whether the windows were told of the session, which they are once its call is up. Until then nothing of it
-   * is published, so a Talk that fails leaves no window showing Connecting with nothing to take it away.
+   * is published, so a Talk that fails leaves no window showing Connecting with nothing to take it away, and
+   * it has no session log either: only a Talk that became a session is one of the five whose logs are kept.
    */
   private shown = false;
   private close: () => void = () => undefined;
@@ -91,6 +95,8 @@ class Session implements Shell {
     start: StartInput,
     /** Writes to the session log, until the plugin has stopped. */
     private readonly write: (sessionId: string, entry: LogEntry) => void,
+    /** Says something in bb's own log of the plugin, until the plugin has stopped. */
+    private readonly report: (message: string) => void,
     private readonly onEnded: (session: Session) => void,
   ) {
     this.id = deps.newId();
@@ -99,9 +105,7 @@ class Session implements Shell {
     });
     // The session's own: a handle given by one tool is read by the next, and means nothing in another session.
     this.tools = { reads: deps.reads, handles: newHandles(), replies: new Map() };
-    const at = deps.clock.now();
-    deps.log.open({ id: this.id, startedAt: at });
-    const state = initial({ sessionId: this.id, holderId: start.holderId, client: start.client, at, style: config.style });
+    const state = initial({ sessionId: this.id, holderId: start.holderId, client: start.client, at: deps.clock.now(), style: config.style });
     this.runner = new Runner(state, deps.clock, this);
   }
 
@@ -129,13 +133,13 @@ class Session implements Shell {
   /**
    * The Talk failed. The session ends without ever having been one, and what is thrown to the window is a
    * sentence: the connection's own, which says what to do, or a plain one. What lay behind it (what another
-   * plugin answered, which may name a file) goes to the log only.
+   * plugin answered, which may name a file) goes to bb's own log of the plugin only, with the sentence.
    */
   fail(error: unknown): Error {
     const known = error instanceof ConnectionError;
     const sentence = known ? error.message : START_FAILED;
     const behind = known ? (error.cause === undefined ? null : messageOf(error.cause)) : messageOf(error);
-    this.runner.push({ type: "call.failed", message: behind === null ? sentence : `${sentence}\nBehind it: ${behind}` });
+    this.runner.push({ type: "call.failed", message: behind === null ? sentence : `${sentence} Behind it: ${behind}` });
     return known ? error : new Error(sentence);
   }
 
@@ -170,6 +174,8 @@ class Session implements Shell {
       await this.hangingUp;
       throw failure;
     }
+    // The Talk became a session: from here on it has a log, and the windows are told of it.
+    this.deps.log.open({ id: this.id, startedAt: this.runner.state.startedAt });
     this.shown = true;
     this.deps.publish({ kind: "view", view: viewOf(this.runner.state) });
     return { sessionId: this.id, answerSdp: made.answerSdp };
@@ -192,8 +198,13 @@ class Session implements Shell {
     if (this.shown) this.deps.publish(signal);
   }
 
+  /**
+   * A session's log begins when the session does. Of a Talk that has not become one, or never does, only what
+   * went wrong is said, in bb's own log of the plugin.
+   */
   log(entry: LogEntry): void {
-    this.write(this.id, entry);
+    if (this.shown) this.write(this.id, entry);
+    else if (entry.kind === "error") this.report(entry.text === null ? entry.title : `${entry.title}: ${entry.text}`);
   }
 
   tool(name: string, args: string): Promise<ToolResult> {
@@ -205,7 +216,7 @@ class Session implements Shell {
   }
 
   ended(reason: EndReason, at: number): void {
-    this.deps.log.close(this.id, at, reason);
+    if (this.shown) this.deps.log.close(this.id, at, reason);
     this.onEnded(this);
     void this.hangingUp.then(() => this.close());
   }
@@ -280,7 +291,7 @@ export class Sessions {
       throw new Error("Voice Pilot's settings could not be read.", { cause: error });
     });
     if (this.stopped) throw new StartEnded("the plugin stopped");
-    const session = new Session(this.deps, config, a, this.write, this.forget);
+    const session = new Session(this.deps, config, a, this.write, this.report, this.forget);
     this.starting = session;
     try {
       let bearer: string;
@@ -315,6 +326,11 @@ export class Sessions {
 
   private readonly write = (sessionId: string, entry: LogEntry): void => {
     if (!this.unloaded) this.deps.log.append(sessionId, entry);
+  };
+
+  /** What goes to bb's own log is kept there, so it is scrubbed and cut like a text of the session log. */
+  private readonly report = (message: string): void => {
+    if (!this.unloaded) this.deps.warn(kept(message));
   };
 
   /** Waits for `work`, and no longer than `ms`. */

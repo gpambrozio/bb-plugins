@@ -106,7 +106,7 @@ describe("a Talk that does not start", () => {
   });
 
   it("lets an error that is nobody's expected refusal through as it is, for bb to record", async () => {
-    const bug = new Error("Voice Pilot could not start the voice session. The session log says why.");
+    const bug = new Error("Voice Pilot could not start the voice session. bb's log of the plugin says why.");
     const { call } = setup(async () => {
       throw bug;
     });

@@ -15,6 +15,8 @@ let realtime: FakeRealtime;
 let reads: FakeBbReads;
 let log: LogStore;
 let published: Signal[];
+/** What was said in bb's own log of the plugin. */
+let warnings: string[];
 /** The settings as they now are: a test changes them to see what a running session keeps. */
 let settings: SessionConfig;
 let configReads: number;
@@ -36,6 +38,7 @@ beforeEach(() => {
     throw new Error(message);
   });
   published = [];
+  warnings = [];
   settings = sessionConfig({});
   configReads = 0;
   bearer = async () => "tok";
@@ -50,6 +53,7 @@ beforeEach(() => {
     },
     bearer: (config) => bearer(config),
     publish: (signal) => published.push(signal),
+    warn: (message) => warnings.push(message),
     log,
     newId: () => {
       ids += 1;
@@ -212,8 +216,9 @@ describe("a session, from Talk to its end", () => {
     // No window was told of a session: there never was one, so there is no Connecting to leave standing.
     expect(published).toEqual([]);
     expect(clock.waiting).toBe(0);
-    // What failed is in the log.
-    expect(logged("s1")).toEqual(["error: Voice could not start: The voice service refused the call.", "session: Voice ended: the connection was lost"]);
+    // It never was a session, so it has no session log: what failed is said in bb's own log of the plugin.
+    expect(log.sessions()).toEqual([]);
+    expect(warnings).toEqual(["Voice could not start: The voice service refused the call."]);
     // And the next Talk starts as if nothing had been.
     await expect(sessions.start(input("w1", 2))).resolves.toEqual({ sessionId: "s2", answerSdp: "answer for rtc_1" });
   });
@@ -227,6 +232,46 @@ describe("a session, from Talk to its end", () => {
     expect(realtime.openCalls()).toEqual([]);
     expect(sessions.view()).toBeNull();
     expect(published).toEqual([]);
+    expect(log.sessions()).toEqual([]);
+    expect(warnings).toEqual(["Voice could not start: The control connection to the voice service could not be opened (SyntaxError)."]);
+  });
+
+  it("a failed start writes no log session: five failed Talks after one real session leave that session's log in place", async () => {
+    const real = await live("w1");
+    speaks(real.sideband, "vp_1", "resp_1", "Hello.");
+    sessions.intent({ sessionId: real.sessionId, seq: 2, action: "end" });
+    await settle();
+    const kept = logged(real.sessionId);
+    expect(kept).toEqual(["said: Said: Hello.", "session: Voice ended: ended by you"]);
+
+    // Five Talks that fail, each in another way a Talk can fail.
+    bearer = async () => {
+      throw new ConnectionError("Voice Pilot's connection is set to the OpenAI API key, and no key is set. Add one in Voice Pilot's settings.");
+    };
+    await expect(sessions.start(input("w1", 3))).rejects.toThrow(/no key is set/u);
+    bearer = async () => {
+      throw new TypeError("not a function");
+    };
+    await expect(sessions.start(input("w1", 4))).rejects.toThrow(/could not start/u);
+    bearer = async () => "tok";
+    realtime.failNextCall(new ConnectionError("The voice service refused the call (500)."));
+    await expect(sessions.start(input("w1", 5))).rejects.toThrow("The voice service refused the call (500).");
+    realtime.failNextCall(new ConnectionError("The voice service could not be reached: timed out"));
+    await expect(sessions.start(input("w1", 6))).rejects.toThrow(/could not be reached/u);
+    const open = realtime.openSideband.bind(realtime);
+    realtime.openSideband = () => {
+      throw new ConnectionError("The control connection to the voice service could not be opened (SyntaxError).");
+    };
+    await expect(sessions.start(input("w1", 7))).rejects.toThrow(/could not be opened/u);
+    realtime.openSideband = open;
+
+    // D-2 keeps the last five sessions, and none of these was one.
+    expect(log.sessions().map((session) => session.id)).toEqual([real.sessionId]);
+    expect(logged(real.sessionId)).toEqual(kept);
+    expect(warnings).toHaveLength(5);
+    for (const warning of warnings) expect(warning).toMatch(/^Voice could not start: /u);
+    expect(realtime.openCalls()).toEqual([]);
+    expect(published.filter((signal) => signal.kind === "view" && signal.view.sessionId !== real.sessionId)).toEqual([]);
   });
 
   it("Review Focus 2: an unusable subscription fails Talk with what to do", async () => {
@@ -250,12 +295,12 @@ describe("a session, from Talk to its end", () => {
     expect(realtime.calls).toEqual([]);
     expect(published).toEqual([]);
     expect(sessions.view()).toBeNull();
-    // What was answered is kept in the log, for whoever has to find out why, without the token.
-    const [entry] = log.entries("s1");
-    expect(entry).toMatchObject({ kind: "error", title: "Voice could not start" });
-    expect(entry.text).toContain("has expired.");
-    expect(entry.text).toContain("Codex login at /srv/bb/.codex/auth.json expired on 2026-12-01");
-    expect(entry.text).not.toContain("chatgpt-secret-token");
+    // What was answered is said in bb's own log of the plugin, for whoever has to find out why, without the token.
+    expect(log.sessions()).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^Voice could not start: The ChatGPT sign-in on the machine that runs bb has expired\./u);
+    expect(warnings[0]).toContain("Behind it: HTTP 500: Codex login at /srv/bb/.codex/auth.json expired on 2026-12-01");
+    expect(warnings[0]).not.toContain("chatgpt-secret-token");
   });
 
   it("Review Focus 2: a Talk that cannot get a connection leaves the session another window holds alone", async () => {
@@ -269,13 +314,14 @@ describe("a session, from Talk to its end", () => {
     expect(endings()).toEqual([]);
   });
 
-  it("an error that is not the connection's own is shown as a plain sentence, and kept in the log", async () => {
+  it("an error that is not the connection's own is shown as a plain sentence, and said in bb's own log", async () => {
     bearer = async () => {
       throw new TypeError("Cannot read properties of undefined (reading 'authorization')\n    at bearer (/srv/bb/plugins/voice-pilot/server.js:10:3)");
     };
     const failed = await failure(sessions.start(input()));
-    expect(failed.message).toBe("Voice Pilot could not start the voice session. The session log says why.");
-    expect(log.entries("s1")[0].text).toContain("Cannot read properties of undefined");
+    expect(failed.message).toBe("Voice Pilot could not start the voice session. bb's log of the plugin says why.");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("Behind it: Cannot read properties of undefined");
   });
 
   it("Review Focus 5: two Talks at once leave exactly one session and no open call besides its own", async () => {
@@ -337,6 +383,7 @@ describe("a session, from Talk to its end", () => {
       },
       bearer: async () => "tok",
       publish: (signal) => published.push(signal),
+      warn: (message) => warnings.push(message),
       log,
       newId: () => "s9",
     });
@@ -366,7 +413,24 @@ describe("a session, from Talk to its end", () => {
     expect(realtime.sidebands).toEqual([]);
     expect(sessions.view()).toBeNull();
     expect(published).toEqual([]);
-    expect(logged("s1")).toEqual(["session: Voice ended: ended by you"]);
+    // Nothing failed and there never was a session: no session log, and nothing in bb's log.
+    expect(log.sessions()).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
+
+  it("says in bb's own log that a call made after End could not be hung up", async () => {
+    realtime.deafToAborts = true;
+    const release = realtime.holdCalls();
+    const starting = sessions.start(input());
+    await settle();
+    sessions.intent({ sessionId: "s1", seq: 2, action: "end" });
+    realtime.failNextHangup(new ConnectionError("The voice service refused the hang-up (500)."));
+    release();
+    await expect(starting).rejects.toBeInstanceOf(StartEnded);
+    // The call is open and paid for, and it has no session whose log could say so.
+    expect(realtime.openCalls()).toEqual(["rtc_1"]);
+    expect(warnings).toEqual(["The call could not be hung up: The voice service refused the hang-up (500). It may stay open until the voice service ends it."]);
+    expect(log.sessions()).toEqual([]);
   });
 
   it("End while the call is being placed gives the request up, and shows nothing for it", async () => {
@@ -378,8 +442,9 @@ describe("a session, from Talk to its end", () => {
     release();
     expect(gone).toBeInstanceOf(StartEnded);
     expect(realtime.calls).toEqual([]);
-    // Giving a call up is not a service that cannot be reached: the log has the ending and no error.
-    expect(logged("s1")).toEqual(["session: Voice ended: ended by you"]);
+    // Giving a call up is not a service that cannot be reached: nothing is said of it anywhere.
+    expect(log.sessions()).toEqual([]);
+    expect(warnings).toEqual([]);
     expect(published).toEqual([]);
     expect(clock.waiting).toBe(0);
   });

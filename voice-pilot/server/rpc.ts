@@ -38,7 +38,7 @@ export function rpcHandlers(sessions: Pick<Sessions, "start" | "intent" | "alive
         return await sessions.start(input);
       } catch (error) {
         // A Talk that could not start, or was ended first, is the caller's to show and not a crash of the
-        // plugin. Only its sentence goes back: what lay behind a ConnectionError stays in the session log.
+        // plugin. Only its sentence goes back: what lay behind a ConnectionError stays in bb's log of the plugin.
         if (error instanceof ConnectionError || error instanceof StartEnded) throw new Refusal({ code: "conflict", message: error.message });
         throw error;
       }

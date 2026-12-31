@@ -140,6 +140,10 @@ describe("the server", () => {
     expect(views()).toEqual([]);
     expect(await call("session.view")).toBeNull();
     expect(harness.logEntries.filter((entry) => entry.level === "error")).toEqual([]);
+    // A Talk that failed is no session, so it has no session log: bb's own log of the plugin says what failed.
+    expect(await call("log.sessions")).toEqual([]);
+    const warned = harness.logEntries.filter((entry) => entry.level === "warn").map((entry) => entry.message);
+    expect(warned).toEqual([expect.stringMatching(/^Voice could not start: No OpenAI API key is set, .* Behind it: HTTP 404: unknown plugin "codex-realtime"$/u)]);
   });
 
   it("ST-1: a setting saved during a session applies from the next one", async () => {

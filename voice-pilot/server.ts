@@ -54,6 +54,7 @@ export function createPlugin(options: PluginOptions = {}) {
           subscription: () => bb.sdk.plugins.callRpc({ pluginId: "codex-realtime", method: "realtimeConnection", input: {}, outputSchema: z.unknown() }),
         }),
       publish: (signal) => bb.realtime.publish(SESSION_CHANNEL, signal),
+      warn: (message) => bb.log.warn(message),
       log,
       newId: () => `vp_${crypto.randomUUID()}`,
     });
