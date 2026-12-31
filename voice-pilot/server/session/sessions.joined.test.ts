@@ -1,0 +1,162 @@
+/**
+ * The parts of slice 2 joined, with nothing stood in for but the outside: the real core, the real tools, the
+ * one session, what carries an action out, and a port that only records. The service's events and the window's
+ * reports are played by hand; nothing here reaches bb or the voice service.
+ */
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { beforeEach, describe, expect, it } from "vitest";
+
+import { type Played, soundQuery } from "../../shared/sound";
+import { carryOut } from "../actions/run";
+import { MIGRATIONS, logStore } from "../log/store";
+import { sessionConfig } from "../settings";
+import { FakeActions, FakeBbReads, FakeClock, FakeRealtime, type FakeVoice, FakeWindow, settle } from "../testing/fakes";
+import { Sessions, type SoundHandlers } from "./sessions";
+
+let clock: FakeClock;
+let realtime: FakeRealtime;
+let reads: FakeBbReads;
+let sessions: Sessions;
+let actions: FakeActions;
+/** Numbers the replies, the calls and the stretches of speech a test plays. */
+let played = 0;
+
+type Sounding = { voice: FakeVoice; window: FakeWindow; socket: SoundHandlers; sessionId: string };
+
+beforeEach(() => {
+  clock = new FakeClock();
+  realtime = new FakeRealtime();
+  reads = new FakeBbReads();
+  actions = new FakeActions();
+  played = 0;
+  const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
+  const db = bb.storage.database();
+  bb.storage.migrate(db, MIGRATIONS);
+  const fails = (message: string): never => {
+    throw new Error(message);
+  };
+  let ids = 0;
+  sessions = new Sessions({
+    realtime,
+    clock,
+    reads,
+    config: async () => sessionConfig({}),
+    bearer: async () => "tok",
+    act: (proposal) => carryOut(actions, proposal, reads),
+    publish: () => undefined,
+    warn: fails,
+    log: logStore(db, fails),
+    newId: () => `s${(ids += 1)}`,
+    newTicket: () => "ticket",
+  });
+});
+
+/** Talk, the service's acceptance and the window's sound connection: a live session. */
+async function live(): Promise<Sounding> {
+  const started = await sessions.start({ holderId: "w1", intent: 1, client: "desktop", threadOnScreen: null, hostId: null });
+  const voice = realtime.last;
+  const window = new FakeWindow();
+  const socket = sessions.sound(new URLSearchParams(soundQuery(started.sessionId, started.ticket)));
+  socket.onOpen(window);
+  await settle();
+  return { sessionId: started.sessionId, voice, window, socket };
+}
+
+function reports({ window, socket }: Sounding, reply: number, ms: number, state: Played["state"]): void {
+  socket.onMessage(window, JSON.stringify({ t: "played", reply, ms, state } satisfies Played));
+}
+
+/** How long the sound of a reply of `speaks` is: short enough to go to the window at once. */
+const SPOKEN_MS = 120;
+
+/** The service makes the reply asked for under `key` and says `words`; the window plays its sound to the end and says so. */
+function speaks(session: Sounding, key: string, words: string): void {
+  const { voice, window } = session;
+  const id = `resp_${(played += 1)}`;
+  voice.emit({ type: "response.created", response: { id, metadata: { vp: key } } });
+  voice.emit({ type: "response.output_audio.delta", response_id: id, item_id: `item_of_${id}`, delta: Buffer.alloc(SPOKEN_MS * 48, 1).toString("base64") });
+  const reply = window.frames().at(-1)?.reply ?? 0;
+  reports(session, reply, 40, "playing");
+  voice.emit({ type: "response.output_audio_transcript.done", response_id: id, transcript: words });
+  voice.emit({ type: "response.output_audio.done", response_id: id });
+  voice.emit({ type: "response.done", response: { id, status: "completed" } });
+  reports(session, reply, SPOKEN_MS, "ended");
+}
+
+/** The user says one stretch of speech, and the service writes it down. */
+function says(voice: FakeVoice, words: string): void {
+  const itemId = `item_${(played += 1)}`;
+  voice.emit({ type: "input_audio_buffer.speech_started", item_id: itemId });
+  voice.emit({ type: "input_audio_buffer.speech_stopped", item_id: itemId });
+  voice.emit({ type: "input_audio_buffer.committed", item_id: itemId });
+  voice.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: itemId, transcript: words });
+}
+
+/** The key of the newest reply the server asked the service for. */
+const lastKey = (voice: FakeVoice): string => String(voice.ofType("response.create").at(-1)?.event_id);
+
+/** The exact words the newest reply asked for is to say, when it is a script: what follows its instruction. */
+function script(voice: FakeVoice): string {
+  const response = voice.ofType("response.create").at(-1)?.response as { input?: Array<{ content: Array<{ text: string }> }> } | undefined;
+  const text = response?.input?.[0]?.content?.[0]?.text ?? "";
+  return text.split("\n\n").slice(1).join("\n\n");
+}
+
+/** The newest reply calls a tool and ends; everything that leads to without the clock happens. */
+async function calls(voice: FakeVoice, name: string, args: Record<string, unknown> = {}): Promise<void> {
+  const key = lastKey(voice);
+  const id = `resp_${(played += 1)}`;
+  voice.emit({ type: "response.created", response: { id, metadata: { vp: key } } });
+  voice.emit({ type: "response.function_call_arguments.done", response_id: id, call_id: `call_${played}`, name, arguments: JSON.stringify(args) });
+  voice.emit({ type: "response.done", response: { id, status: "completed" } });
+  await settle();
+}
+
+/** A request that asks for the thread on screen and proposes, its read-back heard to its end. Answers the read-back. */
+async function proposes(session: Sounding, words: string, args: Record<string, unknown>): Promise<string> {
+  const { voice } = session;
+  says(voice, words);
+  await settle();
+  await calls(voice, "selected_thread");
+  await calls(voice, "propose", args);
+  const readBack = script(voice);
+  speaks(session, lastKey(voice), readBack);
+  await settle();
+  return readBack;
+}
+
+/** A live session that has greeted, with two threads in bb and the first of them on the window's screen. */
+async function greeted(): Promise<Sounding> {
+  reads.thread({ id: "thr_a", title: "Fix the login test", updatedAt: 2 });
+  reads.thread({ id: "thr_b", title: "Write the docs", updatedAt: 1 });
+  const session = await live();
+  sessions.screen({ sessionId: session.sessionId, seq: 1, threadId: "thr_a" });
+  speaks(session, lastKey(session.voice), "Hello.");
+  await settle();
+  await clock.advance(1_000);
+  return session;
+}
+
+describe("the parts of slice 2, joined", () => {
+  it("the selected thread is proposed, its read-back is heard, a plain yes carries it out through the port once, and a second yes does nothing", async () => {
+    const session = await greeted();
+    const { voice } = session;
+    const readBack = await proposes(session, "Pin the selected thread.", { action: "pin", thread: "T1" });
+    expect(readBack).toBe("Pin Fix the login test in web?");
+    // Proposed and read back: nothing was done.
+    expect(actions.calls).toEqual([]);
+    await clock.advance(500);
+    says(voice, "Yes.");
+    await settle();
+    expect(actions.calls).toEqual([["pin", "thr_a"]]);
+    // P-7: what the voice then says is the outcome's sentence, word for word.
+    expect(script(voice)).toBe("Pinned Fix the login test in web.");
+    speaks(session, lastKey(voice), "Pinned Fix the login test in web.");
+    await settle();
+    // P-4: the yes is spent.
+    await clock.advance(500);
+    says(voice, "Yes.");
+    await settle();
+    expect(actions.calls).toEqual([["pin", "thr_a"]]);
+  });
+});
