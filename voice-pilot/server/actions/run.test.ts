@@ -48,13 +48,15 @@ describe("carryOut: a message, a new thread, a stop", () => {
     ]);
   });
 
-  it("S-1: says that a message is queued when bb queued it behind a running turn", async () => {
+  // I-2: a turn ends by itself and a question does not, so the voice says only what bb said the message waits for.
+  it.each<["turn" | "question" | "other", string]>([
+    ["turn", "Queued for Fix the login test in web: it waits for the running turn to end."],
+    ["question", "Queued for Fix the login test in web: it waits until the thread's question is answered."],
+    ["other", "Queued for Fix the login test in web."],
+  ])("S-1: a queued message is said to wait for what bb said it waits for (%s)", async (waitsFor, sentence) => {
     port.delivery = "queued";
-    expect(await done("send", { text: "Add tests." })).toEqual({
-      ok: true,
-      sentence: "Queued for Fix the login test in web: it waits for the running turn to end.",
-      undo: null,
-    });
+    port.waitsFor = waitsFor;
+    expect(await done("send", { text: "Add tests." })).toEqual({ ok: true, sentence, undo: null });
   });
 
   it("a message that went is sent, whatever became of marking its thread read", async () => {

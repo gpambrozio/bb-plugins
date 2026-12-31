@@ -83,8 +83,9 @@ export class FakeBbReads implements BbReads {
 export class FakeActions implements ActionsPort {
   /** Every call that went through, oldest first: its name, then what it was given. */
   readonly calls: unknown[][] = [];
-  /** What `send` answers. */
+  /** What `send` answers: whether bb sent or queued the message, and what a queued one waits for. */
   delivery: "sent" | "queued" = "sent";
+  waitsFor: "turn" | "question" | "other" = "turn";
   /** By call, what that call rejects with, as when bb refuses it. */
   readonly fails = new Map<keyof ActionsPort, unknown>();
   /** The calls that are taken and never answered, as when bb hangs. */
@@ -96,9 +97,9 @@ export class FakeActions implements ActionsPort {
     if (this.hangs.has(name)) await new Promise<never>(() => {});
   }
 
-  async send(a: { threadId: string; text: string; note: string }): Promise<"sent" | "queued"> {
+  async send(a: { threadId: string; text: string; note: string }): ReturnType<ActionsPort["send"]> {
     await this.call("send", a);
-    return this.delivery;
+    return { delivery: this.delivery, waitsFor: this.delivery === "queued" ? this.waitsFor : null };
   }
 
   start = (a: { projectId: string; text: string; note: string }): Promise<void> => this.call("start", a);

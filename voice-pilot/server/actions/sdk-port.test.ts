@@ -26,7 +26,7 @@ describe("sdkActions", () => {
 
   it("S-1, S-2: a message queues behind a running turn, with the note as a part only the agent is given", async () => {
     const { port, calls } = load({ threads: { send: () => ({ ok: true, delivery: "sent", messageSequence: 7 }) } });
-    expect(await port.send({ threadId: "thr_a", text: "Add tests.", note: NOTE })).toBe("sent");
+    expect(await port.send({ threadId: "thr_a", text: "Add tests.", note: NOTE })).toEqual({ delivery: "sent", waitsFor: null });
     expect(calls("threads.send")).toEqual([
       [
         {
@@ -41,9 +41,17 @@ describe("sdkActions", () => {
     ]);
   });
 
-  it("S-1: says so when bb queued the message", async () => {
-    const { port } = load({ threads: { send: () => ({ ok: true, delivery: "queued", queuedMessage: {} }) } });
-    expect(await port.send({ threadId: "thr_a", text: "Add tests.", note: NOTE })).toBe("queued");
+  // I-2: of all that bb can hold a message for, only a busy thread is "the running turn", and only an interaction is the thread's question.
+  it.each([
+    [{ kind: "thread-busy" }, "turn"],
+    [{ kind: "interaction" }, "question"],
+    [{ kind: "host-offline", hostName: "studio" }, "other"],
+    [{ kind: "plugin", pluginId: "some-plugin", reason: "held" }, "other"],
+    [{ kind: "stopping" }, "other"],
+    [null, "other"],
+  ])("S-1: says that bb queued the message, and what it waits for: %j is %j", async (waitingOn, waitsFor) => {
+    const { port } = load({ threads: { send: () => ({ ok: true, delivery: "queued", queuedMessage: { waitingOn } }) } });
+    expect(await port.send({ threadId: "thr_a", text: "Add tests.", note: NOTE })).toEqual({ delivery: "queued", waitsFor });
   });
 
   it("S-3: a new thread starts in the project with the project's defaults, the request first and the note beside it", async () => {

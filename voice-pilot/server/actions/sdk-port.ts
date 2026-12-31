@@ -17,9 +17,12 @@ export function sdkActions(bb: BbPluginApi): ActionsPort {
   const threads = bb.sdk.threads;
   return {
     async send({ threadId, text, note }) {
-      // S-1: behind a running turn, never into it. bb answers which it was.
-      const { delivery } = await threads.send({ threadId, mode: "queue-if-active", input: parts(text, note) });
-      return delivery;
+      // S-1: behind a running turn, never into it. bb answers which it was, and what a queued message waits for:
+      // of its many reasons only a busy thread is a running turn, and only an interaction is the thread's question.
+      const sent = await threads.send({ threadId, mode: "queue-if-active", input: parts(text, note) });
+      if (sent.delivery !== "queued") return { delivery: "sent", waitsFor: null };
+      const kind = sent.queuedMessage.waitingOn?.kind;
+      return { delivery: "queued", waitsFor: kind === "thread-busy" ? "turn" : kind === "interaction" ? "question" : "other" };
     },
     async start({ projectId, text, note }) {
       // S-3: where it works, and the provider, model and permissions, are the project's own: none is named here.

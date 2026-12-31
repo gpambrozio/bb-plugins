@@ -14,6 +14,11 @@ export class NotDone extends Error {}
 /** The most of bb's own reason that is said. */
 const REASON_MAX = 200;
 const NOT_WHOLE = "the proposal was not whole";
+/**
+ * What is said after "Queued for …", by what bb said the message waits for. A turn ends by itself; a question
+ * waits for the user; of anything else (a machine that is offline, another plugin's hold) nothing is said.
+ */
+const QUEUED = { turn: ": it waits for the running turn to end.", question: ": it waits until the thread's question is answered.", other: "." };
 
 /** S-2: what the agent is told beside a message or a new thread's request, and the user is not shown. */
 export function voiceNote(words: string): string {
@@ -55,11 +60,11 @@ async function run(port: ActionsPort, proposal: Proposal, reads: BbReads): Promi
   switch (proposal.action) {
     case "send": {
       const threadId = held(proposal.threadId);
-      const delivery = await port.send({ threadId, text: held(proposal.text), note: voiceNote(proposal.words) });
+      const sent = await port.send({ threadId, text: held(proposal.text), note: voiceNote(proposal.words) });
       // bb leaves a thread unread after a plugin's send; these were the user's own words. It is not waited for:
       // the message went whatever becomes of this, and a thread that stays unread is not a failure to tell.
       void port.markRead(threadId).catch(() => undefined);
-      return done(delivery === "queued" ? `Queued for ${where}: it waits for the running turn to end.` : `Sent to ${where}.`);
+      return done(sent.delivery === "queued" ? `Queued for ${where}${QUEUED[sent.waitsFor ?? "other"]}` : `Sent to ${where}.`);
     }
     case "start":
       await port.start({ projectId: held(proposal.projectId), text: held(proposal.text), note: voiceNote(proposal.words) });
