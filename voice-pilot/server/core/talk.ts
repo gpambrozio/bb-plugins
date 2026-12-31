@@ -383,8 +383,8 @@ export function settleHold(state: State): Out {
   if (!Object.hasOwn(state.speech.byKey, held.key)) return same(free);
   const reply = state.speech.byKey[held.key];
   const { responseId } = reply;
-  // The reply ended some other way meanwhile: what the window kept of a cut one is dropped.
-  if (state.speech.activeKey !== held.key) {
+  // The reply ended, or was cut, some other way meanwhile: what the window kept of a cut one is dropped.
+  if (state.speech.activeKey !== held.key || reply.cut) {
     return { state: free, effects: responseId === null ? [] : [{ type: reply.cut ? "sound.cut" : "sound.resume", responseId }] };
   }
   const verdicts = heldSpeech(state).map((piece) => verdict(state, piece));
