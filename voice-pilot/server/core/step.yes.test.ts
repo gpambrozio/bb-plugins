@@ -925,6 +925,22 @@ describe("the read-back, in the orders that were open", () => {
     expect(free.state.proposal?.key).toBe(keyOf(free));
   });
 
+  it("refused as busy after the user's words dropped its proposal: it is not asked for again, and the words are answered", () => {
+    // Asked for at 2,130 and not yet created: the words can neither cut nor cancel it, and drop the proposal.
+    const no = play(stored.state, said("a1", "No, the other one.", 2_300));
+    expect(no.state.proposal).toBeNull();
+    const busy = play(no.state, [svc("error", { error: { code: "conversation_already_has_active_response", event_id: STOP_KEY } }, 2_400)]);
+    expect(busy.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["request"]);
+    expect(busy.state.held).toBeNull();
+    const free = play(busy.state, [done("r_other", 2_500)]);
+    expect(scripts(free)).toEqual([]);
+    expect(free.state.speech.byKey[keyOf(free)]).toMatchObject({ purpose: "request", requestId: 2 });
+    // A sound over it drops nothing: refused as busy then, it is asked for again as before.
+    const cough = play(stored.state, [...said("n1", "Hm.", 2_300), svc("error", { error: { code: "conversation_already_has_active_response", event_id: STOP_KEY } }, 2_400), done("r_other", 2_500)]);
+    expect(scripts(cough)).toEqual([STOP.readBack]);
+    expect(cough.state.proposal?.key).toBe(keyOf(cough));
+  });
+
   it("never started by the service: after twenty seconds the proposal is dropped", () => {
     const out = play(stored.state, [{ type: "alive", at: 20_000 }, tick(2_130 + 20_000)]);
     expect(out.state.proposal).toBeNull();

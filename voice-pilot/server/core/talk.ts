@@ -468,6 +468,10 @@ function onError(state: State, event: ServiceEvent, at: number): Out {
   // to report done the reply that was in its way.
   if (code === ACTIVE_RESPONSE && awaited !== null && (named === null || named === awaited.key)) {
     const released = { ...state, speech: refused(state.speech, awaited.key), serviceBusySince: at };
+    // A script the user's words talked over before the service named it is never asked for again (unheard): a
+    // read-back's proposal was dropped with those words, and it would be said with nothing behind it.
+    const talkedOver = state.held?.key === awaited.key && heldSpeech(state).some((piece) => verdict(state, piece) === "user");
+    if (awaited.purpose === "script" && talkedOver) return same(released);
     return same(askedAgain(released, awaited, awaited.purpose, awaited.retries));
   }
   const message = text(error.message);
