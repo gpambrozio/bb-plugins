@@ -38,8 +38,8 @@ function replyDeadline(state: State): number | null {
   if (reply === null) return state.serviceBusySince === null ? null : state.serviceBusySince + REPLY_DONE_TIMEOUT_MS;
   if (reply.responseId === null) return reply.askedAt + REPLY_START_TIMEOUT_MS;
   if (!reply.done) return state.replyCreated?.key === reply.key ? state.replyCreated.at + REPLY_DONE_TIMEOUT_MS : null;
-  if (reply.audioStartedAt === null || state.replyDone?.key !== reply.key) return null;
-  return state.replyDone.at + AUDIO_END_TIMEOUT_MS;
+  // Done and still active: its sound is playing, or is still to be reported (speech.ts).
+  return state.replyDone?.key === reply.key ? state.replyDone.at + AUDIO_END_TIMEOUT_MS : null;
 }
 
 /** When the speech that holds the replies back must have been committed, or have stopped; null when none does. */

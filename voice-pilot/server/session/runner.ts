@@ -8,8 +8,9 @@
 // plain sentence, and facts that cannot be read, or come too late, are no facts.
 //
 // `push` never throws: it is called from sockets, timers and promises, where a throw would be the bb server's.
-// A shell that fails at one thing is noted in the log and the rest is still done; a core that throws ends the
-// session, once, since nothing says it would not throw again at every tick.
+// A shell that fails at one thing is noted in the log and the rest is still done; a core that throws, at a step
+// or when asked for the next deadline, ends the session, once, since nothing says it would not throw again at
+// every tick.
 import type { EndReason, LogKind, Signal } from "../../shared/protocol";
 import { end, nextWake, step } from "../core/step";
 import type { Effect, Event, Out, State } from "../core/types";
@@ -81,7 +82,7 @@ export class Runner {
     private readonly core: Core = { step, nextWake },
   ) {
     this.current = state;
-    this.setWake();
+    this.rewake();
   }
 
   /** The session as it now is. */
@@ -99,7 +100,7 @@ export class Runner {
     } finally {
       this.stepping = false;
     }
-    if (!this.over) this.setWake();
+    this.rewake();
   }
 
   private take(event: Event): void {
@@ -109,20 +110,40 @@ export class Runner {
     try {
       out = this.core.step(this.current, event);
     } catch (error) {
-      // What the core would have made of the event is not known, and neither is whether it throws at the next
-      // one: a tick that throws leaves its deadline in the past, to be tried again every few milliseconds for
-      // as long as the session lasts. So the session ends here, as it does when the plugin stops.
-      this.failed(error, event.at);
-      out = end(this.current, "the plugin stopped");
+      out = this.broken(error, event.at);
     }
+    this.apply(out, event.at);
+  }
+
+  /**
+   * The core threw. What it would have made of the event is not known, and neither is whether it throws at the
+   * next one: a tick that throws leaves its deadline in the past, to be tried again every few milliseconds for
+   * as long as the session lasts. So the session ends here, as it does when the plugin stops.
+   */
+  private broken(error: unknown, at: number): Out {
+    this.failed(error, at);
+    return end(this.current, "the plugin stopped");
+  }
+
+  private apply(out: Out, at: number): void {
     this.current = out.state;
-    const { effects } = out;
-    for (const effect of effects) this.attempt(() => this.run(effect, event.at), event.at);
+    for (const effect of out.effects) this.attempt(() => this.run(effect, at), at);
     if (this.current.phase.kind !== "ended" || this.over) return;
     this.over = true;
     this.stop();
     const { reason } = this.current.phase;
-    this.attempt(() => this.shell.ended(reason, event.at), event.at);
+    this.attempt(() => this.shell.ended(reason, at), at);
+  }
+
+  /** Sets the timer for the session as it now is. A core that cannot tell its next deadline has thrown like any other. */
+  private rewake(): void {
+    if (this.over) return;
+    try {
+      this.setWake();
+    } catch (error) {
+      const at = this.clock.now();
+      this.apply(this.broken(error, at), at);
+    }
   }
 
   /** One thing failing does not keep the rest from being done: an ending is still logged, shown and told. */

@@ -39,6 +39,7 @@ export function initial(a: { sessionId: string; holderId: string; client: Client
     speech: noSpeech,
     requestSeq: 0,
     openRequest: null,
+    answering: null,
     toolCalls: {},
     waitingReplies: [],
     replySeq: 0,

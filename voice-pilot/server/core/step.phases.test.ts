@@ -44,6 +44,7 @@ describe("a new session", () => {
       speech: noSpeech,
       requestSeq: 0,
       openRequest: null,
+      answering: null,
       toolCalls: {},
       waitingReplies: [],
       replySeq: 0,

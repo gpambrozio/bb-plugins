@@ -5,7 +5,8 @@
 //
 // One reply is active at a time: from the moment it is asked for until the service has reported it done
 // and its audio is no longer playing (it ended, it was cut, or the reply made no sound), or until the
-// service refused to make it.
+// service refused to make it. A reply that completed with written words has a sound, whichever of the two
+// reports comes first: it stays active until its sound was reported, started or ended.
 
 export type ReplyPurpose = "greeting" | "request" | "after-tool" | "script";
 
@@ -17,6 +18,8 @@ export interface Reply {
   /** The user's request this reply answers; null for a reply nobody asked for. */
   requestId: number | null;
   askedAt: number;
+  /** How often it was asked for before and ended without a sound (talk.ts asks for it again, up to a limit). */
+  retries: number;
   /** The reply's words as the service wrote them down, every part of it. */
   said: string;
   /** The service reported the reply finished, whatever its status. */
@@ -51,7 +54,10 @@ function replyOf(s: Speech, responseId: string | null): Reply | null {
 }
 
 function isOver(reply: Reply): boolean {
-  return reply.done && (reply.audioStartedAt === null || reply.heardAt !== null || reply.cut);
+  if (!reply.done) return false;
+  if (reply.cut || reply.heardAt !== null) return true;
+  // Done before its sound was reported at all: it made none, unless it completed with words written down.
+  return reply.audioStartedAt === null && !(reply.completed && reply.said !== "");
 }
 
 /** An event for a reply this ledger does not hold changes nothing: the same ledger comes back. */
@@ -63,7 +69,7 @@ function change(s: Speech, reply: Reply | null, fields: Partial<Reply>): Speech 
 }
 
 /** The server asked the service for a reply. It becomes the active one, so none may be active. */
-export function asked(s: Speech, reply: Pick<Reply, "key" | "purpose" | "requestId" | "askedAt">): Speech {
+export function asked(s: Speech, reply: Pick<Reply, "key" | "purpose" | "requestId" | "askedAt" | "retries">): Speech {
   if (Object.hasOwn(s.byKey, reply.key)) throw new Error(`The reply "${reply.key}" was already asked for.`);
   if (s.activeKey !== null) throw new Error(`The reply "${reply.key}" was asked for while "${s.activeKey}" is still active.`);
   const added: Reply = {
@@ -72,6 +78,7 @@ export function asked(s: Speech, reply: Pick<Reply, "key" | "purpose" | "request
     purpose: reply.purpose,
     requestId: reply.requestId,
     askedAt: reply.askedAt,
+    retries: reply.retries,
     said: "",
     done: false,
     completed: false,

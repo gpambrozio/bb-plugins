@@ -39,10 +39,15 @@ export interface State {
    * asked for, so that what the user adds before then is the same request (N-1).
    */
   openRequest: { id: number; itemIds: string[] } | null;
+  /**
+   * The request whose reply was last asked for, as it was closed. It is opened again when the service ends that
+   * reply before it made a sound.
+   */
+  answering: { id: number; itemIds: string[] } | null;
   /** The tool calls that are running, by the service's call id. */
   toolCalls: Record<string, { name: string; requestId: number }>;
   /** Replies to ask the service for once no reply is active, oldest first. */
-  waitingReplies: Array<Pick<Reply, "key" | "purpose" | "requestId">>;
+  waitingReplies: Array<Pick<Reply, "key" | "purpose" | "requestId" | "retries">>;
   replySeq: number;
   /** The reply the service last created, and when: it has a limited time to be reported done from then. */
   replyCreated: { key: string; at: number } | null;

@@ -376,4 +376,43 @@ describe("a core that throws", () => {
     await settle();
     expect(broken.asked).toHaveLength(asked + 1 + ENDING.length);
   });
+
+  it("ends the session when its next deadline cannot be told, as when a step throws, and never throws itself", async () => {
+    const own = new FakeClock();
+    const broken = new RecordingShell();
+    let asks = 0;
+    const core: Core = {
+      step,
+      nextWake: (state) => {
+        asks += 1;
+        // The first is asked for when the session is made; the second, after its first event.
+        if (asks === 2) throw new Error("no deadline can be told");
+        return nextWake(state);
+      },
+    };
+    const failing = new Runner(initial({ sessionId: "s5", holderId: "w1", client: "desktop", at: own.now(), style: "Plainly." }), own, broken, core);
+    expect(() => failing.push({ type: "alive" })).not.toThrow();
+    expect(broken.asked).toEqual(["log error: Voice Pilot failed at something it had to do", ...ENDING]);
+    expect(broken.logged[0].text).toBe("no deadline can be told");
+    expect(failing.state.phase).toEqual({ kind: "ended", reason: "the plugin stopped" });
+    expect(own.waiting).toBe(0);
+    failing.push({ type: "alive" });
+    await own.advance(ALIVE_TIMEOUT_MS * 2);
+    expect(broken.asked).toHaveLength(1 + ENDING.length);
+  });
+
+  it("a session whose first deadline cannot be told is ended as it is made", () => {
+    const own = new FakeClock();
+    const broken = new RecordingShell();
+    const core: Core = {
+      step,
+      nextWake: () => {
+        throw new Error("no deadline can be told");
+      },
+    };
+    const failing = new Runner(initial({ sessionId: "s6", holderId: "w1", client: "desktop", at: own.now(), style: "Plainly." }), own, broken, core);
+    expect(failing.state.phase).toEqual({ kind: "ended", reason: "the plugin stopped" });
+    expect(broken.endings).toHaveLength(1);
+    expect(own.waiting).toBe(0);
+  });
 });

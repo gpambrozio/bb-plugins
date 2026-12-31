@@ -16,7 +16,7 @@ import {
 } from "./speech";
 
 /** A reply the server asked for and the service started: key "k1", response "r1". */
-const started = created(asked(noSpeech, { key: "k1", purpose: "request", requestId: 1, askedAt: 100 }), "k1", "r1");
+const started = created(asked(noSpeech, { key: "k1", purpose: "request", requestId: 1, askedAt: 100, retries: 0 }), "k1", "r1");
 
 const reply = (s: Speech, key = "k1"): Reply => {
   const found = s.byKey[key];
@@ -30,13 +30,14 @@ it("starts with nothing said and no reply active", () => {
 
 describe("asking for a reply", () => {
   it("adds it with nothing said yet, and makes it the active one", () => {
-    const s = asked(noSpeech, { key: "k1", purpose: "greeting", requestId: null, askedAt: 100 });
+    const s = asked(noSpeech, { key: "k1", purpose: "greeting", requestId: null, askedAt: 100, retries: 0 });
     expect(reply(s)).toEqual({
       key: "k1",
       responseId: null,
       purpose: "greeting",
       requestId: null,
       askedAt: 100,
+      retries: 0,
       said: "",
       done: false,
       completed: false,
@@ -50,11 +51,11 @@ describe("asking for a reply", () => {
 
   it("refuses a key it already holds", () => {
     const over = audioEnded(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1", 120);
-    expect(() => asked(over, { key: "k1", purpose: "request", requestId: 2, askedAt: 200 })).toThrow('The reply "k1" was already asked for.');
+    expect(() => asked(over, { key: "k1", purpose: "request", requestId: 2, askedAt: 200, retries: 0 })).toThrow('The reply "k1" was already asked for.');
   });
 
   it("refuses a second reply while one is active: the service speaks one at a time", () => {
-    expect(() => asked(started, { key: "k2", purpose: "script", requestId: null, askedAt: 200 })).toThrow(
+    expect(() => asked(started, { key: "k2", purpose: "script", requestId: null, askedAt: 200, retries: 0 })).toThrow(
       'The reply "k2" was asked for while "k1" is still active.',
     );
   });
@@ -123,6 +124,23 @@ describe("heard to its end", () => {
   });
 });
 
+describe("a reply reported done before its sound", () => {
+  it("stays active when it completed with written words, until its sound started and ended, or was cut", () => {
+    const reported = finished(saidWords(started, "r1", "Three threads are waiting."), "r1", "completed");
+    expect(reported.activeKey).toBe("k1");
+    const sounding = audioStarted(reported, "r1", 120);
+    expect(sounding.activeKey).toBe("k1");
+    expect(audioEnded(sounding, "r1", 150).activeKey).toBeNull();
+    expect(audioEnded(reported, "r1", 150).activeKey).toBeNull();
+    expect(audioCleared(reported, "r1").activeKey).toBeNull();
+  });
+
+  it("is over at once when it wrote no words, or did not complete", () => {
+    expect(finished(started, "r1", "completed").activeKey).toBeNull();
+    expect(finished(saidWords(started, "r1", "Three threads"), "r1", "cancelled").activeKey).toBeNull();
+  });
+});
+
 describe("which reply an audio event belongs to", () => {
   it("audio events without a response id belong to the active reply", () => {
     let s = audioStarted(started, null, 110);
@@ -136,7 +154,7 @@ describe("which reply an audio event belongs to", () => {
 
   it("an event that names a response belongs to that reply, active or not", () => {
     let s = audioEnded(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1", 150);
-    s = created(asked(s, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200 }), "k2", "r2");
+    s = created(asked(s, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200, retries: 0 }), "k2", "r2");
     s = audioCleared(s, "r1");
     expect(reply(s, "k1").cut).toBe(true);
     expect(reply(s, "k2").cut).toBe(false);
@@ -186,20 +204,20 @@ describe("the active reply", () => {
 
   it("an event for an earlier reply leaves the active one active", () => {
     let s = finished(started, "r1", "completed");
-    s = created(asked(s, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200 }), "k2", "r2");
+    s = created(asked(s, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200, retries: 0 }), "k2", "r2");
     expect(audioCleared(s, "r1").activeKey).toBe("k2");
   });
 });
 
 describe("a reply the service refused to make", () => {
-  const waiting = asked(noSpeech, { key: "k1", purpose: "request", requestId: 1, askedAt: 100 });
+  const waiting = asked(noSpeech, { key: "k1", purpose: "request", requestId: 1, askedAt: 100, retries: 0 });
 
   it("is taken out of the ledger, and no reply is active", () => {
     expect(refused(waiting, "k1")).toEqual(noSpeech);
   });
 
   it("can be asked for again under the same key", () => {
-    const again = asked(refused(waiting, "k1"), { key: "k1", purpose: "request", requestId: 1, askedAt: 300 });
+    const again = asked(refused(waiting, "k1"), { key: "k1", purpose: "request", requestId: 1, askedAt: 300, retries: 0 });
     expect(reply(again)).toMatchObject({ key: "k1", responseId: null, askedAt: 300, done: false });
     expect(again.order).toEqual(["k1"]);
     expect(again.activeKey).toBe("k1");
@@ -207,7 +225,7 @@ describe("a reply the service refused to make", () => {
   });
 
   it("leaves room for another reply", () => {
-    const other = asked(refused(waiting, "k1"), { key: "k2", purpose: "script", requestId: null, askedAt: 300 });
+    const other = asked(refused(waiting, "k1"), { key: "k2", purpose: "script", requestId: null, askedAt: 300, retries: 0 });
     expect(other.order).toEqual(["k2"]);
     expect(other.activeKey).toBe("k2");
     expect(Object.hasOwn(other.byKey, "k1")).toBe(false);
@@ -215,7 +233,7 @@ describe("a reply the service refused to make", () => {
 
   it("keeps the replies made before it, in their order", () => {
     const earlier = finished(started, "r1", "completed");
-    const second = asked(earlier, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200 });
+    const second = asked(earlier, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200, retries: 0 });
     const after = refused(second, "k2");
     expect(after).toEqual(earlier);
   });

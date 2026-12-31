@@ -14,6 +14,8 @@ import { isNoise } from "./words";
 
 /** The service's code for a response.create it refused because a reply is under way. */
 const ACTIVE_RESPONSE = "conversation_already_has_active_response";
+/** How often a reply the service ended before it made a sound is asked for again. */
+export const UNHEARD_RETRIES = 2;
 
 type WaitingReply = State["waitingReplies"][number];
 
@@ -98,9 +100,9 @@ export function activityOf(state: State): Activity {
 }
 
 /** A reply joins those waiting, under the session's next key: at the end, or at the front. */
-function queued(state: State, purpose: ReplyPurpose, requestId: number | null, place: "end" | "front" = "end"): State {
+function queued(state: State, purpose: ReplyPurpose, requestId: number | null, place: "end" | "front" = "end", retries = 0): State {
   const replySeq = state.replySeq + 1;
-  const reply: WaitingReply = { key: `vp_${replySeq}`, purpose, requestId };
+  const reply: WaitingReply = { key: `vp_${replySeq}`, purpose, requestId, retries };
   return { ...state, replySeq, waitingReplies: place === "front" ? [reply, ...state.waitingReplies] : [...state.waitingReplies, reply] };
 }
 
@@ -154,12 +156,14 @@ export function startNextReply(state: State, at: number): Out {
   if (ready.speech.activeKey !== null || ready.serviceBusySince !== null || talking(ready)) return same(ready);
   const next = ready.waitingReplies.find((reply) => mayStart(ready, reply));
   if (next === undefined) return same(ready);
+  // The request is closed by its reply being asked for: what is committed from now on is the next request.
+  const closing = next.purpose === "request" && open?.id === next.requestId;
   const started: State = {
     ...ready,
     speech: asked(ready.speech, { ...next, askedAt: at }),
     waitingReplies: ready.waitingReplies.filter((reply) => reply !== next),
-    // The request is closed by its reply being asked for: what is committed from now on is the next request.
-    openRequest: next.purpose === "request" && open?.id === next.requestId ? null : open,
+    openRequest: closing ? null : open,
+    answering: closing ? open : ready.answering,
   };
   const create = send({ type: "response.create", event_id: next.key, response: replyRequest(ready, next) });
   return { state: started, effects: [create] };
@@ -258,6 +262,29 @@ function onToolCall(state: State, event: ServiceEvent): Out {
   return { state: { ...state, toolCalls }, effects: [log("lookup", "Looked up", name), run] };
 }
 
+/**
+ * The service ended `reply` before any of its sound, and not as completed: mostly a sound in the moment before
+ * the answer, for which the service cancels the answer. Nobody heard it, so it is asked for again, first among
+ * those waiting and under a fresh key, UNHEARD_RETRIES times at most. A request is opened again with it: what
+ * interrupted its reply joins it, or is dropped as noise (N-1). A reply whose tool will be followed up is left.
+ */
+function unheard(state: State, reply: Reply): Out {
+  const { purpose, requestId } = reply;
+  const running = Object.values(state.toolCalls).some((call) => call.requestId === requestId);
+  if (requestId !== null && (running || waits(state, "after-tool", requestId))) return same(state);
+  if (reply.retries >= UNHEARD_RETRIES) {
+    const dropped = `The voice service ended it ${reply.retries + 1} times before it made a sound. It is not asked for again.`;
+    return { state, effects: [log("error", "A reply was dropped", dropped)] };
+  }
+  const answering = state.answering;
+  if (purpose !== "request" || answering === null || answering.id !== requestId) return same(queued(state, purpose, requestId, "front", reply.retries + 1));
+  // What was said since is the same request now, so the reply that waited for it alone goes.
+  const since = state.openRequest;
+  const waitingReplies = state.waitingReplies.filter((held) => held.purpose !== "request" || held.requestId !== since?.id);
+  const openRequest = { id: answering.id, itemIds: [...answering.itemIds, ...(since?.itemIds ?? [])] };
+  return same(queued({ ...state, waitingReplies, openRequest }, purpose, requestId, "front", reply.retries + 1));
+}
+
 function onReplyDone(state: State, event: ServiceEvent, at: number): Out {
   const response = fields(event.response);
   const id = text(response.id);
@@ -266,11 +293,12 @@ function onReplyDone(state: State, event: ServiceEvent, at: number): Out {
   const reply = replyOf(state, id);
   const reason = text(fields(fields(response.status_details).error).message);
   const replyDone = reply === null ? state.replyDone : { key: reply.key, at };
-  return {
-    // Whatever reply this was, the service has none under way now.
-    state: { ...state, speech: finished(state.speech, id, status), serviceBusySince: null, replyDone },
-    effects: status === "failed" ? [log("error", "A reply failed", reason)] : [],
-  };
+  // Whatever reply this was, the service has none under way now.
+  const closed: State = { ...state, speech: finished(state.speech, id, status), serviceBusySince: null, replyDone };
+  const failed = status === "failed" ? [log("error", "A reply failed", reason)] : [];
+  if (reply === null || reply.done || status === "completed" || reply.audioStartedAt !== null) return { state: closed, effects: failed };
+  const again = unheard(closed, reply);
+  return { state: again.state, effects: [...failed, ...again.effects] };
 }
 
 function onError(state: State, event: ServiceEvent, at: number): Out {
@@ -278,15 +306,21 @@ function onError(state: State, event: ServiceEvent, at: number): Out {
   const code = text(error.code);
   const named = text(error.event_id);
   const reply = activeReply(state);
+  const awaited = reply !== null && reply.responseId === null ? reply : null;
   // The reply the service refused is the one asked for and not yet created. It goes back to the front under a
   // fresh key, so that a late report of the refused one being created cannot join it, and waits for the service
   // to report done the reply that was in its way.
-  if (code === ACTIVE_RESPONSE && reply !== null && reply.responseId === null && (named === null || named === reply.key)) {
-    const released = { ...state, speech: refused(state.speech, reply.key), serviceBusySince: at };
-    return same(queued(released, reply.purpose, reply.requestId, "front"));
+  if (code === ACTIVE_RESPONSE && awaited !== null && (named === null || named === awaited.key)) {
+    const released = { ...state, speech: refused(state.speech, awaited.key), serviceBusySince: at };
+    return same(queued(released, awaited.purpose, awaited.requestId, "front", awaited.retries));
   }
   const message = text(error.message);
   const told = [code, message].filter((part) => part !== null).join(": ");
+  // Refused for any other reason, by name: it will never be created, so it is let go now and not at its deadline.
+  if (awaited !== null && named === awaited.key) {
+    const entry = log("error", "The voice service refused a reply, and it was dropped", told === "" ? null : told);
+    return { state: { ...state, speech: refused(state.speech, awaited.key) }, effects: [entry] };
+  }
   return { state, effects: [log("error", "The voice service reported an error", told === "" ? null : told)] };
 }
 
@@ -321,7 +355,10 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
     case "response.created": {
       const response = fields(event.response);
       const id = text(response.id);
-      const key = text(fields(response.metadata).vp);
+      // The service never answers by itself here: a reply it creates without the key, while one awaits its
+      // creation, can only be that one.
+      const awaited = activeReply(state);
+      const key = text(fields(response.metadata).vp) ?? (awaited !== null && awaited.responseId === null ? awaited.key : null);
       if (id === null) return unreadable(state, event, "response.id");
       // A reply without a key of this session's is not one it asked for, and a key it no longer holds was refused.
       const speech = key === null ? state.speech : created(state.speech, key, id);
