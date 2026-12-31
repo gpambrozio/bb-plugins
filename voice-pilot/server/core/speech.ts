@@ -126,10 +126,13 @@ export function audioStarted(s: Speech, responseId: string, at: number): Speech 
   return change(s, replyOf(s, responseId), { audioStartedAt: at });
 }
 
-/** The reply's audio played to its end, unless it was cut first. */
+/**
+ * The reply's audio played to its end, unless it was cut first. It ended when that was first told: a second
+ * report moves nothing, or the thirty seconds for a yes (CF-3) would be counted from the later one.
+ */
 export function audioEnded(s: Speech, responseId: string, at: number): Speech {
   const reply = replyOf(s, responseId);
-  if (reply === null || reply.cut) return s;
+  if (reply === null || reply.cut || reply.heardAt !== null) return s;
   return change(s, reply, { heardAt: at });
 }
 
