@@ -255,8 +255,9 @@ function onWords(before: State, itemId: string, words: string): Out {
   const open = state.openRequest;
   const itemIds = open === null ? [] : open.itemIds.filter((held) => held !== itemId);
   const openRequest = open === null || itemIds.length === 0 ? null : { ...open, itemIds };
-  // D-1: a sound that held the voice is logged as that.
-  const paused = heldSpeech(state).some((piece) => piece.itemId === itemId);
+  // D-1: a sound that held the voice is logged as that, when the window was told to hold: the service had named the reply.
+  const told = state.held !== null && state.speech.byKey[state.held.key]?.responseId != null;
+  const paused = told && heldSpeech(state).some((piece) => piece.itemId === itemId);
   const ignored = log("ignored", paused ? PAUSED : "Ignored", words.trim() === "" ? null : words);
   return { state: { ...state, openRequest }, effects: [send({ type: "conversation.item.delete", item_id: itemId }), ignored] };
 }
@@ -267,8 +268,11 @@ function onWords(before: State, itemId: string, words: string): Out {
  * hears nothing. `entry` is what the log keeps of it.
  */
 function notRun(state: State, callId: string, requestId: number | null, sentence: string, entry: Effect): Out {
-  const output = toolOutput(callId, JSON.stringify({ error: `${sentence} Nothing was looked up.` }));
-  return { state: followedUp(state, requestId), effects: [entry, output] };
+  return { state: followedUp(state, requestId), effects: [entry, refusal(callId, sentence)] };
+}
+
+function refusal(callId: string, sentence: string): Effect {
+  return toolOutput(callId, JSON.stringify({ error: `${sentence} Nothing was looked up.` }));
 }
 
 function onToolCall(state: State, event: ServiceEvent): Out {
@@ -277,8 +281,12 @@ function onToolCall(state: State, event: ServiceEvent): Out {
   if (callId === null) return unreadable(state, event, "call_id");
   // A call runs once, however often the service reports it.
   if (Object.hasOwn(state.toolCalls, callId)) return same(state);
-  const requestId = replyOf(state.speech, text(event.response_id))?.requestId ?? null;
+  const reply = replyOf(state.speech, text(event.response_id));
+  const requestId = reply?.requestId ?? null;
   const name = text(event.name);
+  // The user's words cut the reply that asks for it: they are answered instead, by a reply that looks it up
+  // itself if it must. So nothing is run and nothing is followed up; the call is only closed.
+  if (reply?.cut) return { state, effects: [log("lookup", "Not looked up, for what was said", name), refusal(callId, "The user spoke before this was looked up.")] };
   const args = text(event.arguments);
   const garbled = "That tool call could not be read.";
   if (name === null) return notRun(state, callId, requestId, garbled, unread(event, "name"));
@@ -441,10 +449,12 @@ export function settleHold(state: State, at: number): Out {
   // A reply the service has not named yet can be neither cut nor cancelled: it is, once it has a name.
   if (verdicts.includes("user")) return responseId === null ? same(state) : cutShort(state, reply, responseId, at);
   if (verdicts.includes(null)) return same(state);
+  // The service had not named the reply: the window was told of no hold, so there is none to end or to log.
+  if (responseId === null) return same(free);
   // D-1: a sound that was written down has its entry already (onWords); a false start gets it here.
   const written = heldSpeech(state).some((piece) => piece.text !== null);
-  const resume: Effect[] = responseId === null ? [] : [{ type: "sound.resume", responseId }];
-  return { state: free, effects: written ? resume : [...resume, log("ignored", PAUSED, null)] };
+  const resume: Effect = { type: "sound.resume", responseId };
+  return { state: free, effects: written ? [resume] : [resume, log("ignored", PAUSED, null)] };
 }
 
 /**

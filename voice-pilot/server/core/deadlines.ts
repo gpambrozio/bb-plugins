@@ -3,8 +3,8 @@
 // hold back every reply after it for good. step.ts asks for a tick at the earliest deadline (nextWake) and hands
 // the tick here. Each deadline that passes releases what was held and leaves one entry in the log, but for
 // speech that stopped and was not committed: that is a false start, and nothing went wrong.
-import { audioCut, finished, refused } from "./speech";
-import { activeReply, log, same } from "./talk";
+import { type Reply, audioCut, finished, refused } from "./speech";
+import { activeReply, log, same, silenced } from "./talk";
 import type { Out, State } from "./types";
 import { awaitingWords, transcriptFailed } from "./utterances";
 
@@ -84,6 +84,14 @@ function wordsOverdue(state: State, at: number): Out {
   return { state: { ...state, utterances }, effects: entries };
 }
 
+/**
+ * A reply given up is silenced in the window too, unless the window dropped it already: the card must not say
+ * Listening while the voice may still be heard. The service is told to stop one it never reported done.
+ */
+function givenUp(state: State, reply: Reply, responseId: string, at: number): Out {
+  return reply.cut ? same(state) : silenced(state, reply, responseId, at);
+}
+
 /** Releases what holds the replies back once its deadline has passed: the active reply, or a busy service. */
 function replyOverdue(state: State, at: number): Out {
   const deadline = replyDeadline(state);
@@ -112,16 +120,16 @@ function replyOverdue(state: State, at: number): Out {
       `The voice service did not report a reply done within ${minutes} minutes of creating it.`,
       "The reply was released.",
     ].join(" ");
-    const entry = log("error", "A reply was not finished", open);
-    return { state: { ...state, speech, serviceBusySince: null }, effects: [entry] };
+    const quiet = givenUp({ ...state, speech, serviceBusySince: null }, reply, reply.responseId, at);
+    return { state: quiet.state, effects: [...quiet.effects, log("error", "A reply was not finished", open)] };
   }
   // Its sound never ended as far as the window told, so it does not count as heard.
   const unheard = [
     `The window did not report the end of a reply's sound within ${AUDIO_END_TIMEOUT_MS / 60_000} minutes.`,
     "The reply counts as not heard.",
   ].join(" ");
-  const speech = audioCut(state.speech, reply.responseId);
-  return { state: { ...state, speech }, effects: [log("error", "A reply's sound did not end", unheard)] };
+  const quiet = givenUp({ ...state, speech: audioCut(state.speech, reply.responseId) }, reply, reply.responseId, at);
+  return { state: quiet.state, effects: [...quiet.effects, log("error", "A reply's sound did not end", unheard)] };
 }
 
 /**

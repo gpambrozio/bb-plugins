@@ -679,11 +679,36 @@ describe("one reply at a time", () => {
     expect(step(stuck.state, { type: "tick", at: deadline - 1 }).state).toBe(stuck.state);
 
     const released = play(stuck.state, [{ type: "tick", at: deadline }]);
+    // The window may still be playing it: it is told to drop the rest, so that Listening is true.
+    expect(released.effects.filter((effect) => effect.type === "sound.cut")).toEqual([{ type: "sound.cut", responseId: "r1" }]);
+    expect(sent(released, "response.cancel")).toEqual([]);
     expect(released.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
     expect(released.state.speech.activeKey).toBeNull();
     expect(heardToItsEnd(released.state.speech.byKey[askedKey])).toBe(false);
     expect(logged(released, "error")).toEqual([{ type: "log", kind: "error", title: "A reply's sound did not end", text: expect.stringMatching(/^The window did not report .* within 5 minutes/) }]);
-    expect(nextWake(released.state)).toBe(2_000 + AUDIO_END_TIMEOUT_MS - 10 + ALIVE_TIMEOUT_MS);
+    // The relay is given its time to say how much was played, like after any cut.
+    expect(nextWake(released.state)).toBe(deadline + CUT_ANSWER_MS);
+    expect(nextWake(play(released.state, [sound("cut", "r1", deadline + 5, 9_000, "item_1")]).state)).toBe(2_000 + AUDIO_END_TIMEOUT_MS - 10 + ALIVE_TIMEOUT_MS);
+  });
+
+  it("a reply given up at its deadline is silenced in the window and cancelled at the service, once", () => {
+    const sounds = (out: Played) => out.effects.filter((effect) => effect.type === "sound.cut" || effect.type === "sound.resume");
+    const stuck = play(asked.state, [created(askedKey, "r1", 1_000), sound("started", "r1", 1_500), { type: "alive", at: 1_000 + REPLY_DONE_TIMEOUT_MS - 10 }]);
+    const released = play(stuck.state, [{ type: "tick", at: 1_000 + REPLY_DONE_TIMEOUT_MS }]);
+    expect(sounds(released)).toEqual([{ type: "sound.cut", responseId: "r1" }]);
+    expect(sent(released, "response.cancel")).toEqual([{ type: "response.cancel", response_id: "r1" }]);
+    expect(released.state.speech.activeKey).toBeNull();
+
+    // Held at that moment: the one order to drop it also ends the hold.
+    const held = play(stuck.state, [svc("input_audio_buffer.speech_started", { item_id: "i2" }, 1_000 + REPLY_DONE_TIMEOUT_MS - 5), { type: "tick", at: 1_000 + REPLY_DONE_TIMEOUT_MS }]);
+    expect(sounds(held)).toEqual([{ type: "sound.cut", responseId: "r1" }]);
+    expect(held.state.held).toBeNull();
+
+    // One the user had cut already was dropped in the window then: only the ledger is closed (see the next test).
+    const cut = play(asked.state, [created(askedKey, "r1", 1_000), sound("started", "r1", 1_500), ...said("i2", "Stop.", 3_000), sound("cut", "r1", 3_010), { type: "alive", at: 1_000 + REPLY_DONE_TIMEOUT_MS - 10 }]);
+    const closed = play(cut.state, [{ type: "tick", at: 1_000 + REPLY_DONE_TIMEOUT_MS }]);
+    expect(sounds(closed)).toEqual([]);
+    expect(sent(closed, "response.cancel")).toEqual([]);
   });
 
   it("an earlier reply reported done a second time does not take the deadline of the one now sounding", () => {
@@ -753,7 +778,7 @@ describe("one reply at a time", () => {
     expect(released.state.speech.byKey[keyOf(released)]).toMatchObject({ requestId: 2 });
   });
 
-  it("a reply that waited behind a released one is asked for at that tick", () => {
+  it("a reply that waited behind a released one is asked for once the window dropped that one", () => {
     const stuck = play(asked.state, [
       created(askedKey, "r1", 1_000),
       sound("started", "r1", 1_500),
@@ -762,9 +787,10 @@ describe("one reply at a time", () => {
       { type: "alive", at: 2_000 + AUDIO_END_TIMEOUT_MS - 10 },
     ]);
     expect(creates(stuck)).toHaveLength(0);
-    const released = play(stuck.state, [{ type: "tick", at: 2_000 + AUDIO_END_TIMEOUT_MS }]);
+    // Once the relay has said how much of the released one was played, or did not in its time.
+    const released = play(stuck.state, [{ type: "tick", at: 2_000 + AUDIO_END_TIMEOUT_MS }, { type: "tick", at: 2_000 + AUDIO_END_TIMEOUT_MS + CUT_ANSWER_MS }]);
     expect(creates(released)).toHaveLength(1);
-    expect(nextWake(released.state)).toBe(2_000 + AUDIO_END_TIMEOUT_MS + REPLY_START_TIMEOUT_MS);
+    expect(nextWake(released.state)).toBe(2_000 + AUDIO_END_TIMEOUT_MS + CUT_ANSWER_MS + REPLY_START_TIMEOUT_MS);
   });
 
   it("a reply that failed is logged with the service's reason", () => {
@@ -892,6 +918,29 @@ describe("tools", () => {
     const followUp = creates(after)[0];
     expect(followUp.response).toEqual({ metadata: { vp: followUp.event_id }, tool_choice: "none" });
     expect(after.state.speech.byKey[followUp.event_id]).toMatchObject({ purpose: "after-tool", requestId: null });
+  });
+
+  it("a tool called by a reply the user's words already cut is not run, and not followed up: the words' reply looks it up if it must", () => {
+    const cut = play(asked.state, [created(askedKey, "r1"), ...said("i2", "And the tests?", 300)]);
+    expect(cut.state.speech.byKey[askedKey].cut).toBe(true);
+    const late = play(cut.state, [toolCall("r1", "c1", "briefing")]);
+    expect(ran(late)).toEqual([]);
+    expect(late.state.toolCalls).toEqual({});
+    expect(logged(late, "lookup")).toEqual([{ type: "log", kind: "lookup", title: "Not looked up, for what was said", text: "briefing" }]);
+    // Answered all the same, so the call does not stay open in the service's conversation.
+    const outputs = sent(late, "conversation.item.create") as Output[];
+    expect(outputs.map((output) => output.item.call_id)).toEqual(["c1"]);
+    expect(JSON.parse(outputs[0].item.output)).toEqual({ error: expect.stringMatching(/spoke.*Nothing was looked up/) });
+    // One reply: the one to the request with the newer words. No follow-up waits beside it.
+    expect(late.state.waitingReplies).toEqual([{ key: expect.any(String), purpose: "request", requestId: 1, retries: 1 }]);
+    const again = play(late.state, [sound("cut", "r1", 310), done("r1", "cancelled", 320)]);
+    expect(again.state.speech.byKey[keyOf(again)]).toMatchObject({ purpose: "request", requestId: 1 });
+    expect(again.state.waitingReplies).toEqual([]);
+
+    // The same for a reply cut in its sound.
+    const sounding = play(asked.state, [created(askedKey, "r1"), sound("started", "r1"), ...said("i2", "Stop.", 300), toolCall("r1", "c1", "briefing")]);
+    expect(ran(sounding)).toEqual([]);
+    expect(sounding.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["request"]);
   });
 
   it.each<[string, Record<string, unknown>, string]>([
@@ -1241,11 +1290,19 @@ describe("talking over the voice: held first, decided after", () => {
     // Reported created a second time, it is not held a second time.
     expect(told(play(named.state, [created(askedKey, "r1", 120)]))).toEqual([]);
 
-    // A sound that proved to be noise before the reply had a name: nothing was held, so nothing is resumed.
+    // A sound that proved to be noise before the reply had a name: nothing was held, so nothing is resumed,
+    // and the log, which marks every hold, says only that a sound was ignored.
     const noise = play(early.state, [committed("i2"), wrote("i2", "Hm.", 300)]);
     expect(told(noise)).toEqual([]);
     expect(noise.state.held).toBeNull();
+    expect(logged(noise, "ignored")).toEqual([{ type: "log", kind: "ignored", title: "Ignored", text: "Hm." }]);
     expect(told(play(noise.state, [created(askedKey, "r1", 310)]))).toEqual([]);
+    // A false start then is let go without a word, as when nothing is being said.
+    const start = play(early.state, [stopped("i2", 200), { type: "tick", at: 200 + COMMIT_GRACE_MS }]);
+    expect(start.state.held).toBeNull();
+    expect(start.effects.filter((effect) => effect.type === "log")).toEqual([]);
+    // Named meanwhile, the window was told: the noise is logged as what paused the voice.
+    expect(logged(play(named.state, [committed("i2"), wrote("i2", "Hm.", 300)]), "ignored")).toEqual([{ type: "log", kind: "ignored", title: PAUSED, text: "Hm." }]);
   });
 
   it("N-1: a reply cut before any of its sound was heard by nobody: its request is opened again, and one reply answers both", () => {
