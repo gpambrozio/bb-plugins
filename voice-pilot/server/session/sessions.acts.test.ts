@@ -70,8 +70,8 @@ let wants: Array<() => boolean>;
 let outcome: () => Promise<ActionOutcome>;
 
 /** A live session: Talk, the service's acceptance, the window's sound connection. */
-async function live(holderId = "w1"): Promise<string> {
-  const started = await sessions.start({ holderId, intent: 1, client: "desktop", threadOnScreen: null, hostId: null });
+async function live(holderId = "w1", threadOnScreen: string | null = null): Promise<string> {
+  const started = await sessions.start({ holderId, intent: 1, client: "desktop", threadOnScreen, hostId: null });
   sessions.sound(new URLSearchParams(soundQuery(started.sessionId, started.ticket))).onOpen(new FakeWindow());
   await settle();
   return started.sessionId;
@@ -156,6 +156,20 @@ describe("a tool call", () => {
 describe("the thread on the holding window's screen (T-1, T-3)", () => {
   it("is none until the window says one", async () => {
     const tools = await toolsOf(await live());
+    expect(tools.screen.selected(clock.now())).toEqual({ then: null, now: null });
+  });
+
+  it("starts from the thread the window's Talk named, until the window's first report", async () => {
+    const before = clock.now() - 1;
+    const sessionId = await live("w1", "thr_a");
+    const tools = await toolsOf(sessionId);
+    // The first report may be lost, or late: "the selected thread" has a meaning from the session's start.
+    expect(tools.screen.selected(clock.now())).toEqual({ then: "thr_a", now: "thr_a" });
+    // Nothing is known of the screen before the session.
+    expect(tools.screen.selected(before)).toEqual({ then: null, now: "thr_a" });
+    // The window numbers its reports from 1: each is newer than what its Talk named.
+    await clock.advance(500);
+    sessions.screen({ sessionId, seq: 1, threadId: null });
     expect(tools.screen.selected(clock.now())).toEqual({ then: null, now: null });
   });
 

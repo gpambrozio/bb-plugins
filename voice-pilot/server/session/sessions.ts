@@ -141,8 +141,12 @@ class Session implements Shell {
   private accepted = false;
   /** The limit on what is waited for from the window: its sound connection, then its word on why that closed. */
   private windowLimit: unknown = null;
-  /** What the holding window showed, by its own reports. It only ever chooses what is proposed (T-4). */
-  private screens: ScreenHistory = noScreen;
+  /**
+   * What the holding window showed, by its own reports, from the thread its Talk named: that one stands as the
+   * report before the first numbered one, so a first report that is lost or late leaves no hole. It only ever
+   * chooses what is proposed (T-4).
+   */
+  private screens: ScreenHistory;
 
   constructor(
     private readonly deps: SessionsDeps,
@@ -156,6 +160,7 @@ class Session implements Shell {
   ) {
     this.id = deps.newId();
     this.ticket = deps.newTicket();
+    this.screens = shown(noScreen, { seq: 0, threadId: start.threadOnScreen, at: deps.clock.now() });
     // The session's own: a handle given by one tool is read by the next, and means nothing in another session.
     this.tools = {
       reads: deps.reads,

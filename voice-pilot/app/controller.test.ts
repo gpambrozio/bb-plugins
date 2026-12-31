@@ -1233,6 +1233,68 @@ describe("the window's side of a session", () => {
       expect(warn.mock.calls).toEqual([["[voice-pilot] session.screen did not reach the server", offline]]);
       warn.mockClear();
     });
+
+    it("one that did not reach the server is sent again with each sign of life, as the screen then is, until one arrives", async () => {
+      vi.useFakeTimers();
+      onScreen = "thr_a";
+      await holding();
+      const offline = new TypeError("Failed to fetch");
+      rpc.fails("session.screen", offline);
+      // The move the server must not miss: "the selected thread" would stay the thread the window left.
+      onScreen = "thr_b";
+      controller.screen();
+      await settled();
+      expect(reports()).toHaveLength(2);
+      // Still no way through at the next sign of life: it is tried, fails, and is owed again.
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS);
+      expect(reports().slice(2)).toEqual([{ sessionId: "s1", seq: 3, threadId: "thr_b" }]);
+      rpc.answers("session.screen", { ok: true });
+      onScreen = "thr_c";
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS);
+      // Under a new number, and what the window shows by now: only the newest counts (P-9).
+      expect(reports().slice(3)).toEqual([{ sessionId: "s1", seq: 4, threadId: "thr_c" }]);
+      // It arrived: nothing is owed any more.
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 2);
+      expect(reports()).toHaveLength(4);
+      const unheard = ["[voice-pilot] session.screen did not reach the server", offline];
+      expect(warn.mock.calls).toEqual([unheard, unheard]);
+      warn.mockClear();
+    });
+
+    it("a report that failed is not sent again when a newer one went out after it", async () => {
+      vi.useFakeTimers();
+      onScreen = "thr_a";
+      await holding();
+      const offline = new TypeError("Failed to fetch");
+      rpc.fails("session.screen", offline);
+      onScreen = "thr_b";
+      controller.screen();
+      // The user moves on before the failure is known, and that report arrives.
+      rpc.answers("session.screen", { ok: true });
+      onScreen = "thr_c";
+      controller.screen();
+      await settled();
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 2);
+      expect(reports().map((report) => (report as { seq: number }).seq)).toEqual([1, 2, 3]);
+      expect(warn.mock.calls).toEqual([["[voice-pilot] session.screen did not reach the server", offline]]);
+      warn.mockClear();
+    });
+
+    it("a report still owed when the session ended is not sent to the window's next session as an old debt: that one is told at its start", async () => {
+      vi.useFakeTimers();
+      await holding();
+      const offline = new TypeError("Failed to fetch");
+      rpc.fails("session.screen", offline);
+      controller.screen();
+      await settled();
+      controller.end();
+      rpc.answers("session.screen", { ok: true });
+      await holding("s2");
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 2);
+      expect(reports().slice(2)).toEqual([{ sessionId: "s2", seq: 3, threadId: null }]);
+      expect(warn.mock.calls).toEqual([["[voice-pilot] session.screen did not reach the server", offline]]);
+      warn.mockClear();
+    });
   });
 
   describe("the sign of life", () => {

@@ -119,6 +119,8 @@ export class Controller {
   private unmutes = 0;
   /** The last number given to a report of the thread on screen. */
   private screens = 0;
+  /** The newest report did not reach the server: the screen is told again with the next sign of life. */
+  private screenOwed = false;
 
   constructor(private readonly deps: ControllerDeps) {}
 
@@ -185,13 +187,20 @@ export class Controller {
   /**
    * Tells the server which thread this window shows now, or that it shows none: called when the window comes to
    * hold a session and whenever its screen changes. Numbered upward, so that the server keeps only the newest
-   * (P-9). A window that holds no session tells nothing. The screen only ever proposes a target (T-4).
+   * (P-9). A window that holds no session tells nothing. The screen only ever proposes a target (T-4). A report
+   * that does not arrive would leave "the selected thread" at a thread the window no longer shows, so while it
+   * is the newest it is owed, and `alive` tells the screen again.
    */
   screen(): void {
     const state = this.current;
     if (state.kind !== "holding") return;
     this.screens += 1;
-    this.tell("session.screen", { sessionId: state.sessionId, seq: this.screens, threadId: this.deps.threadOnScreen() });
+    const seq = this.screens;
+    this.screenOwed = false;
+    const unheard = (): void => {
+      if (seq === this.screens) this.screenOwed = true;
+    };
+    this.tell("session.screen", { sessionId: state.sessionId, seq, threadId: this.deps.threadOnScreen() }, unheard);
   }
 
   /** Mutes or unmutes the microphone first, then tells the server. There is no mute before a session is held. */
@@ -442,6 +451,8 @@ export class Controller {
     this.sleep = null;
     if (this.signOfLife !== null) clearInterval(this.signOfLife);
     this.signOfLife = null;
+    // A report owed was owed to the session let go here: the next session is told the screen as it begins.
+    this.screenOwed = false;
   }
 
   /**
@@ -452,6 +463,8 @@ export class Controller {
    * unmutes from it (M-1).
    */
   private async alive(sessionId: string): Promise<void> {
+    // A report of the screen that was lost goes again now, as the screen is by now: `screen` tells nothing unless a session is held.
+    if (this.screenOwed) this.screen();
     const unmutes = this.unmutes;
     let answer: { live: boolean; muted?: boolean; reason?: unknown };
     try {
