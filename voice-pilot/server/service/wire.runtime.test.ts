@@ -44,7 +44,7 @@ afterEach(() => closeServer());
 // server.ts hands wire.ts this process's own WebSocket, which must take request headers in an init object.
 // A browser's does not, and the DOM types say it does not, so the runtime is asked here. The address is this
 // machine's: nothing leaves it.
-describe("this runtime's own WebSocket, as the control connection uses it", () => {
+describe("this runtime's own WebSocket, as the session's connection uses it", () => {
   it("sends the bearer as a header, hands on text and bytes in order, sends events, and reports the close", async () => {
     const seenByServer: { authorization?: string; url?: string; received: Array<{ opcode: number; payload: string }> } = { received: [] };
     let serverSocket: Duplex | null = null;
@@ -63,13 +63,9 @@ describe("this runtime's own WebSocket, as the control connection uses it", () =
     const Here = function (url: string, init: { headers: Record<string, string> }) {
       return new Native(`ws://127.0.0.1:${server.port}/v1/realtime${new URL(url).search}`, init);
     } as unknown as WireDeps["WebSocket"];
-    const noFetch = async (): Promise<Response> => {
-      throw new Error("this test makes no HTTP request");
-    };
-
     const events: Array<ServiceEvent | string> = [];
-    const sideband = realtimePort({ fetch: noFetch, WebSocket: Here }).openSideband({
-      callId: "rtc_abc",
+    const voice = realtimePort({ WebSocket: Here }).open({
+      model: "gpt-realtime-2.1",
       bearer: "tok-secret",
       onOpen: () => events.push("open"),
       onEvent: (event) => events.push(event),
@@ -78,9 +74,9 @@ describe("this runtime's own WebSocket, as the control connection uses it", () =
 
     await expect.poll(() => events, WITHIN).toEqual(["open", { type: "session.created" }, { type: "response.done" }]);
     expect(seenByServer.authorization).toBe("Bearer tok-secret");
-    expect(seenByServer.url).toBe("/v1/realtime?call_id=rtc_abc");
+    expect(seenByServer.url).toBe("/v1/realtime?model=gpt-realtime-2.1");
 
-    sideband.send({ type: "response.create", response: { tool_choice: "none" } });
+    voice.send({ type: "response.create", response: { tool_choice: "none" } });
     await expect.poll(() => seenByServer.received, WITHIN).toEqual([{ opcode: 0x1, payload: '{"type":"response.create","response":{"tool_choice":"none"}}' }]);
 
     // The service's side closes the connection: the code reaches the session.

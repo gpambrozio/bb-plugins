@@ -1,9 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import type { ServiceEvent } from "../core/types";
 import { ConnectionError } from "./credentials";
-import { CallAborted } from "./ports";
-import { realtimePort, redact, type WireRequest, type WireSocket } from "./wire";
+import { realtimePort, redact, refusedSession, type WireSocket } from "./wire";
 
 /** A socket the test opens, feeds and drops by hand. */
 class FakeWs implements WireSocket {
@@ -48,208 +47,24 @@ beforeEach(() => {
   FakeWs.made = [];
 });
 
-function answering(response: () => Response) {
-  return vi.fn(async (_url: string, _init: WireRequest) => response());
-}
-
-const neverFetch = answering(() => {
-  throw new Error("this test makes no HTTP request");
-});
-
-describe("making a call", () => {
-  it("posts the offer and the session with the bearer, and returns the answer and the call id", async () => {
-    const fetch = answering(() => new Response("v=0 answer", { status: 201, headers: { location: "/v1/realtime/calls/rtc_abc" } }));
-    const port = realtimePort({ fetch, WebSocket: FakeWs });
-    await expect(port.createCall({ offerSdp: "v=0 offer", session: { type: "realtime" }, bearer: "tok" })).resolves.toEqual({
-      callId: "rtc_abc",
-      answerSdp: "v=0 answer",
-    });
-    const [url, init] = fetch.mock.calls[0];
-    expect(url).toBe("https://api.openai.com/v1/realtime/calls");
-    expect(init.method).toBe("POST");
-    expect(init.headers.authorization).toBe("Bearer tok");
-    expect(init.body?.get("sdp")).toBe("v=0 offer");
-    expect(JSON.parse(String(init.body?.get("session")))).toEqual({ type: "realtime" });
-  });
-
-  it("hands the caller's abort signal to the request", async () => {
-    const fetch = answering(() => new Response("v=0 answer", { status: 201, headers: { location: "/v1/realtime/calls/rtc_abc" } }));
-    const signal = new AbortController().signal;
-    await realtimePort({ fetch, WebSocket: FakeWs }).createCall({ offerSdp: "v=0 offer", session: {}, bearer: "tok", signal });
-    expect(fetch.mock.calls[0][1].signal).toBe(signal);
-  });
-
-  it("says that the service refused, with its status and its own reason", async () => {
-    const body = JSON.stringify({ error: { message: "The model does not exist.", type: "invalid_request_error" } });
-    const port = realtimePort({ fetch: answering(() => new Response(body, { status: 400 })), WebSocket: FakeWs });
-    const refused = port.createCall({ offerSdp: "v=0 offer", session: {}, bearer: "tok" });
-    await expect(refused).rejects.toThrow(ConnectionError);
-    await expect(refused).rejects.toThrow("The voice service refused the call (400): The model does not exist.");
-  });
-
-  it("never puts the bearer in an error message", async () => {
-    const bearer = "sk-test-0123456789 with a space";
-    const echo = `{"error":{"message":"Bad header 'Authorization: Bearer ${bearer}' for key ${bearer}."}}`;
-    const refusing = realtimePort({ fetch: answering(() => new Response(echo, { status: 401 })), WebSocket: FakeWs });
-    const refused = await refusing.createCall({ offerSdp: "v=0 offer", session: {}, bearer }).catch((error: unknown) => error);
-    expect(refused).toBeInstanceOf(ConnectionError);
-    expect((refused as Error).message).toContain("(401)");
-    expect((refused as Error).message).not.toContain("sk-test");
-    expect((refused as Error).message).not.toContain("with a space");
-
-    const throwing = realtimePort({
-      fetch: answering(() => {
-        throw new TypeError(`Headers.append: "Bearer ${bearer}" is an invalid header value.`);
-      }),
-      WebSocket: FakeWs,
-    });
-    const failed = await throwing.createCall({ offerSdp: "v=0 offer", session: {}, bearer }).catch((error: unknown) => error);
-    expect(failed).toBeInstanceOf(ConnectionError);
-    expect((failed as Error).message).toMatch(/^The voice service could not be reached: /u);
-    expect((failed as Error).message).not.toContain("sk-test");
-    expect((failed as Error).cause).toBeUndefined();
-  });
-
-  /** An accepted call whose answer breaks off while it is read. */
-  function brokenAnswer(): Response {
-    const broken = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.error(new Error("socket closed after Bearer tok-secret"));
-      },
-    });
-    return new Response(broken, { status: 201, headers: { location: "/v1/realtime/calls/rtc_abc" } });
-  }
-
-  it("fails the same way when the answer breaks off while it is read, and hangs up the call it was given", async () => {
-    const fetch = vi.fn(async (url: string, _init: WireRequest) => (url.endsWith("/hangup") ? new Response(null, { status: 200 }) : brokenAnswer()));
-    const failed = await realtimePort({ fetch, WebSocket: FakeWs })
-      .createCall({ offerSdp: "v=0 offer", session: {}, bearer: "tok-secret" })
-      .catch((error: unknown) => error);
-    expect(failed).toBeInstanceOf(ConnectionError);
-    expect((failed as Error).message).toBe("The voice service could not be reached: socket closed after Bearer [token]");
-    // The service made the call, and nobody else knows its id: it is not left open.
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-      "https://api.openai.com/v1/realtime/calls",
-      "https://api.openai.com/v1/realtime/calls/rtc_abc/hangup",
-    ]);
-    expect(fetch.mock.calls[1][1].headers.authorization).toBe("Bearer tok-secret");
-  });
-
-  it("says so when the call whose answer broke off could not be hung up either", async () => {
-    const fetch = vi.fn(async (url: string, _init: WireRequest) => {
-      if (url.endsWith("/hangup")) throw new Error("no route to host");
-      return brokenAnswer();
-    });
-    const failed = await realtimePort({ fetch, WebSocket: FakeWs })
-      .createCall({ offerSdp: "v=0 offer", session: {}, bearer: "tok-secret" })
-      .catch((error: unknown) => error);
-    expect(failed).toBeInstanceOf(ConnectionError);
-    expect((failed as Error).message).toBe(
-      "The voice service could not be reached: socket closed after Bearer [token] The call it had made could not be hung up, and may stay open until the service ends it.",
-    );
-  });
-
-  it("tells an abort by the caller apart from a service that cannot be reached", async () => {
-    const stop = new AbortController();
-    const fetch = vi.fn(async (_url: string, init: WireRequest) => {
-      stop.abort();
-      throw init.signal?.reason;
-    });
-    const aborted = await realtimePort({ fetch, WebSocket: FakeWs })
-      .createCall({ offerSdp: "v=0 offer", session: {}, bearer: "tok", signal: stop.signal })
-      .catch((error: unknown) => error);
-    expect(aborted).toBeInstanceOf(CallAborted);
-    expect(aborted).not.toBeInstanceOf(ConnectionError);
-  });
-
-  it("hangs up a call the service made before the abort reached it, and still reports the abort", async () => {
-    const stop = new AbortController();
-    const fetch = vi.fn(async (url: string, _init: WireRequest) => {
-      if (url.endsWith("/hangup")) return new Response(null, { status: 200 });
-      stop.abort();
-      return brokenAnswer();
-    });
-    const aborted = await realtimePort({ fetch, WebSocket: FakeWs })
-      .createCall({ offerSdp: "v=0 offer", session: {}, bearer: "tok", signal: stop.signal })
-      .catch((error: unknown) => error);
-    expect(aborted).toBeInstanceOf(CallAborted);
-    expect(fetch.mock.calls.map(([url]) => url)).toContain("https://api.openai.com/v1/realtime/calls/rtc_abc/hangup");
-    // The hang-up is not the caller's request any more: it does not carry the aborted signal.
-    expect(fetch.mock.calls[1][1].signal).toBeUndefined();
-  });
-
-  it("cuts the service's own reason short when it is long", async () => {
-    const body = JSON.stringify({ error: { message: "x".repeat(5_000) } });
-    const port = realtimePort({ fetch: answering(() => new Response(body, { status: 502 })), WebSocket: FakeWs });
-    const refused = await port.createCall({ offerSdp: "v=0 offer", session: {}, bearer: "tok" }).catch((error: unknown) => error);
-    expect((refused as Error).message.length).toBeLessThan(400);
-    expect((refused as Error).message).toMatch(/^The voice service refused the call \(502\): x+…$/u);
-  });
-
-  it.each<[string, string]>([
-    ["a page of HTML", "<html><body><h1>502 Bad Gateway</h1><p>edge-7 at /srv/proxy</p></body></html>"],
-    ["plain text", "upstream connect error or disconnect/reset before headers"],
-    ["JSON without the service's sentence", JSON.stringify({ detail: "internal trace 9f3c at worker 12" })],
-    ["JSON whose message is not text", JSON.stringify({ error: { message: { nested: "trace 9f3c" } } })],
-    ["nothing", ""],
-  ])("keeps none of a refusal's body when it is %s: the message is shown and may be spoken", async (_, body) => {
-    const port = realtimePort({ fetch: answering(() => new Response(body, { status: 502 })), WebSocket: FakeWs });
-    const refused = await port.createCall({ offerSdp: "v=0 offer", session: {}, bearer: "tok" }).catch((error: unknown) => error);
-    expect(refused).toBeInstanceOf(ConnectionError);
-    expect((refused as Error).message).toBe("The voice service refused the call (502).");
-  });
-
-  it("fails when the service accepts the call without naming it", async () => {
-    const port = realtimePort({ fetch: answering(() => new Response("v=0 answer", { status: 201 })), WebSocket: FakeWs });
-    await expect(port.createCall({ offerSdp: "v=0 offer", session: {}, bearer: "tok" })).rejects.toThrow(
-      "The voice service accepted the call without giving it an id.",
-    );
-  });
-});
-
-describe("hanging up", () => {
-  it("posts the hang-up for that call with the bearer", async () => {
-    const fetch = answering(() => new Response(null, { status: 200 }));
-    await expect(realtimePort({ fetch, WebSocket: FakeWs }).hangup({ callId: "rtc_abc/1", bearer: "tok" })).resolves.toBe("hung-up");
-    const [url, init] = fetch.mock.calls[0];
-    expect(url).toBe("https://api.openai.com/v1/realtime/calls/rtc_abc%2F1/hangup");
-    expect(init.method).toBe("POST");
-    expect(init.headers.authorization).toBe("Bearer tok");
-  });
-
-  it("a hang-up answered 404 is no error, and is told apart from one that hung up: the caller knows which calls were up", async () => {
-    const gone = JSON.stringify({ error: { message: "Call not found.", code: "call_id_not_found" } });
-    const port = realtimePort({ fetch: answering(() => new Response(gone, { status: 404 })), WebSocket: FakeWs });
-    await expect(port.hangup({ callId: "rtc_abc", bearer: "tok" })).resolves.toBe("not-found");
-  });
-
-  it("fails on any other refusal, without the bearer", async () => {
-    const echo = JSON.stringify({ error: { message: "Bearer tok-secret is not welcome" } });
-    const port = realtimePort({ fetch: answering(() => new Response(echo, { status: 500 })), WebSocket: FakeWs });
-    const refused = await port.hangup({ callId: "rtc_abc", bearer: "tok-secret" }).catch((error: unknown) => error);
-    expect(refused).toBeInstanceOf(ConnectionError);
-    expect((refused as Error).message).toMatch(/^The voice service refused the hang-up \(500\): /u);
-    expect((refused as Error).message).not.toContain("tok-secret");
-  });
-});
-
-describe("the control connection", () => {
-  function open() {
+describe("the session's connection", () => {
+  function open(bearer = "tok") {
     const seen: Array<ServiceEvent | string> = [];
-    const sideband = realtimePort({ fetch: neverFetch, WebSocket: FakeWs }).openSideband({
-      callId: "rtc_abc 1",
-      bearer: "tok",
+    const voice = realtimePort({ WebSocket: FakeWs }).open({
+      model: "gpt-realtime-2.1 mini",
+      bearer,
       onOpen: () => seen.push("open"),
       onEvent: (event) => seen.push(event),
       onClose: (code) => seen.push(`closed ${code}`),
     });
-    return { sideband, socket: FakeWs.made[0], seen };
+    return { voice, socket: FakeWs.made[0], seen };
   }
 
-  it("opens on the call, with the bearer as a header and never in the address", () => {
-    const { socket, seen } = open();
-    expect(socket.url).toBe("wss://api.openai.com/v1/realtime?call_id=rtc_abc+1");
-    expect(socket.init).toEqual({ headers: { authorization: "Bearer tok" } });
+  it("dials a session of the model, with the bearer as a header and never in the address", () => {
+    const { socket, seen } = open("tok-secret");
+    expect(socket.url).toBe("wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1+mini");
+    expect(socket.url).not.toContain("tok-secret");
+    expect(socket.init).toEqual({ headers: { authorization: "Bearer tok-secret" } });
     expect(seen).toEqual([]);
     socket.open();
     expect(seen).toEqual(["open"]);
@@ -272,37 +87,41 @@ describe("the control connection", () => {
     expect(seen).toEqual(["open"]);
   });
 
-  it("reports the close code when the service drops it", () => {
-    const { socket, seen } = open();
-    socket.open();
-    socket.drop(1006);
-    expect(seen).toEqual(["open", "closed 1006"]);
+  it("reports the close code when the service drops it, opened or not", () => {
+    const opened = open();
+    opened.socket.open();
+    opened.socket.drop(1006);
+    expect(opened.seen).toEqual(["open", "closed 1006"]);
+    FakeWs.made = [];
+    const refused = open();
+    refused.socket.drop(1006);
+    expect(refused.seen).toEqual(["closed 1006"]);
   });
 
   it("sends events as JSON once it is open, and nothing before or after", () => {
-    const { sideband, socket } = open();
-    sideband.send({ type: "too.early" });
+    const { voice, socket } = open();
+    voice.send({ type: "too.early" });
     socket.open();
-    sideband.send({ type: "response.create", response: { tool_choice: "none" } });
+    voice.send({ type: "response.create", response: { tool_choice: "none" } });
     socket.drop(1006);
-    sideband.send({ type: "too.late" });
+    voice.send({ type: "too.late" });
     expect(socket.sent).toEqual(['{"type":"response.create","response":{"tool_choice":"none"}}']);
   });
 
   it("closes normally, and reports nothing once this side closed it", () => {
-    const { sideband, socket, seen } = open();
+    const { voice, socket, seen } = open();
     socket.open();
-    sideband.close();
+    voice.close();
     expect(socket.closedWith).toBe(1000);
     socket.onmessage?.({ data: '{"type":"response.done"}' });
     socket.drop(1000);
     expect(seen).toEqual(["open"]);
-    sideband.close();
+    voice.close();
   });
 
   it("closes a connection that has not opened yet", () => {
-    const { sideband, socket, seen } = open();
-    sideband.close();
+    const { voice, socket, seen } = open();
+    voice.close();
     expect(socket.closedWith).toBe(1000);
     socket.open();
     expect(seen).toEqual([]);
@@ -315,10 +134,48 @@ describe("the control connection", () => {
         throw new SyntaxError(`Invalid header value "${init.headers.authorization}"`);
       }
     }
-    const port = realtimePort({ fetch: neverFetch, WebSocket: Refusing });
-    const opening = () => port.openSideband({ callId: "rtc_abc", bearer: "tok-secret", onOpen() {}, onEvent() {}, onClose() {} });
+    const port = realtimePort({ WebSocket: Refusing });
+    const opening = () => port.open({ model: "gpt-realtime-2.1", bearer: "tok-secret", onOpen() {}, onEvent() {}, onClose() {} });
     expect(opening).toThrow(ConnectionError);
-    expect(opening).toThrow("The control connection to the voice service could not be opened (SyntaxError).");
+    expect(opening).toThrow("The connection to the voice service could not be opened (SyntaxError).");
+  });
+
+  it("reads nothing from a socket's error: its text can quote a header", () => {
+    const { socket, seen } = open("tok-secret");
+    socket.open();
+    const telling = socket.onerror as unknown as (event: { message: string }) => void;
+    telling({ message: 'Invalid header "Bearer tok-secret"' });
+    socket.drop(1006);
+    expect(JSON.stringify(seen)).not.toContain("tok-secret");
+    expect(seen).toEqual(["open", "closed 1006"]);
+  });
+});
+
+describe("a session the service refused", () => {
+  it("is a sentence with the service's own reason", () => {
+    const refused = refusedSession({ type: "error", error: { type: "invalid_request_error", code: "unknown_parameter", message: " Unknown parameter: 'session.audio.input.format.rate'. " } }, "tok");
+    expect(refused).toBeInstanceOf(ConnectionError);
+    expect(refused.message).toBe("The voice service refused the session: Unknown parameter: 'session.audio.input.format.rate'.");
+    expect(refused.cause).toBeUndefined();
+  });
+
+  it("never holds the bearer, and cuts a long reason short", () => {
+    const bearer = "sk-test-0123456789 with a space";
+    const echo = refusedSession({ type: "error", error: { message: `Bad header 'Authorization: Bearer ${bearer}' for key ${bearer}.` } }, bearer);
+    expect(echo.message).toMatch(/^The voice service refused the session: /u);
+    expect(echo.message).not.toContain("sk-test");
+    expect(echo.message).not.toContain("with a space");
+    const long = refusedSession({ type: "error", error: { message: "x".repeat(5_000) } }, "tok");
+    expect(long.message).toBe(`The voice service refused the session: ${"x".repeat(300)}…`);
+  });
+
+  it.each<[string, unknown]>([
+    ["no error at all", undefined],
+    ["an error without a message", { code: "server_error" }],
+    ["a message that is not text", { message: { nested: "trace 9f3c" } }],
+    ["an empty message", { message: "  " }],
+  ])("says only that it was refused when the service gave %s", (_, error) => {
+    expect(refusedSession({ type: "error", error }, "tok").message).toBe("The voice service refused the session.");
   });
 });
 
