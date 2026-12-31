@@ -79,7 +79,7 @@ build's own, character for character: they must never be edited or moved, only f
 | `app/page.tsx` | The Voice page: the card's state and controls, and the newest kept session's log, read again when the server says a session changed. Every field of the log is read as possibly missing. It draws no bb id. |
 | `app/entry.tsx` | Talk outside the page: the header's button ("Talk", or "End voice" while this window is starting or holding) and the palette's command. Both call the Controller inside their own handler, which is what lets the sound start. |
 | `app/sound.ts` | One sound connection for one Talk: the microphone into the plugin's sound socket and the socket onto the loudspeaker, through the two processors of `shared/worklets.ts`. `prime` makes the sound context and starts it, inside the tap. `open` resolves once the server said `ready`; it rejects when the socket closes or the processors cannot load before that, when the sound was closed, and after eight seconds, which is less than the ten the server gives, so that the window's own sentence comes first. Nothing of the microphone is sent before `ready`. Everything the player reports goes up as `played`, in milliseconds. `close` is safe at any moment and closes the socket with 1000. Only a connection that was up can be `onLost`. |
-| `app/platform.ts` | Which bb client a window runs in: the desktop app, the phone app or a browser tab, told from bb's internals and not its SDK. A browser tab on a phone is a browser tab: only bb's phone app ends a session when its page leaves the screen. |
+| `app/platform.ts` | Which bb client a window runs in: the desktop app, the phone app or a browser tab, told from bb's internals and not its SDK. `stopsWhenHidden` says where a page's microphone and sound stop when it leaves the screen: bb's phone app, and a browser on a phone or a tablet (told from the user agent). A session held there ends then, and the screen is kept on meanwhile. |
 | `app/testing/fake-device.ts` | Stand-ins for what the controller reaches outside through: the sound connection, the microphone, the page's visibility, the screen's wake lock, the server's RPCs, and a whole device made of them. |
 | `app/testing/bb-icon-names.ts` | bb 0.52.1's icon names, which `app.test.ts` checks the names used here against: bb draws a generic bolt for a name it does not know, and says nothing. |
 | `components/ui/`, `lib/` | bb's own button and its helpers, from the `@bb` registry, unchanged. |
@@ -351,13 +351,24 @@ microphone):
 
 The first whole conversation ran on the ChatGPT sign-in: the service took the session as built (with its own interrupting off), the greeting named the waiting thread, two briefings and a reply were looked up and told, 'Stop.' over the voice silenced it 0.42 s after the word began and was written down as 'Stop.', and 'Goodbye.' ended the session as 'ended by voice' with nothing left open. The service did not take a made-up cough for speech at all. The voice took a bare 'Stop.' for a goodbye once; its rules now say it is not.
 
-<!-- FINAL RUN -->
+The run after the fixes (36 checks, none failed; 102.7 s for the recorded session): the session's log began with
+what the service took ("Model gpt-realtime-2.1. Words are written down in en."); a spoken "Um." over an answer
+paused the voice, was written down as "Um..." and the answer went on to its end ("Paused for a sound that was not
+speech"); "Stop." over the next answer silenced the voice 0.44 s after the word began, the reply was cut back to
+what was played, and the voice said "Okay, I'll stop and listen."; "Goodbye." ended the session as "ended by
+voice". Every word heard was written in English.
+
+**An echo with no echo cancelling at all is taken for the user.** In a try of its own the microphone was made to
+hear a tenth of what the page played, which no browser's echo cancelling had touched. The service wrote the
+greeting's own "Hello." down as words, so the voice was cut and answered itself ("Hi there.", "Hey.", "Hey."):
+five holds, four cuts, none resumed, until End. Holding first only helps where the echo is written down as
+nothing or as a filler, which is what the owner's devices showed once their echo cancelling had a few seconds.
 
 - **Talk reached the server from all three places**: the Voice page, a thread's header and the command palette,
   each starting the sound inside the tap.
 - **A refused Talk showed the server's sentence** on the Voice page in full and on the card, with Talk. bb's
   toast cuts a long sentence after four lines, with "Show more".
 - **The card's Mute, Unmute and End** were tapped against a live session, and nothing was left open after it.
-- **Not learned:** a sound that pauses the voice and lets it go on has not been seen live. The throwaway bb's
+- **Not learned:** The throwaway bb's
   server ran under the Node of the shell that started it, not under the runtime inside bb's own app. Nothing
   was tried with an OpenAI key, in bb's desktop app or in bb's phone app.

@@ -30,7 +30,7 @@
 //    the page plays through Web Audio, and the made-up echo must reach the microphone. None of this can cost
 //    anything.
 // 2. A short session for the card's own buttons: Mute, Unmute, End. When it fails, the long one is not held.
-// 3. The session that is recorded: Talk, the greeting, "What's going on?", a cough over the answer to a second
+// 3. The session that is recorded: Talk, the greeting, "What's going on?", a spoken "Um." over the answer to a second
 //    question (the voice must pause and go on), "What did the first one say?" with "Stop." over its answer (the
 //    voice must be cut), "Goodbye.". The page's video has no sound, so both sides are taped in the page and
 //    joined to it with ffmpeg.
@@ -997,7 +997,7 @@ function talkOver(page: Page, base64Wav: string, ms: number): Promise<{ speaking
 const STOP_WITHIN_MS = 1_500;
 
 /**
- * 3. The session that is recorded, as recording.mp4: the greeting, a question, a cough over the answer to a
+ * 3. The session that is recorded, as recording.mp4: the greeting, a question, a spoken "Um." over the answer to a
  * second one, a third question with "Stop." over its answer, and a goodbye. Every step waits on the session's
  * log, with a limit, and what the run saw is in its report. A step the service took another way than expected is
  * a failed check and not the end of the conversation, as long as the session can go on.
