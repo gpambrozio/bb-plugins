@@ -152,23 +152,21 @@ describe("the runner", () => {
     callTool("call_1", "briefing");
     expect(shell.tools.map((tool) => tool.name)).toEqual(["briefing"]);
     // While the tool is out, the reply that called it ends and the user says more: all of it is stepped as it
-    // arrives, and nothing waits for the tool.
+    // arrives. The newer words join the request the tool is running for, and get no reply of their own.
     runner.push(svc("response.done", { response: { id: "resp_2", status: "completed" } }));
     said("item_2", "And what is waiting?");
     expect(shell.logged.map((entry) => entry.title)).toEqual(["Said", "Heard", "Looked up", "Heard"]);
-    // The new request got its reply; the reply that tells what the tool found waits for the tool.
-    expect(shell.creates()).toEqual(["vp_1", "vp_2", "vp_3"]);
+    expect(shell.creates()).toEqual(["vp_1", "vp_2"]);
 
     shell.tools[0].answer.resolve({ output: '{"information":"All quiet."}', control: null });
     await settle();
     // The tool's answer is one more event, stepped when it came: its output goes in after everything before it,
-    // and its reply waits its turn behind the one being made.
+    // and then one reply is asked for, which answers the request and the newer words together.
     expect(shell.output("call_1")).toEqual({ information: "All quiet." });
-    expect(shell.asked.slice(shell.asked.lastIndexOf("send response.create") + 1)).toEqual(["send conversation.item.create"]);
+    expect(shell.asked.slice(shell.asked.lastIndexOf("send conversation.item.create"))).toEqual(["send conversation.item.create", "send response.create"]);
     expect(runner.state.toolCalls).toEqual({});
-    expect(runner.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["after-tool"]);
-    spoken("vp_3", "resp_3", "Two things wait.");
-    expect(shell.creates()).toEqual(["vp_1", "vp_2", "vp_3", "vp_4"]);
+    expect(runner.state.waitingReplies).toEqual([]);
+    expect(shell.creates()).toEqual(["vp_1", "vp_2", "vp_3"]);
   });
 
   it("finishes one event's effects before it steps an event that arrived while they ran", async () => {
