@@ -67,6 +67,31 @@ describe("flattenUi", () => {
     expect(flattenUi(`Card("Broken", [`, newHandles())).toEqual(["(A card bb shows; its raw text:)", 'Card("Broken", [']);
   });
 
+  // A block nested a few thousand deep parses and then overflowed the stack while it was flattened.
+  it("gives a block nested too deep to flatten as its raw text, and never throws", () => {
+    const RAW = "(A card bb shows; its raw text:)";
+    const shapes: [string, string, string][] = [
+      ["[", '"deep"', "]"],
+      ["Card(", '"deep"', ")"],
+      ["{ a: ", '"deep"', " }"],
+      ['Table(["h"], [[', '"deep"', "]])"],
+    ];
+    for (const [open, middle, close] of shapes) {
+      for (const depth of [3, 1_000, 3_000, 10_000, 100_000]) {
+        const source = `${open.repeat(depth)}${middle}${close.repeat(depth)}`;
+        const lines = flattenUi(source, newHandles());
+        // Either it was flattened, or it is given raw and whole: nothing in between, and nothing lost.
+        if (lines[0] === RAW) expect(lines).toEqual([RAW, source]);
+        else expect(lines.join("\n")).toContain("deep");
+        if (depth === 3) expect(lines[0]).not.toBe(RAW);
+        if (depth === 100_000) expect(lines[0]).toBe(RAW);
+      }
+    }
+    // And so a whole reply with such a block in it is read.
+    const deep = `${"[".repeat(5_000)}"deep"${"]".repeat(5_000)}`;
+    expect(readableReply(["Before.", "", "```ui", deep, "```", "", "After."].join("\n"), newHandles())).toBe(["Before.", "", RAW, deep, "", "After."].join("\n"));
+  });
+
   it("names a component it does not know and keeps its content", () => {
     expect(flattenUi(`Gauge("Disk", "71%")`, newHandles())).toEqual(["Gauge: Disk", "71%"]);
   });

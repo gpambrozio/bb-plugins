@@ -357,9 +357,17 @@ function codeLines(code: string, language: string | null): string[] {
 
 /** A ```ui block as lines: its content when it parses, else its raw text (links still numbered). */
 export function flattenUi(source: string, handles: Handles): string[] {
+  const raw = (): string[] => ["(A card bb shows; its raw text:)", linked(source.trim(), handles)];
   const values = parseUi(source);
-  if (values === null) return ["(A card bb shows; its raw text:)", linked(source.trim(), handles)];
-  return values.flatMap((value) => lines(value, handles));
+  if (values === null) return raw();
+  try {
+    return values.flatMap((value) => lines(value, handles));
+  } catch (error) {
+    // A block nested a few thousand deep parses, and then overflows the stack here, where a level takes more of
+    // it. Nothing else is caught.
+    if (error instanceof RangeError) return raw();
+    throw error;
+  }
 }
 
 // --- A whole reply ----------------------------------------------------------------------------------
