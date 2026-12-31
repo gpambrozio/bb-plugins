@@ -4,8 +4,8 @@
 // a refusal is one sentence under "error".
 import type { z } from "zod";
 
-import type { BbReads } from "../reading/bb-reads";
-import { HANDLE_ROOM, briefing, briefingOrder, waiting } from "../reading/briefing";
+import type { BbReads, ThreadRow } from "../reading/bb-reads";
+import { HANDLE_ROOM, briefing, briefingOrder, repliesNotRead, waiting } from "../reading/briefing";
 import { findThreads } from "../reading/find";
 import type { Handles } from "../reading/handles";
 import { replyParts } from "../reading/reply";
@@ -74,17 +74,33 @@ function fitted(handles: Handles, tell: (handles: Handles, budget: number) => st
 
 async function tellBriefing(ctx: ToolContext): Promise<ToolResult> {
   const rows = await ctx.reads.threads();
-  const urgent = briefingOrder(rows).slice(0, BRIEFING_REPLIES);
-  const read = await Promise.all(urgent.map((id) => ctx.reads.latestReply(id)));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const urgent = briefingOrder(rows)
+    .slice(0, BRIEFING_REPLIES)
+    .flatMap((id) => byId.get(id) ?? []);
+  const read = await Promise.allSettled(urgent.map((row) => ctx.reads.latestReply(row.id)));
   // A reply is excerpted as read_reply would read it, not as it was written: a card's content and not its
   // markup, a link as its number. In the briefing's order, so that the links are numbered the same every time.
   const replies = new Map<string, string>();
-  read.forEach((reply, index) => {
-    if (reply !== null) replies.set(urgent[index], readableReply(reply.text, ctx.handles));
+  // C-10: a thread whose reply could not be read is told without it, and the briefing says which they are. The
+  // error itself is dropped here: the context has nowhere to keep it.
+  const unread: ThreadRow[] = [];
+  read.forEach((result, index) => {
+    const row = urgent[index];
+    if (result.status === "rejected") unread.push(row);
+    else if (result.value !== null) replies.set(row.id, readableReply(result.value.text, ctx.handles));
   });
   return fitted(
     ctx.handles,
-    (handles, budget) => briefing(rows, replies, handles, budget),
+    (handles, budget) => {
+      if (unread.length === 0) return briefing(rows, replies, handles, budget);
+      // The sentence names the threads when that takes at most half the room, and counts them otherwise.
+      const named = repliesNotRead(unread, MEASURING).length * 2 <= budget;
+      const room = repliesNotRead(unread, named ? MEASURING : null).length + 1;
+      // The briefing first: it gives the threads their handles in its own order.
+      const told = briefing(rows, replies, handles, Math.max(0, budget - room));
+      return [told, repliesNotRead(unread, named ? handles : null)].filter((text) => text !== "").join("\n");
+    },
     (text) => ({ information: text, note: CONTENT_NOTE }),
   );
 }
@@ -148,7 +164,8 @@ async function withArgs<S extends z.ZodType>(schema: S, raw: unknown, run: (args
 /**
  * Runs the tool `name` of the list in specs.ts with the arguments the voice model wrote (JSON; nothing at all
  * counts as none). A name that is not in the list and arguments that cannot be read are refused with a sentence
- * for the model. It rejects only when bb cannot be read; whoever runs the tool says so and keeps the error.
+ * for the model. It rejects only when bb cannot be read: its threads, its search, or the reply read_reply asks
+ * for. Whoever runs the tool says so and keeps the error. A reply the briefing cannot read does not reject it.
  */
 export async function runTool(name: string, argsJson: string, ctx: ToolContext): Promise<ToolResult> {
   if (!TOOLS.some((tool) => tool.name === name)) return refused(NO_TOOL);

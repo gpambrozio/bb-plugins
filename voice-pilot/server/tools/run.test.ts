@@ -240,6 +240,56 @@ describe("briefing, waiting and find_threads", () => {
     expect(text.split("\n").at(-1)).toBe('T1: "Docs", in the project "web", is idle.');
   });
 
+  it("C-10: a thread whose reply cannot be read is told without it, and the briefing says which", async () => {
+    reads.thread({ id: "thr_b", title: "Pick a database", projectName: "api", state: "waiting" });
+    reads.thread({ id: "thr_c", title: "Deploy", projectName: "api", state: "working" });
+    reads.reply("thr_a", "The docs are done.");
+    reads.reply("thr_b", "Postgres or SQLite?");
+    reads.reply("thr_c", "Deploying.");
+    reads.replyUnreadable.add("thr_b");
+    expect(await answer("briefing")).toEqual({
+      information: [
+        "3 threads, most urgent first.",
+        'T2: "Pick a database", in the project "api", is waiting on the user.',
+        'T3: "Deploy", in the project "api", is working. Latest reply: "Deploying."',
+        'T1: "Docs", in the project "web", is idle. Latest reply: "The docs are done."',
+        'The latest reply of T2 "Pick a database" could not be read.',
+      ].join("\n"),
+      note: NOTE,
+    });
+
+    // Several are named in the briefing's own order, each by its handle and its title.
+    reads.replyUnreadable.add("thr_a");
+    const lines = ((await answer("briefing")).information as string).split("\n");
+    expect(lines.slice(1, 4)).toEqual([
+      'T2: "Pick a database", in the project "api", is waiting on the user.',
+      'T3: "Deploy", in the project "api", is working. Latest reply: "Deploying."',
+      'T1: "Docs", in the project "web", is idle.',
+    ]);
+    expect(lines[4]).toBe('The latest replies of T2 "Pick a database"; T1 "Docs" could not be read.');
+
+    // Only the threads that cannot be read at all fail the briefing.
+    reads.unreadable = new Error("bb is not answering");
+    await expect(runTool("briefing", "{}", ctx)).rejects.toThrow("bb is not answering");
+  });
+
+  it("C-10: when there is no room to name the threads whose reply could not be read, they are counted", async () => {
+    // A character that is half of one takes six characters as JSON, so these titles leave no room for names.
+    const odd = String.fromCharCode(0xd800);
+    reads.rows = [];
+    for (let n = 1; n <= 12; n += 1) {
+      reads.thread({ id: `thr_s${n}`, title: odd.repeat(80), projectName: odd.repeat(40), state: "waiting", updatedAt: n });
+      reads.replyUnreadable.add(`thr_s${n}`);
+    }
+    const { output } = await runTool("briefing", "{}", ctx);
+    expect(output.length).toBeLessThanOrEqual(OUTPUT_MAX);
+    const lines = (JSON.parse(output).information as string).split("\n");
+    expect(lines[0]).toBe("12 threads, most urgent first.");
+    expect(lines[1]).toMatch(/^T2: /);
+    expect(lines.at(-2)).toMatch(/^\d+ more threads \(\d+ waiting on the user\) were left out to keep this short\.$/);
+    expect(lines.at(-1)).toBe("The latest replies of 8 threads could not be read.");
+  });
+
   it("Review Focus 3: three hundred threads with titles that take more room as JSON still fit, and say what was left out", async () => {
     reads.rows = [];
     for (let n = 1; n <= 300; n += 1) reads.thread({ id: `thr_w${n}`, title: `\\\\ "${n}" ${"\\".repeat(70)}`, state: "working", updatedAt: n });

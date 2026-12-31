@@ -165,6 +165,15 @@ function leftOut(replies: boolean, untold: number[]): string | null {
   return `${parts.join(" and ")} ${oneThread ? "was" : "were"} left out to keep this short.`;
 }
 
+/**
+ * C-10: the sentence for the threads whose latest reply could not be read, each by its handle and title. With
+ * no `handles` they are only counted, for when there is no room to name them.
+ */
+export function repliesNotRead(rows: ThreadRow[], handles: Handles | null): string {
+  const which = handles === null ? counted(rows.length, "thread", "threads") : rows.map((row) => `${handles.thread(row.id)} ${quotedTitle(row)}`).join("; ");
+  return `The latest ${rows.length === 1 ? "reply" : "replies"} of ${which} could not be read.`;
+}
+
 /** A handle as long as any real one, for measuring a line before a thread is given its handle. */
 export const HANDLE_ROOM = "T000000";
 

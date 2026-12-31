@@ -37,6 +37,7 @@ export const TOOLS: ToolSpec[] = [
       "It gives every thread, most urgent first: its handle (T1, T2 and so on), title, project, what it is doing, and its sub-threads that need someone.",
       "Only the most urgent threads come with the beginning of their latest reply; read_reply gives any thread's reply in full.",
       "When there are too many threads to tell, the last line says what was left out: tell the user that too.",
+      "When a thread's latest reply could not be read, a line at the end says which: tell the user that as well.",
       INFORMATION,
     ].join(" "),
     parameters: NoArgs,
