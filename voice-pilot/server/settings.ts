@@ -18,7 +18,7 @@ export const SETTINGS = {
     type: "select",
     label: "Connection",
     description:
-      "How calls reach the voice service. Auto uses the OpenAI API key when one is set, else the ChatGPT subscription through the codex-realtime plugin, which must list voice-pilot among the plugins that may use the sign-in.",
+      "How Voice Pilot reaches the voice service. Auto uses the OpenAI API key when one is set, else the ChatGPT subscription through the codex-realtime plugin, which must list voice-pilot among the plugins that may use the sign-in. Either way, your voice and the replies pass through this bb's server, and through bb Connect when you use bb remotely.",
     options: [...CONNECTIONS],
     experimental_optionLabels: { auto: "Auto", "api-key": "OpenAI API key", chatgpt: "ChatGPT subscription (codex-realtime)" },
     default: "auto",
