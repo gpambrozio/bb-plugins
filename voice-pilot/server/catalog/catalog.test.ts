@@ -25,6 +25,13 @@ describe("the catalog", () => {
     for (const entry of CATALOG) expect(entry.name.length * entry.description.length).toBeGreaterThan(0);
   });
 
+  // M-13: the voice model may repeat these to the user. bb turns a queued message into a steer when the turn only
+  // waits on background work, and a stop ends more than a turn: the thread's background tasks too.
+  it("says of a send and of a stop no more than bb does", () => {
+    expect(entryOf("send")?.description).toBe("Sends a message to a thread's agent. It waits for a running turn to end where bb lets it.");
+    expect(entryOf("stop")?.description).toBe("Stops the thread's work.");
+  });
+
   it("ACT-5: nothing at run time changes an entry: its kind and what it needs are fixed", () => {
     const entry = CATALOG[0] as { kind: string; needs: { thread: boolean } };
     expect(() => {

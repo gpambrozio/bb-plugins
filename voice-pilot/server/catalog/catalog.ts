@@ -19,9 +19,9 @@ function entry(id: ActionId, name: string, description: string, needs: CatalogEn
 const ON_THREAD = { thread: true, project: false, text: "none" } as const;
 
 export const CATALOG: readonly CatalogEntry[] = Object.freeze([
-  entry("send", "Send a message", "Sends a message to a thread's agent. It never cuts into a running turn: it waits for the turn to end.", { ...ON_THREAD, text: "message" }, "send"),
+  entry("send", "Send a message", "Sends a message to a thread's agent. It waits for a running turn to end where bb lets it.", { ...ON_THREAD, text: "message" }, "send"),
   entry("start", "Start a thread", "Starts a new thread in a project, with the project's defaults and the request as its first message.", { thread: false, project: true, text: "request" }, "start"),
-  entry("stop", "Stop a thread", "Ends a thread's running turn.", { ...ON_THREAD }, "stop"),
+  entry("stop", "Stop a thread", "Stops the thread's work.", { ...ON_THREAD }, "stop"),
   entry("rename", "Rename a thread", "Gives a thread a new title.", { ...ON_THREAD, text: "title" }, "rename"),
   entry("pin", "Pin a thread", "Pins a thread to the top of the list.", { ...ON_THREAD }, "pin"),
   entry("unpin", "Unpin a thread", "Takes a thread's pin away.", { ...ON_THREAD }, "unpin"),
