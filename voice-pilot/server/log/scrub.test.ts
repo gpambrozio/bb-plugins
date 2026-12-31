@@ -86,7 +86,8 @@ describe("scrubbing a text for the log (D-3)", () => {
   });
 
   // The server scrubs in its own process, and a text may be anyone's: the time must grow in step with the length.
-  // Before names had a limit, six thousand characters of "x-a-token-" took half a minute.
+  // Before names had a limit, six thousand characters of "x-a-token-" took half a minute. The time compared is the
+  // processor's (`growth`); the timeout is by the clock, and long, because a busy machine makes the test wait.
   it.each<[string]>([
     ["x-a-token-"],
     ["a-"],
@@ -100,8 +101,12 @@ describe("scrubbing a text for the log (D-3)", () => {
     ['password: "x '],
     ["eyJaaaaaaaaaaa."],
     ["Cookie: a\n"],
-  ])("takes time in step with the length of a text made of %j", (unit) => {
-    const { took, most } = growth((length) => scrubText(unit.repeat(Math.ceil(length / unit.length))));
-    expect(took).toBeLessThanOrEqual(most);
-  });
+  ])(
+    "takes time in step with the length of a text made of %j",
+    (unit) => {
+      const { took, most } = growth((length) => scrubText(unit.repeat(Math.ceil(length / unit.length))));
+      expect(took).toBeLessThanOrEqual(most);
+    },
+    300_000,
+  );
 });
