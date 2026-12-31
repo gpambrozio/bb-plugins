@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { ALIVE_TIMEOUT_MS, initial } from "../core/step";
+import { ALIVE_TIMEOUT_MS, initial, nextWake, step } from "../core/step";
 import type { ServiceEvent } from "../core/types";
 import { FakeClock, settle } from "../testing/fakes";
 import type { ToolResult } from "../tools/run";
 import type { EndReason, LogKind, Signal } from "../../shared/protocol";
-import { GREETING_TIMEOUT_MS, Runner, type Shell, TOOL_TIMEOUT_MS } from "./runner";
+import { type Core, GREETING_TIMEOUT_MS, Runner, type Shell, TOOL_TIMEOUT_MS } from "./runner";
 
 /** A promise a test settles by hand. */
 function deferred<T>() {
@@ -308,5 +308,72 @@ describe("the runner", () => {
     shell.onSend = () => undefined;
     runner.push({ type: "intent", seq: 1, action: "end" });
     expect(shell.endings).toHaveLength(1);
+  });
+});
+
+describe("a core that throws", () => {
+  const ENDING = ["hangup", "log session: Voice ended", "view ended", "ended the plugin stopped"];
+
+  it("ends the session at a tick that throws, once, and leaves no timer to try it again", async () => {
+    // A clock of its own: the runner every test is given keeps a timer too.
+    const own = new FakeClock();
+    const broken = new RecordingShell();
+    const core: Core = {
+      step: () => {
+        throw new Error("the core is broken");
+      },
+      nextWake,
+    };
+    const startedAt = own.now();
+    const failing = new Runner(initial({ sessionId: "s3", holderId: "w1", client: "desktop", at: startedAt, style: "Plainly." }), own, broken, core);
+    expect(own.waiting).toBe(1);
+    // The session's first deadline: the tick is stepped, and the core throws.
+    await own.advance(ALIVE_TIMEOUT_MS);
+    expect(broken.asked).toEqual(["log error: Voice Pilot failed at something it had to do", ...ENDING]);
+    expect(broken.logged[0]).toEqual({ at: startedAt + ALIVE_TIMEOUT_MS, kind: "error", title: "Voice Pilot failed at something it had to do", text: "the core is broken" });
+    expect(broken.logged[1]).toMatchObject({ kind: "session", title: "Voice ended", text: "the plugin stopped" });
+    const phase = { kind: "ended", reason: "the plugin stopped" };
+    expect(failing.state.phase).toEqual(phase);
+    expect(broken.signals).toEqual([{ kind: "view", view: { sessionId: "s3", holderId: "w1", phase, startedAt } }]);
+    expect(broken.endings).toEqual([{ reason: "the plugin stopped", at: startedAt + ALIVE_TIMEOUT_MS }]);
+    expect(own.waiting).toBe(0);
+    // It is over: the core is not asked again, whatever arrives and however long it is waited.
+    failing.push({ type: "alive" });
+    failing.push({ type: "intent", seq: 1, action: "end" });
+    await own.advance(ALIVE_TIMEOUT_MS * 2);
+    expect(broken.asked).toHaveLength(1 + ENDING.length);
+    expect(own.waiting).toBe(0);
+  });
+
+  it("ends a live session at the one event that throws, with its tools' time limits, and drops what was queued behind it", async () => {
+    const own = new FakeClock();
+    const broken = new RecordingShell();
+    const core: Core = {
+      step: (state, event) => {
+        if (event.type === "service" && event.event.type === "error") throw new Error("this event breaks the core");
+        return step(state, event);
+      },
+      nextWake,
+    };
+    runner = new Runner(initial({ sessionId: "s4", holderId: "w1", client: "desktop", at: own.now(), style: "Plainly." }), own, broken, core);
+    shell = broken;
+    await askedSomething();
+    callTool("call_1", "briefing");
+    // The tool's time limit, and the session's next deadline.
+    expect(own.waiting).toBe(2);
+    const asked = broken.asked.length;
+    // The event that throws arrives with another behind it, from inside the shell's work for the first.
+    broken.log = (entry) => {
+      RecordingShell.prototype.log.call(broken, entry);
+      if (entry.kind === "error") runner.push({ type: "intent", seq: 1, action: "mute" });
+    };
+    runner.push(svc("error", { error: { message: "odd" } }));
+    expect(broken.asked.slice(asked)).toEqual(["log error: Voice Pilot failed at something it had to do", ...ENDING]);
+    expect(runner.state.phase).toEqual({ kind: "ended", reason: "the plugin stopped" });
+    expect(own.waiting).toBe(0);
+    // The tool answers after all: nobody is told.
+    broken.tools[0].answer.resolve({ output: "{}", control: null });
+    await settle();
+    expect(broken.asked).toHaveLength(asked + 1 + ENDING.length);
   });
 });

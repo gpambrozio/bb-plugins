@@ -110,8 +110,11 @@ function published(state: State): Effect {
   return { type: "window.signal", signal: { kind: "view", view: { sessionId, holderId, phase, startedAt } } };
 }
 
-/** Every ending goes through here: the call is hung up, the reason is logged, and the ended view is published last. */
-function end(state: State, reason: EndReason): Out {
+/**
+ * Every ending goes through here: the call is hung up, the reason is logged, and the ended view is published last.
+ * The runner ends a session through it too, when `step` threw and cannot be asked.
+ */
+export function end(state: State, reason: EndReason): Out {
   const ended: State = { ...state, phase: { kind: "ended", reason }, connected: false };
   const logged: Effect = { type: "log", kind: "session", title: "Voice ended", text: reason };
   return { state: ended, effects: [{ type: "call.hangup" }, logged, published(ended)] };

@@ -8,9 +8,11 @@
 // plain sentence, and facts that cannot be read, or come too late, are no facts.
 //
 // `push` never throws: it is called from sockets, timers and promises, where a throw would be the bb server's.
+// A shell that fails at one thing is noted in the log and the rest is still done; a core that throws ends the
+// session, once, since nothing says it would not throw again at every tick.
 import type { EndReason, LogKind, Signal } from "../../shared/protocol";
-import { nextWake, step } from "../core/step";
-import type { Effect, Event, State } from "../core/types";
+import { end, nextWake, step } from "../core/step";
+import type { Effect, Event, Out, State } from "../core/types";
 import type { Clock } from "../service/ports";
 import type { ToolResult } from "../tools/run";
 
@@ -49,6 +51,12 @@ export interface Shell {
   ended(reason: EndReason, at: number): void;
 }
 
+/** The session core as the runner uses it. bb gets the real one; a test hands in one that fails. */
+export interface Core {
+  step(state: State, event: Event): Out;
+  nextWake(state: State): number | null;
+}
+
 /** Something that happened, before it has its time: the runner gives it the time it arrived at. */
 export type Happening = Event extends infer E ? (E extends Event ? Omit<E, "at"> : never) : never;
 
@@ -70,6 +78,7 @@ export class Runner {
     state: State,
     private readonly clock: Clock,
     private readonly shell: Shell,
+    private readonly core: Core = { step, nextWake },
   ) {
     this.current = state;
     this.setWake();
@@ -94,16 +103,20 @@ export class Runner {
   }
 
   private take(event: Event): void {
-    let effects: Effect[];
+    // An ended session is over for good. The core would say so itself, and a core that threw is not asked again.
+    if (this.over) return;
+    let out: Out;
     try {
-      const out = step(this.current, event);
-      this.current = out.state;
-      effects = out.effects;
+      out = this.core.step(this.current, event);
     } catch (error) {
-      // The session stays as it was before the event.
+      // What the core would have made of the event is not known, and neither is whether it throws at the next
+      // one: a tick that throws leaves its deadline in the past, to be tried again every few milliseconds for
+      // as long as the session lasts. So the session ends here, as it does when the plugin stops.
       this.failed(error, event.at);
-      return;
+      out = end(this.current, "the plugin stopped");
     }
+    this.current = out.state;
+    const { effects } = out;
     for (const effect of effects) this.attempt(() => this.run(effect, event.at), event.at);
     if (this.current.phase.kind !== "ended" || this.over) return;
     this.over = true;
@@ -206,7 +219,7 @@ export class Runner {
 
   /** Keeps the one timer at the session's next deadline, and sets it again only when the deadline moved. */
   private setWake(): void {
-    const at = nextWake(this.current);
+    const at = this.core.nextWake(this.current);
     if (this.wake !== null && this.wake.at === at) return;
     if (this.wake !== null) this.clock.clearTimeout(this.wake.handle);
     if (at === null) {
