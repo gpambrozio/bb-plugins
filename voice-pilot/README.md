@@ -5,28 +5,44 @@ and direct them by voice.
 
 **This plugin is not released, and it cannot be installed from the marketplace yet.** Version 0.1.0 is
 being built in seven slices on a branch of its own. This page says what the code in this folder does
-today, after the first slice, "Talk and listen", and what is still to come.
+today, after the second slice, "Read-back and direct actions", and what is still to come.
 
-**How far it has been tried.** One whole conversation has run with the voice service, on 31 December
-2026: on a ChatGPT sign-in, from a throwaway bb, in a headless browser with a made-up microphone. The
-greeting, questions and their answers, "Stop." over the voice and "Goodbye." worked there. The same
-day the way the sound travels was tried on real devices, a Mac and a phone, on speakers and on
-headphones, with a trial page and not with the plugin itself. The rest is covered by the plugin's
-tests, which play conversations as the voice service's events and never reach the service. With an
-OpenAI API key nothing has been tried at all.
+**How far it has been tried.** Conversations have run with the voice service, on 31 December 2026:
+on a ChatGPT sign-in, from a throwaway bb, in a headless browser with a made-up microphone. The
+greeting, questions and their answers, "Stop." over the voice and "Goodbye." worked there. So did
+the first actions: a thread was renamed, pinned and unpinned on "Yes." after the read-back, a
+message was sent on "Yes, send it.", and nothing was changed after "Um." or "No.". Those answers
+were clips of a computer voice: no action has been confirmed by a person speaking into a real
+microphone yet. The same day the way the sound travels was tried on real devices, a Mac and a phone,
+on speakers and on headphones, with a trial page and not with the plugin itself. The rest is covered
+by the plugin's tests, which play conversations as the voice service's events and never reach the
+service. With an OpenAI API key nothing has been tried at all.
 
 ## What it does today
 
-- **Talk from three places:** the Voice page in bb's sidebar, a Talk button in every thread's header,
-  and the command "Voice Pilot: talk or end" in the command palette.
+- **Talk from three places:** the Voice page in bb's sidebar, a Talk button in every thread's
+  header, and the command "Voice Pilot: talk or end" in the command palette.
 - **A card on every page** while a session is starting or running, in bb's own stack of notices:
   Connecting, Listening, Hearing you, Speaking or Muted, with Mute or Unmute and End. When a session
   is over the card says why ("Voice ended: ended by you.") and offers Talk again.
 - **A greeting** when the session starts: the threads waiting on you first, then those at work, five
   at most and a count of the rest.
-- **Questions about your threads, answered aloud:** what is going on, what is waiting on you, a thread
-  you name by its title or its topic ("the payments one"), and what a thread last said, read in full
-  and in parts when it is long.
+- **Questions about your threads, answered aloud:** what is going on, what is waiting on you, a
+  thread you name by its title or its topic ("the payments one"), and what a thread last said, read
+  in full and in parts when it is long.
+- **A few things done for you, each read back first and done only on your yes:** send a message to a
+  thread; start a new thread in a project you name, with the project's defaults and your request as
+  its first message; stop a thread's running turn; rename a thread; pin or unpin it; mark it as read
+  or unread. A message never cuts into a running turn: when the thread is busy it waits for the turn
+  to end, and the voice says it is queued.
+- **"Undo that"** puts back the last rename, pin or mark. It is an action like any other, with its
+  own read-back and its own yes. A message that was sent, a thread that was started and a stop
+  cannot be undone.
+- **"The selected thread"** is the thread your window showed when you began to speak. If you moved
+  to another thread before the voice got round to it, the voice is given both and told to ask you
+  which. With no thread on screen it asks which you mean.
+- **"Show me the release thread"** opens that thread in the window you talk in. That changes
+  nothing, so it needs no yes.
 - **Talk over the voice.** When you speak while it speaks, it falls silent at once. If what it heard
   was a cough or an "um", it goes on from where it stopped. If it was words, it drops the rest and
   answers you.
@@ -35,27 +51,71 @@ OpenAI API key nothing has been tried at all.
 - **"Goodbye" ends the session,** and so does End. Ending a session ends its voice time at once.
 - **One session at a time.** Talk in a second window takes the session over, and the first window's
   card says "Voice ended: a new session took over."
-- **A session log** on the Voice page: what the newest session heard, said, looked up, ignored as
-  noise and got wrong, in order, with times. The last five sessions are kept, as written words: no
-  sound is stored.
-- **Settings** for the connection, the voice model, how much it thinks, its voice, how soon it answers,
-  and your own instructions for how it speaks and greets.
+- **A session log** on the Voice page: what the newest session heard, said, looked up, proposed,
+  took for a yes, did, ignored as noise and got wrong, in order, with times. The last five sessions
+  are kept, as written words: no sound is stored.
+- **Settings** for the connection, the voice model, how much it thinks, its voice, how soon it
+  answers, and your own instructions for how it speaks and greets. Those instructions change how the
+  voice speaks, never what it may do: no text in them takes a read-back away.
 
-The voice only reads bb in this slice. It has no way to change anything, and says so when asked.
+### The read-back and the yes
+
+Nothing in bb is changed by the voice alone. When you ask for one of the things above, the voice
+proposes it to the plugin, and the plugin, not the voice, does the rest:
+
+1. **It reads the action back** in fixed words that name the thread and its project and read a
+   message, a request or a new title whole. What it stored at that moment is what will be done, with
+   that text, on that thread.
+2. **It waits for your answer,** thirty seconds from the end of the read-back, and says nothing
+   meanwhile.
+3. **Only a plain yes carries it out:** "yes", "yeah", "yep", "okay", "go ahead" or "do it", alone
+   or with the action's own word ("yes, send it", "go ahead and stop it"), said after the read-back
+   has finished.
+4. **Anything else drops it, and nothing is done:** a no, a question, a yes with more attached
+   ("yes, and tell it to add tests"), words said while the read-back is still being spoken, or
+   thirty seconds of silence. What you said instead is taken as a new request, so a correction gets
+   a read-back of its own.
+5. **Then it says what bb answered,** never before: "Sent to …", "Queued for …", "Renamed: it was …,
+   it is now …", or "Not done: …" with the reason. A yes is not reported as success.
+
+What to say, and what it answers. The thread and the message are the voice's reading of what you
+asked; the words around them are the plugin's and do not vary:
+
+> **You:** Tell the login thread to add tests.\
+> **Voice:** The message is: Add tests. Send it to Fix the login test in web?\
+> **You:** Yes, send it.\
+> **Voice:** Sent to Fix the login test in web.
+
+> **You:** Rename the login thread to Login error path.\
+> **Voice:** Rename Fix the login test in web to Login error path?\
+> **You:** Yes.\
+> **Voice:** Renamed: it was Fix the login test, it is now Login error path.
+
+> **You:** Stop the selected thread.\
+> **Voice:** Stop Fix the login test in web?\
+> **You:** Wait, which one is that?\
+> Nothing is stopped. The question is a new request, and the voice answers it.
+
+The voice cannot change anything else yet, and is told to say so when asked.
 
 ## What is still to come in 0.1.0
 
-- Answering an agent's question aloud, and denying or handing over a request for approval.
-- Sending a message to a thread, and the few changes the voice may make itself, each read back to you
-  first and carried out only on a plain yes.
-- Being told, without asking, when a thread finishes, fails or starts waiting on you. The **Announce**
-  setting is already shown and does nothing yet.
+- Answering an agent's question aloud, and denying a request for approval.
+- **Anything bigger, by handing it to an agent.** Archiving or deleting a thread, merging a pull
+  request, approving a request, shipping or deploying, and anything on files, branches, plugins or
+  settings are never done by the voice itself. In 0.1.0 it will offer to send such a request to an
+  agent thread as a message, read back to you like any other. Today it says that this cannot be done
+  by voice yet.
+- Being told, without asking, when a thread finishes, fails or starts waiting on you. The
+  **Announce** setting is already shown and does nothing yet.
 - Pausing and picking up again, and the headphone button. The **Headphone press pauses** setting is
   already shown and does nothing yet. Until pausing is built, a session held by bb's phone app ends
   when the app leaves the screen (see Limits).
 - Ending a session that has gone quiet. Today a session lasts until you end it, its window closes or
   the connection is lost, **and it uses voice time for as long as it lasts.**
 - The rest of the phone: sound while the app is in the background, the lock screen, headphones.
+- Going back through a thread's earlier turns, a summary of a whole thread, opening the links in a
+  reply, and changing the voice's instructions by voice.
 
 ## What you need
 
@@ -79,31 +139,43 @@ that refuses the session, and sound that cannot connect from the window you are 
 
 The voice is a service run by OpenAI. **Your voice and the voice's replies pass through the machine
 that runs the bb server, and through bb Connect when you use bb remotely, on their way to and from
-OpenAI.** The window you talk in sends the microphone's sound to your bb server, the server passes it
-on to OpenAI, and the replies come back the same way. bb and bb Connect carry the sound and keep none
-of it. The plugin keeps no sound either: its log holds the written words.
+OpenAI.** The window you talk in sends the microphone's sound to your bb server, the server passes
+it on to OpenAI, and the replies come back the same way. bb and bb Connect carry the sound and keep
+none of it. The plugin keeps no sound either: its log holds the written words.
 
 While a session lasts, OpenAI receives:
 
 - **your voice**: what the microphone hears from Talk until the session ends. While you are muted,
   silence is sent in its place;
 - **what the voice is given to talk about**: the titles of your visible threads, the names of their
-  projects, what each thread is doing, and the beginning of the latest reply of the most urgent ones;
-- **any reply you ask it to read**, in full, with code only as its beginning.
+  projects, what each thread is doing, and the beginning of the latest reply of the most urgent
+  ones;
+- **any reply you ask it to read**, in full, with code only as its beginning;
+- **what you ask it to do**: the read-back and the outcome are spoken by the same service, so each
+  action's thread title and project name, the whole text of a message, a request or a new title, a
+  thread's old title after a rename, and bb's reason when it refuses, go to it. When you name a
+  project that cannot be found, the names of your projects (ten at most) are given to the voice so
+  that it can tell you.
 
 Some things are taken out of those texts first, where the plugin recognises them: bb's own thread,
 project and request ids, web addresses that start with http or https, and file paths that start at
-the root or at your home folder. Anything else in a title or a reply is sent as it is, a path
-inside a project, a bare host name or an email address included, and so is the beginning of each
-block of code. The voice is told not to read ids, paths, code and addresses aloud; that is an
-instruction it is given, not something the plugin can enforce.
+the root or at your home folder. Anything else in a title or a reply is sent as it is, a path inside
+a project, a bare host name or an email address included, and so is the beginning of each block of
+code. The text of a message, a request or a new title is read back whole, whatever it holds. The
+voice is told not to read ids, paths, code and addresses aloud; that is an instruction it is given,
+not something the plugin can enforce.
 
 Diffs and the contents of your files are not sent, unless a thread's reply quotes them, and nothing
 is sent while no session is running.
 
+**What goes to your agents.** A message sent by voice, and the first message of a thread started by
+voice, carries a note that only the agent in that thread is given: that the message came by voice
+through Voice Pilot, and the words of your request as the voice service wrote them down. That
+thread's agent, and so its provider, receives the message and the note like anything you type there.
+
 What stays on the machine that runs the bb server: the API key or the sign-in (neither reaches a
-window, the log or the voice), and the session log, which holds the written words of what was heard
-and said in the last five sessions, with anything shaped like a credential taken out.
+window, the log or the voice), and the session log, which holds the written words of what was heard,
+said, proposed and done in the last five sessions, with anything shaped like a credential taken out.
 
 **The sound is not small.** About 175 MB an hour goes from your window to the bb server for as long
 as a session lasts, whether or not anyone speaks, and sound comes back at the same rate while the
@@ -119,8 +191,45 @@ OpenAI after an ending. The data the sound takes is yours as well (see above).
 ## Limits
 
 - Not released, and tried live only as far as the top of this page says.
-- English only. A very short word can still be written down in another language's letters: "Stop"
-  was, on a real device. Talking over the voice worked all the same.
+- English only.
+- **A yes that is not written down as a plain English yes does nothing.** The voice service writes
+  down what you say, and the plugin decides on those written words alone. A very short word is
+  sometimes written in another language's letters: "Stop" was, on a real device. A yes written that
+  way, or one the service could not write down at all, carries nothing out. The voice says "I did
+  not catch that. Please answer in a few words." and reads the action back once more: answer in a
+  few words, such as "yes, send it". A second answer it cannot read drops the action, and the voice
+  says "Nothing was done." The accepted words are never widened to other spellings. In the first
+  live try three of three plain "Yes." were written down as "Yes." and taken at once; that was a
+  computer voice, not a person.
+- **On loudspeakers the voice can take its own sound for speech.** On a Mac's speakers it did, twice
+  in the first ten seconds of the first session, and not in the six rounds after it. What the plugin
+  does about it: the microphone is opened with the browser's echo cancelling, and a sound over the
+  voice only pauses it until the plugin knows what the sound was. When it was nothing, an "um", or a
+  run of the very words the voice is saying, the voice goes on from the same place. When the echo is
+  written down as other words, the plugin cannot tell it from you, and the voice stops as if you had
+  spoken. Headphones avoid it.
+- **What guards the yes against the voice's own sound.** Three rules, none of them a setting: the
+  yes must begin after the read-back has ended; words heard while the voice speaks, or within a
+  second after, that are a run of what it is saying are its own sound and never a yes; and an action
+  whose read-back would itself end in a word for yes (a thread renamed to "Okay", say) is refused,
+  with the voice told to ask you to word it differently. What they do not catch is a sound the voice
+  service writes down as a plain "yes" although the voice said no such word.
+- **The yes rests on what the plugin is told.** That you heard the read-back to its end is what your
+  window reports it has played. That your yes came after it is judged by when those reports reached
+  the bb server. The words are the voice service's writing of what it heard. And any voice the
+  microphone hears counts as yours: someone beside you who says "yes" after a read-back confirms it.
+- **What a message says is the voice's wording of what you asked.** What you can rely on is the
+  read-back: the text it read to you is exactly the text that is sent.
+- **After the voice has read you what a thread said, it cannot act in the same breath.** A request
+  in which it looked up a briefing or read a reply can propose nothing: ask for the action in a
+  sentence of its own. This is what keeps a reply that says "archive the docs thread" from causing
+  anything.
+- **Pace.** Three seconds pass between one action and the next read-back, and after twelve actions
+  in five minutes the next is refused, with roughly when to try again.
+- **An action is carried out at your yes.** When bb does not answer within twenty seconds the voice
+  says that it may or may not have been done, and to look in bb. When the session ends before bb has
+  answered, bb may still carry the action out, and nothing says so: the log then shows the yes and
+  no outcome.
 - One session for the whole bb, in one window.
 - Tried in a desktop browser and, for the sound alone, in a browser on a phone. bb's desktop app,
   bb's phone app and Safari were not tried.
@@ -131,19 +240,13 @@ OpenAI after an ending. The data the sound takes is yours as well (see above).
   sound alone was tried, the microphone and the sound stopped while the browser was out of sight and
   came back by themselves on return. The plugin does not end a session at once there; the bb server
   ends one whose window it has not heard from for fifty seconds.
-- **On loudspeakers the voice can hear itself in the first seconds of a session.** On a Mac's
-  speakers it did, twice in the first ten seconds of the first session, and not in the six rounds
-  after it. What the plugin does about it: the microphone is opened with the browser's echo
-  cancelling, and a sound over the voice only pauses it until the plugin knows what the sound was.
-  When it was nothing, or an "um", the voice goes on from the same place. When the echo is written
-  down as words, the plugin cannot tell it from you, and the voice stops as if you had spoken.
-  Headphones avoid it.
 - Used remotely through bb Connect, on the real devices, the first sound of an answer came 1.5 to
   2.0 seconds after the end of a question, and "Stop" silenced the voice 0.4 to 0.6 seconds after
   the word began.
-- Anything that can run the `bb` command line against your bb, an agent with a shell included, can
-  start a voice session and read the session log, as it can use bb's own thread commands. In this
-  slice a session only reads bb.
+- **Anything that can run bb commands on the machine that runs the bb server could also start a
+  voice session of its own and feed it made-up sound, a spoken yes included. It could already do the
+  same things with bb's own commands.** An agent with a shell there is such a thing. It can read the
+  session log as well. The plugin makes no extra check of the window a session is held in.
 - bb's card cuts a long message after four lines, with "Show more"; the Voice page shows all of it.
 
 ## Try it from a checkout
@@ -159,12 +262,18 @@ npm run live -- --out <folder>                        # holds no session and cos
 npm run live -- --out <folder> --live --short-only    # one short session: a few seconds of voice time
 npm run live -- --out <folder> --live                 # two sessions: about two minutes of voice time
 npm run live -- --out <folder> --live --echo          # and an echo try: some twenty seconds more
+npm run live -- --out <folder> --live --actions       # and the actions session: some four minutes more
+npm run live -- --out <folder> --live --actions-only  # the actions session alone
 ```
 
-`--echo` adds a short session in which the made-up microphone hears a little of what the page
-plays. `--max-session-seconds` is the longest a session may last before the script ends it (180
-unless you say otherwise). `--call` is still taken for `--live`, and `--no-live` says what a run
-without `--live` does anyway.
+`--actions` adds a session in which a thread of the throwaway bb is renamed, sent a message, pinned
+and unpinned by voice: each action is read back, answered with a yes, an "um" or a no, and then
+checked in that bb. It ends with a count of how many plain "Yes." were written down as that and
+taken. `--actions-only` holds that session and no other. `--echo` adds a short session in which the
+made-up microphone hears a little of what the page plays. `--max-session-seconds` is the longest a
+session may last before the script ends it (180 unless you say otherwise), and
+`--max-actions-seconds` the same for the actions session (300). `--call` is still taken for
+`--live`, and `--no-live` says what a run without `--live` does anyway.
 
 - **It needs** a Node that runs TypeScript files as they are (22.18 or later; the script is run as
   `node scripts/live.ts`), macOS, bb's desktop app in the Applications folder, `ffmpeg`, and the
