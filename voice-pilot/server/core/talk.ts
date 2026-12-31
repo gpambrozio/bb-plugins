@@ -63,14 +63,15 @@ function replyOf(state: State, responseId: string | null): Reply | null {
   return Object.values(state.speech.byKey).find((reply) => reply.responseId === responseId) ?? null;
 }
 
-/** The user is talking: the newest stretch of speech the service heard begin has not been committed. */
+/** The user is talking: the service heard a stretch of speech begin, and neither heard it stop nor committed it. */
 function talking(state: State): boolean {
-  const { byId, order } = state.utterances;
-  for (let index = order.length - 1; index >= 0; index -= 1) {
-    const utterance = byId[order[index]];
-    if (utterance.startedAt !== null) return utterance.committedAt === null;
-  }
-  return false;
+  return state.talkingItemId !== null;
+}
+
+/** The stretch of speech `itemId` is over. Null stands for whichever stretch is being spoken. */
+function quiet(state: State, itemId: string | null): State {
+  if (state.talkingItemId === null) return state;
+  return itemId === null || itemId === state.talkingItemId ? { ...state, talkingItemId: null } : state;
 }
 
 /** SE-6: what a live session is doing. The user's voice wins over a reply still playing under it. */
@@ -109,15 +110,14 @@ function replyRequest(state: State, reply: WaitingReply): Record<string, unknown
 
 /**
  * Asks the service for the reply that waited longest, when it may be asked: no reply is active, the service
- * did not just refuse one, and a reply to the user is not started while the user is talking. A request whose
- * words are all in joins those waiting first. The key goes out twice: the service gives the metadata back
- * with the reply it creates, and the event id with a refusal.
+ * did not just refuse one, and the user is not talking, whatever the reply is for. A request whose words are
+ * all in joins those waiting first. The key goes out twice: the service gives the metadata back with the
+ * reply it creates, and the event id with a refusal.
  */
 export function startNextReply(state: State, at: number): Out {
   const ready = state.openRequest !== null && requestReady(state) ? queued({ ...state, openRequest: null }, "request", state.openRequest.id) : state;
   const [next, ...waitingReplies] = ready.waitingReplies;
-  if (next === undefined || ready.speech.activeKey !== null || ready.serviceBusy) return same(ready);
-  if (next.purpose === "request" && talking(ready)) return same(ready);
+  if (next === undefined || ready.speech.activeKey !== null || ready.serviceBusy || talking(ready)) return same(ready);
   const speech = asked(ready.speech, { ...next, askedAt: at });
   return { state: { ...ready, speech, waitingReplies }, effects: [send({ type: "response.create", event_id: next.key, response: replyRequest(ready, next) })] };
 }
@@ -171,11 +171,17 @@ export function onToolDone(state: State, done: Extract<Event, { type: "tool.done
   return { state: next, effects: [output] };
 }
 
-function onCommitted(state: State, itemId: string, at: number): Out {
+function onCommitted(before: State, itemId: string, at: number): Out {
+  // What was committed is no longer being spoken.
+  const state = quiet(before, itemId);
   const utterances = committed(state.utterances, itemId, at);
   const open = state.openRequest;
-  if (open === null) return same({ ...state, utterances, requestSeq: state.requestSeq + 1, openRequest: { id: state.requestSeq + 1, itemIds: [itemId] } });
-  return same({ ...state, utterances, openRequest: open.itemIds.includes(itemId) ? open : { ...open, itemIds: [...open.itemIds, itemId] } });
+  if (open === null) {
+    const requestSeq = state.requestSeq + 1;
+    return same({ ...state, utterances, requestSeq, openRequest: { id: requestSeq, itemIds: [itemId] } });
+  }
+  const openRequest = open.itemIds.includes(itemId) ? open : { ...open, itemIds: [...open.itemIds, itemId] };
+  return same({ ...state, utterances, openRequest });
 }
 
 function onWords(state: State, itemId: string, words: string): Out {
@@ -239,8 +245,12 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
   switch (event.type) {
     case "input_audio_buffer.speech_started": {
       const itemId = text(event.item_id);
-      return itemId === null ? unreadable(state, event, "item_id") : same({ ...state, utterances: speechStarted(state.utterances, itemId, at) });
+      if (itemId === null) return unreadable(state, event, "item_id");
+      return same({ ...state, utterances: speechStarted(state.utterances, itemId, at), talkingItemId: itemId });
     }
+    case "input_audio_buffer.speech_stopped":
+      // A stop that names no stretch ends the one being spoken: a hold that is never released silences the voice.
+      return same(quiet(state, text(event.item_id)));
     case "input_audio_buffer.committed": {
       const itemId = text(event.item_id);
       return itemId === null ? unreadable(state, event, "item_id") : onCommitted(state, itemId, at);

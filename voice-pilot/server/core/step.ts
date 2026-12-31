@@ -32,6 +32,7 @@ export function initial(a: { sessionId: string; holderId: string; client: Client
     lastAliveAt: a.at,
     greeting: "owed",
     greetingInstructions: null,
+    talkingItemId: null,
     utterances: noUtterances,
     speech: noSpeech,
     requestSeq: 0,

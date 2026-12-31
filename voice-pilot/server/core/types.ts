@@ -25,6 +25,11 @@ export interface State {
   greeting: "owed" | "asked" | "said";
   /** What the reply that greets is told, kept from when the facts arrived: the greeting may wait its turn, or be asked for twice. */
   greetingInstructions: string | null;
+  /**
+   * The audio item the user is speaking now: from when the service heard speech begin until it heard it stop,
+   * or the item was committed, whichever came first. Null when the user is not talking.
+   */
+  talkingItemId: string | null;
   utterances: Utterances;
   speech: Speech;
   requestSeq: number;

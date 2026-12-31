@@ -144,6 +144,20 @@ describe("the greeting", () => {
     expect(greeted.greeting).toBe("said");
   });
 
+  it("the greeting waits while the user is talking, until they stopped or what they said was committed", () => {
+    const talking = play(live, [
+      svc("input_audio_buffer.speech_started", { item_id: "i1" }),
+      { type: "greeting.facts", at: 2, facts: "FACTS" },
+    ]);
+    expect(creates(talking)).toHaveLength(0);
+    expect(talking.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["greeting"]);
+
+    const stopped = play(talking.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i1" })]);
+    expect(stopped.state.speech.byKey[keyOf(stopped)].purpose).toBe("greeting");
+    const committed = play(talking.state, [svc("input_audio_buffer.committed", { item_id: "i1" })]);
+    expect(committed.state.speech.byKey[keyOf(committed)].purpose).toBe("greeting");
+  });
+
   it("G-1: a user who speaks first cancels nothing: the greeting waits its turn and is then said", () => {
     const first = play(live, said("i1", "What is waiting on me?"));
     const key = keyOf(first);
@@ -233,6 +247,26 @@ describe("hearing the user", () => {
     ]);
     expect(sent(stopped, "conversation.item.delete")).toEqual([{ type: "conversation.item.delete", item_id: "i2" }]);
     expect(creates(stopped)).toHaveLength(1);
+  });
+
+  it("a stretch of speech that stopped and was never committed holds no reply back", () => {
+    const talking = play(greeted, [
+      svc("input_audio_buffer.committed", { item_id: "i1" }),
+      svc("input_audio_buffer.speech_started", { item_id: "i2" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i1", transcript: "What is going on?" }),
+    ]);
+    expect(creates(talking)).toHaveLength(0);
+    expect(talking.state.phase).toEqual({ kind: "live", muted: false, activity: "hearing-you" });
+    // The end of another stretch is not the end of this one.
+    const other = step(talking.state, svc("input_audio_buffer.speech_stopped", { item_id: "i1" }));
+    expect(other.state).toBe(talking.state);
+    expect(other.effects).toEqual([]);
+
+    const stopped = play(talking.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i2" })]);
+    expect(creates(stopped)).toHaveLength(1);
+    expect(stopped.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
+    // A stop that names no stretch ends the one being spoken: better a reply too early than none at all.
+    expect(creates(play(talking.state, [svc("input_audio_buffer.speech_stopped")]))).toHaveLength(1);
   });
 
   it("N-1: a sound written down before its commit arrived is still not answered", () => {
@@ -471,6 +505,18 @@ describe("tools", () => {
     const twice = step(answered.state, { type: "tool.done", at: 21, callId: "c1", output: '{"information":"x"}', control: null });
     expect(twice.state).toBe(answered.state);
     expect(twice.effects).toEqual([]);
+  });
+
+  it("the follow-up after a tool waits while the user is talking", () => {
+    const talking = play(called.state, [
+      svc("input_audio_buffer.speech_started", { item_id: "i2" }),
+      { type: "tool.done", at: 20, callId: "c1", output: "{}", control: null },
+    ]);
+    // The tool's answer goes into the conversation at once; only the voice waits.
+    expect(sent(talking, "conversation.item.create")).toHaveLength(1);
+    expect(creates(talking)).toHaveLength(0);
+    const stopped = play(talking.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i2" })]);
+    expect(stopped.state.speech.byKey[keyOf(stopped)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
   });
 
   it("a tool called from the follow-up belongs to the same request", () => {
@@ -730,7 +776,7 @@ describe("what the service sends that the core cannot use", () => {
   });
 
   it("an event the core does not read leaves the session as it is", () => {
-    for (const type of ["session.updated", "response.output_audio.delta", "input_audio_buffer.speech_stopped", "conversation.item.added"]) {
+    for (const type of ["session.updated", "response.output_audio.delta", "conversation.item.added"]) {
       const out = step(asked.state, svc(type, { response_id: "r1", item_id: "i1" }));
       expect(out.state, type).toBe(asked.state);
       expect(out.effects, type).toEqual([]);

@@ -39,6 +39,7 @@ describe("a new session", () => {
       lastAliveAt: 0,
       greeting: "owed",
       greetingInstructions: null,
+      talkingItemId: null,
       utterances: noUtterances,
       speech: noSpeech,
       requestSeq: 0,
