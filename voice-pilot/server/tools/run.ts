@@ -58,17 +58,20 @@ const MEASURING: Handles = { thread: () => HANDLE_ROOM, threadId: () => null, li
 /**
  * The answer `wrap` makes of the text `tell` gives, at a budget that keeps the answer within OUTPUT_MAX. A text
  * is longer as JSON, where a quote and a line end take two characters, and by how much is known only once it
- * is written. So it is written first with handles that keep nothing, at a budget that shrinks by as much as
- * the answer was too long, in proportion, and then once more with the session's: a thread that did not fit gets
- * no handle.
+ * is written. So it is written first with handles that keep nothing, at a budget that shrinks until the answer
+ * fits, and then once more with the session's: a thread that did not fit gets no handle. The next budget is the
+ * text's own length, less by as much as the answer was too long, in proportion. Counted from the budget instead,
+ * a text far shorter than its budget (one that grows several times over as JSON) was written a hundred times
+ * before anything gave way.
  */
 function fitted(handles: Handles, tell: (handles: Handles, budget: number) => string, wrap: (text: string) => Record<string, unknown>): ToolResult {
   let budget = OUTPUT_MAX - JSON.stringify(wrap("")).length;
   for (;;) {
-    const length = JSON.stringify(wrap(tell(MEASURING, budget))).length;
+    const text = tell(MEASURING, budget);
+    const length = JSON.stringify(wrap(text)).length;
     // At no budget the text is empty, or one short sentence, and fits.
     if (length <= OUTPUT_MAX || budget === 0) return answer(wrap(tell(handles, budget)));
-    budget = Math.max(0, Math.floor((budget * OUTPUT_MAX) / length) - 1);
+    budget = Math.max(0, Math.floor((Math.min(budget, text.length) * OUTPUT_MAX) / length) - 1);
   }
 }
 
@@ -116,7 +119,11 @@ async function tellWaiting(ctx: ToolContext): Promise<ToolResult> {
 
 async function find(args: z.infer<typeof FindThreadsArgs>, ctx: ToolContext): Promise<ToolResult> {
   const [rows, searched] = await Promise.all([ctx.reads.threads(), ctx.reads.search(args.query)]);
-  return answer({ information: findThreads(rows, searched, args.query, ctx.handles) });
+  return fitted(
+    ctx.handles,
+    (handles, budget) => findThreads(rows, searched, args.query, handles, budget),
+    (text) => ({ information: text }),
+  );
 }
 
 /**

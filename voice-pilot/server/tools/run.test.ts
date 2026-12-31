@@ -334,6 +334,45 @@ describe("briefing, waiting and find_threads", () => {
   });
 });
 
+describe("find_threads within the limit", () => {
+  // A character that is half of one takes six characters as JSON: five such threads were over the limit, and
+  // the tool threw instead of answering.
+  it("find_threads tells fewer threads when their titles and projects take six times their length as JSON", async () => {
+    const odd = String.fromCharCode(0xd800);
+    reads.rows = [];
+    const ids = Array.from({ length: 7 }, (_, index) => `thr_s${index + 1}`);
+    // The longest line there is: a sub-thread, idle, with something unread.
+    for (const id of ids) reads.thread({ id, title: odd.repeat(80), projectName: odd.repeat(40), parentId: "thr_a", unread: true });
+    reads.finds(ids);
+    const { output } = await runTool("find_threads", '{"query":"anything"}', ctx);
+    expect(output.length).toBeLessThanOrEqual(OUTPUT_MAX);
+    const lines = (JSON.parse(output).information as string).split("\n");
+    expect(lines).toHaveLength(5);
+    expect(lines[0]).toBe("The best 4 of 7 threads that match, best first. If it is not clear which one the user means, ask which.");
+    expect(lines[1]).toMatch(/^T2: "/);
+    // Only a thread that was told has a handle. T1 is the session's own "Docs".
+    expect(ctx.handles.threadId("T5")).toBe("thr_s4");
+    expect(ctx.handles.threadId("T6")).toBeNull();
+  });
+
+  // The answer is written again at a smaller budget until it fits. The budget once shrank from the limit, not from
+  // the answer's own length, so an answer a little over the limit as JSON was written about a hundred times.
+  it("find_threads fits its answer in a few tries, not in hundreds", async () => {
+    reads.rows = [];
+    const ids = Array.from({ length: 7 }, (_, index) => `thr_q${index + 1}`);
+    let titlesRead = 0;
+    for (const id of ids) {
+      const row = reads.thread({ id, projectName: String.fromCharCode(0xd800).repeat(40), parentId: "thr_a", unread: true });
+      Object.defineProperty(row, "title", { get: () => ((titlesRead += 1), String.fromCharCode(0xd800).repeat(80)), enumerable: true });
+    }
+    reads.finds(ids);
+    const { output } = await runTool("find_threads", '{"query":"anything"}', ctx);
+    expect(output.length).toBeLessThanOrEqual(OUTPUT_MAX);
+    // Each try reads a title a few times: to match it, to measure its line and to write it.
+    expect(titlesRead).toBeLessThan(200);
+  });
+});
+
 describe("mute_microphone and end_session", () => {
   it("mute_microphone and end_session change nothing themselves and return their control", async () => {
     const threads = vi.spyOn(reads, "threads");

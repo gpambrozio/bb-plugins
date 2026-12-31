@@ -104,4 +104,23 @@ describe("findThreads", () => {
   it("gives handles, never ids", () => {
     expect(findThreads(rows, ["thr_child"], "payments", newHandles())).not.toMatch(/thr_|proj_/);
   });
+
+  it("tells as many of the best as fit a budget, says how many of how many, and gives a handle only to those", () => {
+    const many = Array.from({ length: 7 }, (_, index) => threadRow({ id: `thr_p${index + 1}`, title: `Payments, part ${index + 1}`, updatedAt: 10 - index }));
+    const whole = findThreads(many, [], "payments", newHandles()).split("\n");
+    expect(whole[0]).toBe("The best 5 of 7 threads that match, best first. If it is not clear which one the user means, ask which.");
+    expect(whole).toHaveLength(6);
+
+    // Room for the first line and three threads, with what a handle may take, and not for a fourth.
+    const handles = newHandles();
+    const budget = whole.slice(0, 4).join("\n").length + 40;
+    const text = findThreads(many, [], "payments", handles, budget);
+    expect(text.length).toBeLessThanOrEqual(budget);
+    expect(text.split("\n")).toEqual(["The best 3 of 7 threads that match, best first. If it is not clear which one the user means, ask which.", ...whole.slice(1, 4)]);
+    expect(handles.threadId("T3")).toBe("thr_p3");
+    expect(handles.threadId("T4")).toBeNull();
+
+    // No budget is exceeded, however small.
+    for (const small of [0, 1, 50, 120, 200]) expect(findThreads(many, [], "payments", newHandles(), small).length).toBeLessThanOrEqual(small);
+  });
 });

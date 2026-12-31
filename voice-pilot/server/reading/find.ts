@@ -1,7 +1,7 @@
 // C-3: a thread named by its topic ("the payments one"). The words are looked for in the titles here and
 // in what the threads said by bb's own search; the voice gets the best few and uses one or asks which.
 import type { ThreadRow } from "./bb-reads";
-import { spokenThread, stateWords } from "./briefing";
+import { HANDLE_ROOM, spokenThread, stateWords } from "./briefing";
 import type { Handles } from "./handles";
 
 /** How many matches the voice is given. */
@@ -32,10 +32,11 @@ function sameWord(a: string, b: string): boolean {
 /**
  * The threads among `rows` that match `query`, best first, as text for the voice: a title with every word,
  * then `searched` (the ids bb's search found, best first), then a title with some of the words. An id in
- * `searched` that is not among the rows (an archived or hidden thread) is not found. Only a thread that is
- * given gets a handle.
+ * `searched` that is not among the rows (an archived or hidden thread) is not found. The text is at most
+ * `budget` characters: with less room than the best few take, fewer are given, the best of them, and the first
+ * line says how many of how many. Only a thread that is given gets a handle.
  */
-export function findThreads(rows: ThreadRow[], searched: string[], query: string, handles: Handles): string {
+export function findThreads(rows: ThreadRow[], searched: string[], query: string, handles: Handles, budget = Number.POSITIVE_INFINITY): string {
   const all = wordsOf(query);
   const topic = all.filter((word) => !SMALL_WORDS.has(word));
   const wanted = topic.length > 0 ? topic : all;
@@ -56,8 +57,20 @@ export function findThreads(rows: ThreadRow[], searched: string[], query: string
   ]);
   if (found.size === 0) return "No thread matches that.";
   const best = [...found].slice(0, FIND_MAX);
-  const lines = best.map((row) => `${handles.thread(row.id)}: ${spokenThread(row)}, ${stateWords(row)}.`);
-  if (found.size === 1) return ["1 thread matches.", ...lines].join("\n");
-  const count = found.size > FIND_MAX ? `The best ${FIND_MAX} of ${found.size} threads that match` : `${found.size} threads match`;
-  return [`${count}, best first. If it is not clear which one the user means, ask which.`, ...lines].join("\n");
+  const line = (row: ThreadRow, handle: string): string => `${handle}: ${spokenThread(row)}, ${stateWords(row)}.`;
+  const head = (shown: number): string => {
+    if (found.size === 1) return "1 thread matches.";
+    const count = shown < found.size ? `The best ${shown} of ${found.size} threads that match` : `${found.size} threads match`;
+    return `${count}, best first. If it is not clear which one the user means, ask which.`;
+  };
+  // Measured before any thread is given a handle, the worst match giving way first.
+  const lengths = best.map((row) => line(row, HANDLE_ROOM).length + 1);
+  let shown = best.length;
+  let length = lengths.reduce((sum, each) => sum + each, 0);
+  while (shown > 0 && head(shown).length + length > budget) {
+    shown -= 1;
+    length -= lengths[shown];
+  }
+  // A budget too small for even the first line is kept by cutting the text.
+  return [head(shown), ...best.slice(0, shown).map((row) => line(row, handles.thread(row.id)))].join("\n").slice(0, budget);
 }
