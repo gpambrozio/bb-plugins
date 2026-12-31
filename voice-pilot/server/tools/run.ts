@@ -254,15 +254,17 @@ async function projectNamed(said: string | null | undefined, ctx: ToolContext): 
   if (all.length === 0) return "There is no project to start a thread in.";
   const whole = all.filter((project) => nameKey(project.name) === wanted);
   const found = whole.length > 0 ? whole : all.filter((project) => ` ${nameKey(project.name)} `.includes(` ${wanted} `));
-  if (found.length === 1) return found[0];
   const asked = quoted(spokenProject(said));
   if (found.length === 0) return `There is no project called ${asked}; bb has ${named(all)}.`;
-  // I-3: said alike (one repository is often a project per machine), they cannot be chosen between by anything
-  // the user answers, so the voice is not told to ask which.
-  if (new Set(found.map((project) => nameKey(spokenProject(project.name)))).size === 1) {
-    return `${found.length === 2 ? "Two" : "Several"} projects are called ${quoted(spokenProject(found[0].name))}, and the voice cannot tell them apart yet. Start it in bb.`;
-  }
-  return `More than one project matches ${asked}: ${named(found)}; ask the user which one.`;
+  /** How a project sounds in a read-back: its name as it is said, case, punctuation and spacing aside. */
+  const sound = (project: Project): string => nameKey(spokenProject(project.name));
+  if (found.some((project) => sound(project) !== sound(found[0]))) return `More than one project matches ${asked}: ${named(found)}; ask the user which one.`;
+  // I-3: projects that are said alike (one repository is often a project per machine) cannot be chosen between by
+  // anything the user answers, so the voice is not told to ask which. Nor can a read-back say which it means,
+  // also where only one of them matched the words: their names may differ only where they are cut or not said.
+  const alike = all.filter((project) => sound(project) === sound(found[0])).length;
+  if (alike === 1) return found[0];
+  return `${alike === 2 ? "Two" : "Several"} projects are called ${quoted(spokenProject(found[0].name))}, and the voice cannot tell them apart yet. Start it in bb.`;
 }
 
 /** How a thread sounds in a read-back: its title and its project as they are said, case, punctuation and spacing aside. */

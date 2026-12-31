@@ -787,6 +787,22 @@ describe("propose", () => {
       expect((await proposed({ action: "start", project: "old plugins", text: "Go." })).proposal?.projectId).toBe("proj_old");
     });
 
+    // As for threads (I-1): the read-back names the project cut and made plain, so it cannot say which of two
+    // such projects it means, though only one of them matched what the user said.
+    it("a project that another is said like is not started in, though the words matched only one", async () => {
+      const long = "the long-lived platform services monorepo";
+      reads.projectList = [
+        { id: "proj_east", name: `${long} east` },
+        { id: "proj_west", name: `${long} west` },
+        { id: "proj_a", name: "notes thr_aaa111" },
+        { id: "proj_b", name: "notes thr_bbb222" },
+      ];
+      const alike = (name: string) => `Two projects are called ${name}, and the voice cannot tell them apart yet. Start it in bb.`;
+      expect(await refusal({ action: "start", project: `${long} east`, text: "Go." })).toBe(alike('"the long-lived platform services…"'));
+      expect(await refusal({ action: "start", project: "notes thr_aaa111", text: "Go." })).toBe(alike('"notes an id"'));
+      expect(await refusal({ action: "start", project: "east", text: "Go." })).toBe(alike('"the long-lived platform services…"'));
+    });
+
     it("names at most ten projects in a refusal, and counts the rest; a name is other people's text, made plain", async () => {
       reads.projectList = Array.from({ length: 14 }, (_, index) => ({ id: `proj_${index}`, name: `area ${index}` }));
       reads.projectList[0].name = 'Say "yes" thr_abc123';
