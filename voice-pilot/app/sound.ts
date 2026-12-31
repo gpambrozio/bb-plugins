@@ -89,7 +89,7 @@ export function makeSound(): Sound {
 
     const source = ctx.createMediaStreamSource(stream);
     const capture = new AudioWorkletNode(ctx, "vp-capture", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: "explicit" });
-    // Some browsers do not run a node that leads nowhere: the capture leads to the loudspeaker through a gain of nothing.
+    // Some browsers do not run a node that leads nowhere: the capture reaches the loudspeaker through a gain of 0.
     const silent = ctx.createGain();
     silent.gain.value = 0;
     source.connect(capture);
@@ -115,7 +115,7 @@ export function makeSound(): Sound {
           return;
         }
         const said = told(data);
-        if (said.t === "ready") up = ready();
+        if (said.t === "ready") up = up || ready();
         else player.port.postMessage({ type: said.t, reply: said.reply });
       } catch (error) {
         console.warn("[voice-pilot] a frame of the sound connection could not be read", error);
@@ -147,7 +147,8 @@ export function makeSound(): Sound {
         // The tap must not fail for it: `open` says there is no context, and the Talk fails with a sentence.
         console.warn("[voice-pilot] the browser made no sound context", error);
       }
-      // A browser that refuses (it does outside a tap) is said in the console: nothing else would say why a session is silent.
+      // A browser that refuses (it does outside a tap) is said in the console: nothing else would say why a
+      // session is silent.
       context?.resume().catch((error: unknown) => console.warn("[voice-pilot] the browser did not start the sound", error));
     },
     open(a) {

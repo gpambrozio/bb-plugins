@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DOWN_HEADER_BYTES, PLUGIN_HTTP, SOUND_ROUTE, UP_FRAME_SAMPLES, WORKLETS_ROUTE } from "../shared/sound";
+import { WORKLETS } from "../shared/worklets";
 import { READY_WAIT_MS, downFrame, makeSound, soundAddress, upFrame } from "./sound";
 
 /** A processor's port: what the window posted to it, and what it says back. */
@@ -454,6 +455,13 @@ describe("one sound connection", () => {
       ]);
     });
 
+    it('stays up when the server says "ready" again', async () => {
+      await up();
+      socket().says(JSON.stringify({ t: "ready" }));
+      worklet("vp-capture").port.says(new Float32Array(UP_FRAME_SAMPLES));
+      expect(socket().sent).toHaveLength(1);
+    });
+
     it("leaves a frame it cannot read unread, and the console says so", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
       await up();
@@ -473,6 +481,78 @@ describe("one sound connection", () => {
       // The microphone goes nowhere afterwards.
       worklet("vp-capture").port.says(new Float32Array(UP_FRAME_SAMPLES));
       expect(socket().sent).toEqual([]);
+    });
+  });
+
+  describe("with the processors the server hands out", () => {
+    type Processor = { port: FakePort; process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean };
+
+    /**
+     * The two processors of shared/worklets.ts, run as a browser's sound thread would at 24 kHz, each joined to
+     * the port of the node the window made for it: what one side posts, the other side hears.
+     */
+    function processors(): { capture: Processor; player: Processor } {
+      const registered = new Map<string, new (options: unknown) => Processor>();
+      class Base {
+        readonly port = new FakePort();
+      }
+      new Function("AudioWorkletProcessor", "registerProcessor", "sampleRate", WORKLETS)(Base, (name: string, made: new (options: unknown) => Processor) => registered.set(name, made), 24_000);
+      const run = (name: string): Processor => {
+        const node = worklet(name);
+        const Made = registered.get(name);
+        if (Made === undefined) throw new Error("No processor is registered as " + name + ".");
+        const processor = new Made(node.options);
+        node.port.postMessage = (message) => processor.port.onmessage?.({ data: message });
+        processor.port.postMessage = (message) => node.port.says(message);
+        return processor;
+      };
+      return { capture: run("vp-capture"), player: run("vp-player") };
+    }
+
+    it("the microphone goes up in frames of 960 bytes", async () => {
+      await up();
+      const { capture } = processors();
+      const quantum = new Float32Array(128).fill(0.5);
+      // 480 samples are a little under four of the sound thread's blocks at 24 kHz.
+      for (let i = 0; i < 4; i += 1) capture.process([[quantum]], []);
+      expect(socket().sent).toHaveLength(1);
+      const [frame] = socket().sent as ArrayBuffer[];
+      expect(frame?.byteLength).toBe(960);
+      expect(new DataView(frame as ArrayBuffer).getInt16(958, true)).toBe(16383);
+    });
+
+    it("a reply is played, reported as it plays and at its end, and a cut is answered with what was played", async () => {
+      await up();
+      const { player } = processors();
+      const said = (): Array<{ t: string; reply: number; ms: number; state: string }> => (socket().sent as string[]).map((text) => JSON.parse(text));
+      const block = (): Float32Array => {
+        const out = new Float32Array(128);
+        player.process([], [[out]]);
+        return out;
+      };
+
+      // 200 ms of reply 1, in frames of 40 ms, and the word that this was all of it.
+      for (let i = 0; i < 5; i += 1) socket().says(down(1, new Array<number>(960).fill(16384)));
+      socket().says(JSON.stringify({ t: "end", reply: 1 }));
+      expect(Math.max(...block())).toBeCloseTo(0.5);
+      expect(said()).toEqual([{ t: "played", reply: 1, ms: expect.closeTo(128 / 24, 0), state: "playing" }]);
+      for (let i = 0; i < 40; i += 1) block();
+      expect(said().at(-1)).toEqual({ t: "played", reply: 1, ms: 200, state: "ended" });
+
+      // Reply 2 is held as it plays, and then cut: the window answers each, and is silent from the hold on.
+      for (let i = 0; i < 5; i += 1) socket().says(down(2, new Array<number>(960).fill(16384)));
+      block();
+      socket().says(JSON.stringify({ t: "hold", reply: 2 }));
+      expect(said().at(-1)).toMatchObject({ reply: 2, state: "held" });
+      expect(Math.max(...block())).toBe(0);
+      socket().says(JSON.stringify({ t: "cut", reply: 2 }));
+      const cut = said().at(-1);
+      expect(cut).toMatchObject({ reply: 2, state: "cut" });
+      expect(cut?.ms).toBeGreaterThan(0);
+      expect(cut?.ms).toBeLessThan(200);
+      // What still arrives of a reply that was cut is dropped.
+      socket().says(down(2, new Array<number>(4800).fill(16384)));
+      expect(Math.max(...block())).toBe(0);
     });
   });
 
