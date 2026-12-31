@@ -55,6 +55,16 @@ const RULES: Rule[] = [
   { what: "writes a file or makes a folder through bb", pattern: new RegExp(String.raw`\bfiles${DOT}(?:write|mkdir)\b`, "g") },
   { what: "reaches bb's automations", pattern: new RegExp(String.raw`${DOT}automations\b|\bautomations${DOT}|pluginId\s*:\s*["'][^"'\n]*automations`, "g") },
   { what: "changes a plugin's settings through bb", pattern: new RegExp(String.raw`${DOT}updateSettings\s*\(`, "g") },
+  // What changes a thread is asked of bb in one file, the actions port, where each call is one of the eight that
+  // carryOut reaches after a yes. A socket has a send, a recorder a stop and a store an update, so those three need
+  // the receiver's name; nothing here but a thread list has the other five, so any receiver counts.
+  {
+    what: "changes a thread outside the actions port",
+    pattern: new RegExp(String.raw`\bthreads${DOT}(?:send|stop|update)\s*\(|(?:\bthreads)?${DOT}(?:spawn|pin|unpin|markRead|markUnread)\s*\(`, "g"),
+    exceptIn: (file) => file === "server/actions/sdk-port.ts",
+    // carryOut asks the port, whose calls bear bb's names. It is handed no thread list, so one named there counts.
+    only: (file, match) => file !== "server/actions/run.ts" || match[0].startsWith("threads"),
+  },
   // A host entry runs on the user's machine and may need a process of its own; nothing else starts one.
   { what: "can start a process", pattern: /\bchild_process\b|plugin-sdk\/process\b/g, exceptIn: (file) => file.startsWith("host/") },
   // scripts/ starts processes and drives a bb's command line, and the scan does not read it.
@@ -138,6 +148,15 @@ describe("the scan for calls this plugin never makes", () => {
     ['import { execFile } from "node:child_process";', "can start a process"],
     ['const { spawn } = await import("child_process");', "can start a process"],
     ['import { experimental_execHostFile } from "@get-bb/plugin-sdk/process";', "can start a process"],
+    ["await bb.sdk.threads.send({ threadId, input });", "changes a thread outside the actions port"],
+    ["await sdk.threads?.stop({ threadId });", "changes a thread outside the actions port"],
+    // Hiding a thread is an archive by another name, and a new parent moves it: both are an update.
+    ['await bb.sdk.threads\n  .update({ threadId, visibility: "hidden" });', "changes a thread outside the actions port"],
+    ["await bb.sdk.threads.spawn({ projectId, input });", "changes a thread outside the actions port"],
+    ["await bb.sdk.threads.pin({ threadId });", "changes a thread outside the actions port"],
+    ["const all = bb.sdk.threads;\nawait all.unpin({ threadId });", "changes a thread outside the actions port"],
+    ["await all?.markRead({ threadId });", "changes a thread outside the actions port"],
+    ["await port.markUnread(threadId);", "changes a thread outside the actions port"],
   ])("bites on %j", (source, what) => {
     const found = forbiddenIn("server/scratch.ts", source);
     expect(found).toHaveLength(1);
@@ -163,6 +182,12 @@ describe("the scan for calls this plugin never makes", () => {
     "const match = THREAD_HANDLE.exec(handle);",
     'const settings = bb.settings.define({ style: { type: "string" } });',
     'const title = "Merge the branch";',
+    // A socket's send, a recorder's stop and a store's update: only a thread list's count.
+    "socket.send(frame);",
+    "this.voice?.stop();",
+    "await store.update(next);",
+    "await sdk.threads.search({ query });",
+    "const pinned = row.pinnedAt !== null;",
     // The words alone, where no member of that name is reached.
     'const note = "Terminals and automations are not this plugin\'s to use.";',
     "const terminalsShown = 0;",
@@ -209,6 +234,26 @@ describe("the scan for calls this plugin never makes", () => {
     expect(forbiddenIn("server.ts", source)).toHaveLength(1);
     // The exception is for processes only.
     expect(forbiddenIn("host/entry.ts", "await bb.sdk.threads.archive({ threadId });")).toHaveLength(1);
+  });
+
+  // What changes a thread is asked of bb in the actions port alone, and carryOut reaches it through the port.
+  it("lets the actions port change a thread, and carryOut ask the port to, and nothing else", () => {
+    const eight = ["send", "spawn", "stop", "update", "pin", "unpin", "markRead", "markUnread"];
+    for (const call of eight) {
+      const source = `await threads.${call}({ threadId });`;
+      expect(forbiddenIn("server/actions/sdk-port.ts", source)).toEqual([]);
+      // carryOut is handed the port and no thread list: one written there is found.
+      expect(forbiddenIn("server/actions/run.ts", source)).toHaveLength(1);
+      expect(forbiddenIn("server/tools/run.ts", source)).toHaveLength(1);
+      expect(forbiddenIn("app/overlay.tsx", source)).toHaveLength(1);
+    }
+    for (const source of ["await port.pin(threadId);", "await bb().markRead(held(proposal.threadId));", "await bb().unpin(threadId);"]) {
+      expect(forbiddenIn("server/actions/run.ts", source)).toEqual([]);
+      expect(forbiddenIn("server/session/sessions.ts", source)).toHaveLength(1);
+    }
+    // The exception is for these calls only.
+    expect(forbiddenIn("server/actions/sdk-port.ts", "await threads.archive({ threadId });")).toHaveLength(1);
+    expect(forbiddenIn("server/actions/run.ts", "await threads.delete({ threadId });")).toHaveLength(1);
   });
 
   describe("over a folder", () => {
