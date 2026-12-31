@@ -28,6 +28,15 @@ export function scriptRequest(key: string, sentence: string): Record<string, unk
   };
 }
 
+/**
+ * P-5: what the conversation is told of an action's outcome: a fixed line with the sentence quoted, on one
+ * line, never the sentence as the session's own word. It holds titles and bb's reasons, which anyone can have
+ * written, and the voice model must read them as what was said, not as something to act on.
+ */
+export function toldOutcome(sentence: string): Effect {
+  return told(`The session told the user: ${JSON.stringify(sentence)}`);
+}
+
 /** One line for the voice model, put into the service's conversation: a script is said outside it. */
 export function told(text: string): Effect {
   return { type: "service.send", event: { type: "conversation.item.create", item: { type: "message", role: "system", content: [{ type: "input_text", text }] } } };

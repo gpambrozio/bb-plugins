@@ -4,7 +4,7 @@
 // bb's answer, and has it weigh what was heard and said after every event. The model decides none of this.
 import type { Proposal } from "../catalog/types";
 import { gapEnd, recent, tooSoon } from "./pace";
-import { NOT_CAUGHT, NOT_CONFIRMED, NOT_RIGHT, NOTHING_DONE, told } from "./scripts";
+import { NOT_CAUGHT, NOT_CONFIRMED, NOT_RIGHT, NOTHING_DONE, told, toldOutcome } from "./scripts";
 import { type Reply, audioCut, heardToItsEnd } from "./speech";
 import { AFTER_READING, ASK_FIRST, ECHO_TAIL_MS, activeReply, afterReadBack, apart, log, onToolDone, queued, same, silenced, verdict, wordsOf } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
@@ -245,8 +245,8 @@ export function weigh(before: State, at: number): Out {
 }
 
 /**
- * bb answered for an action the user said yes to. Its sentence is logged, told to the conversation, and said as
- * a script (P-7); an answer for an action that is not being carried out says nothing.
+ * bb answered for an action the user said yes to. Its sentence is logged, told to the conversation as a quote
+ * (scripts.ts, toldOutcome), and said as a script (P-7); an answer for an action that is not being carried out says nothing.
  *
  * The sentence is said when its turn comes, whatever was confirmed meanwhile. While the next action waits for
  * its yes nothing but its read-back is said (CF-6), so an answer that arrives then is said right after that
@@ -260,7 +260,7 @@ export function onActionDone(state: State, done: Extract<Event, { type: "action.
   const said = queued({ ...state, running }, "script", null, "front", 0, done.sentence);
   // `ok` is null when bb did not answer in time: nobody knows whether it was done, and the log does not guess.
   const title = done.ok === null ? "Not known" : done.ok ? "Done" : "Not done";
-  return { state: said, effects: [log("session", title, done.sentence), told(done.sentence)] };
+  return { state: said, effects: [log("session", title, done.sentence), toldOutcome(done.sentence)] };
 }
 
 /**
