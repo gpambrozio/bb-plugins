@@ -125,6 +125,30 @@ describe("the session log's store", () => {
     expect(unread.text).toBe(`(${TEXT_READ_MAX + 1} characters: too long to keep)`);
   });
 
+  // Reading such a text through goes as deep as its brackets do, and past some depth the runtime gives up.
+  it.each([
+    { shape: "12,000 characters of brackets", text: "[".repeat(6_000) + "]".repeat(6_000), tooDeepAnywhere: false },
+    { shape: "an object nested 3,000 deep", text: `${'{"a":'.repeat(3_000)}1${"}".repeat(3_000)}`, tooDeepAnywhere: false },
+    { shape: "brackets as deep as a text that is read can hold", text: "[".repeat(24_000) + "]".repeat(24_000), tooDeepAnywhere: true },
+    { shape: "objects as deep as a text that is read can hold", text: `${'{"a":'.repeat(8_000)}1${"}".repeat(8_000)}`, tooDeepAnywhere: true },
+  ])("goes on logging a session after a text nested too deep to read through: $shape", ({ text, tooDeepAnywhere }) => {
+    expect(text.length).toBeLessThanOrEqual(TEXT_READ_MAX);
+    const warnings: string[] = [];
+    const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
+    const { log } = store(bb, warnings);
+    log.open({ id: "s1", startedAt: 1 });
+    log.append("s1", { at: 2, kind: "lookup", title: "Looked up", text });
+    log.append("s1", { at: 3, kind: "said", title: "Said", text: "Hello." });
+    // The session's log was not given up: nothing was said in the plugin's log, and what came next is kept.
+    expect(warnings).toEqual([]);
+    const [deep, next] = log.entries("s1");
+    expect(next).toEqual({ seq: 2, at: 3, kind: "said", title: "Said", text: "Hello." });
+    expect(deep).toMatchObject({ seq: 1, kind: "lookup", title: "Looked up" });
+    expect(deep.text?.length).toBeLessThanOrEqual(TEXT_MAX + 40);
+    // How deep is too deep is the runtime's to say; these two are far past it on any.
+    if (tooDeepAnywhere) expect(deep.text).toBe(`(${text.length} characters: could not be read through for credentials, so not kept)`);
+  });
+
   it("holds a session to its most entries by dropping the oldest", () => {
     const { log } = fresh();
     log.open({ id: "s1", startedAt: 1 });

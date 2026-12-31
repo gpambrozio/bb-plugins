@@ -104,10 +104,19 @@ interface EntryRow {
   text: string | null;
 }
 
-/** What is stored of a text: scrubbed, and cut when it is long. */
+/**
+ * What is stored of a text: scrubbed, and cut when it is long. It never throws. A text that cannot be read
+ * through is not kept at all: brackets nested thousands deep are followed as deep as they go, and past some
+ * depth the runtime gives up (a RangeError), which would otherwise end the logging of the whole session.
+ */
 function kept(text: string): string {
   if (text.length > TEXT_READ_MAX) return `(${text.length} characters: too long to keep)`;
-  const clean = scrubText(text);
+  let clean: string;
+  try {
+    clean = scrubText(text);
+  } catch {
+    return `(${text.length} characters: could not be read through for credentials, so not kept)`;
+  }
   return clean.length > TEXT_MAX ? `${clean.slice(0, TEXT_MAX)}… (${clean.length - TEXT_MAX} more characters cut)` : clean;
 }
 
