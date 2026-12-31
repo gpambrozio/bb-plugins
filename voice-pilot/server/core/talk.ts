@@ -606,6 +606,9 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
     case "input_audio_buffer.speech_started": {
       const itemId = text(event.item_id);
       if (itemId === null) return unreadable(state, event, "item_id");
+      // A stretch the session has heard of keeps its first beginning (utterances.ts): told again, nothing begins,
+      // so the user does not count as talking anew and nothing is held for it.
+      if (Object.hasOwn(state.utterances.byId, itemId)) return same(state);
       const spoken = { itemId, startedAt: at, stoppedAt: null };
       return hold({ ...state, utterances: speechStarted(state.utterances, itemId, at), talking: spoken }, itemId);
     }

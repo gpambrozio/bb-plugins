@@ -394,6 +394,17 @@ describe("AC-CF-1: given the read-back \"Stop Fix the login test in web?\", noth
     expect(scripts(over)).toEqual([]);
   });
 
+  it("a yes that began before the end, and whose beginning the service tells again after it, began before the end", () => {
+    const sounding = play(stored.state, [created(STOP_KEY, "rb1", 2_200), sound("started", "rb1", 2_250), wordsOfReply("rb1", STOP.readBack, 2_260), done("rb1", 2_270)]).state;
+    const out = play(sounding, [began("a1", 4_700), sound("ended", "rb1", HEARD), began("a1", 5_200), committed("a1", 5_800), wrote("a1", "Yes.", 5_900)]);
+    expect(ran(out)).toEqual([]);
+    expect(out.state.proposal).toBeNull();
+    // Told only after its commit, a beginning is not believed: the yes cannot be shown to have begun after the end.
+    const late = play(sounding, [committed("a1", 4_900), sound("ended", "rb1", HEARD), began("a1", 5_600), wrote("a1", "Yes.", 5_900)]);
+    expect(ran(late)).toEqual([]);
+    expect(late.state.proposal).toBeNull();
+  });
+
   it("when the yes begins half a second after the end, it counts; one that begins a millisecond before the end does not", () => {
     expect(ran(play(waiting, said("a1", "Yes.", HEARD + YES_AFTER_MS)))).toHaveLength(1);
     expect(YES_AFTER_MS).toBe(500);
@@ -1020,6 +1031,17 @@ describe("CF-7: the pace", () => {
     const late = readBack(proposing({ ...greeted, actions: [1, 2, 3] }, STOP, 400_000).state, "vp_3", "rb1", STOP.readBack, 400_200, 403_000);
     expect(play(late.state, said("a1", "Yes.", 404_000)).state.actions).toEqual([404_020]);
     expect(play(old, said("a1", "Yes.", 7_000)).state.actions).toEqual([1, 2, 3, 7_020]);
+  });
+});
+
+describe("a beginning told twice", () => {
+  it("after the stretch was committed it changes nothing: the user does not count as talking again, and their request is answered", () => {
+    const out = play(greeted, [...said("q1", "What is going on?", 2_000), began("q1", 2_100)]);
+    expect(out.state.talking).toBeNull();
+    expect(out.state.speech.byKey[keyOf(out)]).toMatchObject({ purpose: "request", requestId: 1 });
+    const again = play(greeted, [began("q1", 2_000), began("q1", 2_050), committed("q1", 2_100), wrote("q1", "What is going on?", 2_200), began("q1", 2_250)]);
+    expect(again.state.utterances.byId.q1.startedAt).toBe(2_000);
+    expect(creates(again)).toHaveLength(1);
   });
 });
 

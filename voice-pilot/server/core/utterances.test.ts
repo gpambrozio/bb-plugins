@@ -19,6 +19,14 @@ it("keeps one entry per audio item, from the start of speech to its words", () =
   expect(u.order).toEqual(["i1"]);
 });
 
+it("a stretch keeps its first beginning: told again it does not move, and told only after its commit it is not believed", () => {
+  const begun = speechStarted(noUtterances, "i1", 10);
+  expect(speechStarted(begun, "i1", 500)).toBe(begun);
+  const late = speechStarted(committed(noUtterances, "i1", 20), "i1", 500);
+  expect(late.byId.i1.startedAt).toBeNull();
+  expect(speechStarted(noUtterances, "constructor", 10).byId.constructor).toMatchObject({ startedAt: 10 });
+});
+
 it("a transcript joins its utterance by item id whatever order they arrive in", () => {
   const commitFirst = transcribed(committed(noUtterances, "i1", 20), "i1", "yes");
   const wordsFirst = committed(transcribed(noUtterances, "i1", "yes"), "i1", 20);

@@ -33,8 +33,13 @@ function change(u: Utterances, itemId: string, fields: Partial<Omit<Utterance, "
   return { byId: { ...u.byId, [itemId]: { ...before, ...fields } }, order: known ? u.order : [...u.order, itemId] };
 }
 
+/**
+ * The service heard the stretch begin. A stretch keeps what it first had: a beginning told again does not move
+ * it, and one told only after the stretch was first heard of (its commit, its words) is not believed. A yes
+ * must have begun after the read-back's end (CF-3), and a later beginning would make it one.
+ */
 export function speechStarted(u: Utterances, itemId: string, at: number): Utterances {
-  return change(u, itemId, { startedAt: at });
+  return Object.hasOwn(u.byId, itemId) ? u : change(u, itemId, { startedAt: at });
 }
 
 export function committed(u: Utterances, itemId: string, at: number): Utterances {
