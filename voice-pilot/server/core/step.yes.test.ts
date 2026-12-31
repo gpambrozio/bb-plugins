@@ -594,6 +594,15 @@ describe("the end of a read-back played back as speech is not a yes", () => {
     expect(ran(play(echo.state, said("a1", "Okay.", HEARD + ECHO_TAIL_MS + 1)))).toHaveLength(1);
   });
 
+  it("a sound over the read-back is no answer either: it is held and goes on, and the window opens with the first asking still to come", () => {
+    const out = play(sounding, said("n1", "Um.", 4_000));
+    expect(told(out)).toEqual(["sound.hold rb1", "sound.resume rb1"]);
+    const ended = play(out.state, [sound("ended", "rb1", HEARD)]);
+    expect(ended.state.proposal).toMatchObject({ heardAt: HEARD, again: false });
+    expect(creates(ended)).toEqual([]);
+    expect(ran(play(ended.state, said("a1", "Yes.", 7_000)))).toHaveLength(1);
+  });
+
   it("a real yes within that second is a yes: it is no run of the read-back's words", () => {
     expect(ran(play(waitingSend, said("a1", "Yes.", HEARD + 200)))).toHaveLength(1);
   });
@@ -668,6 +677,14 @@ describe("the read-back, in the orders that were open", () => {
     expect(scripts(out)).toEqual([]);
     expect(out.state.speech.byKey[keyOf(out)]).toMatchObject({ purpose: "request", requestId: 2 });
     expect(out.state.waitingReplies).toEqual([]);
+  });
+
+  it("N-3: talked over by words that could not be written down: they count as the user's, and it is dropped", () => {
+    const sounding = play(stored.state, [created(STOP_KEY, "rb1", 2_200), sound("started", "rb1", 2_250), wordsOfReply("rb1", STOP.readBack, 2_260), done("rb1", 2_270)]).state;
+    const out = play(sounding, [began("a1", 3_000), committed("a1", 3_100), failed("a1", 3_200)]);
+    expect(told(out)).toEqual(["sound.hold rb1", "sound.cut rb1"]);
+    expect(out.state.proposal).toBeNull();
+    expect(logs(out, "session")).toEqual(["Not confirmed: The user spoke before it was read back to its end."]);
   });
 
   it("the same when the words come before the service named it: it is cut at its creation", () => {
@@ -758,6 +775,19 @@ describe("the read-back, in the orders that were open", () => {
     expect(scripts(out)).toEqual([STOP.readBack]);
     expect(out.state.waitingReplies).toEqual([]);
     expect(out.state.openRequest).toBeNull();
+  });
+});
+
+describe("P-4: a request that got two replies, as when the service refused one as busy, proposes once", () => {
+  it("the second reply's proposal is refused, before the yes and after it", () => {
+    const yes = play(waiting, said("a1", "Yes.", 7_000));
+    // A second reply to the same request, asked for by an order of events the core does not prevent.
+    const twice: State = { ...yes.state, waitingReplies: [{ key: "vp_90", purpose: "request", requestId: 1, retries: 0 }] };
+    const second = play(twice, [tick(7_100), created("vp_90", "rq9", 7_200), toolCall("rq9", "c9", "propose", 7_210), done("rq9", 7_220), proposes("c9", SEND, 7_230)]);
+    expect(outputs(second).c9).toContain("proposed an action already");
+    expect(second.state.proposal).toBeNull();
+    expect(ran(second)).toEqual([]);
+    expect(scripts(second)).toEqual([]);
   });
 });
 
