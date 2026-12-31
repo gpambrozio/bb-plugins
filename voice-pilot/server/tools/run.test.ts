@@ -724,6 +724,17 @@ describe("propose", () => {
       expect(await inProject("web api")).toBe("proj_api");
       expect(await inProject("BB plugins")).toBe("proj_plugins");
       expect(await inProject("plugins")).toBe("proj_plugins");
+      expect(await inProject("the API")).toBeUndefined();
+      expect(await inProject("api")).toBe("proj_api");
+    });
+
+    // M-4: "found by its name". A run of characters inside a word is no part of a name anyone said.
+    it("a part of a name is whole words of it, never characters inside a word", async () => {
+      reads.projectList = [{ id: "proj_cob", name: "cobweb-tools" }];
+      expect(await refusal({ action: "start", project: "web", text: "Go." })).toBe('There is no project called "web"; bb has "cobweb-tools".');
+      expect(await refusal({ action: "start", project: "cob", text: "Go." })).toBe('There is no project called "cob"; bb has "cobweb-tools".');
+      expect(await inProject("tools")).toBe("proj_cob");
+      expect(await inProject("Cobweb tools")).toBe("proj_cob");
     });
 
     it("CF-1: with none of that name, or none named, the refusal names the projects there are", async () => {
@@ -735,9 +746,8 @@ describe("propose", () => {
     });
 
     it("CF-1: with more than one match, the refusal names them and nothing is guessed", async () => {
-      expect(await refusal({ action: "start", project: "b", text: "Go." })).toBe('More than one project matches "b": "web", "Web API" and "bb-plugins"; ask the user which one.');
-      reads.projectList.push({ id: "proj_web_2", name: "Web" });
-      expect(await refusal({ action: "start", project: "web", text: "Go." })).toBe('More than one project matches "web": "web" and "Web"; ask the user which one.');
+      reads.projectList.push({ id: "proj_docs", name: "API docs" }, { id: "proj_old", name: "old-api" });
+      expect(await refusal({ action: "start", project: "api", text: "Go." })).toBe('More than one project matches "api": "Web API", "API docs" and "old-api"; ask the user which one.');
     });
 
     it("names at most ten projects in a refusal, and counts the rest; a name is other people's text, made plain", async () => {

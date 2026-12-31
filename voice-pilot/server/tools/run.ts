@@ -243,7 +243,8 @@ function named(projects: Project[]): string {
 
 /**
  * The one project the user named, or the sentence that refuses (CF-1). A project whose whole name was said
- * comes before those that only hold the words. More than one is never chosen between: the refusal names them.
+ * comes before those whose name only holds the words, as whole words: "web" is no part of "cobweb-tools". More
+ * than one is never chosen between: the refusal names them.
  */
 async function projectNamed(said: string | undefined, ctx: ToolContext): Promise<Project | string> {
   const wanted = nameKey(said ?? "");
@@ -251,7 +252,7 @@ async function projectNamed(said: string | undefined, ctx: ToolContext): Promise
   const all = await ctx.reads.projects();
   if (all.length === 0) return "There is no project to start a thread in.";
   const whole = all.filter((project) => nameKey(project.name) === wanted);
-  const found = whole.length > 0 ? whole : all.filter((project) => nameKey(project.name).includes(wanted));
+  const found = whole.length > 0 ? whole : all.filter((project) => ` ${nameKey(project.name)} `.includes(` ${wanted} `));
   if (found.length === 1) return found[0];
   const asked = quoted(spokenProject(said));
   return found.length === 0 ? `There is no project called ${asked}; bb has ${named(all)}.` : `More than one project matches ${asked}: ${named(found)}; ask the user which one.`;
