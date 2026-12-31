@@ -358,6 +358,12 @@ speech"); "Stop." over the next answer silenced the voice 0.44 s after the word 
 what was played, and the voice said "Okay, I'll stop and listen."; "Goodbye." ended the session as "ended by
 voice". Every word heard was written in English.
 
+Asked for English, the service still spells a short sound as another language would. A run later the same
+"Um." was written down as "ähm", counted as words and cut the answer; the fixed filler rule (`server/core/words.ts`)
+now knows a filler in such spellings, and the run after that passed whole. On the owner's devices a short
+"Stop" was written in Japanese and in Korean letters in two of four rounds, with the same hint. So the hint
+does not keep a short word in English, which matters once a spoken yes is decided on written words.
+
 **An echo with no echo cancelling at all is taken for the user.** In a try of its own the microphone was made to
 hear a tenth of what the page played, which no browser's echo cancelling had touched. The service wrote the
 greeting's own "Hello." down as words, so the voice was cut and answered itself ("Hi there.", "Hey.", "Hey."):
