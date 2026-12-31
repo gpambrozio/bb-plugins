@@ -633,6 +633,39 @@ describe("a session, from Talk to its end", () => {
     expect(realtime.openCalls()).toEqual(["rtc_1", "rtc_2"]);
   });
 
+  it("keeps a call's bearer no longer than until its hang-up is sent", async () => {
+    bearer = async () => "tok-secret";
+    const { sessionId } = await live();
+    // The session keeps the call's id and bearer for the hang-up it owes. Its fields are read here as they are,
+    // since nothing it does shows what it still holds.
+    const held = (sessions as unknown as { current: { call: unknown } }).current;
+    expect(held.call).toEqual({ callId: "rtc_1", bearer: "tok-secret" });
+    // The service never answers the hang-up: what is kept does not wait for its answer.
+    const sent: string[] = [];
+    realtime.hangup = (call) => {
+      sent.push(call.bearer);
+      return new Promise<void>(() => undefined);
+    };
+    sessions.intent({ sessionId, seq: 2, action: "end" });
+    expect(sent).toEqual(["tok-secret"]);
+    expect(held.call).toBeNull();
+  });
+
+  it("does not keep the bearer of a call that was made after End", async () => {
+    bearer = async () => "tok-secret";
+    realtime.deafToAborts = true;
+    const release = realtime.holdCalls();
+    const starting = failure(sessions.start(input()));
+    await settle();
+    const held = (sessions as unknown as { starting: { call: unknown } }).starting;
+    expect(held.call).toBeNull();
+    sessions.cancel({ holderId: "w1", intent: 1 });
+    release();
+    expect(await starting).toBeInstanceOf(StartEnded);
+    expect(realtime.hungUp).toEqual(["rtc_1"]);
+    expect(held.call).toBeNull();
+  });
+
   it("ST-1: a setting changed during a session does not change that session", async () => {
     settings = { ...settings, style: "Speak like a ship's bosun.", voice: "cedar" };
     const release = realtime.holdCalls();

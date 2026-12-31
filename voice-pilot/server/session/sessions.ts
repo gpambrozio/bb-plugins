@@ -89,6 +89,7 @@ class Session implements Shell {
   private readonly tools: ToolContext;
   /** Aborted when the session ends: gives up the wait for the sign-in, and the request for the call being placed. */
   private readonly placing = new AbortController();
+  /** The call that is up, with the bearer its hang-up needs. Forgotten as soon as that hang-up was sent. */
   private call: { callId: string; bearer: string } | null = null;
   private sideband: Sideband | null = null;
   private hangingUp: Promise<void> = Promise.resolve();
@@ -201,13 +202,13 @@ class Session implements Shell {
       if (this.over) throw this.gone();
       throw this.fail(error);
     }
-    this.call = { callId: made.callId, bearer };
     if (this.over) {
       // The hang-up the session asked for lasts: the call was made all the same, and nobody will join it.
-      this.hangingUp = this.hangUp(this.call);
+      this.hangingUp = this.hangUp({ callId: made.callId, bearer });
       await this.hangingUp;
       throw this.gone();
     }
+    this.call = { callId: made.callId, bearer };
     try {
       this.sideband = this.deps.realtime.openSideband({
         callId: made.callId,
@@ -238,7 +239,10 @@ class Session implements Shell {
     this.placing.abort();
     this.sideband?.close();
     this.sideband = null;
-    if (this.call !== null) this.hangingUp = this.hangUp(this.call);
+    if (this.call === null) return;
+    this.hangingUp = this.hangUp(this.call);
+    // The bearer was kept for this and nothing else.
+    this.call = null;
   }
 
   signal(signal: Signal): void {
