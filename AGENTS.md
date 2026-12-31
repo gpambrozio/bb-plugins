@@ -427,6 +427,18 @@ What a port only learns by running it:
   handler cannot tell it from the page (bb 0.52). For Claude Code, a PreToolUse hook in the thread's folder that
   answers `ask` puts such a call to the user, over their own allow rules, in `accept-edits`; in `full` the
   `ask` is ignored. Codex in `accept-edits` runs it without asking (`dream/AGENTS.md`).
+- **Any caller can resolve another thread's pending interaction, and bb records no resolver** (bb 0.52.1). The
+  route that resolves an interaction checks that the thread exists and nothing about the caller: a caller
+  known to bb as one thread approved a command another thread was waiting on (`bb thread interactions approve
+  <interaction> <thread>`), and a thread can approve its own request, so a plugin that has an agent resolve
+  one must do any refusing itself. The resolved interaction keeps its status, decision and time, and nothing
+  about who decided. A request that changes is a new interaction with a new id: when the asking turn is
+  stopped and asks for something else, the old one becomes `interrupted` and resolving it answers "HTTP 409:
+  … is already interrupted" while the new one stays pending, so an approval that names an interaction id
+  cannot land on a different request. Another decision for a resolved one answers 409 "is already resolved"
+  (the same decision again answers the resolved row, with no error), and the right id with another thread's
+  answers 404. `interactions list` shows pending ones only: read what became of one by its id
+  (`interactions show`). Tried in a throwaway bb with scripted agents, and read in bb's source.
 - **`useComposer().setInputLock(true)` does not stop a send.** It makes the editor read-only, which stops
   typing and Enter, but bb's Send button and Send-options menu still submit (bb 0.50.1, checked live). To
   hold a send, also swallow the composer form's pointer, click, key and submit events in the capture phase

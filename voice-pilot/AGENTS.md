@@ -11,6 +11,14 @@ specific to `voice-pilot`.
 what the *Orientation* table lists. A folder this file names that is not in the table arrives with a
 later slice. Keep the table, and this file, in step with each slice.
 
+**Slice 1 of 7, "Talk and listen", is what the code holds.** A session starts from Talk, greets, answers
+questions about the threads through four tools that read bb, mutes, and ends; it keeps a log. Nothing in it
+changes bb: there is no proposal, no read-back, no yes rule, no direct action and no hand-over yet, so what
+P-1, P-3, P-4 and P-7 below say of proposals, read-backs and outcomes describes code that later slices bring.
+No session ends for being quiet or paused yet, and the Announce and Headphone press settings are kept in a
+session's configuration and used by nothing. The plugin is not released, and it has not yet held a conversation
+with the voice service (see *What it saw on 2026-12-30*).
+
 ## Orientation
 
 | File | What it owns |
@@ -42,6 +50,7 @@ later slice. Keep the table, and this file, in step with each slice.
 | `server/session/sessions.ts` | The one live session (SE-4): Talks taken one at a time, take-over, the call and its hang-up, the plugin stopping. A window's `session.cancel` gives a Talk up by its number; its `session.intent` is a numbered control for the core, except `lost`, which ends the session as "the connection was lost" like the server's own connection dropping. |
 | `server/log/scrub.ts` | Credential shapes taken out of a text (D-3), in time that grows in step with its length. |
 | `server/log/store.ts` | The session log in the plugin's database: its migrations, the last five sessions (D-2), each text scrubbed and cut. |
+| `server/forbidden-calls.test.ts` | P-2's scan: the product's source read for the calls this plugin never makes. See *Calls this plugin never makes*. |
 | `server/testing/` | `fakes.ts`: bb as it is read, a clock a test moves, the voice service. `play.ts`: events played into the core. `growth.ts`: how the processor time a piece of work takes grows with the length of what it is given, which a busy machine does not change as it changes the clock's. |
 | `app/controller.ts` | The device's side of a session, one per window: the microphone, the leg, the audio element, and Talk, End and Mute. It acts on the device first and tells the server afterwards, numbers everything it asks (P-9), and leaves nothing open when a start fails (SE-3): `session.cancel` goes out for every Talk the server may have taken. `state()` is what the device does; `ended()` is why this window's last session ended: "ended by you" from the moment of the user's End, "the connection was lost" when the window lost the call, and the server's reason once it gives one, which has the last word. `release()` is for a window whose copy of the plugin is going: it lets the device go and reports a held session as `lost`, never as End. |
 | `app/overlay.tsx` | The window's holder: it makes the one Controller when bb mounts the overlay and releases it when the overlay goes (the session ends as a lost connection, not as the user's End), hears the server's signals, reads the session on mount and on reconnect, and keeps what the window knows at module level, one for each load, for the page and the entry points (`useVoice`, `useCard`, `talk`, `end`, `setMuted`, `talkOrEnd`). Of the server's views it keeps only those about this window's own session. It shows the card as a toast in bb's own stack: no time-out, and no way to put it away while a session is starting or held (SE-2). The card is never dismissed between two things it says, because bb's stack drops a card shown again while it is being put away: an ending is shown in place, and for a session the server no longer has (`session.alive` answered not live) the card reads "Voice ended." while the overlay asks `log.sessions` for the reason, and "Voice ended: <reason>." once it has it. bb draws the toast's row outside the plugin's part of the page, so the row carries the plugin's scope for its styles and reads the holder itself. |
@@ -105,7 +114,7 @@ by code that never reads the prompt.
 | | Principle | Kept by | How |
 | --- | --- | --- | --- |
 | P-1 | The user's words are the only authority | `server/core/` | A proposal is accepted only inside a reply the server started for a written user utterance that is not noise. A change happens only by the yes rule on a later utterance. No tool and no control in a window carries anything out. |
-| P-2 | The voice has no dangerous tools | the actions port, the build test | The port holds only the direct actions. Handing work over is a message. A test scans this folder's source for the bb calls listed under *Calls this plugin never makes*. |
+| P-2 | The voice has no dangerous tools | `server/tools/specs.ts`, the actions port, `server/forbidden-calls.test.ts` | The model's tools are the whole list, and none changes bb. The port holds only the direct actions. Handing work over is a message. The test scans this folder's source for the bb calls listed under *Calls this plugin never makes*. |
 | P-3 | Unknown words are not consent | `server/core/`, the utterance ledger | Every stretch of speech between the read-back's end and the decision must have its written form. One failed or late transcript means nothing is done and the voice asks again. The same holds for answers. |
 | P-4 | Words are used once | `server/core/` | A request's words are marked used when they produce a proposal. The yes must be a later utterance and is spent when used. An answer belongs to the one item read last. |
 | P-5 | What is read is information | `server/core/` | A request that read content cannot propose. Replies nobody asked for have tools off. |
@@ -144,6 +153,17 @@ a message, which the user confirms like any other change, never by adding one of
 `scripts/` is outside that rule and outside the plugin: the live run drives a throwaway bb of its own through
 `tools/shots`, its command line included, and sets codex-realtime's list there. Nothing in the plugin imports it.
 
+**`server/forbidden-calls.test.ts` scans for them.** It reads every `.ts` and `.tsx` file in this folder but the
+tests, the `testing/` folders, `node_modules`, `dist` and `scripts/`, comments included, and fails on: `.archive(`,
+`.archiveAll(` and `.unarchive(` on anything, `.delete(` on something named `threads`, `allow_once` and
+`allow_for_session`, the string `"merge"`, `terminals.`, `files.write` and `files.mkdir`, `automations.` or a
+`pluginId` that names automations, `.updateSettings(`, and `child_process` or the SDK's `process` subpath outside a
+`host/` folder at the top. It leaves alone what the plugin does do: the voice service's `conversation.item.delete`
+event, a Map's or a Set's `delete`, the plugin's own key in its own storage, `toast.dismiss`. It is a tripwire for a
+call written the plain way, not a proof: a call reached through another name gets past it. When it fires on
+something harmless, change the wording in the source before you think of loosening a rule, and never add a file to
+what it skips.
+
 ## The live run
 
 `npm run live -- --out <folder>` (`scripts/live.ts`; its header says what it needs) is the only thing here that
@@ -170,17 +190,31 @@ reaches the voice service. It spends voice time on the ChatGPT sign-in of whoeve
   service's turn detection held back or joined short words; and a `MediaRecorder` on a Web Audio stream does
   not start until the stream carries sound frames.
 
-### What it saw on 2026-12-30 (bb 0.52.1, a ChatGPT subscription)
+### What it saw on 2026-12-30 (bb 0.52.1, a ChatGPT sign-in through codex-realtime)
 
-- **The voice service accepts the session as built**: the call is made, and the session it reports back has the
-  six tools, `reasoning`, transcription in `en`, `tool_choice: "auto"` and the turn detection as sent.
-- **The control connection could not be opened.** Six calls in a row: `wss://…/v1/realtime?call_id=…` closed
-  with 1006 before it opened; the same request made by hand was answered `404 call_id_not_found` ("No session
-  found for the provided call_id"), seven times over eighteen seconds, while the window's own connection to that
-  call was up; the hang-up for the same id was answered 404 as well. The call's session made no difference (the
-  earlier plugin's, without tools, got the same). The earlier plugin's live runs opened it on the subscription in
-  November 2026. So on that day a session on the subscription ended a second after Talk as "the connection was
-  lost", and nothing past the call's start has been seen live: no greeting, no reply, no tool, no goodbye.
-- **A refused Talk shows the server's sentence** on the Voice page and on the card, from the page, a thread's
-  header and the command palette (⌘⇧P), and each starts the sound inside the tap. bb's toast cuts a long
-  sentence after four lines, with "Show more".
+Six calls over 22 minutes, all with the same ending. **No conversation has run against the voice service with
+this code yet**: everything past a call's start (the greeting, hearing, noise, the tools, replies and their
+order of events, errors, mute by voice, the goodbye, the log's Heard and Said entries) is covered by the unit
+tests alone, which play it as events. The live run is still owed, and what it finds may change this code.
+
+- **The voice service made the calls on the ChatGPT sign-in and accepted the session as built.** The session it
+  reported back had the six tools, `reasoning`, transcription in `en`, `tool_choice: "auto"` and the turn
+  detection as sent. Whether a tool's schema works when the model calls it was not reached.
+- **The service refused the server's control connection on every one of those calls, and the hang-up where it
+  was looked at.** `wss://…/v1/realtime?call_id=…` closed with 1006 before it opened, each time. Made by hand on
+  three of the calls, the same request was answered `404 call_id_not_found` ("No session found for the provided
+  call_id"), on one of them again and again for eighteen seconds while the window's own connection to that call
+  was up, and that call's hang-up was answered 404 too. The call's session made no difference (the earlier version's, without tools, got the same answer), and the
+  sign-in was accepted: the answer is about the call's id, not a 401 or a 403. The same connection had worked
+  on the subscription for the earlier version of this plugin until 2026-12-09. OpenAI documents the control
+  connection only for the API key of the project that made the call.
+- **So a session on the subscription ended a second after Talk** as "the connection was lost", with the log
+  saying which connection it was. With the hang-up refused as well, `wire.ts` takes the 404 as a call already
+  gone: such a call ended only because the window closed its side.
+- **Talk reached the server from all three places** in the throwaway bb: the Voice page, a thread's header and
+  the command palette (⌘⇧P), each starting the sound inside the tap.
+- **A refused Talk showed the server's sentence** on the Voice page in full and on the card, with Talk. bb's
+  toast cuts a long sentence after four lines, with "Show more".
+- **Not learned:** the throwaway bb's server ran under the Node of the shell that started it, not under the
+  runtime inside bb's own app. The card was never live there, so its Mute, Unmute and End were not tapped
+  against a real call, and nothing was tried in bb's desktop app or on a phone.

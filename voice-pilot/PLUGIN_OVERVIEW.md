@@ -9,6 +9,9 @@ reads you their replies and questions, and carries your spoken answers and direc
 - Direct your agents by voice.
 - Nothing changes without your yes. Before anything is sent or changed, the voice reads back what it
   is about to do, and only a plain yes from you carries it out.
+- Talk from the Voice page, from any thread's header or from the command palette. A card on every
+  page shows what the voice is doing, with Mute and End.
+- A log of what was heard, said and done in your last five sessions, on the Voice page.
 
 ## What leaves your machines
 
@@ -19,7 +22,8 @@ The voice is a service run by OpenAI. While you talk, it receives:
   shortened recent messages, and the questions and requests waiting for you;
 - any reply or earlier turn that is read, summarised or announced to you, in full.
 
-Diffs and the contents of your files are not sent.
+Diffs and the contents of your files are not sent. Your API key or sign-in stays on the machine that
+runs bb, and so does the session log.
 
 ## What it costs
 
@@ -31,5 +35,6 @@ you connect.
 - bb 0.52 or later.
 - A microphone, and your permission for bb to use it.
 - An OpenAI API key, or a ChatGPT sign-in through the ChatGPT Realtime Connection plugin, which is
-  installed separately.
+  installed separately. Using the ChatGPT sign-in this way is not documented by OpenAI and can stop
+  working without notice.
 - English. This version listens and speaks in English only.
