@@ -66,10 +66,12 @@ export function realtimePort(deps: WireDeps): RealtimePort {
     }
   }
 
-  async function hangup(callId: string, bearer: string): Promise<void> {
+  async function hangup(callId: string, bearer: string): Promise<"hung-up" | "not-found"> {
     const response = await post(`${OPENAI_API}/realtime/calls/${encodeURIComponent(callId)}/hangup`, bearer);
-    // 404 call_id_not_found: the window closed its end first, and the call has already ended.
-    if (response.ok || response.status === 404) return;
+    if (response.ok) return "hung-up";
+    // 404 call_id_not_found: the window closed its end first and the call has already ended, or the service
+    // does not find a call that is up. The caller knows which calls it had reached.
+    if (response.status === 404) return "not-found";
     throw await refusal("the hang-up", response, bearer);
   }
 

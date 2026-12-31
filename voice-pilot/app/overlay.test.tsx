@@ -51,7 +51,7 @@ describe("the card", () => {
         },
         "session.cancel": () => ({ ok: true }),
         "session.intent": () => ({ ok: true }),
-        "session.alive": () => ({ live: alive }),
+        "session.alive": () => ({ live: alive, muted: false }),
         "session.view": () => slowView?.promise ?? current,
         "log.sessions": () => sessionLog() as never,
         "log.entries": () => [],

@@ -38,7 +38,7 @@ describe("what the app registers", () => {
         "session.start": () => new Promise(() => undefined),
         "session.cancel": () => ({ ok: true }),
         "session.intent": () => ({ ok: true }),
-        "session.alive": () => ({ live: true }),
+        "session.alive": () => ({ live: true, muted: false }),
         "session.view": () => null,
         "log.sessions": () => [],
         "log.entries": () => [],

@@ -4,10 +4,12 @@
 //
 // A Talk goes: the settings are read, once, and are the session's for its whole life (ST-1); the bearer is
 // asked for; the session before it is ended and its call hung up; the window's offer is posted with the session
-// the call is made with; the control connection is opened; the session's log is opened and the windows are told.
-// A Talk that fails at any step rejects with a sentence to show and leaves nothing behind (SE-3): no session, no
-// call, no window was told of anything, and no session log, so that Talks which fail cannot push the logs of real
-// sessions out of the five that are kept (D-2). Why it failed is said in bb's own log of the plugin.
+// the call is made with; the control connection is opened and waited for; once it is open the session's log is
+// opened, the windows are told, and the Talk is answered. The sign-in, the call and the control connection each
+// have a limit. A Talk that fails at any step rejects with a sentence to show and leaves nothing behind (SE-3):
+// no session, no window was told of anything, and no session log, so that Talks which fail cannot push the logs
+// of real sessions out of the five that are kept (D-2). Its call is hung up; whether the voice service ended it
+// is only as sure as its answer to the hang-up (see `hangUp`). Why it failed is said in bb's own log of the plugin.
 //
 // A window that taps End before its Talk was answered has no session id to end, so it gives the Talk up by the
 // number it gave it (`cancel`), wherever the Talk has got to.
@@ -40,7 +42,19 @@ export const HANGUP_WAIT_MS = 5_000;
  */
 export const BEARER_WAIT_MS = 15_000;
 
+/** How long the voice service has to answer the offer of a call. After that the request is given up. */
+export const CALL_WAIT_MS = 15_000;
+
+/** How long a call's control connection has to open, from when the call was accepted. */
+export const CONTROL_WAIT_MS = 5_000;
+
 const SIGN_IN_SILENT = "The sign-in did not answer. Try again.";
+const CALL_SILENT = "The voice service did not answer. Try again.";
+const CONTROL_REFUSED =
+  "The voice service made the call but refused the server's connection to it. Try again; if it keeps happening on a ChatGPT sign-in, an OpenAI key may be needed.";
+
+const HANGUP_UNPROVEN =
+  "The hang-up was answered as if the call did not exist (404), though its control connection had opened: the call may stay open until its window closes its end, or the voice service ends it.";
 
 /** What a Talk is told when it failed for a reason that is not the connection's own, and so has no sentence. */
 const START_FAILED = "Voice Pilot could not start the voice session. bb's log of the plugin says why.";
@@ -92,11 +106,13 @@ class Session implements Shell {
   /** The call that is up, with the bearer its hang-up needs. Forgotten as soon as that hang-up was sent. */
   private call: { callId: string; bearer: string } | null = null;
   private sideband: Sideband | null = null;
+  /** The call's control connection opened. Until then the session is connecting, and its Talk is not answered. */
+  private opened = false;
   private hangingUp: Promise<void> = Promise.resolve();
   /**
-   * Whether the windows were told of the session, which they are once its call is up. Until then nothing of it
-   * is published, so a Talk that fails leaves no window showing Connecting with nothing to take it away, and
-   * it has no session log either: only a Talk that became a session is one of the five whose logs are kept.
+   * Whether the windows were told of the session, which they are once its control connection opened. Until then
+   * nothing of it is published, so a Talk that fails leaves no window showing a session with nothing to take it
+   * away, and it has no session log either: only a Talk that became a session is one of the five whose logs are kept.
    */
   private shown = false;
   private close: () => void = () => undefined;
@@ -133,6 +149,12 @@ class Session implements Shell {
 
   push(happening: Happening): void {
     this.runner.push(happening);
+  }
+
+  /** Whether the microphone is muted, as the session has it: by the window's control, or by voice. */
+  get muted(): boolean {
+    const { phase } = this.runner.state;
+    return phase.kind === "live" && phase.muted;
   }
 
   /**
@@ -202,46 +224,100 @@ class Session implements Shell {
     });
   }
 
-  /** Places the call for the window's offer and opens its control connection. */
+  /**
+   * Places the call for the window's offer, and answers once its control connection has opened. Whatever fails
+   * on the way fails the Talk (`fail`), so that no session is left behind it; a session that ended meanwhile
+   * failed at nothing. Either way its call is hung up before the Talk is told.
+   */
   async place(offerSdp: string, bearer: string): Promise<{ sessionId: string; answerSdp: string }> {
+    try {
+      return await this.connect(offerSdp, bearer);
+    } catch (error) {
+      const told = this.over ? this.gone() : this.fail(error);
+      await this.hangingUp;
+      throw told;
+    }
+  }
+
+  private async connect(offerSdp: string, bearer: string): Promise<{ sessionId: string; answerSdp: string }> {
+    const { clock, realtime } = this.deps;
     const session = callSession(this.config, standingInstructions(this.config.style), serviceTools(TOOLS));
+    // The request is given up when the session ends, and when the service has not answered it in time.
+    const request = new AbortController();
+    const giveUp = (): void => request.abort();
+    this.placing.signal.addEventListener("abort", giveUp, { once: true });
+    let silent = false;
+    const limit = clock.setTimeout(() => {
+      silent = true;
+      giveUp();
+    }, CALL_WAIT_MS);
     let made: { callId: string; answerSdp: string };
     try {
-      made = await this.deps.realtime.createCall({ offerSdp, session, bearer, signal: this.placing.signal });
+      made = await realtime.createCall({ offerSdp, session, bearer, signal: request.signal });
     } catch (error) {
-      // The session ended while the call was being placed, and the request was given up: nothing failed.
-      if (this.over) throw this.gone();
-      throw this.fail(error);
+      throw silent ? new ConnectionError(CALL_SILENT) : error;
+    } finally {
+      clock.clearTimeout(limit);
+      this.placing.signal.removeEventListener("abort", giveUp);
     }
-    if (this.over) {
-      // The hang-up the session asked for lasts: the call was made all the same, and nobody will join it.
+    if (this.over || silent) {
+      // The call was made all the same, and nobody will join it: it is hung up, and that hang-up lasts.
       this.hangingUp = this.hangUp({ callId: made.callId, bearer });
-      await this.hangingUp;
-      throw this.gone();
+      throw new ConnectionError(CALL_SILENT);
     }
     this.call = { callId: made.callId, bearer };
-    try {
-      let opened = false;
-      this.sideband = this.deps.realtime.openSideband({
-        callId: made.callId,
-        bearer,
-        onOpen: () => {
-          opened = true;
-          this.push({ type: "call.connected" });
-        },
-        onEvent: (event) => this.push({ type: "service", event }),
-        onClose: (code) => this.lost("The control connection to the voice service closed", `Code ${code}, ${opened ? "after" : "before"} it had opened.`),
-      });
-    } catch (error) {
-      const failure = this.fail(error);
-      await this.hangingUp;
-      throw failure;
-    }
-    // The Talk became a session: from here on it has a log, and the windows are told of it.
-    this.deps.log.open({ id: this.id, startedAt: this.runner.state.startedAt });
-    this.shown = true;
-    this.deps.publish({ kind: "view", view: viewOf(this.runner.state) });
+    await this.control(made.callId, bearer);
     return { sessionId: this.id, answerSdp: made.answerSdp };
+  }
+
+  /**
+   * Opens the call's control connection, and settles when it opened: the Talk became a session, which from then
+   * on has a log and is shown to the windows. Rejects when it closed first, when it has not opened within
+   * CONTROL_WAIT_MS, and when the session ended meanwhile.
+   */
+  private control(callId: string, bearer: string): Promise<void> {
+    const { clock } = this.deps;
+    const ending = this.placing.signal;
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      /** The first outcome is the one told. One that throws is a failure of the Talk, and never the socket's. */
+      const outcome = (tell: () => void): void => {
+        if (settled) return;
+        settled = true;
+        clock.clearTimeout(limit);
+        ending.removeEventListener("abort", ended);
+        try {
+          tell();
+        } catch (error) {
+          reject(error);
+        }
+      };
+      const refused = (how: string): void => outcome(() => reject(new ConnectionError(CONTROL_REFUSED, { cause: new Error(how) })));
+      const ended = (): void => outcome(() => reject(this.gone()));
+      const limit = clock.setTimeout(() => refused(`The control connection had not opened after ${CONTROL_WAIT_MS / 1000} seconds.`), CONTROL_WAIT_MS);
+      ending.addEventListener("abort", ended, { once: true });
+      try {
+        this.sideband = this.deps.realtime.openSideband({
+          callId,
+          bearer,
+          onOpen: () =>
+            outcome(() => {
+              this.deps.log.open({ id: this.id, startedAt: this.runner.state.startedAt });
+              this.opened = true;
+              this.shown = true;
+              this.push({ type: "call.connected" });
+              resolve();
+            }),
+          onEvent: (event) => this.push({ type: "service", event }),
+          onClose: (code) => {
+            if (this.opened) this.lost("The control connection to the voice service closed", `Code ${code}, after it had opened.`);
+            else refused(`The control connection closed with code ${code} before it had opened.`);
+          },
+        });
+      } catch (error) {
+        outcome(() => reject(error));
+      }
+    });
   }
 
   // --- What the core asks for (Shell) ---
@@ -287,13 +363,18 @@ class Session implements Shell {
     void this.hangingUp.then(() => this.close());
   }
 
-  /** Never rejects: a call that could not be hung up is left to the service, and the log says so. */
+  /**
+   * Never rejects: a call that could not be hung up is left to the service, and the log says so. So it does when
+   * the service answers that there is no such call though this session's control connection to it had opened:
+   * that answer was seen for a call that was up, so it is no proof that the call has ended.
+   */
   private async hangUp(call: { callId: string; bearer: string }): Promise<void> {
+    const note = (title: string, text: string | null): void => this.log({ at: this.deps.clock.now(), kind: "error", title, text });
     try {
-      await this.deps.realtime.hangup(call);
+      const answered = await this.deps.realtime.hangup(call);
+      if (answered === "not-found" && this.opened) note(HANGUP_UNPROVEN, null);
     } catch (error) {
-      const text = `${messageOf(error)} It may stay open until the voice service ends it.`;
-      this.log({ at: this.deps.clock.now(), kind: "error", title: "The call could not be hung up", text });
+      note("The call could not be hung up", `${messageOf(error)} It may stay open until the voice service ends it.`);
     }
   }
 }
@@ -342,14 +423,16 @@ export class Sessions {
    * End from a window whose Talk has not answered it yet, so that it has no session id to end (P-9). The Talk
    * that window made with that number is given up, wherever it has got to: one waiting its turn is refused when
    * its turn comes; one waiting for the sign-in or for its call stops waiting, and a call that is made all the
-   * same is hung up; one that already answered has its session ended. Each ends as "ended by you". A window
-   * or a number that names no Talk does nothing.
+   * same is hung up; one that already answered has its session ended. Each ends as "ended by you", unless the
+   * window says its start failed (`reason`): then nobody ended it, and a session there already is ends as "the
+   * connection was lost". A window or a number that names no Talk does nothing.
    */
   cancel(a: CancelInput): void {
     for (const talk of this.talks) {
       if (talk.holderId !== a.holderId || talk.intent !== a.intent) continue;
       talk.cancelled = true;
-      talk.session?.end();
+      if (a.reason === "failed") talk.session?.lost("The window could not join the call, and gave it up", null);
+      else talk.session?.end();
     }
   }
 
@@ -366,12 +449,15 @@ export class Sessions {
     else session.push({ type: "intent", seq: a.seq, action: a.action });
   }
 
-  /** The holding window shows it is still there. False when that session is not live, which tells the window. */
-  alive(sessionId: string): boolean {
+  /**
+   * The holding window shows it is still there. `live` is false when that session is not live, which tells the
+   * window. `muted` says again what a mute by voice told the window once, on a channel that may lose it (M-1).
+   */
+  alive(sessionId: string): { live: boolean; muted: boolean } {
     const session = this.find(sessionId);
-    if (session === null) return false;
+    if (session === null) return { live: false, muted: false };
     session.push({ type: "alive" });
-    return true;
+    return { live: !session.over, muted: session.muted };
   }
 
   view(): SessionView | null {

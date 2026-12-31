@@ -30,11 +30,11 @@ function setup(start: () => Promise<{ sessionId: string; answerSdp: string }> = 
         asked.push(`start ${a.holderId}`);
         return start();
       },
-      cancel: (a) => void asked.push(`cancel ${a.holderId} ${a.intent}`),
+      cancel: (a) => void asked.push(`cancel ${a.holderId} ${a.intent}${a.reason === undefined ? "" : ` ${a.reason}`}`),
       intent: (a) => void asked.push(`intent ${a.sessionId} ${a.seq} ${a.action}`),
       alive: (sessionId) => {
         asked.push(`alive ${sessionId}`);
-        return true;
+        return { live: true, muted: true };
       },
       view: () => {
         asked.push("view");
@@ -84,11 +84,20 @@ describe("the caller gate (PS-3)", () => {
     expect(await call("session.start", CLIENT)).toEqual({ sessionId: "s1", answerSdp: "v=0 answer" });
     expect(await call("session.cancel", CLIENT)).toEqual({ ok: true });
     expect(await call("session.intent", CLIENT)).toEqual({ ok: true });
-    expect(await call("session.alive", CLIENT)).toEqual({ live: true });
+    // B5: the microphone as the server has it goes back with every sign of life.
+    expect(await call("session.alive", CLIENT)).toEqual({ live: true, muted: true });
+    expect(rpcContract["session.alive"].output.safeParse({ live: true }).success).toBe(false);
     expect(await call("session.view", CLIENT)).toEqual(view);
     expect(await call("log.sessions", CLIENT)).toEqual([{ id: "s1", startedAt: 5, endedAt: null, reason: null }]);
     expect(await call("log.entries", CLIENT)).toEqual([{ seq: 1, at: 6, kind: "said", title: "Said", text: "Hello." }]);
     expect(asked).toEqual(["start w1", "cancel w1 1", "intent s1 2 end", "alive s1", "view", "log sessions", "log entries s1"]);
+  });
+
+  it("hands on why a window gave its start up, as the contract takes it", async () => {
+    const { asked, call } = setup();
+    const failed = rpcContract["session.cancel"].input.parse({ holderId: "w1", intent: 4, reason: "failed" });
+    expect(await call("session.cancel", CLIENT, failed)).toEqual({ ok: true });
+    expect(asked).toEqual(["cancel w1 4 failed"]);
   });
 
   it("hands on a window's word that it lost its connection, as the contract takes it", async () => {
@@ -144,7 +153,7 @@ describe("the contract", () => {
     const keys = Object.entries(rpcContract).map(([method, { input }]) => [method, inputKeys(input)] as const);
     expect(Object.fromEntries(keys)).toEqual({
       "session.start": ["holderId", "intent", "client", "offerSdp", "threadOnScreen", "hostId"],
-      "session.cancel": ["holderId", "intent"],
+      "session.cancel": ["holderId", "intent", "reason"],
       "session.intent": ["sessionId", "seq", "action"],
       "session.alive": ["sessionId"],
       "session.view": [],
@@ -171,7 +180,10 @@ describe("the contract", () => {
     // A Talk is given up by the window and the number the window gave it, both as the Talk took them.
     const cancel = rpcContract["session.cancel"].input;
     expect(cancel.safeParse({ holderId: "w1", intent: 1 }).success).toBe(true);
-    for (const input of [{ holderId: "", intent: 1 }, { holderId: "w1", intent: 0 }, { holderId: "w1", intent: 1.5 }, { holderId: "w1" }, { intent: 1 }]) {
+    // The one reason a window can give: its start failed. It names nothing else.
+    expect(cancel.safeParse({ holderId: "w1", intent: 1, reason: "failed" }).success).toBe(true);
+    const unknownReason = { holderId: "w1", intent: 1, reason: "ended by voice" };
+    for (const input of [{ holderId: "", intent: 1 }, { holderId: "w1", intent: 0 }, { holderId: "w1", intent: 1.5 }, { holderId: "w1" }, { intent: 1 }, unknownReason]) {
       expect(cancel.safeParse(input).success, JSON.stringify(input)).toBe(false);
     }
     const intent = rpcContract["session.intent"].input;

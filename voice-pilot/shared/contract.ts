@@ -34,6 +34,11 @@ export const CancelInputSchema = z.object({
   /** The window that tapped Talk, and the number it gave that Talk: both as `session.start` took them. */
   holderId: Id,
   intent: z.number().int().min(1),
+  /**
+   * "failed" for a start the user did not end: the window could not join the call. A session the Talk already
+   * became then ends as "the connection was lost"; without it, as "ended by you".
+   */
+  reason: z.literal("failed").optional(),
 });
 export type CancelInput = z.infer<typeof CancelInputSchema>;
 
@@ -54,14 +59,18 @@ export const rpcContract = defineRpcContract({
   "session.start": { input: StartInputSchema, output: z.object({ sessionId: z.string(), answerSdp: z.string() }) },
   /**
    * End for a Talk that has not been answered yet, or whose answer the window no longer waits for: the Talk is
-   * given up, its `session.start` is refused as "ended by you", and a session it already became is ended. One
-   * that names no Talk does nothing, and is answered the same.
+   * given up, its `session.start` is refused, and a session it already became is ended: as "ended by you", or
+   * with the reason "failed" as "the connection was lost". One that names no Talk does nothing, and is answered
+   * the same.
    */
   "session.cancel": { input: CancelInputSchema, output: z.object({ ok: z.literal(true) }) },
   /** End, Mute or Unmute, or the word that the window lost the call. The window has already acted on its own microphone and sound. */
   "session.intent": { input: IntentInputSchema, output: z.object({ ok: z.literal(true) }) },
-  /** The holding window shows it is still there; `live` is false once the session is not. */
-  "session.alive": { input: z.object({ sessionId: Id }), output: z.object({ live: z.boolean() }) },
+  /**
+   * The holding window shows it is still there; `live` is false once the session is not. `muted` is the
+   * microphone as the server has it: a window that is told muted mutes its own, and nothing unmutes from it.
+   */
+  "session.alive": { input: z.object({ sessionId: Id }), output: z.object({ live: z.boolean(), muted: z.boolean() }) },
   /** The session as it now is, for a window that just loaded; null when there is none. */
   "session.view": { input: z.object({}), output: SessionViewSchema.nullable() },
   /** The sessions whose logs are kept, newest first (D-2). */

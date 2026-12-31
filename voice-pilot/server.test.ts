@@ -79,7 +79,7 @@ describe("the server", () => {
     const { call } = await load();
     expect(await call("session.view")).toBeNull();
     expect(await call("log.sessions")).toEqual([]);
-    expect(await call("session.alive", { sessionId: "vp_none" })).toEqual({ live: false });
+    expect(await call("session.alive", { sessionId: "vp_none" })).toEqual({ live: false, muted: false });
   });
 
   it("carries a Talk through to the voice service, shows it to the windows, and keeps its log", async () => {
@@ -92,17 +92,18 @@ describe("the server", () => {
     expect(asked).toEqual([[expect.objectContaining({ pluginId: "codex-realtime", method: "realtimeConnection", input: {} })]]);
     expect(realtime.calls[0]).toMatchObject({ offerSdp: START.offerSdp, bearer: "chatgpt-token", session: { audio: { output: { voice: "cedar" } } } });
     expect((realtime.calls[0].session as { instructions: string }).instructions).toContain("Speak like a ship's bosun.");
-    expect(await call("session.view")).toMatchObject({ sessionId: started.sessionId, holderId: "w1", phase: { kind: "connecting" } });
+    // The Talk was answered once the call's control connection had opened: the session is live.
+    expect(await call("session.view")).toMatchObject({ sessionId: started.sessionId, holderId: "w1", phase: { kind: "live" } });
 
-    realtime.last.open();
     await settle();
-    expect(await call("session.alive", { sessionId: started.sessionId })).toEqual({ live: true });
+    expect(await call("session.alive", { sessionId: started.sessionId })).toEqual({ live: true, muted: false });
     expect(await call("session.intent", { sessionId: started.sessionId, seq: 2, action: "mute" })).toEqual({ ok: true });
+    expect(await call("session.alive", { sessionId: started.sessionId })).toEqual({ live: true, muted: true });
     expect(await call("session.intent", { sessionId: started.sessionId, seq: 3, action: "end" })).toEqual({ ok: true });
     await settle();
 
     const phases = views().map((view) => (view.phase.kind === "live" ? `live${view.phase.muted ? ", muted" : ""}` : view.phase.kind));
-    expect(phases).toEqual(["connecting", "live", "live, muted", "ended"]);
+    expect(phases).toEqual(["live", "live, muted", "ended"]);
     expect(views().at(-1)?.phase).toEqual({ kind: "ended", reason: "ended by you" });
     expect(realtime.openCalls()).toEqual([]);
     expect(await call("session.view")).toBeNull();

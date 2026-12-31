@@ -142,8 +142,9 @@ export class FakeSideband implements Sideband {
     this.closed = true;
   }
 
-  /** The service opened it. */
+  /** The service opened it. A connection opens once: a second call does nothing. */
   open(): void {
+    if (this.opened) return;
     this.opened = true;
     if (!this.closed) this.handlers.onOpen();
   }
@@ -183,6 +184,13 @@ export class FakeRealtime implements RealtimePort {
   readonly sidebands: FakeSideband[] = [];
   /** Set to make the service finish a call whose request was given up, as when the abort reaches it too late. */
   deafToAborts = false;
+  /**
+   * When a call's control connection opens: by itself, right after it was asked for, or only when a test opens
+   * it ("by-hand"), for what happens while a Talk waits for it.
+   */
+  sidebandsOpen: "at-once" | "by-hand" = "at-once";
+  /** What a hang-up is answered. "not-found" is the service's 404: the call is not hung up by it. */
+  hangupAnswers: "hung-up" | "not-found" = "hung-up";
   private failure: Error | null = null;
   private hangupFailure: Error | null = null;
   private held: Promise<void> | null = null;
@@ -234,18 +242,20 @@ export class FakeRealtime implements RealtimePort {
     return { callId, answerSdp: `answer for ${callId}` };
   }
 
-  async hangup(a: { callId: string; bearer: string }): Promise<void> {
+  async hangup(a: { callId: string; bearer: string }): Promise<"hung-up" | "not-found"> {
     if (this.hangupFailure !== null) {
       const error = this.hangupFailure;
       this.hangupFailure = null;
       throw error;
     }
-    this.hungUp.push(a.callId);
+    if (this.hangupAnswers === "hung-up") this.hungUp.push(a.callId);
+    return this.hangupAnswers;
   }
 
   openSideband(a: Parameters<RealtimePort["openSideband"]>[0]): Sideband {
     const sideband = new FakeSideband(a.callId, a);
     this.sidebands.push(sideband);
+    if (this.sidebandsOpen === "at-once") queueMicrotask(() => sideband.open());
     return sideband;
   }
 }

@@ -75,7 +75,7 @@ describe("the Voice page", () => {
         },
         "session.cancel": () => ({ ok: true }),
         "session.intent": () => ({ ok: true }),
-        "session.alive": () => ({ live: alive }),
+        "session.alive": () => ({ live: alive, muted: false }),
         "session.view": () => null,
         "log.sessions": () => {
           if (sessionsFail !== null) throw sessionsFail;

@@ -51,7 +51,7 @@ export function rpcHandlers(sessions: Pick<Sessions, "start" | "cancel" | "inten
       sessions.intent(input);
       return { ok: true as const };
     },
-    "session.alive": ({ sessionId }) => ({ live: sessions.alive(sessionId) }),
+    "session.alive": ({ sessionId }) => sessions.alive(sessionId),
     "session.view": () => sessions.view(),
     "log.sessions": () => log.sessions(),
     "log.entries": ({ sessionId }) => log.entries(sessionId),

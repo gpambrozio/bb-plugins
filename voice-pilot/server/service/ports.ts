@@ -30,8 +30,11 @@ export interface RealtimePort {
    * is hung up first.
    */
   createCall(a: { offerSdp: string; session: unknown; bearer: string; signal?: AbortSignal }): Promise<{ callId: string; answerSdp: string }>;
-  /** Ends a call from the server. A call that is already gone (404 call_id_not_found) is done, not an error. */
-  hangup(a: { callId: string; bearer: string }): Promise<void>;
+  /**
+   * Ends a call from the server. "not-found" is the service's 404 (call_id_not_found): no error, since a call
+   * whose window closed its end first is gone, and no proof either that the call has ended.
+   */
+  hangup(a: { callId: string; bearer: string }): Promise<"hung-up" | "not-found">;
   /** Opens the control connection of a call. Events are handed on in the order the service sent them. */
   openSideband(a: { callId: string; bearer: string; onOpen(): void; onEvent(e: ServiceEvent): void; onClose(code: number): void }): Sideband;
 }

@@ -210,17 +210,17 @@ describe("making a call", () => {
 describe("hanging up", () => {
   it("posts the hang-up for that call with the bearer", async () => {
     const fetch = answering(() => new Response(null, { status: 200 }));
-    await realtimePort({ fetch, WebSocket: FakeWs }).hangup({ callId: "rtc_abc/1", bearer: "tok" });
+    await expect(realtimePort({ fetch, WebSocket: FakeWs }).hangup({ callId: "rtc_abc/1", bearer: "tok" })).resolves.toBe("hung-up");
     const [url, init] = fetch.mock.calls[0];
     expect(url).toBe("https://api.openai.com/v1/realtime/calls/rtc_abc%2F1/hangup");
     expect(init.method).toBe("POST");
     expect(init.headers.authorization).toBe("Bearer tok");
   });
 
-  it("treats a hang-up of a call that is already gone as done", async () => {
+  it("a hang-up answered 404 is no error, and is told apart from one that hung up: the caller knows which calls were up", async () => {
     const gone = JSON.stringify({ error: { message: "Call not found.", code: "call_id_not_found" } });
     const port = realtimePort({ fetch: answering(() => new Response(gone, { status: 404 })), WebSocket: FakeWs });
-    await expect(port.hangup({ callId: "rtc_abc", bearer: "tok" })).resolves.toBeUndefined();
+    await expect(port.hangup({ callId: "rtc_abc", bearer: "tok" })).resolves.toBe("not-found");
   });
 
   it("fails on any other refusal, without the bearer", async () => {
