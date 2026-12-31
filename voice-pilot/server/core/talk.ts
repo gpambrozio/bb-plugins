@@ -207,6 +207,9 @@ function onCommitted(before: State, itemId: string, at: number): Out {
   // What was committed is no longer being spoken.
   const state = quiet(before, itemId);
   const utterances = committed(state.utterances, itemId, at);
+  // Written down before its commit, and noise: it left the conversation then (onWords), and is part of no request.
+  const words = utterances.byId[itemId].text;
+  if (words !== null && isNoise(words)) return same({ ...state, utterances });
   const open = state.openRequest;
   if (open === null) {
     const requestSeq = state.requestSeq + 1;
@@ -292,7 +295,8 @@ function onReplyDone(state: State, event: ServiceEvent, at: number): Out {
   const status = text(response.status) ?? "";
   const reply = replyOf(state.speech, id);
   const reason = text(fields(fields(response.status_details).error).message);
-  const replyDone = reply === null ? state.replyDone : { key: reply.key, at };
+  // Its sound has its time to end from the first report: a second one, of any reply, moves no deadline.
+  const replyDone = reply === null || reply.done ? state.replyDone : { key: reply.key, at };
   // Whatever reply this was, the service has none under way now.
   const closed: State = { ...state, speech: finished(state.speech, id, status), serviceBusySince: null, replyDone };
   const failed = status === "failed" ? [log("error", "A reply failed", reason)] : [];

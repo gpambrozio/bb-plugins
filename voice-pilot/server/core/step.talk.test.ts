@@ -382,6 +382,8 @@ describe("hearing the user", () => {
     ]);
     expect(creates(out)).toHaveLength(0);
     expect(logged(out, "ignored")).toHaveLength(1);
+    // It is no request either: an open request is one that will be answered, and holds a goodbye back until then.
+    expect(out.state.openRequest).toBeNull();
   });
 
   it("a commit reported twice puts its piece into the request once", () => {
@@ -680,6 +682,15 @@ describe("one reply at a time", () => {
     expect(heardToItsEnd(released.state.speech.byKey[askedKey])).toBe(false);
     expect(logged(released, "error")).toEqual([{ type: "log", kind: "error", title: "A reply's sound did not end", text: expect.stringMatching(/^The window did not report .* within 5 minutes/) }]);
     expect(nextWake(released.state)).toBe(2_000 + AUDIO_END_TIMEOUT_MS - 10 + ALIVE_TIMEOUT_MS);
+  });
+
+  it("an earlier reply reported done a second time does not take the deadline of the one now sounding", () => {
+    const first = play(asked.state, spoken(askedKey, "r1"));
+    const second = play(first.state, said("i2", "And the tests?", 3_000));
+    const sounding = play(second.state, [created(keyOf(second), "r2", 3_100), sound("started", "r2", 3_200), done("r2", "completed", 3_300)]);
+    const again = play(sounding.state, [done("r1", "completed", 9_000), { type: "alive", at: 3_300 + AUDIO_END_TIMEOUT_MS - 10 }]);
+    expect(nextWake(again.state)).toBe(3_300 + AUDIO_END_TIMEOUT_MS);
+    expect(play(again.state, [{ type: "tick", at: 3_300 + AUDIO_END_TIMEOUT_MS }]).state.speech.activeKey).toBeNull();
   });
 
   it("a reply the service created and never reports done is released after five minutes, and logged once", () => {
@@ -1031,6 +1042,51 @@ describe("tools", () => {
     const never = play(bye.state, [{ type: "tick", at: 20 + REPLY_START_TIMEOUT_MS }]);
     expect(never.state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
     expect(never.effects.filter((effect) => effect.type === "service.close")).toHaveLength(1);
+  });
+
+  it("SE-5: a session does not end by voice while the user is talking, or while a request of theirs is open", () => {
+    const bye = play(called.state, [{ type: "tool.done", at: 20, callId: "c1", output: "{}", control: "end" }]);
+    const last = keyOf(bye);
+    const began = (itemId: string, at: number): Event => svc("input_audio_buffer.speech_started", { item_id: itemId }, at);
+    const committed = (itemId: string, at: number): Event => svc("input_audio_buffer.committed", { item_id: itemId }, at);
+    // The goodbye is sounding, and the user talks over it in two stretches: the first one's words cut it while
+    // the second is still being spoken.
+    const over = play(bye.state, [created(last, "r2"), sound("started", "r2"), began("i2", 100), committed("i2", 110), began("i3", 120), wrote("i2", "Wait.", 130)]);
+    expect(sent(over, "response.cancel")).toEqual([{ type: "response.cancel", response_id: "r2" }]);
+    const reported = play(over.state, [sound("cut", "r2", 140, 300, "item_2"), done("r2", "cancelled", 150)]);
+    expect(reported.state.phase.kind).toBe("live");
+    expect(reported.effects.some((effect) => effect.type === "service.close")).toBe(false);
+    expect(creates(reported)).toHaveLength(0);
+
+    // The second stretch committed and awaiting its words: still live, and one reply then answers both.
+    const awaited = play(reported.state, [committed("i3", 160)]);
+    expect(awaited.state.phase.kind).toBe("live");
+    const both = play(awaited.state, [wrote("i3", "One more thing.", 170)]);
+    expect(both.state.speech.byKey[keyOf(both)]).toMatchObject({ purpose: "request", requestId: 2 });
+    expect(both.state.answering).toEqual({ id: 2, itemIds: ["i2", "i3"] });
+    expect(both.state.phase.kind).toBe("live");
+
+    // Words that never come: the request is answered at the words' deadline, and the session lives until then.
+    expect(nextWake(awaited.state)).toBe(160 + WORDS_TIMEOUT_MS);
+    const late = play(awaited.state, [{ type: "alive", at: 160 + WORDS_TIMEOUT_MS - 1 }, { type: "tick", at: 160 + WORDS_TIMEOUT_MS }]);
+    expect(late.state.speech.byKey[keyOf(late)]).toMatchObject({ purpose: "request", requestId: 2 });
+    expect(late.state.phase.kind).toBe("live");
+  });
+
+  it("SE-5: a goodbye that was dropped while the user was talking ends the session only once they were answered, or said nothing", () => {
+    const bye = play(called.state, [{ type: "tool.done", at: 20, callId: "c1", output: "{}", control: "end" }]);
+    const refusal = svc("error", { error: { code: "invalid_value", event_id: keyOf(bye), message: "Invalid value." } }, 110);
+    const dropped = play(bye.state, [svc("input_audio_buffer.speech_started", { item_id: "i2" }, 100), refusal]);
+    expect(dropped.state.speech.activeKey).toBeNull();
+    expect(dropped.state.waitingReplies).toEqual([]);
+    expect(dropped.state.phase.kind).toBe("live");
+
+    const answering = play(dropped.state, [svc("input_audio_buffer.committed", { item_id: "i2" }, 120), wrote("i2", "Thanks for today.", 130)]);
+    expect(answering.state.phase.kind).toBe("live");
+    expect(play(answering.state, spoken(keyOf(answering), "r3", "Goodbye.")).state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
+    // A false start: nothing was said, so nothing is owed.
+    const nothing = play(dropped.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i2" }, 120), { type: "tick", at: 120 + COMMIT_GRACE_MS }]);
+    expect(nothing.state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
   });
 
   it("M-1: mute by voice mutes, tells the window, and the session stays live", () => {

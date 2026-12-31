@@ -140,14 +140,16 @@ function onTalk(state: State, event: EventOf<"service" | "sound" | "greeting.fac
 /**
  * What follows whatever was heard, said or answered: a held reply is let go on or cut once that is known (N-2),
  * the next reply is asked for when it may be, a goodbye ends the session once nothing more is to be said (SE-5),
- * and the view is published when what the session is doing changed (SE-6).
+ * and the view is published when what the session is doing changed (SE-6). While the user is talking, or a
+ * request of theirs is open, there is more to be said: they are answered first.
  */
 function settled(before: State, changed: Out, at: number): Out {
   const decided = settleHold(changed.state);
   const started = startNextReply(decided.state, at);
   const effects = [...changed.effects, ...decided.effects, ...started.effects];
   const { state } = started;
-  if (state.endingByVoice && state.speech.activeKey === null && state.waitingReplies.length === 0) {
+  const owed = state.speech.activeKey !== null || state.waitingReplies.length > 0 || state.talking !== null || state.openRequest !== null;
+  if (state.endingByVoice && !owed) {
     const ended = end(state, "ended by voice");
     return { state: ended.state, effects: [...effects, ...ended.effects] };
   }
