@@ -20,8 +20,11 @@ export interface ThreadRow {
 }
 
 export interface BbReads {
-  /** Visible, not archived, not deleted. Throws when bb cannot be read. */
-  threads(): Promise<ThreadRow[]>;
+  /**
+   * Visible, not archived, not deleted. `complete` is false when bb had more than this read (C-10): whoever tells
+   * the list says so. Throws when bb cannot be read.
+   */
+  threads(): Promise<{ rows: ThreadRow[]; complete: boolean }>;
   /**
    * The thread's latest reply, and when it was given: the end of its turn, or the turn's start while the
    * turn still runs. Null when the thread has no reply.
@@ -36,6 +39,8 @@ type ListRow = Awaited<ReturnType<Sdk["threads"]["list"]>>[number];
 
 /** bb's own default page of `threads.list`, which requires a `limit`. */
 const THREAD_PAGE = 200;
+/** The most pages of threads that are read: ten thousand threads. A bb that ignored `offset` would be read for ever. */
+const THREAD_PAGES = 50;
 /** The most events bb gives in one page of a thread's log; it refuses a larger `limit`. */
 const EVENT_PAGE = 100;
 /** How far back `latestReply` looks for a reply the latest turn did not give: completed items, newest first. */
@@ -114,13 +119,14 @@ export function sdkReads(bb: BbPluginApi): BbReads {
       const projectNames = new Map(projects.map((project) => [project.id, project.name]));
       // By id: a thread archived during the scan moves the later rows up, so a page can repeat one.
       const rows = new Map<string, ThreadRow>();
-      for (let offset = 0; ; offset += THREAD_PAGE) {
-        const page = await sdk.threads.list({ archived: false, limit: THREAD_PAGE, offset });
+      for (let pages = 0; pages < THREAD_PAGES; pages += 1) {
+        const page = await sdk.threads.list({ archived: false, limit: THREAD_PAGE, offset: pages * THREAD_PAGE });
         for (const row of page) {
           if (isListed(row)) rows.set(row.id, toThreadRow(row, projectNames));
         }
-        if (page.length < THREAD_PAGE) return [...rows.values()];
+        if (page.length < THREAD_PAGE) return { rows: [...rows.values()], complete: true };
       }
+      return { rows: [...rows.values()], complete: false };
     },
 
     async latestReply(threadId) {

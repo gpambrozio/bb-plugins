@@ -354,7 +354,7 @@ class Session implements Shell {
   }
 
   async greetingFacts(): Promise<string> {
-    return greetingFacts(await this.deps.reads.threads());
+    return greetingFacts((await this.deps.reads.threads()).rows);
   }
 
   ended(reason: EndReason, at: number): void {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { growth } from "../testing/growth";
 import { type Handles, newHandles } from "./handles";
-import { flattenUi, parseUi, readableReply } from "./rich";
+import { type UiCall, type UiObject, flattenUi, parseUi, readableReply } from "./rich";
 
 /** The addresses the session's links stand for, by number from 1. */
 function addresses(handles: Handles): string[] {
@@ -35,6 +35,15 @@ describe("parseUi", () => {
   it("reads calls, arrays, named arguments, objects and escapes", () => {
     const [card] = parseUi(`Card("A \\"quoted\\" title", [Steps([{title: "Build", status: "done"}])], note: 'n')`) ?? [];
     expect(card).toMatchObject({ kind: "call", name: "Card", args: ['A "quoted" title', [{ kind: "call", name: "Steps" }]], named: { note: "n" } });
+  });
+
+  it("keeps a key named like the object's own inner parts as a key, and reaches nothing through it", () => {
+    const [object] = parseUi('{ __proto__: "x", title: "T" }') ?? [];
+    expect(Object.keys((object as UiObject).entries)).toEqual(["__proto__", "title"]);
+    const [call] = parseUi('Card("T", __proto__: "x", constructor: "y", note: "n")') ?? [];
+    expect(Object.keys((call as UiCall).named)).toEqual(["__proto__", "constructor", "note"]);
+    expect(flattenUi('[{ __proto__: "x", title: "T" }]', newHandles())).toEqual(["- T (__proto__ x)"]);
+    expect(({} as Record<string, unknown>).title).toBeUndefined();
   });
 
   it("answers null for text it cannot read", () => {
@@ -213,6 +222,32 @@ describe("readableReply", () => {
     const label = "word ".repeat(100).trim();
     expect(readableReply(`[${label}](https://example.com/a) ![${label}](https://example.com/b.png)`, newHandles())).toBe(`${label} [link 1] (image: ${label})`);
     expect(readableReply("[see [1] and [2]](https://example.com/a) and [the [plan]](@thread:thr_abc123)", newHandles())).toBe("see [1] and [2] [link 2] and the [plan] [link 1]");
+  });
+
+  // Held blocks are put back where a marker of U+0000 names them. A reply that held the character could name one
+  // of its own blocks as often as it liked: 5,019 characters once came back as 2,003,002.
+  it("B3: a reply that holds U+0000 cannot name a held block: the character is dropped, and nothing is multiplied", () => {
+    const card = `Card("${"x".repeat(1_990)}")`;
+    const reply = `\`\`\`ui\n${card}\n\`\`\`\n${"\u00000\u0000".repeat(1_000)}`;
+    expect(reply).toHaveLength(5_009);
+    const text = readableReply(reply, newHandles());
+    // The card's title and a colon, a line end, and the thousand digits that stood between the markers.
+    expect(text).toHaveLength(1_990 + 1 + 1 + 1_000);
+    expect(text).not.toContain("\u0000");
+    expect(text.match(/x{1990}/gu)).toHaveLength(1);
+    // A block is still put back where it stood, once.
+    expect(readableReply("a\u0000\n```\ncode\n```\nb", newHandles())).toBe("a\nCode, not to be read aloud:\ncode\nb");
+  });
+
+  it("C-4: an empty code block is one block, and the prose after it is still prose", () => {
+    const reply = ["Before.", "```js", "```", "After it, [a link](https://example.com/a).", "", `${"More prose. ".repeat(80)}The end.`].join("\n");
+    const text = readableReply(reply, newHandles());
+    expect(text.split("\n").slice(0, 4)).toEqual(["Before.", "Code (js), not to be read aloud:", "", "After it, a link [link 1]."]);
+    // Nothing after the block was taken for code, and cut at its beginning.
+    expect(text).toMatch(/The end\.$/u);
+    expect(text).not.toContain("more characters");
+    // A block with one line in it still ends at its closing line.
+    expect(readableReply("```js\nlet a;\n```\nAfter.", newHandles())).toBe("Code (js), not to be read aloud:\nlet a;\nAfter.");
   });
 
   it("keeps an unclosed ui block's content", () => {

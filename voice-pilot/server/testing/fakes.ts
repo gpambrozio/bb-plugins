@@ -27,6 +27,8 @@ export class FakeBbReads implements BbReads {
   rows: ThreadRow[] = [];
   /** Set to make `threads()` throw, as when bb cannot be read. */
   unreadable: Error | null = null;
+  /** Set to make `threads()` say bb had more threads than it read. */
+  incomplete = false;
   /** The ids of the threads whose `latestReply` throws, as when bb cannot read one thread's log. */
   readonly replyUnreadable = new Set<string>();
   /** Every query `search` was asked, oldest first. */
@@ -51,9 +53,9 @@ export class FakeBbReads implements BbReads {
     this.found = threadIds;
   }
 
-  async threads(): Promise<ThreadRow[]> {
+  async threads(): Promise<{ rows: ThreadRow[]; complete: boolean }> {
     if (this.unreadable !== null) throw this.unreadable;
-    return [...this.rows];
+    return { rows: [...this.rows], complete: !this.incomplete };
   }
 
   async latestReply(threadId: string): Promise<{ text: string; at: number } | null> {

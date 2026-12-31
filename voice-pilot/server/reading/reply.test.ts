@@ -112,6 +112,13 @@ describe("replyParts", () => {
     expect(replyParts("  \n\n ", newHandles())).toEqual([]);
   });
 
+  it("B3: a reply cannot multiply one of its own blocks into hundreds of parts", () => {
+    const reply = `\`\`\`ui\nCard("${"x".repeat(1_990)}")\n\`\`\`\n${"\u00000\u0000".repeat(1_000)}`;
+    const parts = replyParts(reply, newHandles());
+    expect(parts).toHaveLength(1);
+    expect(parts[0].length).toBeLessThan(reply.length);
+  });
+
   it("C-4: a reply of any length is read whole, and its every part can be reached", () => {
     const reply = `${"word ".repeat(60_000)}and the very end`;
     const parts = replyParts(reply, newHandles());

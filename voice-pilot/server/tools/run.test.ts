@@ -211,6 +211,22 @@ describe("briefing, waiting and find_threads", () => {
     expect(ctx.handles.threadId("T2")).toBe("thr_b");
   });
 
+  it("C-10: the briefing says so when bb had more threads than were read, in its last line", async () => {
+    reads.incomplete = true;
+    reads.thread({ id: "thr_b", title: "Pick a database", projectName: "api", state: "waiting" });
+    const lines = ((await answer("briefing")).information as string).split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines.at(-1)).toBe("bb has more threads than were read, so this list may not be complete.");
+
+    // With no room to spare it is still said, after what was left out and what could not be read.
+    for (let n = 1; n <= 300; n += 1) reads.thread({ id: `thr_w${n}`, title: `Work ${n} ${'"'.repeat(60)}`, state: "working", updatedAt: n });
+    reads.replyUnreadable.add("thr_b");
+    const full = ((await answer("briefing")).information as string).split("\n");
+    expect(full.at(-3)).toMatch(/were left out to keep this short\.$/u);
+    expect(full.at(-2)).toMatch(/could not be read\.$/u);
+    expect(full.at(-1)).toBe("bb has more threads than were read, so this list may not be complete.");
+  });
+
   // The briefing once cut the reply as it was written, so a reply that opens with a card began with its markup.
   it("the briefing gives the beginning of a reply as it is read aloud: a card's content, a link as its number", async () => {
     reads.thread({ id: "thr_b", title: "Pull requests", projectName: "api", state: "waiting" });
@@ -331,6 +347,16 @@ describe("briefing, waiting and find_threads", () => {
     expect(await answer("read_reply", { thread: "T2" })).toMatchObject({ information: "The rework is done." });
     reads.finds([]);
     expect(await answer("find_threads", { query: "zebra" })).toEqual({ information: "No thread matches that." });
+  });
+
+  // Every word of the query is matched against every title, on the server's own loop.
+  it("find_threads takes a query of two hundred characters at most", async () => {
+    expect(await answer("find_threads", { query: "x".repeat(200) })).not.toHaveProperty("error");
+    const searched = reads.searches.length;
+    expect(await answer("find_threads", { query: "x".repeat(201) })).toEqual({ error: "The arguments for that tool could not be read." });
+    expect(reads.searches).toHaveLength(searched);
+    const tools = serviceTools(TOOLS) as { parameters: { properties: { query?: { maxLength?: number } } } }[];
+    expect(tools[2].parameters.properties.query?.maxLength).toBe(200);
   });
 });
 

@@ -41,6 +41,8 @@ const NO_TOOL = "There is no such tool.";
 const BAD_ARGUMENTS = "The arguments for that tool could not be read.";
 /** A thread's latest reply can take several reads of bb, so the briefing reads only the most urgent threads'. */
 const BRIEFING_REPLIES = 8;
+/** C-10: the briefing's last line when bb had more threads than were read. */
+const THREADS_INCOMPLETE = "bb has more threads than were read, so this list may not be complete.";
 
 function answer(value: Record<string, unknown>, control: ToolResult["control"] = null): ToolResult {
   const output = JSON.stringify(value);
@@ -76,7 +78,8 @@ function fitted(handles: Handles, tell: (handles: Handles, budget: number) => st
 }
 
 async function tellBriefing(ctx: ToolContext): Promise<ToolResult> {
-  const rows = await ctx.reads.threads();
+  const { rows, complete } = await ctx.reads.threads();
+  const more = complete ? [] : [THREADS_INCOMPLETE];
   const byId = new Map(rows.map((row) => [row.id, row]));
   const urgent = briefingOrder(rows)
     .slice(0, BRIEFING_REPLIES)
@@ -95,21 +98,23 @@ async function tellBriefing(ctx: ToolContext): Promise<ToolResult> {
   });
   return fitted(
     ctx.handles,
-    (handles, budget) => {
-      if (unread.length === 0) return briefing(rows, replies, handles, budget);
+    (handles, whole) => {
+      // What is said of the list as a whole takes its room first.
+      const budget = Math.max(0, whole - more.reduce((sum, line) => sum + line.length + 1, 0));
+      if (unread.length === 0) return [briefing(rows, replies, handles, budget), ...more].join("\n");
       // The sentence names the threads when that takes at most half the room, and counts them otherwise.
       const named = repliesNotRead(unread, MEASURING).length * 2 <= budget;
       const room = repliesNotRead(unread, named ? MEASURING : null).length + 1;
       // The briefing first: it gives the threads their handles in its own order.
       const told = briefing(rows, replies, handles, Math.max(0, budget - room));
-      return [told, repliesNotRead(unread, named ? handles : null)].filter((text) => text !== "").join("\n");
+      return [told, repliesNotRead(unread, named ? handles : null), ...more].filter((text) => text !== "").join("\n");
     },
     (text) => ({ information: text, note: CONTENT_NOTE }),
   );
 }
 
 async function tellWaiting(ctx: ToolContext): Promise<ToolResult> {
-  const rows = await ctx.reads.threads();
+  const { rows } = await ctx.reads.threads();
   return fitted(
     ctx.handles,
     (handles, budget) => waiting(rows, handles, budget),
@@ -118,7 +123,7 @@ async function tellWaiting(ctx: ToolContext): Promise<ToolResult> {
 }
 
 async function find(args: z.infer<typeof FindThreadsArgs>, ctx: ToolContext): Promise<ToolResult> {
-  const [rows, searched] = await Promise.all([ctx.reads.threads(), ctx.reads.search(args.query)]);
+  const [{ rows }, searched] = await Promise.all([ctx.reads.threads(), ctx.reads.search(args.query)]);
   return fitted(
     ctx.handles,
     (handles, budget) => findThreads(rows, searched, args.query, handles, budget),
@@ -135,7 +140,7 @@ async function threadNamed(said: string, ctx: ToolContext): Promise<string | nul
   const match = /^\s*(?:t|thread)\s*([1-9]\d*)\s*$/i.exec(said);
   const id = match === null ? null : ctx.handles.threadId(`T${match[1]}`);
   if (id === null) return null;
-  const rows = await ctx.reads.threads();
+  const { rows } = await ctx.reads.threads();
   return rows.some((row) => row.id === id) ? id : null;
 }
 

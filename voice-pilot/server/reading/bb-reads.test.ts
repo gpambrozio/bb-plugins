@@ -64,7 +64,8 @@ describe("sdkReads: threads", () => {
       listRow({ id: "thr_asking", status: "active", hasPendingInteraction: true }),
       listRow({ id: "thr_asking_after_error", status: "error", hasPendingInteraction: true }),
     ]);
-    const rows = await reads.threads();
+    const { rows, complete } = await reads.threads();
+    expect(complete).toBe(true);
     expect(Object.fromEntries(rows.map((row) => [row.id, row.state]))).toEqual({
       thr_idle: "idle",
       thr_active: "working",
@@ -87,7 +88,7 @@ describe("sdkReads: threads", () => {
       listRow({ id: "thr_child", title: null, titleFallback: "Fix the tests", parentThreadId: "thr_root", projectId: "proj_personal", lastReadAt: null }),
       listRow({ id: "thr_bare", title: null, projectId: "proj_gone", lastReadAt: 20, latestAttentionAt: 20 }),
     ]);
-    expect(await reads.threads()).toEqual([
+    expect((await reads.threads()).rows).toEqual([
       { id: "thr_root", title: "Ship the release", projectId: "proj_web", projectName: "web", root: true, parentId: null, state: "idle", pinned: true, unread: true, updatedAt: 30 },
       { id: "thr_child", title: "Fix the tests", projectId: "proj_personal", projectName: "Personal", root: false, parentId: "thr_root", state: "idle", pinned: false, unread: true, updatedAt: 100 },
       { id: "thr_bare", title: "", projectId: "proj_gone", projectName: "", root: true, parentId: null, state: "idle", pinned: false, unread: false, updatedAt: 100 },
@@ -98,7 +99,9 @@ describe("sdkReads: threads", () => {
   it("reads every page, until one comes back short", async () => {
     const many = Array.from({ length: 450 }, (_, index) => listRow({ id: `thr_${index}` }));
     const { reads, calls } = withThreads(many);
-    expect(await reads.threads()).toHaveLength(450);
+    const all = await reads.threads();
+    expect(all.rows).toHaveLength(450);
+    expect(all.complete).toBe(true);
     expect(calls("threads.list").map(([args]) => (args as { offset: number }).offset)).toEqual([0, 200, 400]);
   });
 
@@ -108,10 +111,19 @@ describe("sdkReads: threads", () => {
       threads: { list: ({ offset = 0 }) => (offset === 0 ? full : [listRow({ id: "thr_199" }), listRow({ id: "thr_late" })]) },
       projects: { list: () => PROJECTS },
     });
-    const rows = await reads.threads();
+    const { rows } = await reads.threads();
     expect(rows).toHaveLength(201);
     expect(rows.at(-1)?.id).toBe("thr_late");
     expect(calls("threads.list")).toHaveLength(2);
+  });
+
+  it("C-10: stops after fifty pages, and says the list is not complete: a bb that ignores the offset would be read for ever", async () => {
+    const full = Array.from({ length: 200 }, (_, index) => listRow({ id: `thr_${index}` }));
+    const { reads, calls } = load({ threads: { list: () => full }, projects: { list: () => PROJECTS } });
+    const { rows, complete } = await reads.threads();
+    expect(calls("threads.list")).toHaveLength(50);
+    expect(rows).toHaveLength(200);
+    expect(complete).toBe(false);
   });
 
   it("PS-4: leaves out a hidden, archived or deleted thread even if bb hands one over", async () => {
@@ -121,7 +133,7 @@ describe("sdkReads: threads", () => {
       listRow({ id: "thr_deleted", deletedAt: 50 }),
       listRow({ id: "thr_seen" }),
     ]);
-    expect((await reads.threads()).map((row) => row.id)).toEqual(["thr_seen"]);
+    expect((await reads.threads()).rows.map((row) => row.id)).toEqual(["thr_seen"]);
   });
 
   it("throws when bb cannot be read", async () => {

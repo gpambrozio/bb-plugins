@@ -128,7 +128,8 @@ class Reader {
     }
     if (char === "{") {
       this.at += 1;
-      const entries: Record<string, UiValue> = {};
+      // No prototype: a key named "__proto__" is a key like any other.
+      const entries = Object.create(null) as Record<string, UiValue>;
       while (!this.take("}")) {
         if (this.peek() === "") this.fail("unterminated object");
         const key = this.key();
@@ -146,7 +147,7 @@ class Reader {
     if (!/[A-Za-z_$]/u.test(char)) this.fail("unexpected character");
     const name = this.word();
     if (this.take("(")) {
-      const call: UiCall = { kind: "call", name, args: [], named: {} };
+      const call: UiCall = { kind: "call", name, args: [], named: Object.create(null) as Record<string, UiValue> };
       while (!this.take(")")) {
         if (this.peek() === "") this.fail("unterminated call");
         const key = this.key();
@@ -427,16 +428,18 @@ function replaceFences(text: string, block: (language: string, body: string) => 
     const bodyStart = lineEnd + 1;
     let bodyEnd = text.length;
     let blockEnd = text.length;
-    // The line after the opening is never read as the closing one, as the pattern before this never did.
-    for (let lineBreak = text.indexOf("\n", bodyStart); lineBreak !== -1; ) {
-      const next = text.indexOf("\n", lineBreak + 1);
+    // From the first line after the opening: a block may be empty, and what follows it is not its body.
+    for (let lineStart = bodyStart; ; ) {
+      const next = text.indexOf("\n", lineStart);
       const end = next === -1 ? text.length : next;
-      if (closesFence(text, lineBreak + 1, end, indent, fence)) {
-        bodyEnd = lineBreak;
+      if (closesFence(text, lineStart, end, indent, fence)) {
+        // The body ends before the line end in front of the closing line; an empty block has neither.
+        bodyEnd = Math.max(bodyStart, lineStart - 1);
         blockEnd = end;
         break;
       }
-      lineBreak = next;
+      if (next === -1) break;
+      lineStart = next + 1;
     }
     out.push(text.slice(kept, at), block(language, text.slice(bodyStart, bodyEnd)));
     kept = blockEnd;
@@ -458,7 +461,9 @@ export function readableReply(markdown: string, handles: Handles): string {
     blocks.push(text);
     return `\u0000${blocks.length - 1}\u0000`;
   };
-  let text = replaceFences(markdown.replace(/\r\n?/gu, "\n"), (language, body) =>
+  // U+0000 marks where a held block goes back, so the reply itself may hold none: it could name a block of its
+  // own, as often as it liked.
+  let text = replaceFences(markdown.replace(/\u0000/gu, "").replace(/\r\n?/gu, "\n"), (language, body) =>
     hold(language.toLowerCase() === "ui" ? flattenUi(body, handles).join("\n") : codeLines(body.replace(/\n$/u, ""), language === "" ? null : language).join("\n")),
   );
   text = withoutComments(text)
