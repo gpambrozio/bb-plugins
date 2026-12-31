@@ -120,7 +120,7 @@ function silent(how: string): ConnectionError {
 /** One session: its core in a runner, its connection to the voice service, its sound, and everything the core asks to be done about them. */
 class Session implements Shell {
   readonly id: string;
-  /** The session's sound: the window's socket is handed to it (`attach`), and it takes what that socket brings. */
+  /** The session's sound: it takes what the window's socket brings, and the core's holds, resumes and cuts. */
   readonly relay: Relay;
   private readonly runner: Runner;
   private readonly tools: ToolContext;
@@ -130,9 +130,8 @@ class Session implements Shell {
   private readonly starting = new AbortController();
   private service: VoiceSocket | null = null;
   /**
-   * The voice service accepted the session's settings: the Talk became a session. Only from then on is it shown
-   * to the windows and does it have a log, so a Talk that fails leaves no window showing a session with nothing
-   * to take it away, and only a Talk that became a session is one of the five whose logs are kept.
+   * The voice service accepted the settings: the Talk became a session. Only then is it shown to the windows and
+   * has a log, so a Talk that fails leaves no window showing a session, and no log among the five that are kept.
    */
   private accepted = false;
   /** The limit on what is waited for from the window: its sound connection, then its word on why that closed. */
@@ -202,11 +201,7 @@ class Session implements Shell {
     return new StartEnded(phase.reason);
   }
 
-  /**
-   * A connection was lost, and the session ends for it. Either of two can be: the server's own connection to
-   * the voice service, or the window's sound connection. The ending's reason is the same for both, so the log
-   * says which it was.
-   */
+  /** A connection was lost, the service's or the window's, and the session ends for it. The log says which it was. */
   lost(which: string, how: string | null): void {
     if (this.over) return;
     this.log({ at: this.deps.clock.now(), kind: "error", title: which, text: how });
@@ -338,18 +333,6 @@ class Session implements Shell {
     this.service?.close();
     this.service = null;
     this.relay.close();
-  }
-
-  hold(responseId: string): void {
-    this.relay.hold(responseId);
-  }
-
-  resume(responseId: string): void {
-    this.relay.resume(responseId);
-  }
-
-  cut(responseId: string): void {
-    this.relay.cut(responseId);
   }
 
   signal(signal: Signal): void {

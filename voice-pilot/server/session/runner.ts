@@ -16,6 +16,7 @@ import { end, nextWake, step } from "../core/step";
 import type { Effect, Event, Out, State } from "../core/types";
 import type { Clock } from "../service/ports";
 import type { ToolResult } from "../tools/run";
+import type { Relay } from "./relay";
 
 /** How long a tool has to answer. After that the voice is told it took too long, and a late answer is dropped. */
 export const TOOL_TIMEOUT_MS = 20_000;
@@ -41,10 +42,8 @@ export interface Shell {
   send(event: Record<string, unknown>): void;
   /** Closes the session's connection to the voice service, and its sound: there is nothing else to close. */
   close(): void;
-  /** The session's sound in its window (relay.ts): a reply held, taken up again, or dropped. */
-  hold(responseId: string): void;
-  resume(responseId: string): void;
-  cut(responseId: string): void;
+  /** The session's sound in its window: a reply held, taken up again, or dropped. */
+  relay: Pick<Relay, "hold" | "resume" | "cut">;
   /** Tells the windows. */
   signal(signal: Signal): void;
   log(entry: LogEntry): void;
@@ -170,11 +169,11 @@ export class Runner {
       case "service.close":
         return this.shell.close();
       case "sound.hold":
-        return this.shell.hold(effect.responseId);
+        return this.shell.relay.hold(effect.responseId);
       case "sound.resume":
-        return this.shell.resume(effect.responseId);
+        return this.shell.relay.resume(effect.responseId);
       case "sound.cut":
-        return this.shell.cut(effect.responseId);
+        return this.shell.relay.cut(effect.responseId);
       case "window.signal":
         return this.shell.signal(effect.signal);
       case "log":

@@ -67,17 +67,15 @@ interface Reply {
   played: { ms: number; at: number } | null;
 }
 
+/** A text frame of the window's as its report of what it played; null for anything else. */
 function playedFrom(text: string): Played | null {
-  let said: unknown;
   try {
-    said = JSON.parse(text);
+    const said = JSON.parse(text) as Partial<Played> | null;
+    const whole = said?.t === "played" && Number.isInteger(said.reply) && typeof said.ms === "number" && said.ms >= 0 && typeof said.state === "string" && STATES.includes(said.state);
+    return whole ? (said as Played) : null;
   } catch {
     return null;
   }
-  if (typeof said !== "object" || said === null) return null;
-  const { t, reply, ms, state } = said as Record<string, unknown>;
-  if (t !== "played" || !Number.isInteger(reply) || typeof ms !== "number" || !(ms >= 0) || typeof state !== "string" || !STATES.includes(state)) return null;
-  return said as Played;
 }
 
 export class Relay {

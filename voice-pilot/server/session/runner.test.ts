@@ -39,15 +39,11 @@ class RecordingShell implements Shell {
   close(): void {
     this.asked.push("close");
   }
-  hold(responseId: string): void {
-    this.asked.push(`hold ${responseId}`);
-  }
-  resume(responseId: string): void {
-    this.asked.push(`resume ${responseId}`);
-  }
-  cut(responseId: string): void {
-    this.asked.push(`cut ${responseId}`);
-  }
+  readonly relay = {
+    hold: (responseId: string) => void this.asked.push(`hold ${responseId}`),
+    resume: (responseId: string) => void this.asked.push(`resume ${responseId}`),
+    cut: (responseId: string) => void this.asked.push(`cut ${responseId}`),
+  };
   signal(signal: Signal): void {
     this.signals.push(signal);
     this.asked.push(signal.kind === "view" ? `view ${signal.view.phase.kind}` : `mute ${signal.muted}`);
