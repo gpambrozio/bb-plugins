@@ -1,0 +1,209 @@
+// The one action that waits for a yes (5.7). A proposal is checked and stored, read back by a script, and
+// carried out only when the first thing the user says after that read-back was heard to its end is a complete
+// plain yes; anything else drops it. Pure, like the rest of the core: step.ts hands it a tool's proposal and
+// bb's answer, and has it weigh what was heard and said after every event. The model decides none of this.
+import type { Proposal } from "../catalog/types";
+import { gapEnd, recent, tooSoon } from "./pace";
+import { NOT_CAUGHT, NOT_CONFIRMED, NOT_RIGHT, NOTHING_DONE, told } from "./scripts";
+import { type Reply, audioCut, heardToItsEnd } from "./speech";
+import { AFTER_READING, activeReply, apart, log, onToolDone, queued, same, silenced, verdict, wordsOf } from "./talk";
+import type { Effect, Event, Out, State } from "./types";
+import type { Utterance } from "./utterances";
+import { endsInYes, hasEnglishLetter, isNoise, isPlainYes, plain } from "./words";
+
+/** CF-3: how long after the read-back's end the yes may begin. */
+export const YES_WINDOW_MS = 30_000;
+
+const ALREADY = "This request has proposed an action already. Ask the user for the next one.";
+const ENDS_IN_YES = "That cannot be read back, because its last words would themselves sound like a yes. Ask the user to word it differently.";
+const SAID_MORE = "The user said more before this could be read back. Answer what they said.";
+const NO_WORDS = "What the user said could not be written down. Ask them to say it again.";
+/** Why a proposal was dropped, as the log says it. */
+const TALKED_OVER = "The user spoke before it was read back to its end.";
+const WORDED_DIFFERENTLY = "The voice did not read it back word for word.";
+const NOT_HEARD = "The read-back was not heard to its end.";
+const SILENT = "No answer came within thirty seconds.";
+
+type Waiting = NonNullable<State["proposal"]>;
+
+/** The stretches of speech that can answer the proposal, or talk over its read-back, oldest first. */
+function answers(state: State): Utterance[] {
+  return state.utterances.order.slice(state.answersFrom).map((itemId) => state.utterances.byId[itemId]);
+}
+
+/** The reply that reads the proposal back; null while it waits its turn, and once the service refused it. */
+function readBackOf(state: State, waiting: Waiting): Reply | null {
+  return waiting.key !== null && Object.hasOwn(state.speech.byKey, waiting.key) ? state.speech.byKey[waiting.key] : null;
+}
+
+/** CF-1: why a proposal is not read back, as a sentence for the voice; null when it may be. */
+function refusal(state: State, proposal: Proposal, requestId: number, at: number): string | null {
+  // P-5: also when the proposal was called for before the reading and is answered after it.
+  if (state.readContent === requestId) return AFTER_READING;
+  // P-4, CF-6: a request's words are used once, and one action waits at a time.
+  if (state.proposal !== null || state.proposed === requestId) return ALREADY;
+  // P-1: the request must be the user's own written words.
+  if (wordsOf(state, requestId) === "") return NO_WORDS;
+  // What the user said since is not lost: it joins the request, and the follow-up answers both (talk.ts).
+  const since = state.openRequest?.itemIds.map((itemId) => state.utterances.byId[itemId]) ?? [];
+  if (since.some((piece) => verdict(state, piece) === "user")) return SAID_MORE;
+  if (endsInYes(proposal.readBack, proposal.verb)) return ENDS_IN_YES;
+  return tooSoon(state.actions, at);
+}
+
+/**
+ * A tool answered with a proposal. Refused, the tool is answered with the reason in place of its output and
+ * followed up like any tool. Otherwise the output goes into the conversation as given, the proposal is stored,
+ * and its read-back is asked for as a script in place of the follow-up: from here to its yes, or to its being
+ * dropped, the voice says nothing else (talk.ts, mayStart). What the user is saying at this moment and is not
+ * known yet for what it is can still talk over the read-back, so the answers begin there.
+ */
+export function onProposed(state: State, done: Extract<Event, { type: "tool.done" }>, proposal: Proposal): Out {
+  if (!Object.hasOwn(state.toolCalls, done.callId)) return same(state);
+  const { requestId } = state.toolCalls[done.callId];
+  const sentence = refusal(state, proposal, requestId, done.at);
+  if (sentence !== null) {
+    const refused = onToolDone(state, { ...done, output: JSON.stringify({ error: sentence }), control: null });
+    return { state: refused.state, effects: [log("lookup", "Not proposed", sentence), ...refused.effects] };
+  }
+  const answered = onToolDone({ ...state, proposed: requestId }, { ...done, control: null });
+  const waitingReplies = answered.state.waitingReplies.filter((reply) => reply.purpose !== "after-tool" || reply.requestId !== requestId);
+  const scripted = queued({ ...answered.state, waitingReplies }, "script", null, "end", 0, proposal.readBack);
+  const key = scripted.waitingReplies[scripted.waitingReplies.length - 1].key;
+  const { order, byId } = state.utterances;
+  const unknown = order.findIndex((itemId) => verdict(state, byId[itemId]) === null);
+  const id = state.proposalSeq + 1;
+  const stored: State = {
+    ...scripted,
+    proposalSeq: id,
+    proposal: { id, proposal, requestId, key, heardAt: null, again: false },
+    answersFrom: unknown === -1 ? order.length : unknown,
+    paceUntil: gapEnd(state.actions, done.at),
+  };
+  return { state: stored, effects: [...answered.effects, log("lookup", "Proposed", proposal.readBack)] };
+}
+
+/**
+ * CF-5: the proposal is dropped, the log says why, and the conversation is told in one line. Its read-back is
+ * silenced if it is still being made or said; one the service has not named yet is held for the words that
+ * talked over it, and cut when it has a name (talk.ts, settleHold). `say` is what the voice then says of it.
+ */
+function dropped(state: State, at: number, why: string, a: { over?: string; say?: string } = {}): Out {
+  const waiting = state.proposal;
+  if (waiting === null) return same(state);
+  const waitingReplies = state.waitingReplies.filter((reply) => reply.key !== waiting.key);
+  const free: State = { ...state, proposal: null, paceUntil: null, waitingReplies };
+  const reply = activeReply(free);
+  const sounding = reply !== null && reply.key === waiting.key && !reply.cut ? reply : null;
+  const quiet =
+    sounding === null
+      ? same(free)
+      : sounding.responseId !== null
+        ? silenced({ ...free, speech: audioCut(free.speech, sounding.responseId) }, sounding, sounding.responseId, at)
+        : same(a.over === undefined || free.held !== null ? free : { ...free, held: { itemId: a.over, key: sounding.key } });
+  const next = a.say === undefined ? quiet.state : queued(quiet.state, "script", null, "front", 0, a.say);
+  return { state: next, effects: [log("session", "Not confirmed", why), told(NOT_CONFIRMED), ...quiet.effects] };
+}
+
+/** Whether the read-back can no longer be heard to its end: refused, given up at a deadline, cut, or ended by the service. */
+function lost(state: State, waiting: Waiting): boolean {
+  if (state.waitingReplies.some((reply) => reply.key === waiting.key)) return false;
+  const reply = readBackOf(state, waiting);
+  if (reply === null) return true;
+  if (heardToItsEnd(reply)) return false;
+  return waiting.heardAt !== null || reply.cut || state.speech.activeKey !== reply.key;
+}
+
+/**
+ * P-3: an answer that cannot be taken for a yes or a no. It is no request: it leaves the open one, and the
+ * conversation unless it left that as noise already. The first time the voice asks once more, in a way that
+ * invites a longer answer than a word the service may write in another script, and reads the action back again
+ * as one script; the window opens anew at its end. The second time the proposal is dropped.
+ */
+function unclear(state: State, waiting: Waiting, answer: Utterance, at: number): Out {
+  const noise = !answer.failed && answer.text !== null && isNoise(answer.text);
+  const gone: Effect[] = noise ? [] : [{ type: "service.send", event: { type: "conversation.item.delete", item_id: answer.itemId } }];
+  const rest = apart(state, answer.itemId);
+  if (waiting.again) {
+    const out = dropped(rest, at, "The answer could not be understood, twice.", { say: NOTHING_DONE });
+    return { state: out.state, effects: [...gone, ...out.effects] };
+  }
+  const again = queued(rest, "script", null, "front", 0, `${NOT_CAUGHT} ${waiting.proposal.readBack}`);
+  const proposal: Waiting = { ...waiting, key: again.waitingReplies[0].key, heardAt: null, again: true };
+  return { state: { ...again, proposal, answersFrom: state.utterances.order.indexOf(answer.itemId) + 1 }, effects: gone };
+}
+
+/**
+ * CF-3, CF-4: the window is open, and the first stretch of speech that began in it and was committed decides,
+ * once every stretch before it is known for what it was. The voice's own sound and a false start are no answer.
+ * A plain yes is acted on only when nothing follows it: while the user goes on talking it waits, and more
+ * words make it a yes with more attached. Then exactly what was stored is run, once, and the proposal is spent.
+ */
+function decided(state: State, waiting: Waiting, heardAt: number, at: number): Out {
+  const pieces = answers(state);
+  const known = pieces.map((piece) => verdict(state, piece));
+  const closes = heardAt + YES_WINDOW_MS;
+  const answered = (piece: Utterance): boolean => piece.startedAt !== null && piece.startedAt >= heardAt && !piece.own && (piece.failed || piece.text !== null);
+  const first = pieces.findIndex((piece, n) => known[n] === null || answered(piece));
+  if (first === -1) return at >= closes ? dropped(state, at, SILENT) : same(state);
+  if (known[first] === null) return same(state);
+  const answer = pieces[first];
+  if (answer.startedAt === null || answer.startedAt > closes) return dropped(state, at, SILENT);
+  const words = answer.failed ? null : answer.text;
+  if (words === null || isNoise(words) || !hasEnglishLetter(words)) return unclear(state, waiting, answer, at);
+  if (!isPlainYes(words, waiting.proposal.verb)) return dropped(state, at, "The answer was not a plain yes.");
+  const after = known.slice(first + 1);
+  if (after.includes(null)) return same(state);
+  if (after.includes("user")) return dropped(state, at, "More was said after the yes.");
+  // The yes is no request: nothing answers it, and bb's answer is what the voice says next (P-7).
+  const spent: State = { ...apart(state, answer.itemId), proposal: null, actions: [...recent(state.actions, at), at], running: [...state.running, waiting.id] };
+  return { state: spent, effects: [log("heard", "Yes", words), { type: "action.run", proposalId: waiting.id, proposal: waiting.proposal }] };
+}
+
+/**
+ * What was heard and said is weighed against the proposal that waits, after every event (step.ts). In this
+ * order: the user's words that began before the read-back's end talk over it; a read-back whose written words
+ * are not the sentence, or that can no longer be heard to its end, drops it with a sentence saying so; the
+ * relay's report that its sound ended opens the window, which the service's "done" never does; and then the
+ * answer decides.
+ */
+export function weigh(before: State, at: number): Out {
+  const state = before.paceUntil !== null && at >= before.paceUntil ? { ...before, paceUntil: null } : before;
+  const waiting = state.proposal;
+  if (waiting === null) return same(state);
+  const { heardAt } = waiting;
+  const early = (piece: Utterance): boolean => heardAt === null || piece.startedAt === null || piece.startedAt < heardAt;
+  const over = answers(state).find((piece) => early(piece) && verdict(state, piece) === "user");
+  if (over !== undefined) return dropped(state, at, TALKED_OVER, { over: over.itemId });
+  const reply = readBackOf(state, waiting);
+  const sentence = plain(reply?.script ?? "");
+  if (reply !== null && !sentence.startsWith(plain(reply.said))) return dropped(state, at, WORDED_DIFFERENTLY, { say: NOT_RIGHT });
+  if (lost(state, waiting)) return dropped(state, at, NOT_HEARD, { say: NOT_RIGHT });
+  if (heardAt !== null) return decided(state, waiting, heardAt, at);
+  if (reply === null || reply.heardAt === null || !heardToItsEnd(reply)) return same(state);
+  if (plain(reply.said) !== sentence) return dropped(state, at, WORDED_DIFFERENTLY, { say: NOT_RIGHT });
+  const open: Waiting = { ...waiting, heardAt: reply.heardAt };
+  return decided({ ...state, proposal: open }, open, reply.heardAt, at);
+}
+
+/**
+ * bb answered for an action the user said yes to. Its sentence is logged, told to the conversation, and said as
+ * a script (P-7); an answer for an action that is not being carried out says nothing.
+ */
+export function onActionDone(state: State, done: Extract<Event, { type: "action.done" }>): Out {
+  if (!state.running.includes(done.proposalId)) return same(state);
+  const running = state.running.filter((id) => id !== done.proposalId);
+  const said = queued({ ...state, running }, "script", null, "front", 0, done.sentence);
+  return { state: said, effects: [log("session", done.ok ? "Done" : "Not done", done.sentence), told(done.sentence)] };
+}
+
+/**
+ * When the proposal next needs a tick: the end of the pace's wait, or of the thirty seconds. While something
+ * said in the window is still to be known there is no such tick: that speech has its own deadlines, and decides.
+ */
+export function proposalDeadline(state: State): number | null {
+  if (state.paceUntil !== null) return state.paceUntil;
+  const waiting = state.proposal;
+  if (waiting === null || waiting.heardAt === null) return null;
+  return answers(state).some((piece) => verdict(state, piece) === null) ? null : waiting.heardAt + YES_WINDOW_MS;
+}

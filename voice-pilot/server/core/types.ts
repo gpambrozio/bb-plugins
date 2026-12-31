@@ -47,7 +47,7 @@ export interface State {
   /** The tool calls that are running, by the service's call id. */
   toolCalls: Record<string, { name: string; requestId: number }>;
   /** Replies to ask the service for once no reply is active, oldest first. */
-  waitingReplies: Array<Pick<Reply, "key" | "purpose" | "requestId" | "retries">>;
+  waitingReplies: Array<Pick<Reply, "key" | "purpose" | "requestId" | "retries" | "script">>;
   replySeq: number;
   /** The reply the service last created, and when: it has a limited time to be reported done from then. */
   replyCreated: { key: string; at: number } | null;
@@ -86,6 +86,15 @@ export interface State {
   proposed: number | null;
   /** When actions were carried out, the newest last, for the pace (CF-7). */
   actions: number[];
+  /**
+   * Where in `utterances.order` the stretches of speech begin that can answer the proposal, or talk over its
+   * read-back: those not known for what they were when it was stored, or when it was read back a second time.
+   */
+  answersFrom: number;
+  /** The proposals being carried out: the user said yes, and bb has not answered yet. */
+  running: number[];
+  /** CF-7: until when the read-back waits, so that it is three seconds from the last action; null when it does not. */
+  paceUntil: number | null;
 }
 
 /** An event from the session's connection to the voice service, as the service sent it. Sound itself does not come this way: the relay takes it. */

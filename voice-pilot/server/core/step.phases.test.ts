@@ -52,6 +52,14 @@ describe("a new session", () => {
       held: null,
       cutAsked: null,
       endingByVoice: false,
+      proposal: null,
+      proposalSeq: 0,
+      readContent: null,
+      proposed: null,
+      actions: [],
+      answersFrom: 0,
+      running: [],
+      paceUntil: null,
     } satisfies State);
   });
 });

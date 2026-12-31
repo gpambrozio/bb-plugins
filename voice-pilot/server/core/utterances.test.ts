@@ -12,10 +12,10 @@ it("starts with nothing said", () => {
 
 it("keeps one entry per audio item, from the start of speech to its words", () => {
   let u = speechStarted(noUtterances, "i1", 10);
-  expect(u.byId.i1).toEqual({ itemId: "i1", startedAt: 10, committedAt: null, text: null, failed: false });
+  expect(u.byId.i1).toEqual({ itemId: "i1", startedAt: 10, committedAt: null, text: null, failed: false, own: false });
   u = committed(u, "i1", 20);
   u = transcribed(u, "i1", "Stop the login thread.");
-  expect(u.byId.i1).toEqual({ itemId: "i1", startedAt: 10, committedAt: 20, text: "Stop the login thread.", failed: false });
+  expect(u.byId.i1).toEqual({ itemId: "i1", startedAt: 10, committedAt: 20, text: "Stop the login thread.", failed: false, own: false });
   expect(u.order).toEqual(["i1"]);
 });
 
@@ -23,7 +23,7 @@ it("a transcript joins its utterance by item id whatever order they arrive in", 
   const commitFirst = transcribed(committed(noUtterances, "i1", 20), "i1", "yes");
   const wordsFirst = committed(transcribed(noUtterances, "i1", "yes"), "i1", 20);
   expect(wordsFirst).toEqual(commitFirst);
-  expect(wordsFirst.byId.i1).toEqual({ itemId: "i1", startedAt: null, committedAt: 20, text: "yes", failed: false });
+  expect(wordsFirst.byId.i1).toEqual({ itemId: "i1", startedAt: null, committedAt: 20, text: "yes", failed: false, own: false });
   expect(wordsFirst.order).toEqual(["i1"]);
 });
 
@@ -45,7 +45,7 @@ describe("awaitingWords", () => {
   it("a failed transcript is not awaited", () => {
     const u = transcriptFailed(committed(noUtterances, "i1", 20), "i1");
     expect(awaitingWords(u)).toEqual([]);
-    expect(u.byId.i1).toEqual({ itemId: "i1", startedAt: null, committedAt: 20, text: null, failed: true });
+    expect(u.byId.i1).toEqual({ itemId: "i1", startedAt: null, committedAt: 20, text: null, failed: true, own: false });
   });
 
   it("a failure that arrives before the commit is not awaited either", () => {
@@ -111,6 +111,6 @@ it("changes nothing it was given", () => {
 
 it("an item id that is also a property of every object gets an entry like any other", () => {
   const u = committed(noUtterances, "constructor", 20);
-  expect(u.byId.constructor).toEqual({ itemId: "constructor", startedAt: null, committedAt: 20, text: null, failed: false });
+  expect(u.byId.constructor).toEqual({ itemId: "constructor", startedAt: null, committedAt: 20, text: null, failed: false, own: false });
   expect(ids(awaitingWords(u))).toEqual(["constructor"]);
 });

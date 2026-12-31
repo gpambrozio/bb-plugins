@@ -13,6 +13,8 @@ export interface Utterance {
   text: string | null;
   /** The service could not write this one down. */
   failed: boolean;
+  /** Its words are the voice's own sound come back through the microphone (talk.ts): noise, whatever they say. */
+  own: boolean;
 }
 
 export interface Utterances {
@@ -25,7 +27,7 @@ export const noUtterances: Utterances = { byId: {}, order: [] };
 
 function change(u: Utterances, itemId: string, fields: Partial<Omit<Utterance, "itemId">>): Utterances {
   const known = Object.hasOwn(u.byId, itemId);
-  const before: Utterance = known ? u.byId[itemId] : { itemId, startedAt: null, committedAt: null, text: null, failed: false };
+  const before: Utterance = known ? u.byId[itemId] : { itemId, startedAt: null, committedAt: null, text: null, failed: false, own: false };
   return { byId: { ...u.byId, [itemId]: { ...before, ...fields } }, order: known ? u.order : [...u.order, itemId] };
 }
 
@@ -37,8 +39,8 @@ export function committed(u: Utterances, itemId: string, at: number): Utterances
   return change(u, itemId, { committedAt: at });
 }
 
-export function transcribed(u: Utterances, itemId: string, text: string): Utterances {
-  return change(u, itemId, { text });
+export function transcribed(u: Utterances, itemId: string, text: string, own = false): Utterances {
+  return change(u, itemId, { text, own });
 }
 
 export function transcriptFailed(u: Utterances, itemId: string): Utterances {

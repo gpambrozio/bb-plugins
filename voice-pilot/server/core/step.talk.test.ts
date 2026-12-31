@@ -843,7 +843,7 @@ describe("tools", () => {
   const called = play(asked.state, [created(askedKey, "r1"), call, done("r1")]);
 
   it("a tool call runs once, its output goes back, and one follow-up reply is asked for", () => {
-    expect(ran(called)).toEqual([{ type: "tool.run", callId: "c1", name: "briefing", args: "{}", requestId: 1 }]);
+    expect(ran(called)).toEqual([{ type: "tool.run", callId: "c1", name: "briefing", args: "{}", requestId: 1, words: "What is going on?", beganAt: 10 }]);
     expect(logged(called, "lookup")).toEqual([{ type: "log", kind: "lookup", title: "Looked up", text: "briefing" }]);
     // Nothing is said while the tool runs.
     expect(creates(called)).toHaveLength(0);
@@ -889,7 +889,7 @@ describe("tools", () => {
       created(keyOf(answered), "r2"),
       svc("response.function_call_arguments.done", { response_id: "r2", call_id: "c2", name: "read_reply", arguments: '{"thread":"T1"}' }),
     ]);
-    expect(ran(again)).toEqual([{ type: "tool.run", callId: "c2", name: "read_reply", args: '{"thread":"T1"}', requestId: 1 }]);
+    expect(ran(again)).toEqual([{ type: "tool.run", callId: "c2", name: "read_reply", args: '{"thread":"T1"}', requestId: 1, words: "What is going on?", beganAt: 10 }]);
   });
 
   it("two tools called in one reply both run, and one follow-up is asked for once both have answered", () => {
@@ -1013,7 +1013,7 @@ describe("tools", () => {
       done("r1"),
       { type: "tool.done", at: 20, callId: "c1", output: '{"error":"There is no such tool."}', control: null },
     ]);
-    expect(ran(out)).toEqual([{ type: "tool.run", callId: "c1", name: "archive_all", args: "{}", requestId: 1 }]);
+    expect(ran(out)).toEqual([{ type: "tool.run", callId: "c1", name: "archive_all", args: "{}", requestId: 1, words: "What is going on?", beganAt: 10 }]);
     expect(sent(out, "conversation.item.create")).toEqual([
       {
         type: "conversation.item.create",
@@ -2148,7 +2148,7 @@ describe("what the service sends that the core cannot use", () => {
 });
 
 describe("the core's own rules", () => {
-  it("a waiting reply that is to say a script fails loudly: this part of the core has none to give it", () => {
+  it("a waiting reply that is to say a script and has no sentence fails loudly", () => {
     const odd: State = { ...greeted, waitingReplies: [{ key: "vp_90", purpose: "script", requestId: null, retries: 0 }] };
     expect(() => step(odd, done("resp_any"))).toThrow('The reply "vp_90" is to say a script');
   });
