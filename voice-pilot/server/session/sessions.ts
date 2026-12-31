@@ -510,7 +510,13 @@ export class Sessions {
     return { live: false, muted: false, reason: session?.endedFor ?? this.keptReason(sessionId) };
   }
 
-  /** The thread the holding window shows, as it reports it (T-1). A report for a session that is not live does nothing. */
+  /**
+   * The thread the holding window shows, as it reports it (T-1). A report for a session that is not live does
+   * nothing. The server cannot tell the holding window's report from one by anyone who knows the session's id:
+   * every window is shown the id, and bb's command line passes the gate like the app. One numbered far ahead
+   * would stay the newest for the rest of the session. That is accepted with PS-3, because the screen only
+   * proposes (T-4): the read-back names the thread, and nothing is done without the user's yes to it.
+   */
   screen(a: { sessionId: string; seq: number; threadId: string | null }): void {
     this.find(a.sessionId)?.screen(a.seq, a.threadId);
   }
