@@ -8,7 +8,7 @@ import type { Effect, Event, State } from "./types";
 import { noUtterances } from "./utterances";
 
 /** A session whose Talk was just tapped: the call is being placed. */
-const start = initial({ sessionId: "s1", holderId: "w1", client: "desktop", at: 0 });
+const start = initial({ sessionId: "s1", holderId: "w1", client: "desktop", at: 0, style: "Speak plainly." });
 /** The same session once its call connected. */
 const live = play(start, [{ type: "call.connected", at: 1 }]).state;
 
@@ -32,6 +32,7 @@ describe("a new session", () => {
       holderId: "w1",
       client: "desktop",
       startedAt: 0,
+      style: "Speak plainly.",
       phase: { kind: "connecting" },
       connected: false,
       lastIntent: 0,

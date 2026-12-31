@@ -84,7 +84,8 @@ function spoken(key: string, id: string, words = "Words."): Event[] {
 }
 
 /** A session whose Talk was just tapped. */
-const connecting = initial({ sessionId: "s1", holderId: "w1", client: "desktop", at: 0 });
+const STYLE = "Greet me like a ship's bosun would.";
+const connecting = initial({ sessionId: "s1", holderId: "w1", client: "desktop", at: 0, style: STYLE });
 /** Its call connected: live, the greeting's facts asked for. */
 const live = play(connecting, [{ type: "call.connected", at: 1 }]).state;
 /** The greeting asked of the service. */
@@ -119,6 +120,18 @@ describe("the greeting", () => {
     expect(asked).toHaveLength(1);
     expect(asked[0].response.tool_choice).toBe("none");
     expect(asked[0].response.instructions).toContain("The threads could not be read just now.");
+  });
+
+  it.each<[string, string | null]>([
+    ["with facts", "FACTS"],
+    ["with none", null],
+  ])("P-10: the greeting is told how the user wants to be spoken to, %s: their text, in its marked part", (_, facts) => {
+    const text = creates(play(live, [{ type: "greeting.facts", at: 2, facts }]))[0].response.instructions ?? "";
+    // A reply's own instructions replace the session's, so the text has to be in them.
+    expect(text.indexOf(STYLE)).toBeGreaterThan(text.indexOf("How to speak:"));
+    expect(text.indexOf(STYLE)).toBeLessThan(text.lastIndexOf("End of how to speak."));
+    expect(text.indexOf("How to speak:")).toBeGreaterThan(text.indexOf("no question at the end"));
+    expect(text.indexOf("no question at the end")).toBeGreaterThanOrEqual(0);
   });
 
   it("G-2: the greeting counts as said once its sound started, not before", () => {

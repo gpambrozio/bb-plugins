@@ -17,12 +17,13 @@ export const ALIVE_TIMEOUT_MS = 50_000;
 type EventOf<T extends Event["type"]> = Extract<Event, { type: T }>;
 
 /** A session whose Talk was just tapped: its call is being placed, and its greeting is owed. */
-export function initial(a: { sessionId: string; holderId: string; client: Client; at: number }): State {
+export function initial(a: { sessionId: string; holderId: string; client: Client; at: number; style: string }): State {
   return {
     sessionId: a.sessionId,
     holderId: a.holderId,
     client: a.client,
     startedAt: a.at,
+    style: a.style,
     phase: { kind: "connecting" },
     connected: false,
     // A window numbers its intents from 1, so the first one is newer than this.

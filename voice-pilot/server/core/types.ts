@@ -12,6 +12,8 @@ export interface State {
   holderId: string;
   client: Client;
   startedAt: number;
+  /** The user's own text about how the voice speaks, as it was when the session started. The greeting is told it too. */
+  style: string;
   phase: Phase;
   /** The call to the voice service is up. */
   connected: boolean;

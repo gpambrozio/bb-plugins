@@ -148,7 +148,7 @@ export function onDeadlines(state: State, at: number): Out {
 /** G-1, G-2: the greeting's facts arrived, null when the threads could not be read (G-3). It is asked for once. */
 export function onGreetingFacts(state: State, facts: string | null): Out {
   if (state.greeting !== "asked" || state.greetingInstructions !== null) return same(state);
-  return same(queued({ ...state, greetingInstructions: greetingInstructions(facts) }, "greeting", null));
+  return same(queued({ ...state, greetingInstructions: greetingInstructions(facts, state.style) }, "greeting", null));
 }
 
 /**
