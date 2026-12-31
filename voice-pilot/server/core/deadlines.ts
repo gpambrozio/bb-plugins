@@ -1,12 +1,17 @@
 // The session core's deadlines: what must have moved on by when, whatever else happens. The voice service is
 // another program on another machine, and one event of its that never arrives would otherwise hold back every
 // reply after it for good. step.ts asks for a tick at the earliest deadline (nextWake) and hands the tick here.
-// Each deadline that passes releases what was held and leaves one entry in the log.
+// Each deadline that passes releases what was held and leaves one entry in the log, but for speech that stopped
+// and was not committed: that is a false start, and nothing went wrong.
 import { audioCleared, finished, refused } from "./speech";
 import { activeReply, log, same } from "./talk";
 import type { Out, State } from "./types";
 import { type Utterance, transcriptFailed } from "./utterances";
 
+/** How long the service has to commit a stretch of speech it heard stop. After that the stretch holds no reply back. */
+export const COMMIT_GRACE_MS = 3_000;
+/** How long a stretch of speech may go on with neither its stop nor its commit reported. After that it holds no reply back. */
+export const SPEECH_END_TIMEOUT_MS = 2 * 60_000;
 /** How long the service has to write down what was committed. After that the piece counts as not written down (N-3). */
 export const WORDS_TIMEOUT_MS = 15_000;
 /** How long the service has to start a reply it was asked for. After that the reply is dropped, not asked for again. */
@@ -37,12 +42,36 @@ function replyDeadline(state: State): number | null {
   return state.replyDone.at + AUDIO_END_TIMEOUT_MS;
 }
 
+/** When the speech that holds the replies back must have been committed, or have stopped; null when none does. */
+function speechDeadline(state: State): number | null {
+  const spoken = state.talking;
+  if (spoken === null) return null;
+  return spoken.stoppedAt === null ? spoken.startedAt + SPEECH_END_TIMEOUT_MS : spoken.stoppedAt + COMMIT_GRACE_MS;
+}
+
 /** The earliest deadline that runs; null when none does. */
 export function talkDeadline(state: State): number | null {
   const words = awaited(state).map((piece) => piece.committedAt + WORDS_TIMEOUT_MS);
-  const reply = replyDeadline(state);
-  const running = reply === null ? words : [...words, reply];
+  const single = [speechDeadline(state), replyDeadline(state)].filter((deadline) => deadline !== null);
+  const running = [...words, ...single];
   return running.length === 0 ? null : Math.min(...running);
+}
+
+/**
+ * The user no longer counts as talking once the speech that held the replies back is overdue. Speech that
+ * stopped and was not committed is a false start, which the service commits nothing of: it is let go without a
+ * word. Speech whose stop never came is an event lost, and is logged.
+ */
+function speechOverdue(state: State, at: number): Out {
+  const deadline = speechDeadline(state);
+  if (state.talking === null || deadline === null || at < deadline) return same(state);
+  const released: State = { ...state, talking: null };
+  if (state.talking.stoppedAt !== null) return same(released);
+  const endless = [
+    "The voice service heard speech begin and reported neither its end nor its commit",
+    `within ${SPEECH_END_TIMEOUT_MS / 60_000} minutes. Replies are no longer held back for it.`,
+  ].join(" ");
+  return { state: released, effects: [log("error", "Speech did not end", endless)] };
 }
 
 /**
@@ -101,9 +130,10 @@ function replyOverdue(state: State, at: number): Out {
   return { state: { ...state, speech }, effects: [log("error", "A reply's sound did not end", unheard)] };
 }
 
-/** What a tick finds overdue: words first, so that a request they held can be answered at the same tick. */
+/** What a tick finds overdue: words and speech first, so that a request they held can be answered at the same tick. */
 export function onDeadlines(state: State, at: number): Out {
   const heard = wordsOverdue(state, at);
-  const released = replyOverdue(heard.state, at);
-  return { state: released.state, effects: [...heard.effects, ...released.effects] };
+  const silent = speechOverdue(heard.state, at);
+  const released = replyOverdue(silent.state, at);
+  return { state: released.state, effects: [...heard.effects, ...silent.effects, ...released.effects] };
 }

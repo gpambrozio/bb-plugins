@@ -26,10 +26,11 @@ export interface State {
   /** What the reply that greets is told, kept from when the facts arrived: the greeting may wait its turn, or be asked for twice. */
   greetingInstructions: string | null;
   /**
-   * The audio item the user is speaking now: from when the service heard speech begin until it heard it stop,
-   * or the item was committed, whichever came first. Null when the user is not talking.
+   * The stretch of speech that holds every reply back: from when the service heard it begin until its audio item
+   * is committed. The service reports the stop before the commit, so a stop alone releases nothing: it starts a
+   * short wait for the commit (deadlines.ts). Null when the user is not talking.
    */
-  talkingItemId: string | null;
+  talking: { itemId: string; startedAt: number; stoppedAt: number | null } | null;
   utterances: Utterances;
   speech: Speech;
   requestSeq: number;

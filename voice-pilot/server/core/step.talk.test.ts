@@ -3,7 +3,14 @@ import { describe, expect, it } from "vitest";
 import { cardTitle, type Phase } from "../../shared/protocol";
 import { play } from "../testing/play";
 import { heardToItsEnd } from "./speech";
-import { AUDIO_END_TIMEOUT_MS, REPLY_DONE_TIMEOUT_MS, REPLY_START_TIMEOUT_MS, WORDS_TIMEOUT_MS } from "./deadlines";
+import {
+  AUDIO_END_TIMEOUT_MS,
+  COMMIT_GRACE_MS,
+  REPLY_DONE_TIMEOUT_MS,
+  REPLY_START_TIMEOUT_MS,
+  SPEECH_END_TIMEOUT_MS,
+  WORDS_TIMEOUT_MS,
+} from "./deadlines";
 import { ALIVE_TIMEOUT_MS, initial, nextWake, step } from "./step";
 import type { Effect, Event, State } from "./types";
 
@@ -156,7 +163,7 @@ describe("the greeting", () => {
     expect(greeted.greeting).toBe("said");
   });
 
-  it("the greeting waits while the user is talking, until they stopped or what they said was committed", () => {
+  it("the greeting waits while the user is talking, until what they said was committed, or was not in time", () => {
     const talking = play(live, [
       svc("input_audio_buffer.speech_started", { item_id: "i1" }),
       { type: "greeting.facts", at: 2, facts: "FACTS" },
@@ -164,10 +171,13 @@ describe("the greeting", () => {
     expect(creates(talking)).toHaveLength(0);
     expect(talking.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["greeting"]);
 
-    const stopped = play(talking.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i1" })]);
-    expect(stopped.state.speech.byKey[keyOf(stopped)].purpose).toBe("greeting");
-    const committed = play(talking.state, [svc("input_audio_buffer.committed", { item_id: "i1" })]);
+    // Heard to stop is not committed yet: the commit follows the stop.
+    const stopped = play(talking.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i1" }, 20)]);
+    expect(creates(stopped)).toHaveLength(0);
+    const committed = play(stopped.state, [svc("input_audio_buffer.committed", { item_id: "i1" }, 30)]);
     expect(committed.state.speech.byKey[keyOf(committed)].purpose).toBe("greeting");
+    const never = play(stopped.state, [{ type: "tick", at: 20 + COMMIT_GRACE_MS }]);
+    expect(never.state.speech.byKey[keyOf(never)].purpose).toBe("greeting");
   });
 
   it("G-1: a user who speaks first cancels nothing: the greeting waits its turn and is then said", () => {
@@ -220,6 +230,35 @@ describe("hearing the user", () => {
     expect(logged(out, "heard").map((entry) => entry.text)).toEqual(["Tell me about", "the payments thread."]);
   });
 
+  it("N-1: a sentence in two pieces gets one reply when each piece is heard to stop before it is committed", () => {
+    // The service's own order for a stretch of speech: it began, it stopped, it is committed.
+    const first = play(greeted, [
+      svc("input_audio_buffer.speech_started", { item_id: "i1" }, 100),
+      svc("input_audio_buffer.speech_stopped", { item_id: "i1" }, 200),
+      svc("input_audio_buffer.committed", { item_id: "i1" }, 210),
+      // The user goes on before the first piece is written down.
+      svc("input_audio_buffer.speech_started", { item_id: "i2" }, 300),
+      wrote("i1", "Tell me about", 400),
+      svc("input_audio_buffer.speech_stopped", { item_id: "i2" }, 500),
+    ]);
+    // Heard to stop, the second piece is not committed yet: a reply asked for now would answer half a sentence.
+    expect(creates(first)).toHaveLength(0);
+    expect(first.state.openRequest).toEqual({ id: 1, itemIds: ["i1"] });
+    expect(nextWake(first.state)).toBe(500 + COMMIT_GRACE_MS);
+
+    const second = play(first.state, [svc("input_audio_buffer.committed", { item_id: "i2" }, 510)]);
+    expect(creates(second)).toHaveLength(0);
+    expect(second.state.openRequest).toEqual({ id: 1, itemIds: ["i1", "i2"] });
+    // The commit ended the wait for it: what runs now is the wait for the piece's words.
+    expect(nextWake(second.state)).toBe(510 + WORDS_TIMEOUT_MS);
+
+    const whole = play(second.state, [wrote("i2", "the payments thread.", 600)]);
+    expect(whole.state.speech.byKey[keyOf(whole)]).toMatchObject({ purpose: "request", requestId: 1 });
+    expect(whole.state.requestSeq).toBe(1);
+    expect(whole.state.openRequest).toBeNull();
+    expect(whole.state.waitingReplies).toEqual([]);
+  });
+
   it("N-1: two pieces committed before either is written down are one request and get one reply", () => {
     const half = play(greeted, [
       svc("input_audio_buffer.committed", { item_id: "i1" }),
@@ -245,7 +284,7 @@ describe("hearing the user", () => {
     expect(asked[0].response).toEqual({ metadata: { vp: asked[0].event_id } });
   });
 
-  it("the reply waits while the user is talking: it starts when they have stopped and their words are in", () => {
+  it("the reply waits while the user is talking: it starts when what they said is committed and their words are in", () => {
     const talking = play(greeted, [
       svc("input_audio_buffer.committed", { item_id: "i1" }),
       svc("input_audio_buffer.speech_started", { item_id: "i2" }),
@@ -261,7 +300,7 @@ describe("hearing the user", () => {
     expect(creates(stopped)).toHaveLength(1);
   });
 
-  it("a stretch of speech that stopped and was never committed holds no reply back", () => {
+  it("a stretch of speech that stopped and is never committed holds replies back for three seconds, and no longer", () => {
     const talking = play(greeted, [
       svc("input_audio_buffer.committed", { item_id: "i1" }),
       svc("input_audio_buffer.speech_started", { item_id: "i2" }),
@@ -274,11 +313,55 @@ describe("hearing the user", () => {
     expect(other.state).toBe(talking.state);
     expect(other.effects).toEqual([]);
 
-    const stopped = play(talking.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i2" })]);
-    expect(creates(stopped)).toHaveLength(1);
+    // The card stops saying Hearing you at the stop. The replies wait for the commit, which follows a stop.
+    const stopped = play(talking.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i2" }, 1_000)]);
+    expect(creates(stopped)).toHaveLength(0);
     expect(stopped.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
-    // A stop that names no stretch ends the one being spoken: better a reply too early than none at all.
-    expect(creates(play(talking.state, [svc("input_audio_buffer.speech_stopped")]))).toHaveLength(1);
+    expect(nextWake(stopped.state)).toBe(1_000 + COMMIT_GRACE_MS);
+    // A stop reported again does not start the wait anew.
+    expect(step(stopped.state, svc("input_audio_buffer.speech_stopped", { item_id: "i2" }, 2_000)).state).toBe(stopped.state);
+    const early = step(stopped.state, { type: "tick", at: 1_000 + COMMIT_GRACE_MS - 1 });
+    expect(early.state).toBe(stopped.state);
+    expect(early.effects).toEqual([]);
+
+    // A false start: nothing was committed, so the request is answered, and nothing is logged.
+    const late = play(stopped.state, [{ type: "tick", at: 1_000 + COMMIT_GRACE_MS }]);
+    expect(late.state.speech.byKey[keyOf(late)]).toMatchObject({ purpose: "request", requestId: 1 });
+    expect(late.effects.filter((effect) => effect.type === "log")).toEqual([]);
+    expect(nextWake(late.state)).toBe(1_000 + COMMIT_GRACE_MS + REPLY_START_TIMEOUT_MS);
+    expect(COMMIT_GRACE_MS).toBe(3_000);
+
+    // A stop that names no stretch is the stop of the one being spoken: a hold never released silences the voice.
+    const unnamed = play(talking.state, [svc("input_audio_buffer.speech_stopped", {}, 1_000)]);
+    expect(creates(unnamed)).toHaveLength(0);
+    expect(creates(play(unnamed.state, [{ type: "tick", at: 1_000 + COMMIT_GRACE_MS }]))).toHaveLength(1);
+  });
+
+  it("speech with neither a stop nor a commit holds replies back for two minutes: then they go, logged once", () => {
+    const talking = play(greeted, [
+      svc("input_audio_buffer.committed", { item_id: "i1" }, 500),
+      svc("input_audio_buffer.speech_started", { item_id: "i2" }, 1_000),
+      wrote("i1", "What is going on?", 1_100),
+    ]);
+    const deadline = 1_000 + SPEECH_END_TIMEOUT_MS;
+    // The window is still there all the while.
+    const held = play(talking.state, [{ type: "alive", at: deadline - 10 }]);
+    expect(creates(held)).toHaveLength(0);
+    expect(nextWake(held.state)).toBe(deadline);
+    const early = step(held.state, { type: "tick", at: deadline - 1 });
+    expect(early.state).toBe(held.state);
+    expect(early.effects).toEqual([]);
+
+    const late = play(held.state, [{ type: "tick", at: deadline }]);
+    expect(logged(late, "error")).toEqual([
+      { type: "log", kind: "error", title: "Speech did not end", text: expect.stringContaining("2 minutes") },
+    ]);
+    expect(late.state.speech.byKey[keyOf(late)]).toMatchObject({ purpose: "request", requestId: 1 });
+    expect(late.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
+    // The speech's deadline is over; the reply's own runs now.
+    expect(nextWake(late.state)).toBe(deadline + REPLY_START_TIMEOUT_MS);
+    expect(logged(play(late.state, [{ type: "tick", at: deadline + 1 }]), "error")).toEqual([]);
+    expect(SPEECH_END_TIMEOUT_MS).toBe(2 * 60_000);
   });
 
   it("N-1: a sound written down before its commit arrived is still not answered", () => {
@@ -453,9 +536,11 @@ describe("one reply at a time", () => {
     const over = play(waiting.state, [created(askedKey, "r1"), done("r1")]);
     expect(over.state.speech.activeKey).toBeNull();
     expect(creates(over)).toHaveLength(0);
-    const stopped = play(over.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i3" })]);
-    expect(creates(stopped)).toHaveLength(1);
-    expect(stopped.state.speech.byKey[keyOf(stopped)]).toMatchObject({ requestId: 2 });
+    const stopped = play(over.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i3" }, 100)]);
+    expect(creates(stopped)).toHaveLength(0);
+    // Nothing was committed after the stop: the request is what it was, and is answered.
+    const released = play(stopped.state, [{ type: "tick", at: 100 + COMMIT_GRACE_MS }]);
+    expect(released.state.speech.byKey[keyOf(released)]).toMatchObject({ requestId: 2 });
     // Committed instead, what they said joins the request, which then waits for its words.
     const joined = play(over.state, [svc("input_audio_buffer.committed", { item_id: "i3" })]);
     expect(creates(joined)).toHaveLength(0);
@@ -693,8 +778,10 @@ describe("tools", () => {
     // The tool's answer goes into the conversation at once; only the voice waits.
     expect(sent(talking, "conversation.item.create")).toHaveLength(1);
     expect(creates(talking)).toHaveLength(0);
-    const stopped = play(talking.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i2" })]);
-    expect(stopped.state.speech.byKey[keyOf(stopped)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+    const stopped = play(talking.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i2" }, 30)]);
+    expect(creates(stopped)).toHaveLength(0);
+    const committed = play(stopped.state, [svc("input_audio_buffer.committed", { item_id: "i2" }, 40)]);
+    expect(committed.state.speech.byKey[keyOf(committed)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
   });
 
   it("a tool called from the follow-up belongs to the same request", () => {

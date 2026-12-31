@@ -63,20 +63,36 @@ function replyOf(state: State, responseId: string | null): Reply | null {
   return Object.values(state.speech.byKey).find((reply) => reply.responseId === responseId) ?? null;
 }
 
-/** The user is talking: the service heard a stretch of speech begin, and neither heard it stop nor committed it. */
+/**
+ * The user counts as talking: the service heard a stretch of speech begin and has not committed it. Heard to
+ * stop is not enough, because the commit comes after the stop: a reply asked for in between would answer a
+ * sentence without its last piece (N-1).
+ */
 function talking(state: State): boolean {
-  return state.talkingItemId !== null;
+  return state.talking !== null;
 }
 
-/** The stretch of speech `itemId` is over. Null stands for whichever stretch is being spoken. */
-function quiet(state: State, itemId: string | null): State {
-  if (state.talkingItemId === null) return state;
-  return itemId === null || itemId === state.talkingItemId ? { ...state, talkingItemId: null } : state;
+/**
+ * The service heard the stretch of speech `itemId` stop; null stands for whichever stretch is being spoken.
+ * Its commit is still to come, so the replies stay held: the wait for the commit runs from the first stop.
+ */
+function stopped(state: State, itemId: string | null, at: number): State {
+  const spoken = state.talking;
+  if (spoken === null || spoken.stoppedAt !== null) return state;
+  return itemId === null || itemId === spoken.itemId ? { ...state, talking: { ...spoken, stoppedAt: at } } : state;
 }
 
-/** SE-6: what a live session is doing. The user's voice wins over a reply still playing under it. */
+/** The stretch of speech `itemId` was committed: it holds no reply back any longer. */
+function quiet(state: State, itemId: string): State {
+  return state.talking?.itemId === itemId ? { ...state, talking: null } : state;
+}
+
+/**
+ * SE-6: what a live session is doing. The user's voice wins over a reply still playing under it. The card says
+ * Hearing you until the service heard the speech stop, though the replies stay held until the commit.
+ */
 export function activityOf(state: State): Activity {
-  if (talking(state)) return "hearing-you";
+  if (state.talking !== null && state.talking.stoppedAt === null) return "hearing-you";
   const reply = activeReply(state);
   return reply !== null && reply.audioStartedAt !== null && reply.heardAt === null && !reply.cut ? "speaking" : "listening";
 }
@@ -280,11 +296,12 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
     case "input_audio_buffer.speech_started": {
       const itemId = text(event.item_id);
       if (itemId === null) return unreadable(state, event, "item_id");
-      return same({ ...state, utterances: speechStarted(state.utterances, itemId, at), talkingItemId: itemId });
+      const spoken = { itemId, startedAt: at, stoppedAt: null };
+      return same({ ...state, utterances: speechStarted(state.utterances, itemId, at), talking: spoken });
     }
     case "input_audio_buffer.speech_stopped":
-      // A stop that names no stretch ends the one being spoken: a hold that is never released silences the voice.
-      return same(quiet(state, text(event.item_id)));
+      // A stop that names no stretch is the stop of the one being spoken: a hold never released silences the voice.
+      return same(stopped(state, text(event.item_id), at));
     case "input_audio_buffer.committed": {
       const itemId = text(event.item_id);
       return itemId === null ? unreadable(state, event, "item_id") : onCommitted(state, itemId, at);
