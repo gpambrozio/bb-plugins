@@ -253,6 +253,8 @@ interface Clips {
   stop: string;
   bye: string;
   cough: string;
+  /** A filler: the service hears it as speech and writes it down as no word at all. */
+  um: string;
 }
 
 // --- The page ---------------------------------------------------------------------------------------------
@@ -1000,6 +1002,16 @@ const STOP_WITHIN_MS = 1_500;
  * log, with a limit, and what the run saw is in its report. A step the service took another way than expected is
  * a failed check and not the end of the conversation, as long as the session can go on.
  */
+/**
+ * Waits until the answer to what was heard at `afterSeq` is being said. The voice often says a sentence before
+ * it looks something up, so the answer is what it says after the lookup; when it looks nothing up, whatever it says.
+ */
+async function answerSounding(page: Page, log: Reading, afterSeq: number): Promise<void> {
+  const lookedUp = await log.wait("a lookup", 20_000, (entry) => entry.kind === "lookup", afterSeq).catch(() => null);
+  if (lookedUp !== null) await log.wait("the answer after the lookup", 25_000, said, lookedUp.seq).catch(() => null);
+  await card(page, SPEAKING).first().waitFor({ timeout: 45_000 });
+}
+
 async function recordedSession(stage: Stage, clips: Clips): Promise<void> {
   say("The recorded session:");
   const seen: Record<string, unknown> = {};
@@ -1020,23 +1032,24 @@ async function recordedSession(stage: Stage, clips: Clips): Promise<void> {
         await quiet(page);
         seen.first = { heard: first.heard.text, answer: first.answer.text };
 
-        // A cough while the voice answers: the voice pauses, the service finds no words in it, and the answer goes
+        // A filler while the voice answers ("Um."; the run of 2026-12-31 showed that the service does not take the
+        // made-up cough for speech at all): the voice pauses, the service writes down no word, and the answer goes
         // on to its end.
         const againMark = await log.mark();
         await play(page, clips.again, SAID.again);
         const again = await log.wait(`"${SAID.again}" to be heard`, 20_000, heard, againMark);
-        await card(page, SPEAKING).first().waitFor({ timeout: 45_000 });
+        await answerSounding(page, log, again.seq);
         await sleep(1_200);
         const beforeCough = soundTally(sound);
         const speakingAtCough = await isSpeaking(page);
-        await play(page, clips.cough, "a cough, over the answer");
+        await play(page, clips.um, "um, over the answer");
         // Either of the two verdicts on the cough, or none within the limit: all three are things to report.
         const verdict = await log.wait("a verdict on the cough", 15_000, (entry) => paused(entry) || heard(entry), again.seq).catch(() => null);
         await quiet(page);
         const afterCough = soundTally(sound);
         seen.cough = { speakingAtCough, verdict: verdict === null ? null : { title: verdict.title, text: verdict.text }, before: beforeCough, after: afterCough };
         check({
-          what: "a cough over an answer pauses the voice, and the answer goes on to its end",
+          what: "a filler over an answer pauses the voice, and the answer goes on to its end",
           ok:
             speakingAtCough &&
             verdict !== null &&
@@ -1044,14 +1057,14 @@ async function recordedSession(stage: Stage, clips: Clips): Promise<void> {
             afterCough.resumed > beforeCough.resumed &&
             afterCough.cut === beforeCough.cut &&
             afterCough.playedToTheEnd > beforeCough.playedToTheEnd,
-          seen: `${speakingAtCough ? "the voice was speaking" : "the voice was NOT speaking when the cough came"}; the log: ${verdict === null ? "no entry for it within 15 s" : `"${verdict.title}" ${JSON.stringify(verdict.text)}`}; the sound socket went from ${JSON.stringify(beforeCough)} to ${JSON.stringify(afterCough)}`,
+          seen: `${speakingAtCough ? "the voice was speaking" : "the voice was NOT speaking when the filler came"}; the log: ${verdict === null ? "no entry for it within 15 s" : `"${verdict.title}" ${JSON.stringify(verdict.text)}`}; the sound socket went from ${JSON.stringify(beforeCough)} to ${JSON.stringify(afterCough)}`,
         });
 
         // "Stop." over the next answer: the voice is silent at once, and the answer is cut.
         const secondMark = await log.mark();
         await play(page, clips.second, SAID.second);
         const second = await log.wait(`"${SAID.second}" to be heard`, 20_000, heard, secondMark);
-        await card(page, SPEAKING).first().waitFor({ timeout: 45_000 });
+        await answerSounding(page, log, second.seq);
         await sleep(1_000);
         const beforeStop = soundTally(sound);
         const over = await talkOver(page, clips.stop, 5_000);
@@ -1315,6 +1328,7 @@ try {
     stop: spoken(SAID.stop, clipDir),
     bye: spoken(SAID.bye, clipDir),
     cough: cough(),
+    um: spoken("Um.", clipDir),
   };
 
   // Whatever codex-realtime's default list is, this run's is its own, and it is in place before the first tap.

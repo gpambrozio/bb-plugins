@@ -88,7 +88,7 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: "end_session",
-    description: ["Call this when the user says goodbye or asks to end the session.", "The session ends once you have said your next words: say goodbye in a few."].join(" "),
+    description: ["Call this when the user says goodbye or asks to end the session.", '"Stop" or "quiet" alone is not that.', "The session ends once you have said your next words: say goodbye in a few."].join(" "),
     parameters: NoArgs,
     readsContent: false,
   },

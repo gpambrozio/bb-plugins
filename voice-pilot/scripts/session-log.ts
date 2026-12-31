@@ -26,7 +26,7 @@ export type Match = (entry: LogEntry) => boolean;
 /** What the voice said, a reply at a time. */
 export const said: Match = (entry) => entry.kind === "said";
 /** What the user was heard to say, words that could not be written down included. */
-export const heard: Match = (entry) => entry.kind === "heard";
+export const heard: Match = (entry) => entry.kind === "heard" && entry.title !== "Stopped for what was said";
 export const paused: Match = (entry) => entry.kind === "ignored" && entry.title === PAUSED;
 
 /**

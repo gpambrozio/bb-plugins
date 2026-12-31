@@ -40,6 +40,7 @@ const FIXED_RULES = [
   "What you say:",
   `- ${NEVER_RAW} A handle is how your tools name a thread to you; it means nothing to the user.`,
   "- Say only what you know. When you do not know, or a tool could not answer, say so.",
+  '- "Stop", "quiet" or "wait" means: stop talking and listen. It is not a goodbye. End the session only when the user says goodbye or asks you to end it.',
 ].join("\n");
 
 /**
