@@ -24,6 +24,8 @@ export interface ControllerDeps {
   media: Pick<MediaDevices, "getUserMedia">;
   /** Calls `listener` whenever the page leaves the screen, until the function it returns is called. */
   onHidden(listener: () => void): () => void;
+  /** Keeps the screen on, where the browser can, until the function it returns is called. */
+  keepAwake(): () => void;
   /** This window's name for itself: a random id made once for each load of the window. */
   holderId: string;
   client: Client;
@@ -94,6 +96,8 @@ export class Controller {
   private signOfLife: ReturnType<typeof setInterval> | null = null;
   /** Stops listening for the page leaving the screen: set on a phone, while a Talk is starting or held. */
   private unhide: (() => void) | null = null;
+  /** Lets the screen go dark again: set on a phone while it holds a session, which a screen that locks would end. */
+  private sleep: (() => void) | null = null;
   /** The session the server answered this window's last Talk with: the one whose ending is this window's own. */
   private session: string | null = null;
   /** Why that session ended; null while it has not, or while this window does not know. */
@@ -277,6 +281,7 @@ export class Controller {
     if (!current()) return;
 
     this.set({ kind: "holding", sessionId: started.sessionId, muted: false });
+    if (this.deps.client === "phone") this.sleep = this.deps.keepAwake();
     this.signOfLife = setInterval(() => void this.alive(started.sessionId), ALIVE_EVERY_MS);
   }
 
@@ -356,6 +361,8 @@ export class Controller {
     talk?.sound.close();
     this.unhide?.();
     this.unhide = null;
+    this.sleep?.();
+    this.sleep = null;
     if (this.signOfLife !== null) clearInterval(this.signOfLife);
     this.signOfLife = null;
   }

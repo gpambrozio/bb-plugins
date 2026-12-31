@@ -80,9 +80,11 @@ export class FakeDevice {
   readonly sounds: FakeSound[] = [];
   /** Set to make the microphone refuse, as the device does: an error named as the browser names it. */
   microphoneFails: Error | null = null;
+  /** How many times the window is keeping the screen on at this moment. */
+  awake = 0;
   private readonly hiddenListeners = new Set<() => void>();
 
-  readonly parts: Pick<ControllerDeps, "makeSound" | "media" | "onHidden"> = {
+  readonly parts: Pick<ControllerDeps, "makeSound" | "media" | "onHidden" | "keepAwake"> = {
     makeSound: () => {
       const sound = new FakeSound();
       this.sounds.push(sound);
@@ -97,6 +99,12 @@ export class FakeDevice {
     onHidden: (listener) => {
       this.hiddenListeners.add(listener);
       return () => this.hiddenListeners.delete(listener);
+    },
+    keepAwake: () => {
+      this.awake += 1;
+      return () => {
+        this.awake -= 1;
+      };
     },
   };
 

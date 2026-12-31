@@ -19,7 +19,7 @@ import { makeSound } from "./sound";
 type RpcContract = typeof rpcContract;
 
 /** What a Controller reaches the device through. */
-export type Device = Pick<ControllerDeps, "makeSound" | "media" | "onHidden">;
+export type Device = Pick<ControllerDeps, "makeSound" | "media" | "onHidden" | "keepAwake">;
 
 /** This load's own id. A reload mounts the new copy before the old one unmounts, and neither may pass for the other. */
 const LOAD_ID = `${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 10)}`;
@@ -148,11 +148,19 @@ export function onHidden(listener: () => void): () => void {
   return () => document.removeEventListener("visibilitychange", changed);
 }
 
+/** Keeps the screen on until the function it returns is called. A browser that cannot or will not changes nothing. */
+export function keepAwake(): () => void {
+  const lock = navigator.wakeLock?.request("screen");
+  lock?.catch((error: unknown) => console.warn("[voice-pilot] the browser did not keep the screen on", error));
+  return () => void lock?.then((held) => held.release()).catch(() => undefined);
+}
+
 const BROWSER: Device = {
   makeSound,
   // Read at each Talk: a page that is not served securely has no `mediaDevices`, and that is a Talk's failure.
   media: { getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints) },
   onHidden,
+  keepAwake,
 };
 
 /** Counts the times the realtime connection has come back. */

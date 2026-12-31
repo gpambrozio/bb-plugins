@@ -28,6 +28,8 @@ describe("the window's side of a session", () => {
   let onScreen: string | null;
   /** Who waits to hear that the page left the screen. */
   let hiddenListeners: Set<() => void>;
+  /** Every time the window asked for the screen to stay on, and whether it has let that go since. */
+  let wakeLocks: Array<{ released: boolean }>;
   let controller: Controller;
   let warn: MockInstance<typeof console.warn>;
 
@@ -56,6 +58,13 @@ describe("the window's side of a session", () => {
       onHidden: (listener) => {
         hiddenListeners.add(listener);
         return () => hiddenListeners.delete(listener);
+      },
+      keepAwake: () => {
+        const lock = { released: false };
+        wakeLocks.push(lock);
+        return () => {
+          lock.released = true;
+        };
       },
       holderId: "win_a",
       client,
@@ -100,6 +109,7 @@ describe("the window's side of a session", () => {
     onScreen = null;
     warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     hiddenListeners = new Set();
+    wakeLocks = [];
     controller = build("desktop");
   });
 
@@ -931,6 +941,48 @@ describe("the window's side of a session", () => {
       expect(sound().closed).toBe(false);
       expect(rpc.calls("session.intent")).toHaveLength(0);
       expect(rpc.calls("session.cancel")).toHaveLength(0);
+    });
+  });
+
+  describe("the screen of a phone", () => {
+    const lettingGo: Array<[string, () => void]> = [
+      ["the user's End", () => controller.end()],
+      ["the page leaving the screen", () => hide()],
+      ["the server's ending", () => controller.onSignal(ended("s1", "win_a"))],
+      ["a lost connection", () => sound().lose()],
+      ["the window going", () => controller.release()],
+    ];
+
+    it.each(lettingGo)("is kept on while the phone holds a session, and let go with %s", async (_, letGo) => {
+      controller = build("phone");
+      const { pending } = await asked();
+      // Not for a Talk that holds nothing yet.
+      expect(wakeLocks).toEqual([]);
+      rpc.resolve("session.start", { sessionId: "s1", ticket: "t1" });
+      await pending;
+      expect(wakeLocks).toEqual([{ released: false }]);
+      letGo();
+      expect(wakeLocks).toEqual([{ released: true }]);
+      expectNothingOpen();
+      // Each session asks for its own.
+      await holding("s2");
+      expect(wakeLocks).toEqual([{ released: true }, { released: false }]);
+    });
+
+    it("is not asked for by a Talk that comes to hold nothing", async () => {
+      controller = build("phone");
+      const { pending } = await asked();
+      rpc.reject("session.start", refusal("No OpenAI API key is set."));
+      await pending;
+      expect(controller.state()).toEqual({ kind: "failed", message: "No OpenAI API key is set." });
+      expect(wakeLocks).toEqual([]);
+    });
+
+    it.each(["desktop", "browser"] as const)("is left alone by a %s window, whose session goes on out of sight", async (client) => {
+      controller = build(client);
+      await holding();
+      controller.end();
+      expect(wakeLocks).toEqual([]);
     });
   });
 

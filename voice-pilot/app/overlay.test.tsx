@@ -11,7 +11,7 @@ import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } fr
 import type { rpcContract } from "../shared/contract";
 import { type Phase, SESSION_CHANNEL, type SessionView } from "../shared/protocol";
 import { ALIVE_EVERY_MS, MESSAGES } from "./controller";
-import { CARD_ID, HOLDER_ID, VoiceOverlay, onHidden, talk } from "./overlay";
+import { CARD_ID, HOLDER_ID, VoiceOverlay, keepAwake, onHidden, talk } from "./overlay";
 import { FakeDevice, deferred, settled } from "./testing/fake-device";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { dismiss: vi.fn() }) }));
@@ -536,9 +536,12 @@ describe("the card", () => {
       mount();
       await live();
       expect(card().title).toBe("Voice Pilot · Listening");
+      // A screen that locked by itself would end the session, so the phone keeps it on while it holds one.
+      expect(device.awake).toBe(1);
 
       act(() => device.hide());
       expect(device.open()).toBe(false);
+      expect(device.awake).toBe(0);
       expect(card()).toEqual({
         title: "Voice ended: the app stopped answering.",
         options: expect.objectContaining({ id: CARD_ID, dismissible: true }),
@@ -570,6 +573,7 @@ describe("the card", () => {
       await live();
       act(() => device.hide());
       expect(device.open()).toBe(true);
+      expect(device.awake).toBe(0);
       expect(card().title).toBe("Voice Pilot · Listening");
       expect(intents()).toEqual([]);
     });
@@ -589,6 +593,59 @@ describe("the card", () => {
       stop();
       document.dispatchEvent(new Event("visibilitychange"));
       expect(heard).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("keeping the screen on", () => {
+    /** The browser's wake lock, answering each request with what the test gives it. */
+    function wakeLock(answer: Promise<{ release(): Promise<void> }>): { request: ReturnType<typeof vi.fn<(type: string) => Promise<unknown>>> } {
+      const lock = { request: vi.fn<(type: string) => Promise<unknown>>(() => answer) };
+      Object.defineProperty(navigator, "wakeLock", { configurable: true, value: lock });
+      return lock;
+    }
+
+    afterEach(() => {
+      delete (navigator as { wakeLock?: unknown }).wakeLock;
+    });
+
+    it("asks the browser for a screen wake lock, and releases it when it is let go, also one that was given late", async () => {
+      const given = deferred<{ release(): Promise<void> }>();
+      const release = vi.fn(async () => undefined);
+      const lock = wakeLock(given.promise);
+      const letGo = keepAwake();
+      expect(lock.request.mock.calls).toEqual([["screen"]]);
+      // Let go before the browser answered: the lock is released as it arrives.
+      letGo();
+      await settled();
+      expect(release).not.toHaveBeenCalled();
+      given.resolve({ release });
+      await settled();
+      expect(release).toHaveBeenCalledTimes(1);
+
+      const second = wakeLock(Promise.resolve({ release }));
+      const again = keepAwake();
+      await settled();
+      expect(second.request).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+      again();
+      await settled();
+      expect(release).toHaveBeenCalledTimes(2);
+    });
+
+    it("changes nothing when the browser refuses, and the console says so", async () => {
+      const refused = Object.assign(new Error("x"), { name: "NotAllowedError" });
+      wakeLock(Promise.reject(refused));
+      const letGo = keepAwake();
+      await settled();
+      expect(warn.mock.calls).toEqual([["[voice-pilot] the browser did not keep the screen on", refused]]);
+      warn.mockClear();
+      expect(() => letGo()).not.toThrow();
+      await settled();
+    });
+
+    it("changes nothing in a browser that has no wake lock", () => {
+      expect("wakeLock" in navigator).toBe(false);
+      expect(() => keepAwake()()).not.toThrow();
     });
   });
 
