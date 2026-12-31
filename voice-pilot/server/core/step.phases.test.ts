@@ -51,6 +51,7 @@ describe("a new session", () => {
       replyCreated: null,
       replyDone: null,
       serviceBusySince: null,
+      held: null,
       endingByVoice: false,
     } satisfies State);
   });
