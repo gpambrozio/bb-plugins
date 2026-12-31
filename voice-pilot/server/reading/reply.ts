@@ -13,11 +13,6 @@ export const PART_MAX = 3500;
  * for what it puts around the part.
  */
 export const PART_JSON_MAX = 3800;
-/** How much of a reply is read. Nobody listens to more, and it bounds the work a reply can ask of the server. */
-export const REPLY_MAX = 100_000;
-
-const REST_LEFT_OUT = "(The reply goes on from here. It is too long to read whole, so the rest was left out.)";
-
 function jsonLength(text: string): number {
   return JSON.stringify(text).length - 2;
 }
@@ -63,11 +58,10 @@ function inParts(text: string): string[] {
 /**
  * The reply `text` (Markdown, as the thread's agent wrote it) as the parts the voice is given one at a time:
  * each at most PART_MAX characters and PART_JSON_MAX as JSON. `handles` are the session's, so a link has the
- * same number in every part and every reply. A reply with nothing to read has no parts; one longer than
- * REPLY_MAX is read that far, and its last part says that the rest was left out (C-10).
+ * same number in every part and every reply. A reply with nothing to read has no parts. A reply of any length is
+ * read whole (C-4: the voice has all of it), so reading it must take time in step with its length: the tests
+ * hold the shapes that once did not.
  */
 export function replyParts(text: string, handles: Handles): string[] {
-  const whole = text.length <= REPLY_MAX;
-  const read = scrub(readableReply(whole ? text : text.slice(0, wholeCharacter(text, REPLY_MAX)), handles));
-  return inParts(whole ? read : `${read}\n\n${REST_LEFT_OUT}`);
+  return inParts(scrub(readableReply(text, handles)));
 }

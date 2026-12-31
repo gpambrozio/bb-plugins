@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import { growth } from "../testing/growth";
 import { newHandles } from "./handles";
-import { PART_JSON_MAX, PART_MAX, REPLY_MAX, replyParts } from "./reply";
+import { PART_JSON_MAX, PART_MAX, replyParts } from "./reply";
 
 /** How long `text` is as the content of a JSON string. */
 function asJson(text: string): number {
@@ -111,18 +112,38 @@ describe("replyParts", () => {
     expect(replyParts("  \n\n ", newHandles())).toEqual([]);
   });
 
-  it("C-10: a reply too long to read is read to a limit, and says that its rest was left out", () => {
-    const reply = `${"word ".repeat(REPLY_MAX / 5)}and the very end`;
+  it("C-4: a reply of any length is read whole, and its every part can be reached", () => {
+    const reply = `${"word ".repeat(60_000)}and the very end`;
     const parts = replyParts(reply, newHandles());
-    expect(parts.join(" ")).not.toContain("the very end");
-    expect(parts.at(-1)).toMatch(/\(The reply goes on from here\. It is too long to read whole, so the rest was left out\.\)$/);
-    expect(replyParts("word ".repeat(REPLY_MAX / 5), newHandles()).join(" ")).not.toContain("left out");
+    expect(parts.length).toBeGreaterThan(80);
+    for (const part of parts) expect(part.length).toBeLessThanOrEqual(PART_MAX);
+    expect(parts.at(-1)).toMatch(/ and the very end$/);
+    expect(parts.join(" ")).toBe(reply);
   });
 
-  // Every opening of these was once read to the end of the reply; see rich.test.ts.
-  it("Review Focus 4: a hostile reply of any length is read in a time that grows with what is read", () => {
-    const started = performance.now();
-    for (const shape of ["[", "![", "<!--", " ", "/a", "https://x/(", "```\n"]) replyParts(shape.repeat(Math.ceil(1_000_000 / shape.length)), newHandles());
-    expect(performance.now() - started).toBeLessThan(10_000);
-  });
+  // Review Focus 4. A reply is anyone's text, and the bb server reads it in its own process, beside the user's
+  // threads. Each of these shapes was once read again from every one of its characters, or is close to one that
+  // was: the three named first took ten to fourteen seconds at 100,000 characters.
+  const RUN_OF = ["`", "~", ".", "[", "]", "(", ")", "|", "*", "_", "#", ">", "-", "<", "!", " "];
+  const MARKS = [...RUN_OF.filter((mark) => mark !== " "), ",", ";", ":", "?", "'", '"'];
+  const REPEATED = ["[", "![", "<!--", "<https://x", "[a](@thread:thr_a", "/a", "https://x/(", "```\n", "~~~\n", "**a", "x "];
+  const HOSTILE: [string, (length: number) => string][] = [
+    ["a line of backticks", (length) => "`".repeat(length)],
+    ["a line of tildes", (length) => "~".repeat(length)],
+    ["an address of dots that ends in a letter", (length) => `https://x/${".".repeat(length)}a`],
+    ...RUN_OF.map((mark): [string, (length: number) => string] => [`a run of ${JSON.stringify(mark)}`, (length) => mark.repeat(length)]),
+    ...RUN_OF.map((mark): [string, (length: number) => string] => [`a run of ${JSON.stringify(mark)} between two letters`, (length) => `a${mark.repeat(length)}a`]),
+    ...MARKS.map((mark): [string, (length: number) => string] => [`an address, a run of ${JSON.stringify(mark)} and one letter`, (length) => `https://x/${mark.repeat(length)}a`]),
+    ...[...RUN_OF, "a", "1", "+", "\t"].map((mark): [string, (length: number) => string] => [`a code fence that no line end follows, then a run of ${JSON.stringify(mark)}`, (length) => `${"```"}${mark.repeat(length)}`]),
+    ...REPEATED.map((piece): [string, (length: number) => string] => [`${JSON.stringify(piece)} over and over`, (length) => piece.repeat(Math.ceil(length / piece.length))]),
+  ];
+
+  it.each(HOSTILE)(
+    "Review Focus 4: %s is read in a time that grows with its length, not with its square",
+    (_name, shape) => {
+      const { took, most } = growth((length) => replyParts(shape(length), newHandles()));
+      expect(took).toBeLessThanOrEqual(most);
+    },
+    300_000,
+  );
 });
