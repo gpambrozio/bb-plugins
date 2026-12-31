@@ -135,7 +135,7 @@ export function startNextReply(state: State, at: number): Out {
   const open = state.openRequest;
   const answerable = open !== null && !waits(state, "request", open.id) && requestReady(state);
   const ready = answerable ? queued(state, "request", open.id) : state;
-  if (ready.speech.activeKey !== null || ready.serviceBusy || talking(ready)) return same(ready);
+  if (ready.speech.activeKey !== null || ready.serviceBusySince !== null || talking(ready)) return same(ready);
   const next = ready.waitingReplies.find((reply) => mayStart(ready, reply));
   if (next === undefined) return same(ready);
   const started: State = {
@@ -249,14 +249,15 @@ function onReplyDone(state: State, event: ServiceEvent, at: number): Out {
   const status = text(response.status) ?? "";
   const reply = replyOf(state, id);
   const reason = text(fields(fields(response.status_details).error).message);
+  const replyDone = reply === null ? state.replyDone : { key: reply.key, at };
   return {
     // Whatever reply this was, the service has none under way now.
-    state: { ...state, speech: finished(state.speech, id, status), serviceBusy: false, replyDone: reply === null ? state.replyDone : { key: reply.key, at } },
+    state: { ...state, speech: finished(state.speech, id, status), serviceBusySince: null, replyDone },
     effects: status === "failed" ? [log("error", "A reply failed", reason)] : [],
   };
 }
 
-function onError(state: State, event: ServiceEvent): Out {
+function onError(state: State, event: ServiceEvent, at: number): Out {
   const error = fields(event.error);
   const code = text(error.code);
   const named = text(error.event_id);
@@ -265,7 +266,7 @@ function onError(state: State, event: ServiceEvent): Out {
   // fresh key, so that a late report of the refused one being created cannot join it, and waits for the service
   // to report done the reply that was in its way.
   if (code === ACTIVE_RESPONSE && reply !== null && reply.responseId === null && (named === null || named === reply.key)) {
-    const released = { ...state, speech: refused(state.speech, reply.key), serviceBusy: true };
+    const released = { ...state, speech: refused(state.speech, reply.key), serviceBusySince: at };
     return same(queued(released, reply.purpose, reply.requestId, "front"));
   }
   const message = text(error.message);
@@ -306,7 +307,8 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
       const key = text(fields(response.metadata).vp);
       if (id === null) return unreadable(state, event, "response.id");
       // A reply without a key of this session's is not one it asked for, and a key it no longer holds was refused.
-      return key === null ? same(state) : same(spoke(state, created(state.speech, key, id)));
+      const speech = key === null ? state.speech : created(state.speech, key, id);
+      return same(key === null || speech === state.speech ? state : { ...state, speech, replyCreated: { key, at } });
     }
     case "response.output_audio_transcript.done": {
       const words = text(event.transcript);
@@ -332,7 +334,7 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
       // N-2: the user talked over the reply. It is cut, and nothing is said again.
       return same(spoke(state, audioCleared(state.speech, text(event.response_id))));
     case "error":
-      return onError(state, event);
+      return onError(state, event, at);
     default:
       return same(state);
   }

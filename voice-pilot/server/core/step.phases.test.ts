@@ -47,8 +47,9 @@ describe("a new session", () => {
       toolCalls: {},
       waitingReplies: [],
       replySeq: 0,
+      replyCreated: null,
       replyDone: null,
-      serviceBusy: false,
+      serviceBusySince: null,
       endingByVoice: false,
     } satisfies State);
   });

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { cardTitle, type Phase } from "../../shared/protocol";
 import { play } from "../testing/play";
 import { heardToItsEnd } from "./speech";
-import { AUDIO_END_TIMEOUT_MS, REPLY_START_TIMEOUT_MS } from "./deadlines";
+import { AUDIO_END_TIMEOUT_MS, REPLY_DONE_TIMEOUT_MS, REPLY_START_TIMEOUT_MS, WORDS_TIMEOUT_MS } from "./deadlines";
 import { ALIVE_TIMEOUT_MS, initial, nextWake, step } from "./step";
 import type { Effect, Event, State } from "./types";
 
@@ -299,6 +299,52 @@ describe("hearing the user", () => {
     expect(logged(out, "heard")).toEqual([{ type: "log", kind: "heard", title: "Heard words that could not be written down", text: null }]);
   });
 
+  it("words that never arrive hold a request for fifteen seconds: then it is answered from its sound, and logged once", () => {
+    const committed = play(greeted, [
+      svc("input_audio_buffer.speech_started", { item_id: "i1" }, 1_000),
+      svc("input_audio_buffer.committed", { item_id: "i1" }, 1_200),
+    ]);
+    const deadline = 1_200 + 15_000;
+    expect(nextWake(committed.state)).toBe(deadline);
+    const early = step(committed.state, { type: "tick", at: deadline - 1 });
+    expect(early.state).toBe(committed.state);
+    expect(early.effects).toEqual([]);
+
+    // N-3: the piece counts as one whose words could not be written down, so the reply may start.
+    const late = play(committed.state, [{ type: "tick", at: deadline }]);
+    expect(logged(late, "error")).toEqual([
+      { type: "log", kind: "error", title: "Words were not written down in time", text: expect.stringContaining("15 seconds") },
+    ]);
+    expect(late.state.utterances.byId.i1.failed).toBe(true);
+    expect(late.state.speech.byKey[keyOf(late)]).toMatchObject({ purpose: "request", requestId: 1 });
+    expect(late.state.openRequest).toBeNull();
+    // The words' deadline is over; the reply's own runs now.
+    expect(nextWake(late.state)).toBe(deadline + REPLY_START_TIMEOUT_MS);
+    expect(logged(play(late.state, [{ type: "tick", at: deadline + 1 }]), "error")).toEqual([]);
+    expect(WORDS_TIMEOUT_MS).toBe(15_000);
+  });
+
+  it("the words' deadline is each piece's own, and words that arrive in time end it", () => {
+    const two = play(greeted, [
+      svc("input_audio_buffer.committed", { item_id: "i1" }, 1_000),
+      svc("input_audio_buffer.committed", { item_id: "i2" }, 5_000),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i2", transcript: "the payments thread." }, 5_500),
+    ]);
+    expect(creates(two)).toHaveLength(0);
+    expect(nextWake(two.state)).toBe(1_000 + 15_000);
+    // Without the deadline everything said from here on would join this request and never be answered.
+    const late = play(two.state, [{ type: "tick", at: 1_000 + 15_000 }]);
+    expect(logged(late, "error")).toHaveLength(1);
+    expect(late.state.speech.byKey[keyOf(late)]).toMatchObject({ purpose: "request", requestId: 1 });
+
+    const written = play(two.state, [
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i1", transcript: "Tell me about" }, 6_000),
+    ]);
+    expect(creates(written)).toHaveLength(1);
+    expect(nextWake(written.state)).toBe(6_000 + REPLY_START_TIMEOUT_MS);
+    expect(logged(play(written.state, [created(keyOf(written), "r2", 6_100), { type: "tick", at: 16_000 }]), "error")).toEqual([]);
+  });
+
   it("D-1: what was heard is logged with its words, and what was ignored with what the service wrote", () => {
     const out = play(greeted, [...said("i1", "What is going on?"), ...said("i2", "Hm.")]);
     expect(logged(out, "heard")).toEqual([{ type: "log", kind: "heard", title: "Heard", text: "What is going on?" }]);
@@ -511,6 +557,61 @@ describe("one reply at a time", () => {
     expect(heardToItsEnd(released.state.speech.byKey[askedKey])).toBe(false);
     expect(logged(released, "error")).toEqual([{ type: "log", kind: "error", title: "A reply's sound did not end", text: expect.stringContaining("5 minutes") }]);
     expect(nextWake(released.state)).toBe(2_000 + AUDIO_END_TIMEOUT_MS - 10 + ALIVE_TIMEOUT_MS);
+  });
+
+  it("a reply the service created and never reports done is released after five minutes, and logged once", () => {
+    const stuck = play(asked.state, [
+      created(askedKey, "r1", 1_000),
+      svc("output_audio_buffer.started", { response_id: "r1" }, 1_500),
+      ...said("i2", "And the tests?", 3_000),
+      // The window shows it is there, so the session's own deadline is later than the reply's.
+      { type: "alive", at: 1_000 + 5 * 60_000 - 10 },
+    ]);
+    const deadline = 1_000 + 5 * 60_000;
+    expect(stuck.state.phase).toEqual({ kind: "live", muted: false, activity: "speaking" });
+    expect(nextWake(stuck.state)).toBe(deadline);
+    const early = step(stuck.state, { type: "tick", at: deadline - 1 });
+    expect(early.state).toBe(stuck.state);
+    expect(early.effects).toEqual([]);
+
+    const released = play(stuck.state, [{ type: "tick", at: deadline }]);
+    expect(logged(released, "error")).toEqual([
+      { type: "log", kind: "error", title: "A reply was not finished", text: expect.stringContaining("5 minutes") },
+    ]);
+    expect(heardToItsEnd(released.state.speech.byKey[askedKey])).toBe(false);
+    expect(released.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
+    // The reply that waited behind it is asked for at that tick.
+    expect(released.state.speech.byKey[keyOf(released)]).toMatchObject({ purpose: "request", requestId: 2 });
+    expect(REPLY_DONE_TIMEOUT_MS).toBe(5 * 60_000);
+  });
+
+  it("a service that stays busy after refusing a reply is asked again after five minutes, and logged once", () => {
+    // The service refused because it has a reply under way, and the report of that reply being done is lost.
+    const refusal = svc("error", { error: { code: "conversation_already_has_active_response", event_id: askedKey } }, 2_000);
+    const busy = play(asked.state, [refusal, { type: "alive", at: 2_000 + 5 * 60_000 - 10 }]);
+    const deadline = 2_000 + 5 * 60_000;
+    expect(nextWake(busy.state)).toBe(deadline);
+    const early = step(busy.state, { type: "tick", at: deadline - 1 });
+    expect(early.state).toBe(busy.state);
+    expect(early.effects).toEqual([]);
+
+    const free = play(busy.state, [{ type: "tick", at: deadline }]);
+    expect(logged(free, "error")).toEqual([
+      { type: "log", kind: "error", title: "The voice service stayed busy", text: expect.stringContaining("5 minutes") },
+    ]);
+    expect(free.state.speech.byKey[keyOf(free)]).toMatchObject({ purpose: "request", requestId: 1 });
+    expect(free.state.waitingReplies).toEqual([]);
+    expect(nextWake(free.state)).toBe(deadline + REPLY_START_TIMEOUT_MS);
+  });
+
+  it("releasing a reply that was never reported done also counts the service as free again", () => {
+    const made = play(asked.state, [created(askedKey, "r1", 1_000), ...said("i2", "And the tests?", 3_000)]).state;
+    // Not a state the events lead to today: a busy service beside a reply it created.
+    const odd: State = { ...made, serviceBusySince: 500, lastAliveAt: 1_000 + 5 * 60_000 - 10 };
+    const released = play(odd, [{ type: "tick", at: 1_000 + 5 * 60_000 }]);
+    expect(released.state.serviceBusySince).toBeNull();
+    expect(logged(released, "error")).toHaveLength(1);
+    expect(released.state.speech.byKey[keyOf(released)]).toMatchObject({ requestId: 2 });
   });
 
   it("a reply that waited behind a released one is asked for at that tick", () => {

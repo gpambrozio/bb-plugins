@@ -7,7 +7,7 @@
 // greeting and the tools are in talk.ts, and their deadlines in deadlines.ts; what follows each of their
 // changes is settled here.
 import type { Client, EndReason } from "../../shared/protocol";
-import { onDeadlines, replyDeadline } from "./deadlines";
+import { onDeadlines, talkDeadline } from "./deadlines";
 import { noSpeech } from "./speech";
 import { activityOf, onGreetingFacts, onService, onToolDone, startNextReply } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
@@ -42,8 +42,9 @@ export function initial(a: { sessionId: string; holderId: string; client: Client
     toolCalls: {},
     waitingReplies: [],
     replySeq: 0,
+    replyCreated: null,
     replyDone: null,
-    serviceBusy: false,
+    serviceBusySince: null,
     endingByVoice: false,
   };
 }
@@ -86,13 +87,13 @@ export function step(state: State, event: Event): Out {
 }
 
 /**
- * When the session next needs a `tick` whatever else happens: its alive deadline, or the deadline of the
- * reply that is active when that comes first. Null once it ended.
+ * When the session next needs a `tick` whatever else happens: its alive deadline, or a deadline of what is
+ * being heard and said (deadlines.ts) when that comes first. Null once it ended.
  */
 export function nextWake(state: State): number | null {
   if (state.phase.kind === "ended") return null;
-  const reply = replyDeadline(state);
-  return reply === null ? aliveDeadline(state) : Math.min(aliveDeadline(state), reply);
+  const talk = talkDeadline(state);
+  return talk === null ? aliveDeadline(state) : Math.min(aliveDeadline(state), talk);
 }
 
 function aliveDeadline(state: State): number {

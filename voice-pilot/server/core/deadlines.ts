@@ -2,35 +2,108 @@
 // another program on another machine, and one event of its that never arrives would otherwise hold back every
 // reply after it for good. step.ts asks for a tick at the earliest deadline (nextWake) and hands the tick here.
 // Each deadline that passes releases what was held and leaves one entry in the log.
-import { audioCleared, refused } from "./speech";
+import { audioCleared, finished, refused } from "./speech";
 import { activeReply, log, same } from "./talk";
 import type { Out, State } from "./types";
+import { type Utterance, transcriptFailed } from "./utterances";
 
+/** How long the service has to write down what was committed. After that the piece counts as not written down (N-3). */
+export const WORDS_TIMEOUT_MS = 15_000;
 /** How long the service has to start a reply it was asked for. After that the reply is dropped, not asked for again. */
 export const REPLY_START_TIMEOUT_MS = 20_000;
+/** How long the service has to report done a reply it created, or the reply of its own that made it refuse one. */
+export const REPLY_DONE_TIMEOUT_MS = 5 * 60_000;
 /** How long a reply's sound has to end, or be cleared, once the service reported the reply done. */
 export const AUDIO_END_TIMEOUT_MS = 5 * 60_000;
 
-/** When the active reply must have moved on, whatever else happens; null when no deadline runs. */
-export function replyDeadline(state: State): number | null {
-  const reply = activeReply(state);
-  if (reply === null) return null;
-  if (reply.responseId === null) return reply.askedAt + REPLY_START_TIMEOUT_MS;
-  if (reply.done && reply.audioStartedAt !== null && state.replyDone?.key === reply.key) return state.replyDone.at + AUDIO_END_TIMEOUT_MS;
-  return null;
+type Committed = Utterance & { committedAt: number };
+
+/** The pieces of the open request whose words have neither arrived nor failed. */
+function awaited(state: State): Committed[] {
+  const itemIds = state.openRequest === null ? [] : state.openRequest.itemIds;
+  const pieces = itemIds.map((itemId) => state.utterances.byId[itemId]);
+  const written = (piece: Utterance): boolean => piece.text !== null || piece.failed;
+  return pieces.filter((piece): piece is Committed => piece.committedAt !== null && !written(piece));
 }
 
-/** Releases the active reply once its deadline has passed, so that the replies behind it are not held for good. */
-export function onDeadlines(state: State, at: number): Out {
+/** When the active reply, or the service's own reply in its way, must have moved on; null when neither is held. */
+function replyDeadline(state: State): number | null {
   const reply = activeReply(state);
+  // Nothing is asked of a busy service, so no reply is active then: the wait is for the service's own reply.
+  if (reply === null) return state.serviceBusySince === null ? null : state.serviceBusySince + REPLY_DONE_TIMEOUT_MS;
+  if (reply.responseId === null) return reply.askedAt + REPLY_START_TIMEOUT_MS;
+  if (!reply.done) return state.replyCreated?.key === reply.key ? state.replyCreated.at + REPLY_DONE_TIMEOUT_MS : null;
+  if (reply.audioStartedAt === null || state.replyDone?.key !== reply.key) return null;
+  return state.replyDone.at + AUDIO_END_TIMEOUT_MS;
+}
+
+/** The earliest deadline that runs; null when none does. */
+export function talkDeadline(state: State): number | null {
+  const words = awaited(state).map((piece) => piece.committedAt + WORDS_TIMEOUT_MS);
+  const reply = replyDeadline(state);
+  const running = reply === null ? words : [...words, reply];
+  return running.length === 0 ? null : Math.min(...running);
+}
+
+/**
+ * N-3: a piece whose words did not arrive in time counts as one that could not be written down, so its request
+ * may be answered. Otherwise everything said after it would join the same request and never get a reply.
+ */
+function wordsOverdue(state: State, at: number): Out {
+  const late = awaited(state).filter((piece) => at >= piece.committedAt + WORDS_TIMEOUT_MS);
+  if (late.length === 0) return same(state);
+  const utterances = late.reduce((held, piece) => transcriptFailed(held, piece.itemId), state.utterances);
+  const told = [
+    `The voice service did not write down what was said within ${WORDS_TIMEOUT_MS / 1000} seconds.`,
+    "It is answered from its sound.",
+  ].join(" ");
+  const entries = late.map(() => log("error", "Words were not written down in time", told));
+  return { state: { ...state, utterances }, effects: entries };
+}
+
+/** Releases what holds the replies back once its deadline has passed: the active reply, or a service that stays busy. */
+function replyOverdue(state: State, at: number): Out {
   const deadline = replyDeadline(state);
-  if (reply === null || deadline === null || at < deadline) return same(state);
+  if (deadline === null || at < deadline) return same(state);
+  const reply = activeReply(state);
+  const minutes = REPLY_DONE_TIMEOUT_MS / 60_000;
+  if (reply === null) {
+    const busy = [
+      "The voice service refused a reply because it had one under way,",
+      `and did not report that one done within ${minutes} minutes. Replies are asked for again.`,
+    ].join(" ");
+    const entry = log("error", "The voice service stayed busy", busy);
+    return { state: { ...state, serviceBusySince: null }, effects: [entry] };
+  }
   if (reply.responseId === null) {
-    const dropped = `The voice service did not start a reply within ${REPLY_START_TIMEOUT_MS / 1000} seconds. The reply was dropped.`;
-    return { state: { ...state, speech: refused(state.speech, reply.key) }, effects: [log("error", "A reply did not start", dropped)] };
+    const seconds = REPLY_START_TIMEOUT_MS / 1000;
+    const dropped = `The voice service did not start a reply within ${seconds} seconds. The reply was dropped.`;
+    const entry = log("error", "A reply did not start", dropped);
+    return { state: { ...state, speech: refused(state.speech, reply.key) }, effects: [entry] };
+  }
+  if (!reply.done) {
+    // Closed as the service closes a reply it did not complete, so it counts as cut and not as heard. As far as
+    // this session can tell the service has no reply under way now, so it does not count as busy either.
+    const speech = finished(state.speech, reply.responseId, "abandoned");
+    const open = [
+      `The voice service did not report a reply done within ${minutes} minutes of creating it.`,
+      "The reply was released.",
+    ].join(" ");
+    const entry = log("error", "A reply was not finished", open);
+    return { state: { ...state, speech, serviceBusySince: null }, effects: [entry] };
   }
   // Its sound never ended as far as the service told, so it does not count as heard.
-  const unheard = `The voice service did not report the end of a reply's sound within ${AUDIO_END_TIMEOUT_MS / 60_000} minutes. The reply counts as not heard.`;
-  return { state: { ...state, speech: audioCleared(state.speech, reply.responseId) }, effects: [log("error", "A reply's sound did not end", unheard)] };
+  const unheard = [
+    `The voice service did not report the end of a reply's sound within ${AUDIO_END_TIMEOUT_MS / 60_000} minutes.`,
+    "The reply counts as not heard.",
+  ].join(" ");
+  const speech = audioCleared(state.speech, reply.responseId);
+  return { state: { ...state, speech }, effects: [log("error", "A reply's sound did not end", unheard)] };
 }
 
+/** What a tick finds overdue: words first, so that a request they held can be answered at the same tick. */
+export function onDeadlines(state: State, at: number): Out {
+  const heard = wordsOverdue(state, at);
+  const released = replyOverdue(heard.state, at);
+  return { state: released.state, effects: [...heard.effects, ...released.effects] };
+}

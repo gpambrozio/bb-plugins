@@ -40,10 +40,15 @@ export interface State {
   /** Replies to ask the service for once no reply is active, oldest first. */
   waitingReplies: Array<Pick<Reply, "key" | "purpose" | "requestId">>;
   replySeq: number;
+  /** The reply the service last created, and when: it has a limited time to be reported done from then. */
+  replyCreated: { key: string; at: number } | null;
   /** The reply the service last reported done, and when: its sound has a limited time to end from then. */
   replyDone: { key: string; at: number } | null;
-  /** The service refused a reply because it has one under way. Nothing is asked for until it reports a reply done. */
-  serviceBusy: boolean;
+  /**
+   * When the service refused a reply because it has one under way; null when it did not. Nothing is asked for
+   * until it reports a reply done, or that takes too long (deadlines.ts).
+   */
+  serviceBusySince: number | null;
   /** The user said goodbye: the session ends once nothing is being said and nothing waits to be said. */
   endingByVoice: boolean;
 }
