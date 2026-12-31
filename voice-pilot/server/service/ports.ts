@@ -11,8 +11,24 @@ export interface Sideband {
   close(): void;
 }
 
+/**
+ * The caller of `createCall` aborted it. It is nobody's failure: nothing is shown for it, and no call is left
+ * open by it.
+ */
+export class CallAborted extends Error {
+  override name = "CallAborted";
+
+  constructor() {
+    super("The call was given up before the voice service answered.");
+  }
+}
+
 export interface RealtimePort {
-  /** Posts a window's offer with the session; answers the service's answer and the call's id, or throws a sentence. */
+  /**
+   * Posts a window's offer with the session; answers the service's answer and the call's id, or throws a
+   * sentence. When `signal` is aborted it throws CallAborted instead, and a call the service had already made
+   * is hung up first.
+   */
   createCall(a: { offerSdp: string; session: unknown; bearer: string; signal?: AbortSignal }): Promise<{ callId: string; answerSdp: string }>;
   /** Ends a call from the server. A call that is already gone (404 call_id_not_found) is done, not an error. */
   hangup(a: { callId: string; bearer: string }): Promise<void>;

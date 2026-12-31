@@ -2,10 +2,11 @@
 // its hang-up, and the control connection on the same call (`?call_id=`).
 //
 // `fetch` and `WebSocket` are handed in, so tests reach no network. Every error this module throws is a
-// ConnectionError whose text passed through `redact`, and none carries a cause, so no bearer leaves it.
+// ConnectionError whose text passed through `redact`, or a CallAborted, and none carries a cause, so no bearer
+// leaves it. A ConnectionError's text is shown to the user and may be spoken.
 import type { ServiceEvent } from "../core/types";
 import { ConnectionError } from "./credentials";
-import type { RealtimePort } from "./ports";
+import { CallAborted, type RealtimePort } from "./ports";
 
 const OPENAI_API = "https://api.openai.com/v1";
 const OPENAI_REALTIME_WSS = "wss://api.openai.com/v1/realtime";
@@ -59,8 +60,32 @@ export function realtimePort(deps: WireDeps): RealtimePort {
     try {
       return await deps.fetch(url, { method: "POST", headers: { authorization: `Bearer ${bearer}` }, ...body });
     } catch (error) {
+      // The caller gave the request up: that is not a service that cannot be reached.
+      if (body?.signal?.aborted) throw new CallAborted();
       throw unreachable(error, bearer);
     }
+  }
+
+  async function hangup(callId: string, bearer: string): Promise<void> {
+    const response = await post(`${OPENAI_API}/realtime/calls/${encodeURIComponent(callId)}/hangup`, bearer);
+    // 404 call_id_not_found: the window closed its end first, and the call has already ended.
+    if (response.ok || response.status === 404) return;
+    throw await refusal("the hang-up", response, bearer);
+  }
+
+  /**
+   * The service made the call `callId` and its answer could not be read, so the window will never join it and
+   * nobody else knows its id: it is hung up here, before the failure is reported.
+   */
+  async function answerLost(callId: string, bearer: string, error: unknown, signal: AbortSignal | undefined): Promise<Error> {
+    const leftOpen = await hangup(callId, bearer).then(
+      () => false,
+      () => true,
+    );
+    if (signal?.aborted) return new CallAborted();
+    const failed = unreachable(error, bearer);
+    if (!leftOpen) return failed;
+    return new ConnectionError(`${failed.message} The call it had made could not be hung up, and may stay open until the service ends it.`);
   }
 
   return {
@@ -72,18 +97,16 @@ export function realtimePort(deps: WireDeps): RealtimePort {
       if (!response.ok) throw await refusal("the call", response, bearer);
       const callId = response.headers.get("location")?.split("/").pop();
       if (!callId) throw new ConnectionError("The voice service accepted the call without giving it an id.");
-      const answerSdp = await response.text().catch((error: unknown) => {
-        throw unreachable(error, bearer);
-      });
+      let answerSdp: string;
+      try {
+        answerSdp = await response.text();
+      } catch (error) {
+        throw await answerLost(callId, bearer, error, signal);
+      }
       return { callId, answerSdp };
     },
 
-    async hangup({ callId, bearer }) {
-      const response = await post(`${OPENAI_API}/realtime/calls/${encodeURIComponent(callId)}/hangup`, bearer);
-      // 404 call_id_not_found: the window closed its end first, and the call has already ended.
-      if (response.ok || response.status === 404) return;
-      throw await refusal("the hang-up", response, bearer);
-    },
+    hangup: ({ callId, bearer }) => hangup(callId, bearer),
 
     openSideband({ callId, bearer, onOpen, onEvent, onClose }) {
       const url = new URL(OPENAI_REALTIME_WSS);
@@ -147,21 +170,26 @@ function unreachable(error: unknown, bearer: string): ConnectionError {
   return new ConnectionError(`The voice service could not be reached: ${redact(error instanceof Error ? error.message : String(error), bearer)}`);
 }
 
-/** "The voice service refused the call (401): its own reason", with the reason redacted and cut. */
+/**
+ * "The voice service refused the call (401): its own reason", with the reason redacted and cut; without a reason
+ * when the service gave none of its own.
+ */
 async function refusal(what: string, response: Response, bearer: string): Promise<ConnectionError> {
   const reason = cut(redact(serviceReason(await response.text().catch(() => "")), bearer));
   return new ConnectionError(`The voice service refused ${what} (${response.status})${reason === "" ? "." : `: ${reason}`}`);
 }
 
-/** The service's own sentence from an error body (`{ error: { message } }`), or the body as it is. */
+/**
+ * The service's own sentence from an error body (`{ error: { message } }`), or nothing. Any other body (a
+ * proxy's page, a trace) is not a sentence for the user, who is shown the message and may hear it.
+ */
 function serviceReason(body: string): string {
   try {
     const message = (JSON.parse(body) as { error?: { message?: unknown } } | null)?.error?.message;
-    if (typeof message === "string") return message.trim();
+    return typeof message === "string" ? message.trim() : "";
   } catch {
-    // Not JSON: the body itself is the reason.
+    return "";
   }
-  return body.trim();
 }
 
 function cut(text: string): string {
