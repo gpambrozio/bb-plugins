@@ -39,8 +39,12 @@ export interface LogEntry {
 export interface Shell {
   /** Sends one event to the voice service. */
   send(event: Record<string, unknown>): void;
-  /** Ends the session's call for good: one being placed is given up, and one that completes all the same is hung up. */
-  hangup(): void;
+  /** Closes the session's connection to the voice service, and its sound: there is nothing else to close. */
+  close(): void;
+  /** The session's sound in its window (relay.ts): a reply held, taken up again, or dropped. */
+  hold(responseId: string): void;
+  resume(responseId: string): void;
+  cut(responseId: string): void;
   /** Tells the windows. */
   signal(signal: Signal): void;
   log(entry: LogEntry): void;
@@ -163,8 +167,14 @@ export class Runner {
     switch (effect.type) {
       case "service.send":
         return this.shell.send(effect.event);
-      case "call.hangup":
-        return this.shell.hangup();
+      case "service.close":
+        return this.shell.close();
+      case "sound.hold":
+        return this.shell.hold(effect.responseId);
+      case "sound.resume":
+        return this.shell.resume(effect.responseId);
+      case "sound.cut":
+        return this.shell.cut(effect.responseId);
       case "window.signal":
         return this.shell.signal(effect.signal);
       case "log":

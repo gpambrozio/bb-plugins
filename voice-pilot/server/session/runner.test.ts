@@ -36,8 +36,17 @@ class RecordingShell implements Shell {
     this.asked.push(`send ${String(event.type)}`);
     this.onSend(event);
   }
-  hangup(): void {
-    this.asked.push("hangup");
+  close(): void {
+    this.asked.push("close");
+  }
+  hold(responseId: string): void {
+    this.asked.push(`hold ${responseId}`);
+  }
+  resume(responseId: string): void {
+    this.asked.push(`resume ${responseId}`);
+  }
+  cut(responseId: string): void {
+    this.asked.push(`cut ${responseId}`);
   }
   signal(signal: Signal): void {
     this.signals.push(signal);
@@ -102,7 +111,7 @@ function said(itemId: string, words: string): void {
 
 /** A session that greeted and was asked something: its reply (vp_2, resp_2) is created and may call tools. */
 async function askedSomething(): Promise<void> {
-  runner.push({ type: "call.connected" });
+  runner.push({ type: "sound.connected" });
   shell.facts.resolve("FACTS");
   await settle();
   spoken("vp_1", "resp_1", "Hello.");
@@ -124,7 +133,7 @@ describe("the runner", () => {
   it("steps each event with the time it arrived at, and runs its effects", async () => {
     const started = clock.now();
     await clock.advance(700);
-    runner.push({ type: "call.connected" });
+    runner.push({ type: "sound.connected" });
     expect(runner.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
     expect(shell.asked).toEqual(["view live", "facts"]);
     shell.facts.resolve("FACTS");
@@ -132,7 +141,7 @@ describe("the runner", () => {
     expect(shell.creates()).toEqual(["vp_1"]);
     await clock.advance(300);
     runner.push({ type: "intent", seq: 1, action: "end" });
-    expect(shell.asked.slice(-4)).toEqual(["hangup", "log session: Voice ended", "view ended", "ended ended by you"]);
+    expect(shell.asked.slice(-4)).toEqual(["close", "log session: Voice ended", "view ended", "ended ended by you"]);
     expect(shell.logged.at(-1)).toEqual({ at: started + 1_000, kind: "session", title: "Voice ended", text: "ended by you" });
     expect(shell.endings).toEqual([{ reason: "ended by you", at: started + 1_000 }]);
   });
@@ -162,7 +171,7 @@ describe("the runner", () => {
   });
 
   it("finishes one event's effects before it steps an event that arrived while they ran", async () => {
-    runner.push({ type: "call.connected" });
+    runner.push({ type: "sound.connected" });
     shell.facts.resolve("FACTS");
     await settle();
     spoken("vp_1", "resp_1", "Hello.");
@@ -175,7 +184,7 @@ describe("the runner", () => {
     expect(shell.asked.slice(shell.asked.indexOf("send conversation.item.delete"))).toEqual([
       "send conversation.item.delete",
       "log ignored: Ignored",
-      "hangup",
+      "close",
       "log session: Voice ended",
       "view ended",
       "ended ended by you",
@@ -229,7 +238,7 @@ describe("the runner", () => {
   });
 
   it("greets without facts when they cannot be read, or take longer than ten seconds", async () => {
-    runner.push({ type: "call.connected" });
+    runner.push({ type: "sound.connected" });
     shell.facts.reject(new Error("bb did not answer"));
     await settle();
     expect(shell.creates()).toEqual(["vp_1"]);
@@ -239,7 +248,7 @@ describe("the runner", () => {
 
     const slow = new RecordingShell();
     const second = new Runner(initial({ sessionId: "s2", holderId: "w1", client: "desktop", at: clock.now(), style: "Plainly." }), clock, slow);
-    second.push({ type: "call.connected" });
+    second.push({ type: "sound.connected" });
     await clock.advance(GREETING_TIMEOUT_MS - 1);
     expect(slow.creates()).toEqual([]);
     await clock.advance(1);
@@ -267,7 +276,7 @@ describe("the runner", () => {
   });
 
   it("wakes for a deadline of what is being said, and releases what it held", async () => {
-    runner.push({ type: "call.connected" });
+    runner.push({ type: "sound.connected" });
     shell.facts.resolve("FACTS");
     await settle();
     // The service never starts the greeting it was asked for.
@@ -294,7 +303,7 @@ describe("the runner", () => {
   });
 
   it("keeps going when its shell fails at one thing, and says so in the log", async () => {
-    runner.push({ type: "call.connected" });
+    runner.push({ type: "sound.connected" });
     shell.facts.resolve("FACTS");
     await settle();
     shell.onSend = () => {
@@ -311,8 +320,56 @@ describe("the runner", () => {
   });
 });
 
+describe("what the core asks of the session's sound", () => {
+  it("goes to the shell: a hold, a resume and a cut, each with its reply, in the order asked", () => {
+    const own = new FakeClock();
+    const asked = new RecordingShell();
+    // A core that asks for each of the three at an event of the service's, and steps as usual otherwise.
+    const core: Core = {
+      step: (state, event) => {
+        if (event.type !== "service") return step(state, event);
+        return {
+          state,
+          effects: [
+            { type: "sound.hold", responseId: "resp_1" },
+            { type: "sound.resume", responseId: "resp_1" },
+            { type: "sound.hold", responseId: "resp_2" },
+            { type: "sound.cut", responseId: "resp_2" },
+          ],
+        };
+      },
+      nextWake,
+    };
+    const running = new Runner(initial({ sessionId: "s2", holderId: "w1", client: "desktop", at: own.now(), style: "Plainly." }), own, asked, core);
+    running.push(svc("input_audio_buffer.speech_started", { item_id: "item_1" }));
+    expect(asked.asked).toEqual(["hold resp_1", "resume resp_1", "hold resp_2", "cut resp_2"]);
+    // The session's end closes its connection to the service, which is all there is to close.
+    running.push({ type: "intent", seq: 1, action: "end" });
+    expect(asked.asked.slice(4)).toEqual(["close", "log session: Voice ended", "view ended", "ended ended by you"]);
+  });
+
+  it("hands the relay's word of a reply's sound to the core as it came, with the time it arrived at", () => {
+    const own = new FakeClock();
+    const seen: unknown[] = [];
+    const core: Core = {
+      step: (state, event) => {
+        seen.push(event);
+        return { state, effects: [] };
+      },
+      nextWake,
+    };
+    const running = new Runner(initial({ sessionId: "s2", holderId: "w1", client: "desktop", at: own.now(), style: "Plainly." }), own, new RecordingShell(), core);
+    running.push({ type: "sound", what: "cut", responseId: "resp_1", playedMs: 4_448, itemId: "item_9" });
+    running.push({ type: "away" });
+    expect(seen).toEqual([
+      { type: "sound", what: "cut", responseId: "resp_1", playedMs: 4_448, itemId: "item_9", at: own.now() },
+      { type: "away", at: own.now() },
+    ]);
+  });
+});
+
 describe("a core that throws", () => {
-  const ENDING = ["hangup", "log session: Voice ended", "view ended", "ended the plugin stopped"];
+  const ENDING = ["close", "log session: Voice ended", "view ended", "ended the plugin stopped"];
 
   it("ends the session at a tick that throws, once, and leaves no timer to try it again", async () => {
     // A clock of its own: the runner every test is given keeps a timer too.
