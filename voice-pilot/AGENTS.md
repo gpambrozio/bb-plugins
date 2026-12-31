@@ -15,9 +15,37 @@ later slice. Keep the table, and this file, in step with each slice.
 
 | File | What it owns |
 | --- | --- |
-| `server.ts` | Wiring only. Registers the RPC contract; `session.view` answers `null` (no session) and refuses a caller that is not bb's own client. |
+| `server.ts` | Wiring only: the settings, the log's database and its migrations, the one `Sessions`, the RPCs, and `sessions.dispose()` when bb unloads the plugin. `createPlugin({ realtime, clock })` lets a test hand in a fake voice service. |
 | `app.tsx` | Registrations only. The Voice page in the sidebar, which shows the plugin's name. |
-| `server.test.ts` | The plugin loads in the SDK's fake host, registers its contract and refuses another plugin. |
+| `shared/protocol.ts` | What the server and every window share, importing only zod: phases, the ending reasons (F-1) and how an ending is worded, `SessionView`, `Signal`, the log's kinds, the channel's name, the card's title. |
+| `shared/contract.ts` | The RPC contract: `session.start`, `.intent`, `.alive`, `.view`, `log.sessions`, `log.entries`. It imports the SDK's root, so the app imports its type only. No input takes a path. |
+| `server/rpc.ts` | The handlers, each behind the caller gate (PS-3). A Talk that could not start is answered as a refusal that carries its sentence. |
+| `server/settings.ts` | The settings as bb draws them, and `SessionConfig`: the plain values one session starts with. |
+| `server/instructions.ts` | What the voice is told: the fixed rules, the marked part that holds the user's own text, the greeting's instructions. |
+| `server/style-edits.ts` | The name and shape of the staged-edit row a later slice will use; clears the row the earlier version left. |
+| `server/core/types.ts` | The core's vocabulary: `State`, `Event`, `Effect`. |
+| `server/core/step.ts` | `step(state, event)` and `nextWake(state)`: the dispatcher, a session's phases, the window's intents, every way a session ends. |
+| `server/core/talk.ts` | Hearing, answering, the greeting and the tools: one request from what the user said, one reply at a time. |
+| `server/core/deadlines.ts` | What must have moved on by when, so that one lost event of the service cannot silence a session. |
+| `server/core/utterances.ts`, `speech.ts` | The two ledgers: what the user said, by audio item, and what the voice said, by reply. |
+| `server/core/words.ts` | The fixed rules over the user's written words: so far, what is noise. |
+| `server/service/ports.ts` | The outside world as a session sees it: `RealtimePort`, `Sideband`, `Clock`, and `CallAborted`. |
+| `server/service/wire.ts` | The voice service over HTTP and WebSocket: a call from a window's offer, its hang-up, its control connection. Every error's text is redacted and safe to show. |
+| `server/service/credentials.ts` | Where a call's bearer comes from (the key, or the ChatGPT sign-in through codex-realtime), and a sentence for each way that fails. |
+| `server/service/session-config.ts` | The session object a call is made with. |
+| `server/reading/bb-reads.ts` | The `BbReads` port and its `bb.sdk` implementation: visible threads, a thread's latest reply, bb's search. It only reads. |
+| `server/reading/handles.ts` | Session-scoped names for what the voice is shown: T1, T2 for threads, numbers for links. |
+| `server/reading/briefing.ts`, `find.ts`, `reply.ts` | What the voice is told: the greeting's facts, the briefing, what waits; a thread by its topic; a reply in full, in parts. |
+| `server/reading/rich.ts`, `links.ts`, `spoken.ts` | bb's rich reply blocks flattened and links numbered; what a link may open; the rules for other people's text on its way to the voice. |
+| `server/tools/specs.ts`, `run.ts` | The voice model's tools, which is the whole list (P-2), and what each answers. |
+| `server/session/runner.ts` | The shell around one session's core: events stepped one at a time in the order they arrived, effects run through a `Shell`, one answer for every tool, one timer at the next deadline. |
+| `server/session/sessions.ts` | The one live session (SE-4): Talks taken one at a time, take-over, the call and its hang-up, the plugin stopping. |
+| `server/log/scrub.ts` | Credential shapes taken out of a text (D-3), in time that grows in step with its length. |
+| `server/log/store.ts` | The session log in the plugin's database: its migrations, the last five sessions (D-2), each text scrubbed and cut. |
+| `server/testing/` | `fakes.ts`: bb as it is read, a clock a test moves, the voice service. `play.ts`: events played into the core. `growth.ts`: how time grows with length. |
+
+Each of these has its tests beside it. `server.test.ts` loads the whole server in the SDK's fake host with a fake
+voice service: no test reaches the voice service or a bb.
 
 ## The design in short
 
