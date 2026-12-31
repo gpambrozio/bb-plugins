@@ -5,42 +5,42 @@
 // must stand alone, with nothing from this module's scope in it. It leaves on `window.__live`:
 //
 // - `speak(base64Wav)`: plays a clip into the microphone, and resolves with its length in seconds;
-// - `events`: what the voice service sent on the call's data channel, with the time each arrived;
-// - `plays`: every start of an audio element, and whether it was inside a tap (SE-1: the sound must start there);
-// - `tape.start()` and `tape.stop()`: a recording of both sides of the call, since a headless page's video has no
-//   sound. `stop` resolves with the recording (WebM, Opus) as base64 and the time it began.
+// - `starts`: every sound context the page made or told to run, and whether it was inside a tap (SE-1: the
+//   sound must start there);
+// - `echo(gain)`: from then on what the page plays also reaches the microphone, that loud. Off (0) by default;
+// - `level()`: how loud what the page plays is right now, as a peak between 0 and 1;
+// - `faults`: what went wrong in the hooks below, which never throw into the page;
+// - `tape.start()` and `tape.stop()`: a recording of both sides of a session, since a headless page's video has
+//   no sound. `stop` resolves with the recording (WebM, Opus) as base64 and the time it began.
+//
+// The tape hears the voice where the page plays it. The plugin plays replies through Web Audio, into its own
+// sound context's loudspeaker, so every connection a page makes to a context's `destination` is also made to a
+// stream of that context, and that stream is brought into the tape. Nothing the page does is changed by it.
 //
 // The microphone hears a faint hiss between clips. A real one always hears a little of the room, and the voice
 // service's turn detection was seen to hold back or join short words when the gaps between them were digital
 // silence.
 
-/** One event of the call's data channel, as the page's hook kept it. */
-export interface DataChannelEvent {
-  /** When it arrived, in epoch milliseconds. */
+/** One start of the page's sound: a sound context it made, or told to run. */
+export interface SoundStart {
+  /** When, in epoch milliseconds. */
   t: number;
-  type: string;
-  transcript?: string;
-  name?: string;
-  /** The reply it is about, wherever the service names it. */
-  responseId?: string;
-  /** The whole event, for the few kinds a run reads more of: the session, a reply's start and end, an error. */
-  detail?: Record<string, unknown>;
-}
-
-/** One start of an audio element. */
-export interface AudioPlay {
-  t: number;
-  /** Whether the page had a tap of the user's to show for it when it was asked to play. */
+  how: "made" | "resumed";
+  /** The context's own rate: the plugin asks for 24,000 samples a second, which tells its context from bb's own. */
+  rate: number;
+  /** Whether the page had a tap of the user's to show for it. */
   inTap: boolean;
-  /** The name of the error the browser refused it with; null when it played. */
+  /** The name of the error the browser refused a `resume` with; null when it ran. */
   refused: string | null;
 }
 
 /** What `fakeMicrophone` leaves on `window.__live`. */
 export interface LivePage {
-  events: DataChannelEvent[];
-  plays: AudioPlay[];
+  starts: SoundStart[];
+  faults: string[];
   speak(base64Wav: string): Promise<number>;
+  echo(gain: number): void;
+  level(): number;
   tape: {
     start(): Promise<number>;
     stop(): Promise<{ startedAt: number; base64: string }>;
@@ -54,9 +54,11 @@ export function fakeMicrophone(): void {
   /** The hiss between clips: far below speech, and never digital silence. */
   const NOISE_FLOOR = 0.002;
 
-  const audio = new AudioContext({ sampleRate: RATE });
+  /** The browser's own sound context, before the page's is watched below. */
+  const Native = window.AudioContext;
+  const audio = new Native({ sampleRate: RATE });
   const microphone = audio.createMediaStreamDestination();
-  /** Both sides of the call, mixed: what is spoken into the microphone and what the voice says back. */
+  /** Both sides of a session, mixed: what is spoken into the microphone and what the page plays back. */
   const tape = audio.createMediaStreamDestination();
   // Silence, always: a recorder starts only once its stream carries sound frames, and one that is fed only while
   // somebody speaks would lose the pauses between.
@@ -73,61 +75,95 @@ export function fakeMicrophone(): void {
   floor.loop = true;
   floor.connect(microphone);
   floor.start();
+
+  /** Everything the page plays, from whichever of its sound contexts. */
+  const played = audio.createGain();
+  played.connect(tape);
+  /** The made-up echo: what the page plays, back into the microphone. Silent until `echo` is called. */
+  const echoed = audio.createGain();
+  echoed.gain.value = 0;
+  played.connect(echoed);
+  echoed.connect(microphone);
+  const meter = audio.createAnalyser();
+  meter.fftSize = 2048;
+  played.connect(meter);
+  const metered = new Float32Array(meter.fftSize);
   void audio.resume();
 
   // A stream of its own for each Talk, as a microphone gives: stopping one leaves the next one live.
   navigator.mediaDevices.getUserMedia = async () => new MediaStream(microphone.stream.getAudioTracks().map((track) => track.clone()));
 
-  const events: DataChannelEvent[] = [];
-  const createDataChannel = RTCPeerConnection.prototype.createDataChannel;
-  RTCPeerConnection.prototype.createDataChannel = function (this: RTCPeerConnection, ...args: Parameters<typeof createDataChannel>) {
-    const channel = createDataChannel.apply(this, args);
-    channel.addEventListener("message", (message) => {
-      try {
-        const event = JSON.parse(String(message.data)) as { type: string; transcript?: string; name?: string; response_id?: string; response?: { id?: string } };
-        const whole = /^(?:session\.|error$|response\.created$|response\.done$)/u.test(event.type);
-        events.push({
-          t: Date.now(),
-          type: event.type,
-          transcript: event.transcript,
-          name: event.name,
-          responseId: event.response_id ?? event.response?.id,
-          ...(whole ? { detail: event as Record<string, unknown> } : {}),
-        });
-      } catch {
-        // Not an event: nothing to keep.
-      }
-    });
-    // The voice coming back joins the tape. The plugin plays the same stream on its audio element, which is what
-    // makes a remote stream sound in Web Audio at all.
-    this.addEventListener("track", (event) => {
-      const stream = event.streams[0] ?? new MediaStream([event.track]);
-      audio.createMediaStreamSource(stream).connect(tape);
-    });
-    return channel;
+  const faults: string[] = [];
+  /** A step of a hook that is this file's own: when it fails the page must not learn of it, and the run must. */
+  const quietly = (what: string, step: () => void): void => {
+    try {
+      step();
+    } catch (error) {
+      faults.push(`${what}: ${String(error)}`);
+    }
   };
 
-  const plays: AudioPlay[] = [];
-  const play = HTMLMediaElement.prototype.play;
-  HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
-    const entry: AudioPlay = { t: Date.now(), inTap: navigator.userActivation.isActive, refused: null };
-    plays.push(entry);
-    const started = play.apply(this);
-    started.catch((error: unknown) => {
-      const name = (error as { name?: unknown } | null)?.name;
-      // Stopped again before it began: not a refusal.
-      if (name !== "AbortError") entry.refused = typeof name === "string" ? name : "Error";
-    });
-    return started;
+  const starts: SoundStart[] = [];
+  const started = (how: SoundStart["how"], context: AudioContext): SoundStart => {
+    const entry: SoundStart = { t: Date.now(), how, rate: context.sampleRate, inTap: navigator.userActivation.isActive, refused: null };
+    starts.push(entry);
+    return entry;
   };
+  window.AudioContext = class extends Native {
+    constructor(options?: AudioContextOptions) {
+      super(options);
+      started("made", this);
+    }
+  };
+  const resume = Native.prototype.resume;
+  Native.prototype.resume = function (this: AudioContext) {
+    const running = resume.apply(this);
+    if (this === audio) return running;
+    const entry = started("resumed", this);
+    running.catch((error: unknown) => {
+      const name = (error as { name?: unknown } | null)?.name;
+      // Closed again before it ran: not a refusal.
+      if (name !== "InvalidStateError") entry.refused = typeof name === "string" ? name : "Error";
+    });
+    return running;
+  };
+
+  // The page's loudspeaker, tapped: one stream for each of its sound contexts, heard by `played`.
+  const taps = new WeakMap<BaseAudioContext, MediaStreamAudioDestinationNode>();
+  const connect = AudioNode.prototype.connect as (this: AudioNode, ...args: unknown[]) => unknown;
+  const disconnect = AudioNode.prototype.disconnect as (this: AudioNode, ...args: unknown[]) => void;
+  /** Whether a connection leads from a node of the page's to the loudspeaker of that node's own sound context. */
+  const toLoudspeaker = (node: AudioNode, to: unknown): boolean => node.context !== audio && node.context instanceof Native && to === node.context.destination;
+  AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
+    const made = connect.apply(this, args);
+    if (toLoudspeaker(this, args[0])) {
+      quietly("tapping what the page plays", () => {
+        const context = this.context as AudioContext;
+        let tap = taps.get(context);
+        if (tap === undefined) {
+          tap = context.createMediaStreamDestination();
+          taps.set(context, tap);
+          audio.createMediaStreamSource(tap.stream).connect(played);
+        }
+        connect.call(this, tap, args[1] ?? 0);
+      });
+    }
+    return made;
+  } as typeof AudioNode.prototype.connect;
+  AudioNode.prototype.disconnect = function (this: AudioNode, ...args: unknown[]) {
+    disconnect.apply(this, args);
+    // Taken off the loudspeaker alone: off its tap too. Every other way of disconnecting takes the tap with it.
+    const tap = taps.get(this.context);
+    if (tap !== undefined && toLoudspeaker(this, args[0])) quietly("letting go of a tap", () => disconnect.call(this, tap, ...args.slice(1, 2)));
+  } as typeof AudioNode.prototype.disconnect;
 
   let recorder: MediaRecorder | null = null;
   let recorderStartedAt = 0;
   const chunks: Blob[] = [];
 
   const live: LivePage = {
-    events,
-    plays,
+    starts,
+    faults,
     async speak(base64Wav) {
       await audio.resume();
       const bytes = Uint8Array.from(atob(base64Wav), (char) => char.charCodeAt(0));
@@ -138,6 +174,14 @@ export function fakeMicrophone(): void {
       source.connect(tape);
       source.start();
       return clip.duration;
+    },
+    echo(gain) {
+      if (!(gain >= 0 && gain <= 1)) throw new Error(`An echo is between 0 (none) and 1 (as loud as it was played): ${gain}.`);
+      echoed.gain.value = gain;
+    },
+    level() {
+      meter.getFloatTimeDomainData(metered);
+      return metered.reduce((peak, sample) => Math.max(peak, Math.abs(sample)), 0);
     },
     tape: {
       async start() {

@@ -1,10 +1,12 @@
 // A live run of Voice Pilot without a microphone, by hand: never part of `npm test`.
 //
-//   npm run live -- --out <folder>                            # only what places no call (--no-call says the same)
-//   npm run live -- --out <folder> --call --short-call-only   # and the short call, a few seconds of voice time
-//   npm run live -- --out <folder> --call                     # the whole run: two calls, about a minute and a half of voice time
+//   npm run live -- --out <folder>                       # only what holds no session (--no-live says the same)
+//   npm run live -- --out <folder> --live --short-only   # and the short session, a few seconds of voice time
+//   npm run live -- --out <folder> --live                # two sessions, about two minutes of voice time
+//   npm run live -- --out <folder> --live --echo         # and the echo try, some twenty seconds more
 //
-// A run places no call unless it is given --call: voice time is spent only when it is asked for.
+// A run holds no session unless it is given --live (--call, as older notes say it): voice time is spent only
+// when it is asked for.
 //
 // It needs a Node that runs TypeScript as it is (22.18 or later), macOS (`say`), bb.app in /Applications, ffmpeg
 // on the PATH (or VP_LIVE_FFMPEG), and the headless Chromium that playwright-core expects
@@ -15,23 +17,36 @@
 // repository, and drives the Voice page in headless Chromium with a microphone that is a Web Audio stream
 // (fake-microphone.ts). Clips come from macOS `say`.
 //
+// The sound of a session passes through the bb server, so the page sees none of what the voice service sends.
+// What was heard and said is read from the session's log, through the throwaway bb's command line, while the
+// session lasts (session-log.ts); what was held, resumed and cut is counted from the sound socket's own words as
+// they pass (wire-watch.ts), never its address, which carries the session's ticket.
+//
 // In order:
 // 1. With codex-realtime's list set by the run itself to one without voice-pilot (whatever its default is), and
 //    the sign-in not linked yet: Talk on the Voice page, in a thread's header and from the command palette. Each
 //    must reach the server, be refused, and show the server's sentence on the card. Then the recording is
-//    rehearsed, with clips and no call: its sound must be in step with its picture. None of this can cost anything.
-// 2. A short call for the card's own buttons: Mute, Unmute, End. When it fails, the long call is not placed.
-// 3. The call that is recorded: Talk, the greeting, "What's going on?", a cough, "What did the first one say?",
-//    "Goodbye.". The page's video has no sound, so both sides are taped in the page and joined to it with ffmpeg.
-// 4. The session logs, read through the throwaway bb's command line.
+//    rehearsed, with clips and no session: its sound must be in step with its picture, the tape must hear what
+//    the page plays through Web Audio, and the made-up echo must reach the microphone. None of this can cost
+//    anything.
+// 2. A short session for the card's own buttons: Mute, Unmute, End. When it fails, the long one is not held.
+// 3. The session that is recorded: Talk, the greeting, "What's going on?", a cough over the answer to a second
+//    question (the voice must pause and go on), "What did the first one say?" with "Stop." over its answer (the
+//    voice must be cut), "Goodbye.". The page's video has no sound, so both sides are taped in the page and
+//    joined to it with ffmpeg.
+// 4. With --echo, a short session in which the microphone hears a tenth of what the page plays: the greeting,
+//    eight seconds, End. It is a measurement: the run says what the log made of it, and asserts only that the
+//    session ended and nothing was left open.
+// 5. The session logs, read through the throwaway bb's command line, and what they told: the voice time of each
+//    session and in all, the words of every "Heard" entry, the holds that resumed and the replies cut.
 //
 // **It spends voice time on the ChatGPT sign-in of whoever runs it.** codex-realtime reads the Codex sign-in
 // file. The throwaway bb has a home of its own, so that file is linked into it (never copied, never read here,
-// never printed) right before the first call and not earlier, once every agent provider is off but the two
+// never printed) right before the first session and not earlier, once every agent provider is off but the two
 // tools/shots keeps (the scripted one, and Claude Code, whose `claude` there is a stub), and the link is removed
-// when the run ends. Every call is ended in a `finally`, a call is ended by the
-// script when it lasts longer than --max-call-seconds, and the calls' times are added to voice-time.json in
-// --out, a call the run was stopped in included.
+// when the run ends. Every session is ended in a `finally`, a session is ended by the script when it lasts
+// longer than --max-session-seconds, and the sessions' times are added to voice-time.json in --out, a session
+// the run was stopped in included.
 //
 // Whatever happens, the throwaway bb is stopped and its folder removed, and the run says whether the sign-in
 // file is as it was (its size and the time it was last written; never what is in it).
@@ -44,8 +59,10 @@ import { parseArgs } from "node:util";
 
 import { type Browser, type Locator, type Page, chromium } from "playwright-core";
 
-import { callsAsked } from "./calls.ts";
-import { type AudioPlay, type DataChannelEvent, type LivePage, fakeMicrophone } from "./fake-microphone.ts";
+import { sessionsAsked } from "./calls.ts";
+import { type LivePage, type SoundStart, fakeMicrophone } from "./fake-microphone.ts";
+import { type LogEntry, type LoggedSession, type Match, type Told, firstAfter, heard, inLatinLetters, paused, said, sessionSince, toldBy } from "./session-log.ts";
+import { type SoundTally, type SoundWord, isSoundSocket, soundTally, soundWord, talkAnswer, withoutTickets } from "./wire-watch.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN = resolve(HERE, "..");
@@ -60,21 +77,25 @@ const { values } = parseArgs({
     "daemon-port": { type: "string", default: process.env.VP_LIVE_DAEMON_PORT ?? "47247" },
     /** Where the recording, the log, the screenshots and the tally go. */
     out: { type: "string", default: process.env.VP_LIVE_OUT ?? join(tmpdir(), "vp-live") },
-    /** Place the calls. Without it the run stops before the first one. */
+    /** Hold the sessions. Without it the run stops before the first one. */
+    live: { type: "boolean", default: false },
+    /** --live, as older notes say it. */
     call: { type: "boolean", default: false },
-    /** Stop before any call is placed: what a run does anyway, said out loud. */
-    "no-call": { type: "boolean", default: false },
-    /** With --call: stop after the short call, before the long one. */
-    "short-call-only": { type: "boolean", default: false },
-    /** The longest a call may last before the script ends it. */
-    "max-call-seconds": { type: "string", default: "150" },
+    /** Stop before any session is held: what a run does anyway, said out loud. */
+    "no-live": { type: "boolean", default: false },
+    /** With --live: stop after the short session, before the recorded one. */
+    "short-only": { type: "boolean", default: false },
+    /** With --live: one more short session at the end, in which the microphone hears a little of what the page plays. */
+    echo: { type: "boolean", default: false },
+    /** The longest a session may last before the script ends it. */
+    "max-session-seconds": { type: "string", default: "180" },
   },
 });
-/** Which calls this run places. Asked here, before anything is started. */
-const CALLS = callsAsked(values);
+/** Which sessions this run holds. Asked here, before anything is started. */
+const ASKED = sessionsAsked(values);
 const OUT = resolve(values.out);
-const MAX_CALL_MS = Number(values["max-call-seconds"]) * 1000;
-if (!Number.isFinite(MAX_CALL_MS) || MAX_CALL_MS <= 0) throw new Error("--max-call-seconds must be a number of seconds above zero.");
+const MAX_SESSION_MS = Number(values["max-session-seconds"]) * 1000;
+if (!Number.isFinite(MAX_SESSION_MS) || MAX_SESSION_MS <= 0) throw new Error("--max-session-seconds must be a number of seconds above zero.");
 const FFMPEG = process.env.VP_LIVE_FFMPEG ?? "ffmpeg";
 
 // --- tools/shots, which is plain JavaScript: what this script uses of it, typed here -------------------------
@@ -130,7 +151,7 @@ const TURNS = [
   { match: "deploy", reply: "The site is built. I need to run the deploy script before I can go on.", permission: { title: "Run deploy.sh --prod", kind: "execute", command: "./deploy.sh --prod" } },
 ];
 
-const SAID = { first: "What's going on?", second: "What did the first one say?", bye: "Goodbye." };
+const SAID = { first: "What's going on?", again: "What's happening now?", second: "What did the first one say?", stop: "Stop.", bye: "Goodbye." };
 
 // --- Small things -----------------------------------------------------------------------------------------
 
@@ -165,9 +186,9 @@ function signInFile(): string {
   return join(codexHome ? codexHome : join(homedir(), ".codex"), "auth.json");
 }
 
-/** A text with anything shaped like a credential taken out, for what is kept of another program's log. */
+/** A text with anything shaped like a credential or a sound socket's ticket taken out, for what is kept of another program's log. */
 function withoutCredentials(text: string): string {
-  return text.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/giu, "$1 [redacted]").replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/gu, "[jwt]");
+  return withoutTickets(text).replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/giu, "$1 [redacted]").replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/gu, "[jwt]");
 }
 
 // --- Clips ------------------------------------------------------------------------------------------------
@@ -227,7 +248,9 @@ function cough(): string {
 
 interface Clips {
   first: string;
+  again: string;
   second: string;
+  stop: string;
   bye: string;
   cough: string;
 }
@@ -237,28 +260,26 @@ interface Clips {
 const inPage = <T>(page: Page, read: (live: LivePage) => T | Promise<T>): Promise<T> =>
   page.evaluate(`(${read.toString()})(window.__live)`) as Promise<T>;
 
-const events = (page: Page): Promise<DataChannelEvent[]> => inPage(page, (live) => live.events);
-const plays = (page: Page): Promise<AudioPlay[]> => inPage(page, (live) => live.plays);
+const starts = (page: Page): Promise<SoundStart[]> => inPage(page, (live) => live.starts);
 
-/** Plays a clip into the microphone and waits until it has been played. Resolves with when it began. */
-async function play(page: Page, base64Wav: string, label: string): Promise<number> {
-  const at = Date.now();
+/** Plays a clip into the microphone and waits until it has been played. */
+async function play(page: Page, base64Wav: string, label: string): Promise<void> {
   const seconds = await page.evaluate((clip) => (window as unknown as { __live: LivePage }).__live.speak(clip), base64Wav);
   await sleep(seconds * 1000 + 300);
   say(`  into the microphone: ${label}`);
-  return at;
 }
 
-async function voiceSaid(page: Page, since: number): Promise<string[]> {
-  return (await events(page)).filter((event) => event.t > since && event.type === "response.output_audio_transcript.done").map((event) => event.transcript ?? "");
-}
-
-/** Waits until the voice has had nothing under way for two seconds: no reply being made, no sound playing. */
-async function quiet(page: Page, ms = 60_000): Promise<void> {
-  await until("the voice to finish", ms, async () => {
-    const last = (await events(page)).reverse().find((event) => event.type.startsWith("output_audio_buffer.") || event.type === "response.created");
-    return last === undefined || ((last.type === "output_audio_buffer.stopped" || last.type === "output_audio_buffer.cleared") && Date.now() - last.t > 2_000);
-  });
+/** The loudest the page's own playing gets over the next `ms`, between 0 and 1: what the tape hears of it. */
+function loudest(page: Page, ms: number): Promise<number> {
+  return page.evaluate(async (span) => {
+    const live = (window as unknown as { __live: LivePage }).__live;
+    let peak = 0;
+    for (const end = Date.now() + span; Date.now() < end; ) {
+      peak = Math.max(peak, live.level());
+      await new Promise((next) => setTimeout(next, 20));
+    }
+    return peak;
+  }, ms);
 }
 
 const voicePage = (url: string): string => new URL("/plugins/voice-pilot/voice", url).href;
@@ -267,6 +288,21 @@ const sessionPart = (page: Page): Locator => page.getByRole("region", { name: "V
 const stateLine = (page: Page): Locator => sessionPart(page).getByTestId("state");
 /** The card in bb's own stack of toasts, by what it says. */
 const card = (page: Page, title: string | RegExp): Locator => page.locator("[data-sonner-toast]").filter({ hasText: title });
+const LIVE_CARD = /Voice Pilot · (Listening|Speaking|Hearing you)/u;
+const SPEAKING = "Voice Pilot · Speaking";
+const isSpeaking = async (page: Page): Promise<boolean> => (await stateLine(page).innerText().catch(() => "")).includes(SPEAKING);
+
+/**
+ * Waits until the page has not said Speaking for two seconds. Only for a reply that has begun to sound, and not
+ * while it is held: the page says Listening before a reply as well, and during a pause.
+ */
+async function quiet(page: Page, ms = 60_000): Promise<void> {
+  let since: number | null = null;
+  await until("the voice to finish", ms, async () => {
+    since = (await isSpeaking(page)) ? null : (since ?? Date.now());
+    return since !== null && Date.now() - since > 2_000;
+  });
+}
 
 /** The Talks that reached the server from a page, and what each was answered: counted from the page's own requests. */
 function watchTalks(page: Page): { asked(): number; answers: string[] } {
@@ -280,84 +316,192 @@ function watchTalks(page: Page): { asked(): number; answers: string[] } {
     const request = response.request();
     if (request.method() !== "POST" || !isStart(request.url(), request.postData())) return;
     void response.text().then(
-      (text) => answers.push(`${response.status()} ${text.includes("answerSdp") ? "(an answer to the offer)" : text.slice(0, 400)}`),
+      (text) => answers.push(talkAnswer(response.status(), text)),
       () => answers.push(`${response.status()}`),
     );
   });
   return { asked: () => asked, answers };
 }
 
-// --- Calls ------------------------------------------------------------------------------------------------
+/**
+ * The words of a page's sound socket as they pass, with the time each did: the server's (ready, end, hold, resume,
+ * cut) and the window's reports of what it played, of which a reply's first "playing" is kept and not the ten a
+ * second after it. The socket's address is looked at and never kept: it holds the ticket.
+ */
+function watchSound(page: Page): SoundWord[] {
+  const words: SoundWord[] = [];
+  const keep =
+    (from: SoundWord["from"]) =>
+    ({ payload }: { payload: string | Buffer }): void => {
+      const word = typeof payload === "string" ? soundWord(from, payload, Date.now()) : null;
+      if (word === null) return;
+      if (word.word === "playing" && words.some((kept) => kept.word === "playing" && kept.reply === word.reply)) return;
+      words.push(word);
+    };
+  page.on("websocket", (socket) => {
+    if (!isSoundSocket(socket.url())) return;
+    socket.on("framereceived", keep("server"));
+    socket.on("framesent", keep("window"));
+  });
+  return words;
+}
 
-interface CallTime {
+// --- The session's log ------------------------------------------------------------------------------------
+
+const loggedSessions = (seed: Seeder): LoggedSession[] => answerOf(seed.rpc("voice-pilot", "log.sessions", {})) as LoggedSession[];
+const loggedEntries = (seed: Seeder, sessionId: string): LogEntry[] => answerOf(seed.rpc("voice-pilot", "log.entries", { sessionId })) as LogEntry[];
+
+/** The log of the session one Talk became, read through the throwaway bb's command line while the session lasts. */
+interface Reading {
+  /** The session's id, once the log has it. */
+  id(): string | null;
+  entries(): Promise<LogEntry[]>;
+  /** The number of the newest entry: what comes after it is new. */
+  mark(): Promise<number>;
+  /** Waits for the first entry after `afterSeq` that matches. Throws when none came within `ms`. */
+  wait(what: string, ms: number, match: Match, afterSeq?: number): Promise<LogEntry>;
+}
+
+/** `known` are the sessions the log held before the tap on Talk: the session read is the one that is new since. */
+function reading(seed: Seeder, known: string[]): Reading {
+  let id: string | null = null;
+  const entries = async (): Promise<LogEntry[]> => {
+    id ??= (await until("the session's log to begin", 30_000, () => sessionSince(loggedSessions(seed), known))).id;
+    return loggedEntries(seed, id);
+  };
+  return {
+    id: () => id,
+    entries,
+    mark: async () => (await entries()).at(-1)?.seq ?? 0,
+    wait: (what, ms, match, afterSeq = 0) => until(what, ms, async () => firstAfter(await entries(), afterSeq, match)),
+  };
+}
+
+/** What the server still holds of a session, in words; null when nothing: no session that is not over, and no log without an end. */
+function leftOpen(seed: Seeder): string | null {
+  const view = answerOf(seed.rpc("voice-pilot", "session.view", {})) as { phase?: { kind?: string } } | null;
+  if (view !== null && view.phase?.kind !== "ended") return `the server holds a session that is ${view.phase?.kind ?? "of no kind this script knows"}`;
+  const open = loggedSessions(seed).filter((each) => each.endedAt === null);
+  return open.length === 0 ? null : `${open.length} logged session(s) without an end`;
+}
+
+/** `leftOpen`, asked for up to five seconds: the server ends a session a moment after its window let go of it. */
+async function stillOpen(seed: Seeder): Promise<string | null> {
+  const giveUpAt = Date.now() + 5_000;
+  for (;;) {
+    let open: string | null;
+    try {
+      open = leftOpen(seed);
+    } catch (error) {
+      open = `not known: ${String(error).split("\n")[0]}`;
+    }
+    if (open === null || Date.now() > giveUpAt) return open;
+    await sleep(500);
+  }
+}
+
+// --- Sessions --------------------------------------------------------------------------------------------
+
+interface SessionTime {
   what: string;
   startedAt: string;
   endedAt: string;
   seconds: number;
 }
 
-/** The call under way, from the tap on Talk until it has been counted. */
+/** A session this run held, and what was learnt of it once it was over. */
+interface Held {
+  what: string;
+  /** Its id in the log; null when the log never had it. */
+  id: string | null;
+  /** Its voice time: from the tap on Talk until the page held it no longer. */
+  seconds: number | null;
+  /** What its log told; null when the log could not be read. */
+  told: Told | null;
+  /** Its sound socket's words, counted. */
+  sound: SoundTally;
+}
+
+/** The session under way, from the tap on Talk until it has been counted. */
 let underWay: { what: string; startedAt: number } | null = null;
 
 /**
- * Adds the call under way, if there is one, to `times` as over now. A call is counted once, by whichever comes
- * first: its own end, or the end of a run that was stopped while it lasted.
+ * Adds the session under way, if there is one, to `times` as over now, and resolves with its time. A session is
+ * counted once, by whichever comes first: its own end, or the end of a run that was stopped while it lasted.
  */
-function countCall(times: CallTime[]): void {
-  if (underWay === null) return;
+function countSession(times: SessionTime[]): SessionTime | null {
+  if (underWay === null) return null;
   const { what, startedAt } = underWay;
   underWay = null;
   const endedAt = Date.now();
-  times.push({ what, startedAt: new Date(startedAt).toISOString(), endedAt: new Date(endedAt).toISOString(), seconds: Math.round((endedAt - startedAt) / 100) / 10 });
+  const time = { what, startedAt: new Date(startedAt).toISOString(), endedAt: new Date(endedAt).toISOString(), seconds: Math.round((endedAt - startedAt) / 100) / 10 };
+  times.push(time);
+  return time;
 }
 
+/** What a session's conversation is given: when Talk was tapped, the session's log, and its sound socket's words as they pass. */
+type Conversation = (startedAt: number, log: Reading, sound: SoundWord[]) => Promise<void>;
+
 /**
- * One call, from the tap on Talk until the page no longer holds it. `conversation` is given up when the call
- * lasts too long, and at once when the page shows an ending other than `ending`, or a Talk that failed: a
- * session that is over must not be waited on. Whatever happens, the call is ended before this returns.
+ * One session, from the tap on Talk until the page no longer holds it. `conversation` is given up when the
+ * session lasts too long, and at once when the page shows an ending other than `ending`, or a Talk that failed:
+ * a session that is over must not be waited on. Whatever happens, the session is ended before this returns, and
+ * what was learnt of it is kept in `held`.
  */
-async function call(page: Page, what: string, ending: string, times: CallTime[], conversation: (startedAt: number) => Promise<void>): Promise<void> {
+async function session(stage: Stage, page: Page, what: string, ending: string, conversation: Conversation): Promise<Held> {
+  const known = loggedSessions(stage.seed).map((each) => each.id);
+  const log = reading(stage.seed, known);
+  const sound = watchSound(page);
   const startedAt = Date.now();
   let tooLong: ReturnType<typeof setTimeout> | undefined;
   let watching = true;
-  /** Rejects once the page's state line says something a call under way never says. */
+  /** Rejects once the page's state line says something a session under way never says. */
   const overByItself = async (): Promise<void> => {
     while (watching) {
       await sleep(250);
       const state = await stateLine(page).innerText().catch(() => "");
-      if (watching && state !== "" && !state.startsWith("Voice Pilot · ") && state.trim() !== `Voice ended: ${ending}.`) throw new Error(`The call "${what}" was over by itself: the page says "${state.trim()}".`);
+      if (watching && state !== "" && !state.startsWith("Voice Pilot · ") && state.trim() !== `Voice ended: ${ending}.`) throw new Error(`The session "${what}" was over by itself: the page says "${state.trim()}".`);
     }
   };
   try {
     underWay = { what, startedAt };
     await sessionPart(page).getByRole("button", { name: "Talk", exact: true }).click();
-    const talked = conversation(startedAt);
+    const talked = conversation(startedAt, log, sound);
     // Given up below when something else ends the wait: what it throws afterwards is nobody's to catch.
     talked.catch(() => undefined);
     await Promise.race([
       talked,
       overByItself(),
       new Promise<never>((_resolve, reject) => {
-        tooLong = setTimeout(() => reject(new Error(`The call "${what}" lasted longer than ${MAX_CALL_MS / 1000} s and was ended.`)), MAX_CALL_MS);
+        tooLong = setTimeout(() => reject(new Error(`The session "${what}" lasted longer than ${MAX_SESSION_MS / 1000} s and was ended.`)), MAX_SESSION_MS);
       }),
     ]);
   } finally {
     watching = false;
     clearTimeout(tooLong);
-    // Never leave a call running: End, if the page still offers it, and then wait until it holds nothing.
+    // Never leave a session running: End, if the page still offers it, and then wait until it holds nothing.
     const end = sessionPart(page).getByRole("button", { name: "End", exact: true });
     if (await end.isVisible().catch(() => false)) await end.click({ timeout: 3_000 }).catch(() => undefined);
     await until("the page to hold no session", 15_000, async () => !(await end.isVisible().catch(() => false))).catch((error: unknown) => say(`  ${String(error)}`));
-    countCall(times);
+    const time = countSession(times);
+    const open = await stillOpen(stage.seed);
+    check({ what: `${what}: nothing is left open once it is over`, ok: open === null, seen: open ?? "the server holds no session, and every logged session has its end" });
+    // Whether the conversation went well or not: what the log and the sound socket say of the session, now that it is over.
+    const told = await log.entries().then(toldBy, (error: unknown) => {
+      say(`  the log of "${what}" was not read: ${String(error).split("\n")[0]}`);
+      return null;
+    });
+    held.push({ what, id: log.id(), seconds: time?.seconds ?? null, told, sound: soundTally(sound) });
   }
+  return held[held.length - 1];
 }
 
-/** Adds this run's calls to the tally in --out, which counts every run's. */
-function tally(times: CallTime[]): { calls: CallTime[]; totalSeconds: number } {
+/** Adds this run's sessions to the tally in --out, which counts every run's (an earlier run's file calls them calls). */
+function tally(times: SessionTime[]): { sessions: SessionTime[]; totalSeconds: number } {
   const path = join(OUT, "voice-time.json");
-  const before = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as { calls?: CallTime[] }).calls ?? [] : [];
-  const calls = [...before, ...times];
-  const all = { calls, totalSeconds: Math.round(calls.reduce((sum, each) => sum + each.seconds, 0) * 10) / 10 };
+  const kept = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as { sessions?: SessionTime[]; calls?: SessionTime[] }) : {};
+  const sessions = [...(kept.sessions ?? kept.calls ?? []), ...times];
+  const all = { sessions, totalSeconds: Math.round(sessions.reduce((sum, each) => sum + each.seconds, 0) * 10) / 10 };
   writeFileSync(path, `${JSON.stringify(all, null, 2)}\n`);
   return all;
 }
@@ -369,7 +513,7 @@ function ffmpeg(args: string[]): string {
 }
 
 /**
- * Joins the page's video and the tape of the call's sound into one MP4 (H.264, AAC), from `from` to `to`
+ * Joins the page's video and the tape of the page's sound into one MP4 (H.264, AAC), from `from` to `to`
  * (epoch milliseconds). Both begin at the same moment: `from`, or when the later of the two began, since
  * neither has anything from before its own start. Throws unless the file has both and its sound is not silence.
  */
@@ -482,14 +626,18 @@ const check = (...made: Check[]): void => {
     say(`  ${each.ok ? "ok  " : "FAIL"} ${each.what}: ${each.seen}`);
   }
 };
-const times: CallTime[] = [];
+const times: SessionTime[] = [];
+/** Every session this run held, in order. */
+const held: Held[] = [];
+report.sessions = held;
 const VIEWPORT = { width: 1280, height: 800 };
 const oneLine = (text: string): string => text.replace(/\s+/gu, " ").trim();
 const talkButton = (page: Page): Locator => sessionPart(page).getByRole("button", { name: "Talk", exact: true });
 
-/** What the steps below share: the browser, the throwaway bb's address and folder, and tools/shots' guards for a page. */
+/** What the steps below share: the browser, the throwaway bb's address, folder and command line, and tools/shots' guards for a page. */
 interface Stage {
   browser: Browser;
+  seed: Seeder;
   url: string;
   root: string;
   lib: ShotsLib;
@@ -503,7 +651,7 @@ async function openPage(stage: Stage, options: Parameters<Browser["newContext"]>
   await context.addInitScript(fakeMicrophone);
   const page = await context.newPage();
   page.on("console", (message) => {
-    if (message.text().includes("[voice-pilot]")) say(`  page console: ${message.text()}`);
+    if (message.text().includes("[voice-pilot]")) say(`  page console: ${withoutTickets(message.text())}`);
   });
   await page.goto(voicePage(stage.url), { waitUntil: "networkidle" });
   await talkButton(page).waitFor({ timeout: 30_000 });
@@ -512,22 +660,23 @@ async function openPage(stage: Stage, options: Parameters<Browser["newContext"]>
 
 /**
  * Talk from one of its three places while the sign-in is refused: it must reach the server, start the sound
- * inside the tap, and show the server's sentence. No call is placed.
+ * inside the tap, and show the server's sentence. No session is held.
  */
 async function refusedTalk(page: Page, where: string, tap: () => Promise<void>): Promise<void> {
   const talks = watchTalks(page);
-  const before = (await plays(page)).length;
+  const before = (await starts(page)).length;
   await tap();
   const reached = await until(`${where}: the Talk to be answered`, 20_000, () => talks.answers.length > 0).then(
     () => true,
     () => false,
   );
   check({ what: `${where}: Talk reaches the server`, ok: reached, seen: `${talks.asked()} asked; answered: ${talks.answers.join(" | ") || "nothing"}` });
-  const sound = (await plays(page)).slice(before);
+  // SE-1: the sound context is made, or told to run, while the page still has the tap to show for it.
+  const sound = (await starts(page)).slice(before);
   check({
     what: `${where}: the sound is started inside the tap`,
     ok: sound.length > 0 && sound[0].inTap && sound.every((entry) => entry.refused === null),
-    seen: JSON.stringify(sound.map(({ inTap, refused }) => ({ inTap, refused }))),
+    seen: JSON.stringify(sound.map(({ how, rate, inTap, refused }) => ({ how, rate, inTap, refused }))),
   });
   const refused = card(page, /does not let Voice Pilot use the ChatGPT sign-in/u).first();
   const shown = await refused.waitFor({ timeout: 10_000 }).then(
@@ -540,11 +689,11 @@ async function refusedTalk(page: Page, where: string, tap: () => Promise<void>):
 
 /**
  * 1. This run has set codex-realtime's list without voice-pilot, and has not linked the sign-in yet, so no Talk
- * becomes a call.
+ * becomes a session.
  */
 async function refusedTalks(stage: Stage, threadId: string): Promise<void> {
-  if (signInLinked) throw new Error("The sign-in is linked already: Talk is tapped to be refused only before that, when nothing could make it a call.");
-  say("Talk while the sign-in is refused (no call is placed):");
+  if (signInLinked) throw new Error("The sign-in is linked already: Talk is tapped to be refused only before that, when nothing could make it a session.");
+  say("Talk while the sign-in is refused (no session is held):");
   const page = await openPage(stage);
   try {
     check({ what: "the Voice page loads with Talk", ok: true, seen: oneLine(await stateLine(page).innerText()) });
@@ -583,24 +732,27 @@ async function refusedTalks(stage: Stage, threadId: string): Promise<void> {
 }
 
 /**
- * 2. The card's own buttons, in a short call. It comes first: when the voice service refuses the session, or the
- * card never goes live, this throws and the long call is not placed.
+ * 2. The card's own buttons, in a short session. It comes first: when the voice service refuses the session, or
+ * the card never goes live, this throws and the recorded session is not held.
  */
-async function shortCall(stage: Stage): Promise<void> {
-  say("The card's buttons, in a short call:");
+async function shortSession(stage: Stage): Promise<void> {
+  say("The card's buttons, in a short session:");
   const page = await openPage(stage);
   const seen: Record<string, unknown> = {};
-  report.shortCall = seen;
+  report.shortSession = seen;
   const any = card(page, /Voice Pilot · /u).first();
   const button = (name: string): Locator => any.getByRole("button", { name, exact: true });
   try {
-    await call(page, "the card's buttons", "ended by you", times, async (t0) => {
-      const live = card(page, /Voice Pilot · (Listening|Speaking|Hearing you)/u).first();
+    await session(stage, page, "the card's buttons", "ended by you", async (t0, _log, sound) => {
+      const live = card(page, LIVE_CARD).first();
       await live.waitFor({ timeout: 30_000 });
       seen.liveAfterMs = Date.now() - t0;
-      // The greeting comes by itself; its first sound is waited for, so that the call says something of it.
-      await until("the greeting's sound", 20_000, async () => (await events(page)).some((event) => event.type === "output_audio_buffer.started"));
+      // The greeting comes by itself; the window's first report of playing it is waited for, so that the session
+      // says something of it, and then the page must be heard playing it where the tape listens.
+      await until("the greeting's sound", 20_000, () => sound.some((word) => word.from === "window" && word.word === "playing"));
       seen.greetingSoundAfterMs = Date.now() - t0;
+      const level = await loudest(page, 1_000);
+      check({ what: "the tape hears the greeting where the page plays it", ok: level > 0.01, seen: `loudest ${level.toFixed(3)} of full scale over a second` });
       check({ what: "the live card is a toast with Mute and End", ok: (await button("Mute").isVisible()) && (await button("End").isVisible()), seen: oneLine(await any.innerText()) });
       await button("Mute").click();
       const muted = card(page, "Voice Pilot · Muted").first();
@@ -622,10 +774,10 @@ async function shortCall(stage: Stage): Promise<void> {
     });
   } finally {
     seen.state = await stateLine(page).innerText().catch(() => null);
-    seen.events = await events(page).catch(() => []);
-    // However the call went: what the page and the card said at its end, once the page has read the log again.
+    seen.hookFaults = await inPage(page, (live) => live.faults).catch(() => null);
+    // However the session went: what the page and the card said at its end, once the page has read the log again.
     await sleep(1_500);
-    await shoot(stage, page, "short-call.png").catch((error: unknown) => say(`  short-call.png was not taken: ${String(error)}`));
+    await shoot(stage, page, "short-session.png").catch((error: unknown) => say(`  short-session.png was not taken: ${String(error)}`));
     await page.context().close();
   }
 }
@@ -715,14 +867,64 @@ function clap(page: Page, clip: string | null): Promise<Clap> {
   }, clip);
 }
 
+/** How loud the rehearsal's beep is played, and how loud its made-up echo is asked to be, of full scale. */
+const BEEP_LEVEL = 0.5;
+const ECHO_REHEARSED = 0.2;
+/** How loud the microphone hears the page in the echo try: a loudspeaker a little way from it. */
+const ECHO_TRIED = 0.1;
+
+/**
+ * A beep the page plays itself, through Web Audio of its own as the plugin plays a reply, and what the fake
+ * microphone's two paths carried of it: `played` is what reached the tape, `heard` what reached the microphone
+ * with the echo set to `echo`. Both are peaks of full scale. The echo is off again afterwards.
+ */
+function beep(page: Page, echo: number): Promise<{ played: number; heard: number }> {
+  return page.evaluate(
+    async ({ echo, level }) => {
+      const live = (window as unknown as { __live: LivePage }).__live;
+      const context = new AudioContext();
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      try {
+        const meter = context.createAnalyser();
+        meter.fftSize = 2048;
+        context.createMediaStreamSource(stream).connect(meter);
+        const tone = context.createOscillator();
+        const volume = context.createGain();
+        volume.gain.value = level;
+        tone.connect(volume).connect(context.destination);
+        live.echo(echo);
+        tone.start();
+        const metered = new Float32Array(meter.fftSize);
+        let played = 0;
+        let heard = 0;
+        for (const end = Date.now() + 600; Date.now() < end; ) {
+          await new Promise((next) => setTimeout(next, 20));
+          played = Math.max(played, live.level());
+          meter.getFloatTimeDomainData(metered);
+          heard = metered.reduce((peak, sample) => Math.max(peak, Math.abs(sample)), heard);
+        }
+        tone.stop();
+        return { played, heard };
+      } finally {
+        live.echo(0);
+        for (const track of stream.getTracks()) track.stop();
+        await context.close();
+      }
+    },
+    { echo, level: BEEP_LEVEL },
+  );
+}
+
 /**
  * The recording itself, rehearsed where it costs nothing: a take of the Voice page with a clap and a clip played
- * into the microphone, and no call. A run that cannot record, or whose sound is out of step with its picture, is
- * found out here, before any voice time is spent.
+ * into the microphone, and no session. A run that cannot record, whose sound is out of step with its picture,
+ * whose tape is deaf to what a page plays through Web Audio, or whose made-up echo does not reach the
+ * microphone, is found out here, before any voice time is spent.
  */
 async function rehearsal(stage: Stage, clips: Clips): Promise<void> {
-  say("The recording, rehearsed without a call:");
-  const seen: { clap?: Clap } = {};
+  say("The recording, rehearsed without a session:");
+  const seen: { clap?: Clap; dry?: { played: number; heard: number }; echoed?: { played: number; heard: number }; faults?: string[] } = {};
+  report.rehearsal = seen;
   const file = await take(stage, "rehearsal.mp4", async (page) => {
     // With the take's own second and a half, the clap comes late enough for a sound that runs ahead of its
     // picture to be heard as such, not cut off.
@@ -732,63 +934,216 @@ async function rehearsal(stage: Stage, clips: Clips): Promise<void> {
     await sleep(1_000);
     await play(page, clips.first, SAID.first);
     await sleep(1_000);
+    seen.dry = await beep(page, 0);
+    await sleep(300);
+    seen.echoed = await beep(page, ECHO_REHEARSED);
+    say("  two beeps played by the page itself: one without an echo, one with");
+    seen.faults = await inPage(page, (live) => live.faults);
+    await sleep(700);
   });
   const { shownAt, soundAt } = seen.clap ?? { shownAt: null, soundAt: null };
   if (file !== null && shownAt !== null && soundAt !== null) check(inStep(file, "rehearsal.mp4", { shownAt, soundAt, clipOnsetMs: COUGH_ONSET_MS }));
+  const { dry, echoed, faults } = seen;
+  if (dry === undefined || echoed === undefined || faults === undefined) return check({ what: "rehearsal: the beeps the page plays itself", ok: false, seen: "the rehearsal did not get as far as them" });
+  const peak = (level: number): string => level.toFixed(3);
+  const expected = BEEP_LEVEL * ECHO_REHEARSED;
+  check(
+    { what: "rehearsal: the tape hears what the page plays through Web Audio", ok: dry.played > BEEP_LEVEL / 4, seen: `a beep played at ${BEEP_LEVEL} reached the tape at ${peak(dry.played)}` },
+    { what: "rehearsal: without an echo the microphone hears nothing of what the page plays", ok: dry.heard < 0.02, seen: `the microphone's loudest was ${peak(dry.heard)}` },
+    {
+      what: `rehearsal: a made-up echo of ${ECHO_REHEARSED} reaches the microphone about that loud`,
+      ok: echoed.heard > expected / 2 && echoed.heard < expected * 2,
+      seen: `a beep played at ${BEEP_LEVEL} reached the microphone at ${peak(echoed.heard)}; ${peak(expected)} was asked for`,
+    },
+    { what: "rehearsal: the page's hooks for the tape had nothing go wrong", ok: faults.length === 0, seen: faults.join(" | ") || "nothing" },
+  );
+}
+
+/** A question into the microphone, and what the log then says of it: the words it was heard as, and the answer's. */
+async function ask(page: Page, log: Reading, clip: string, label: string): Promise<{ heard: LogEntry; answer: LogEntry }> {
+  const mark = await log.mark();
+  await play(page, clip, label);
+  const words = await log.wait(`"${label}" to be heard`, 20_000, heard, mark);
+  const answer = await log.wait(`an answer to "${label}"`, 45_000, said, words.seq);
+  say(`  heard as ${JSON.stringify(words.text)}; the voice: ${JSON.stringify(answer.text)}`);
+  return { heard: words, answer };
 }
 
 /**
- * 3. The call that is recorded: the greeting, two questions with a cough between them, and a goodbye, as
- * recording.mp4.
+ * Starts a clip into the microphone over the voice. Resolves with whether the card said Speaking when the clip
+ * began, and how many milliseconds later it no longer did, by the page's own clock; null when it still said so
+ * after `ms`.
  */
-async function recordedCall(stage: Stage, clips: Clips): Promise<void> {
-  say("The recorded call:");
+function talkOver(page: Page, base64Wav: string, ms: number): Promise<{ speaking: boolean; leftAfterMs: number | null }> {
+  return page.evaluate(
+    async ({ clip, limit, title }) => {
+      const says = (): boolean => Array.from(document.querySelectorAll("[data-sonner-toast]")).some((toast) => (toast.textContent ?? "").includes(title));
+      await (window as unknown as { __live: LivePage }).__live.speak(clip);
+      const at = performance.now();
+      const speaking = says();
+      while (performance.now() - at < limit) {
+        if (!says()) return { speaking, leftAfterMs: Math.round(performance.now() - at) };
+        await new Promise((next) => setTimeout(next, 20));
+      }
+      return { speaking, leftAfterMs: null };
+    },
+    { clip: base64Wav, limit: ms, title: SPEAKING },
+  );
+}
+
+/** How long after "Stop." begins the card may still say Speaking. */
+const STOP_WITHIN_MS = 1_500;
+
+/**
+ * 3. The session that is recorded, as recording.mp4: the greeting, a question, a cough over the answer to a
+ * second one, a third question with "Stop." over its answer, and a goodbye. Every step waits on the session's
+ * log, with a limit, and what the run saw is in its report. A step the service took another way than expected is
+ * a failed check and not the end of the conversation, as long as the session can go on.
+ */
+async function recordedSession(stage: Stage, clips: Clips): Promise<void> {
+  say("The recorded session:");
   const seen: Record<string, unknown> = {};
-  report.recordedCall = seen;
+  report.recordedSession = seen;
   await take(stage, "recording.mp4", async (page) => {
     try {
-      await call(page, "the recorded call", "ended by voice", times, async (t0) => {
-        await card(page, /Voice Pilot · (Listening|Speaking|Hearing you)/u).first().waitFor({ timeout: 30_000 });
+      const whole = await session(stage, page, "the recorded session", "ended by voice", async (t0, log, sound) => {
+        await card(page, LIVE_CARD).first().waitFor({ timeout: 30_000 });
         seen.liveAfterMs = Date.now() - t0;
         // The greeting comes by itself: nothing has been played into the microphone yet.
-        await until("the greeting", 30_000, async () => (await voiceSaid(page, t0))[0]);
+        const greeting = await log.wait("the greeting", 30_000, said);
         await quiet(page);
-        seen.greeting = await voiceSaid(page, t0);
-        say(`  the voice: ${JSON.stringify(seen.greeting)}`);
+        seen.greeting = greeting.text;
+        say(`  the voice: ${JSON.stringify(greeting.text)}`);
         await shoot(stage, page, "card.png", card(page, /Voice Pilot · /u).first());
 
-        const firstAt = await play(page, clips.first, SAID.first);
-        await until("an answer to the first question", 45_000, async () => (await voiceSaid(page, firstAt))[0]);
+        const first = await ask(page, log, clips.first, SAID.first);
         await quiet(page);
-        seen.first = await voiceSaid(page, firstAt);
-        say(`  the voice: ${JSON.stringify(seen.first)}`);
+        seen.first = { heard: first.heard.text, answer: first.answer.text };
 
-        const coughAt = await play(page, clips.cough, "a cough");
-        await sleep(5_000);
-        seen.afterCough = await voiceSaid(page, coughAt);
-
-        const secondAt = await play(page, clips.second, SAID.second);
-        await until("an answer to the second question", 45_000, async () => (await voiceSaid(page, secondAt))[0]);
+        // A cough while the voice answers: the voice pauses, the service finds no words in it, and the answer goes
+        // on to its end.
+        const againMark = await log.mark();
+        await play(page, clips.again, SAID.again);
+        const again = await log.wait(`"${SAID.again}" to be heard`, 20_000, heard, againMark);
+        await card(page, SPEAKING).first().waitFor({ timeout: 45_000 });
+        await sleep(1_200);
+        const beforeCough = soundTally(sound);
+        const speakingAtCough = await isSpeaking(page);
+        await play(page, clips.cough, "a cough, over the answer");
+        // Either of the two verdicts on the cough, or none within the limit: all three are things to report.
+        const verdict = await log.wait("a verdict on the cough", 15_000, (entry) => paused(entry) || heard(entry), again.seq).catch(() => null);
         await quiet(page);
-        seen.second = await voiceSaid(page, secondAt);
-        say(`  the voice: ${JSON.stringify(seen.second)}`);
+        const afterCough = soundTally(sound);
+        seen.cough = { speakingAtCough, verdict: verdict === null ? null : { title: verdict.title, text: verdict.text }, before: beforeCough, after: afterCough };
+        check({
+          what: "a cough over an answer pauses the voice, and the answer goes on to its end",
+          ok:
+            speakingAtCough &&
+            verdict !== null &&
+            paused(verdict) &&
+            afterCough.resumed > beforeCough.resumed &&
+            afterCough.cut === beforeCough.cut &&
+            afterCough.playedToTheEnd > beforeCough.playedToTheEnd,
+          seen: `${speakingAtCough ? "the voice was speaking" : "the voice was NOT speaking when the cough came"}; the log: ${verdict === null ? "no entry for it within 15 s" : `"${verdict.title}" ${JSON.stringify(verdict.text)}`}; the sound socket went from ${JSON.stringify(beforeCough)} to ${JSON.stringify(afterCough)}`,
+        });
 
-        const byeAt = await play(page, clips.bye, SAID.bye);
+        // "Stop." over the next answer: the voice is silent at once, and the answer is cut.
+        const secondMark = await log.mark();
+        await play(page, clips.second, SAID.second);
+        const second = await log.wait(`"${SAID.second}" to be heard`, 20_000, heard, secondMark);
+        await card(page, SPEAKING).first().waitFor({ timeout: 45_000 });
+        await sleep(1_000);
+        const beforeStop = soundTally(sound);
+        const over = await talkOver(page, clips.stop, 5_000);
+        say(`  into the microphone, over the answer: ${SAID.stop}`);
+        const stop = await log.wait(`"${SAID.stop}" to be heard`, 20_000, heard, second.seq).catch(() => null);
+        // What the voice says to that, if anything, before the goodbye.
+        if (stop !== null) await log.wait("an answer to the stop", 15_000, said, stop.seq).catch(() => null);
+        await quiet(page);
+        const afterStop = soundTally(sound);
+        seen.stop = { ...over, heard: stop?.text ?? null, before: beforeStop, after: afterStop };
+        check(
+          {
+            what: `"${SAID.stop}" over an answer: the card leaves Speaking within ${STOP_WITHIN_MS / 1000} s of the word's beginning`,
+            ok: over.speaking && over.leftAfterMs !== null && over.leftAfterMs <= STOP_WITHIN_MS,
+            seen: !over.speaking ? "the voice was NOT speaking when the word began" : over.leftAfterMs === null ? "it still said Speaking after 5 s" : `after ${over.leftAfterMs} ms`,
+          },
+          {
+            what: `"${SAID.stop}" over an answer: the log has Heard with the word, and the answer was cut`,
+            ok: stop !== null && /stop/iu.test(stop.text ?? "") && afterStop.cut > beforeStop.cut,
+            seen: `heard as ${stop === null ? "nothing within 20 s" : JSON.stringify(stop.text)}; the sound socket went from ${JSON.stringify(beforeStop)} to ${JSON.stringify(afterStop)}`,
+          },
+        );
+
+        await play(page, clips.bye, SAID.bye);
         await stateLine(page).filter({ hasText: "Voice ended: ended by voice." }).waitFor({ timeout: 40_000 });
-        seen.goodbye = await voiceSaid(page, byeAt);
-        say(`  the voice: ${JSON.stringify(seen.goodbye)}`);
       });
       const ended = card(page, "Voice ended: ended by voice.").first();
       check({ what: "after the goodbye the card says why the session ended, in place", ok: await ended.isVisible(), seen: oneLine(await ended.innerText().catch(() => "no such card")) });
+      const told = whole.told;
+      const written = (told?.heard ?? []).filter((text): text is string => text !== null);
+      check(
+        { what: "the recorded session's log ends as ended by voice", ok: told?.ending === "ended by voice", seen: told === null ? "the log was not read" : String(told.ending) },
+        {
+          what: "the session had a hold that resumed and a reply that was cut",
+          ok: told !== null && told.paused.length >= 1 && whole.sound.resumed >= 1 && whole.sound.cut >= 1,
+          seen: `${told?.paused.length ?? "unknown"} pause(s) for a sound that was not speech in the log; the sound socket: ${JSON.stringify(whole.sound)}`,
+        },
+        {
+          // The session asks for English (D4): the service writes down in the letters of the language it took the words for.
+          what: "every word heard is written in Latin letters, as the language asked for is",
+          ok: written.length > 0 && written.every(inLatinLetters),
+          seen: JSON.stringify(told?.heard ?? null),
+        },
+      );
       // Long enough for the page to have read the finished log.
       await sleep(3_000);
       await shoot(stage, page, "page.png");
     } finally {
       seen.state = await stateLine(page).innerText().catch(() => null);
-      seen.events = await events(page).catch(() => []);
-      seen.plays = await plays(page).catch(() => []);
+      seen.starts = await starts(page).catch(() => []);
+      seen.hookFaults = await inPage(page, (live) => live.faults).catch(() => null);
     }
   });
+}
+
+/**
+ * 4. The echo try: a short session in which the microphone hears a little of what the page plays, as beside a
+ * loudspeaker. The greeting plays, eight seconds pass, End. It is a measurement of what the voice makes of its
+ * own sound, with made-up sound: the run reports it as it is, and asserts only that the session ended and
+ * nothing was left open (which `session` checks for every session).
+ */
+async function echoTry(stage: Stage): Promise<void> {
+  say(`The echo try: the microphone hears what the page plays, at ${ECHO_TRIED} of its loudness:`);
+  const page = await openPage(stage);
+  const seen: Record<string, unknown> = { echo: ECHO_TRIED };
+  report.echoTry = seen;
+  try {
+    await page.evaluate((gain) => (window as unknown as { __live: LivePage }).__live.echo(gain), ECHO_TRIED);
+    const over = await session(stage, page, "the echo try", "ended by you", async (_t0, _log, sound) => {
+      await card(page, LIVE_CARD).first().waitFor({ timeout: 30_000 });
+      // The greeting, however often its own echo pauses it: until the window played it out or it was cut.
+      const outcome = await until("the greeting to be played out or cut", 40_000, () => sound.find((word) => (word.from === "window" && word.word === "ended") || (word.from === "server" && word.word === "cut"))).catch(() => null);
+      seen.greeting = outcome === null ? "neither played out nor cut within 40 s" : outcome.word === "ended" ? "played to its end" : "cut";
+      await sleep(8_000);
+      await sessionPart(page).getByRole("button", { name: "End", exact: true }).click();
+      await stateLine(page).filter({ hasText: "Voice ended: ended by you." }).waitFor({ timeout: 10_000 });
+    });
+    const told = over.told;
+    seen.pauses = told?.paused ?? null;
+    seen.heard = told?.heard ?? null;
+    seen.greetingSaid = told === null ? null : told.said.length > 0;
+    seen.sound = over.sound;
+    say(
+      told === null
+        ? "  the echo try's log was not read"
+        : `  the echo try: the greeting was ${String(seen.greeting)}; its "Said" entry is ${told.said.length > 0 ? "there" : "NOT there"}; ${told.paused.length} pause(s) for a sound that was not speech ${JSON.stringify(told.paused)}; ${told.heard.length} "Heard" entr${told.heard.length === 1 ? "y" : "ies"} ${JSON.stringify(told.heard)}; the sound socket: ${JSON.stringify(over.sound)}`,
+    );
+    check({ what: "the echo try: the session ended", ok: told?.ending === "ended by you", seen: told === null ? "the log was not read" : String(told.ending) });
+  } finally {
+    seen.hookFaults = await inPage(page, (live) => live.faults).catch(() => null);
+    await page.context().close();
+  }
 }
 
 mkdirSync(OUT, { recursive: true });
@@ -805,6 +1160,17 @@ let ours = false;
 let browser: Browser | null = null;
 let failed: unknown = null;
 let stopping: Promise<void> | null = null;
+
+/** What each session of this run came to, a line for each: its voice time, its ending, what was heard, the holds and the cuts. */
+function summary(): void {
+  say("What the sessions came to:");
+  for (const each of held) {
+    const { told, sound } = each;
+    const time = each.seconds === null ? "its time was not counted" : `${each.seconds} s`;
+    const log = told === null ? "its log was not read" : `ended: ${told.ending ?? "no ending in the log"}; heard ${JSON.stringify(told.heard)}; ${told.paused.length} pause(s) for a sound that was not speech; ${told.errors.length} error(s) ${JSON.stringify(told.errors)}`;
+    say(`  ${each.what}: ${time}; ${log}; the sound socket: ${sound.replies} replies sounded, ${sound.playedToTheEnd} played to their end, ${sound.holds} hold(s) of which ${sound.resumed} resumed, ${sound.cut} cut`);
+  }
+}
 
 /** codex-realtime's list as this run sets it before any Talk is tapped: without voice-pilot, whatever its default is. */
 const REFUSING = ["voice-mode"];
@@ -830,7 +1196,7 @@ function looseProviders(): string[] {
 }
 
 /**
- * Links (never copies) the sign-in into the throwaway bb's home, right before the first call. Only into a bb
+ * Links (never copies) the sign-in into the throwaway bb's home, right before the first session. Only into a bb
  * where no agent provider could use it: an agent's own command line would find the same file, and one that
  * refreshed the sign-in would write through the link.
  */
@@ -861,12 +1227,14 @@ function teardown(): Promise<void> {
     };
     await browser?.close().catch(() => undefined);
     await step("counting the voice time", () => {
-      // A run stopped in the middle of a call: the call ended with the browser, and its own end has not counted it.
-      countCall(times);
+      // A run stopped in the middle of a session: it ended with the browser, and its own end has not counted it.
+      countSession(times);
       if (times.length === 0) return;
       const all = tally(times);
+      const here = Math.round(times.reduce((sum, each) => sum + each.seconds, 0) * 10) / 10;
+      report.voiceTime = { sessions: times, seconds: here, everyRunSeconds: all.totalSeconds };
       const each = times.map((time) => time.what + " " + time.seconds + " s").join(", ");
-      say(`voice time: ${each}; ${all.totalSeconds} s over every run counted in ${join(OUT, "voice-time.json")}`);
+      say(`voice time: ${each}; ${here} s in this run; ${all.totalSeconds} s over every run counted in ${join(OUT, "voice-time.json")}`);
     });
     await step("keeping the plugins' logs", () => {
       // Only from the bb this run started: the command line asks whichever bb holds the port.
@@ -919,11 +1287,11 @@ try {
   const finished = await seed.thread({ projectId: project.id, title: "Review the pull requests", prompt: "Review the open pull requests." });
   await seed.thread({ projectId: project.id, title: "Deploy the site", prompt: "Deploy the site.", until: lib.seed.THREAD_EVENTS.interaction, permissionMode: "accept-edits" });
 
-  // What would stop the run at its first call is found out now, before the minutes that come first. The
+  // What would stop the run at its first session is found out now, before the minutes that come first. The
   // sign-in itself is linked only then (linkSignIn).
   const loose = looseProviders();
   if (loose.length > 0) throw new Error(`The throwaway bb still has agent providers on: ${loose.join(", ")}. The sign-in could not be linked.`);
-  if (CALLS !== "none" && signInBefore === null) throw new Error("There is no Codex sign-in to link, so no call can be placed. Run `codex login`, or leave --call out.");
+  if (ASKED.which !== "none" && signInBefore === null) throw new Error("There is no Codex sign-in to link, so no session can be held. Run `codex login`, or leave --live out.");
 
   seed.installPlugin(join(REPO, "codex-realtime"));
   seed.installPlugin(PLUGIN);
@@ -936,32 +1304,43 @@ try {
     handleSIGTERM: false,
     handleSIGHUP: false,
   });
-  const stage: Stage = { browser, url: cfg.url, root: cfg.root, lib };
+  const stage: Stage = { browser, seed, url: cfg.url, root: cfg.root, lib };
 
   const clipDir = join(cfg.root, "clips");
   mkdirSync(clipDir, { recursive: true });
-  const clips: Clips = { first: spoken(SAID.first, clipDir), second: spoken(SAID.second, clipDir), bye: spoken(SAID.bye, clipDir), cough: cough() };
+  const clips: Clips = {
+    first: spoken(SAID.first, clipDir),
+    again: spoken(SAID.again, clipDir),
+    second: spoken(SAID.second, clipDir),
+    stop: spoken(SAID.stop, clipDir),
+    bye: spoken(SAID.bye, clipDir),
+    cough: cough(),
+  };
 
   // Whatever codex-realtime's default list is, this run's is its own, and it is in place before the first tap.
   allowOnly(REFUSING);
   await refusedTalks(stage, finished.id);
   await rehearsal(stage, clips);
-  if (CALLS === "none") {
-    say("No --call: stopping before the first call.");
+  if (ASKED.which === "none") {
+    say("No --live: stopping before the first session.");
   } else {
-    // From here on a Talk is a call: the sign-in and voice-pilot's place on the list come only now.
+    // From here on a Talk is a session: the sign-in and voice-pilot's place on the list come only now.
     linkSignIn();
     allowOnly([...REFUSING, "voice-pilot"]);
     try {
-      await shortCall(stage);
-      if (CALLS === "short") say("--short-call-only: stopping before the recorded call.");
-      else await recordedCall(stage, clips);
+      await shortSession(stage);
+      if (ASKED.which === "short") say("--short-only: stopping before the recorded session.");
+      else await recordedSession(stage, clips);
+      if (ASKED.echo) await echoTry(stage);
     } finally {
-      // 4. The logs of whatever sessions there were, as the command line reads them.
-      const sessions = answerOf(seed.rpc("voice-pilot", "log.sessions", {})) as { id: string }[];
-      const logs = sessions.map((session) => ({ ...session, entries: answerOf(seed.rpc("voice-pilot", "log.entries", { sessionId: session.id })) }));
-      writeFileSync(join(OUT, "live-log.json"), `${JSON.stringify(logs, null, 2)}\n`);
-      say(JSON.stringify(logs, null, 2));
+      // 5. The logs of whatever sessions there were, as the command line reads them, and what they told.
+      try {
+        const logs = loggedSessions(seed).map((each) => ({ ...each, entries: loggedEntries(seed, each.id) }));
+        writeFileSync(join(OUT, "live-log.json"), `${JSON.stringify(logs, null, 2)}\n`);
+        say(JSON.stringify(logs, null, 2));
+      } finally {
+        summary();
+      }
     }
   }
 } catch (error) {
