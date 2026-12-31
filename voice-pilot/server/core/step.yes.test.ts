@@ -515,6 +515,14 @@ describe("AC-CF-2: given the voice said \"The message is: Add tests. Send it to 
     expect(twice.effects).toEqual([]);
   });
 
+  it("an action bb did not answer for in time is logged as not known, and said like any outcome", () => {
+    const answered = play(yes.state, [{ type: "action.done", at: 37_300, proposalId: 1, ok: null, sentence: "I do not know whether that was sent: bb did not answer in time." }]);
+    expect(logs(answered)).toEqual(["Not known: I do not know whether that was sent: bb did not answer in time."]);
+    expect(logs(answered, "session")).toHaveLength(1);
+    expect(scripts(answered)).toEqual(["I do not know whether that was sent: bb did not answer in time."]);
+    expect(answered.state.running).toEqual([]);
+  });
+
   it("F-3: an action bb refused is said as not done", () => {
     const answered = play(yes.state, [{ type: "action.done", at: 7_300, proposalId: 1, ok: false, sentence: "Not done: the thread is archived." }]);
     expect(logs(answered)).toEqual(["Not done: Not done: the thread is archived."]);

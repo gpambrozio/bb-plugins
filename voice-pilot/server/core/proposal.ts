@@ -258,7 +258,9 @@ export function onActionDone(state: State, done: Extract<Event, { type: "action.
   if (!state.running.includes(done.proposalId)) return same(state);
   const running = state.running.filter((id) => id !== done.proposalId);
   const said = queued({ ...state, running }, "script", null, "front", 0, done.sentence);
-  return { state: said, effects: [log("session", done.ok ? "Done" : "Not done", done.sentence), told(done.sentence)] };
+  // `ok` is null when bb did not answer in time: nobody knows whether it was done, and the log does not guess.
+  const title = done.ok === null ? "Not known" : done.ok ? "Done" : "Not done";
+  return { state: said, effects: [log("session", title, done.sentence), told(done.sentence)] };
 }
 
 /**
