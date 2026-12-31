@@ -1,4 +1,4 @@
-// Where a call's bearer comes from, by the Connection setting:
+// Where a session's bearer comes from, by the Connection setting:
 //
 // - "api-key": the OpenAI API key setting, a bb secret (a 0600 file on the server, never sent to the app).
 // - "chatgpt": the ChatGPT subscription, from this repository's codex-realtime plugin (its
@@ -6,8 +6,8 @@
 //   bb's build refuses a server import from outside the plugin folder, so the credential comes over RPC.
 // - "auto": the API key when one is set, else the ChatGPT subscription.
 //
-// The bearer is held in server memory for one call's life (the offer, the control connection, the
-// hang-up) and is never logged or sent to the app.
+// The bearer is held in server memory for one session's life at most. It goes into the header of the session's
+// one connection to the voice service (wire.ts) and nowhere else: it is never logged or sent to the app.
 import { z } from "zod";
 
 export const CONNECTIONS = ["auto", "api-key", "chatgpt"] as const;
@@ -70,7 +70,7 @@ async function subscriptionBearer(subscription: () => Promise<unknown>): Promise
   return bearer;
 }
 
-/** The bearer for the next call. `subscription` asks codex-realtime; it is called only when the subscription is the connection. */
+/** The bearer for the next session. `subscription` asks codex-realtime; it is called only when the subscription is the connection. */
 export async function callBearer(a: { connection: Connection; apiKey: string | undefined; subscription(): Promise<unknown> }): Promise<string> {
   const key = (a.apiKey ?? "").trim();
   if (a.connection === "api-key") {
