@@ -45,7 +45,7 @@ export function transcriptFailed(u: Utterances, itemId: string): Utterances {
   return change(u, itemId, { failed: true });
 }
 
-export type Committed = Utterance & { committedAt: number };
+type Committed = Utterance & { committedAt: number };
 
 function committedOnes(u: Utterances): Committed[] {
   return u.order.map((itemId) => u.byId[itemId]).filter((utterance): utterance is Committed => utterance.committedAt !== null);
