@@ -5,13 +5,15 @@
  *
  * The scan reads every .ts and .tsx file of the product: this folder without its tests, its "testing" folders,
  * node_modules, dist and scripts/ (the live run, which drives a throwaway bb by hand and is no part of the plugin).
+ * So that nothing goes unread, the product may hold no source of another kind (.js, .mjs, .cjs, .jsx), and no
+ * product file may import from scripts/.
  * It reads the text, comments included: these names have no business in this source, and a scan that skipped
  * comments would need a parser to be trusted. It is a tripwire for a call written the plain way, not a proof: a
  * call reached through another name gets past it, and past nothing else that keeps P-2.
  */
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -26,6 +28,17 @@ interface Rule {
   pattern: RegExp;
   /** Where the rule does not hold; nowhere unless given. */
   exceptIn?: (file: string) => boolean;
+  /** Which of the pattern's matches in a file count; all of them unless given. */
+  only?: (file: string, match: RegExpExecArray) => boolean;
+}
+
+/**
+ * Whether what `file` imports as `specifier` is in the plugin's own scripts/ folder: by a path from the file, or
+ * by the "@/" that stands for the plugin's folder. A folder of that name further in is product source.
+ */
+function inScripts(file: string, specifier: string): boolean {
+  const target = specifier.startsWith("@/") ? posix.normalize(specifier.slice(2)) : specifier.startsWith(".") ? posix.join(posix.dirname(file), specifier) : null;
+  return target !== null && (target === "scripts" || target.startsWith("scripts/"));
 }
 
 const RULES: Rule[] = [
@@ -36,20 +49,25 @@ const RULES: Rule[] = [
   { what: "deletes a thread", pattern: new RegExp(String.raw`\bthreads${DOT}delete\s*\(`, "g") },
   { what: "resolves an interaction with an allow decision", pattern: /\ballow_(?:once|for_session)\b/g },
   { what: 'names "merge", the pull request plugin\'s method', pattern: /(["'`])merge\1/g },
-  { what: "reaches bb's terminals", pattern: new RegExp(String.raw`\bterminals${DOT}`, "g") },
+  // As a member of something, with or without a member of its own after it (`const shells = sdk.terminals`), or
+  // with one after it under any name.
+  { what: "reaches bb's terminals", pattern: new RegExp(String.raw`${DOT}terminals\b|\bterminals${DOT}`, "g") },
   { what: "writes a file or makes a folder through bb", pattern: new RegExp(String.raw`\bfiles${DOT}(?:write|mkdir)\b`, "g") },
-  { what: "reaches bb's automations", pattern: new RegExp(String.raw`\bautomations${DOT}|pluginId\s*:\s*["'][^"'\n]*automations`, "g") },
+  { what: "reaches bb's automations", pattern: new RegExp(String.raw`${DOT}automations\b|\bautomations${DOT}|pluginId\s*:\s*["'][^"'\n]*automations`, "g") },
   { what: "changes a plugin's settings through bb", pattern: new RegExp(String.raw`${DOT}updateSettings\s*\(`, "g") },
   // A host entry runs on the user's machine and may need a process of its own; nothing else starts one.
   { what: "can start a process", pattern: /\bchild_process\b|plugin-sdk\/process\b/g, exceptIn: (file) => file.startsWith("host/") },
+  // scripts/ starts processes and drives a bb's command line, and the scan does not read it.
+  { what: "imports the live run's scripts", pattern: /\b(?:from|import|require)\s*\(?\s*(["'`])([^"'`\n]+)\1/g, only: (file, match) => inScripts(file, match[2] ?? "") },
 ];
 
 /** What a source text holds of the calls above, one line each: where, what, and the text that matched. */
 function forbiddenIn(file: string, source: string): string[] {
   const found: string[] = [];
-  for (const { what, pattern, exceptIn } of RULES) {
+  for (const { what, pattern, exceptIn, only } of RULES) {
     if (exceptIn?.(file) === true) continue;
     for (const match of source.matchAll(pattern)) {
+      if (only?.(file, match) === false) continue;
       const line = source.slice(0, match.index).split("\n").length;
       found.push(`${file}:${line}: ${what}: ${match[0].replace(/\s+/g, " ").trim()}`);
     }
@@ -59,19 +77,32 @@ function forbiddenIn(file: string, source: string): string[] {
 
 const SKIPPED_FOLDERS = new Set(["node_modules", "dist", "testing"]);
 
-/** The product's source files under `root`, as paths from it with forward slashes, in a fixed order. */
-function productSources(root: string, folder = ""): string[] {
+/** The source the scan reads: .ts and .tsx, without the tests. */
+function isRead(name: string): boolean {
+  return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name);
+}
+
+/**
+ * The product's files under `root` that `wanted` takes by their names, as paths from it with forward slashes, in a
+ * fixed order: the source the scan reads, unless another kind is asked for.
+ */
+function productSources(root: string, wanted: (name: string) => boolean = isRead, folder = ""): string[] {
   const files: string[] = [];
   for (const entry of readdirSync(join(root, folder), { withFileTypes: true })) {
     const path = folder === "" ? entry.name : `${folder}/${entry.name}`;
     if (entry.isDirectory()) {
       const skipped = entry.name.startsWith(".") || SKIPPED_FOLDERS.has(entry.name) || path === "scripts";
-      if (!skipped) files.push(...productSources(root, path));
-    } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+      if (!skipped) files.push(...productSources(root, wanted, path));
+    } else if (wanted(entry.name)) {
       files.push(path);
     }
   }
   return files.sort();
+}
+
+/** Source in the product's folders that the scan would not read: JavaScript of any kind. */
+function unreadSources(root: string): string[] {
+  return productSources(root, (name) => /\.(?:js|mjs|cjs|jsx)$/.test(name));
 }
 
 /** Everything the scan finds in the product's source under `root`. */
@@ -93,9 +124,15 @@ describe("the scan for calls this plugin never makes", () => {
     ['callRpc({ pluginId: "bb--github", method: "merge", input });', 'names "merge", the pull request plugin\'s method'],
     ["const method = 'merge';", 'names "merge", the pull request plugin\'s method'],
     ['await bb.sdk.terminals.create({ scope, start: { mode: "command", command: "bb thread list" } });', "reaches bb's terminals"],
+    // Held under another name first: the member is named with no dot after it.
+    ["const shells = bb.sdk.terminals;", "reaches bb's terminals"],
+    ["const { create } = sdk?.terminals ?? {};", "reaches bb's terminals"],
+    ["const terminals = shells;\nawait terminals.create({ scope });", "reaches bb's terminals"],
     ["await bb.sdk.files.write({ hostId, path, content });", "writes a file or makes a folder through bb"],
     ["await sdk.files?.mkdir({ hostId, path, recursive: true });", "writes a file or makes a folder through bb"],
     ["await bb.sdk.automations.create({ prompt });", "reaches bb's automations"],
+    ["const scheduled = bb.sdk.automations;", "reaches bb's automations"],
+    ["return sdk\n  .automations;", "reaches bb's automations"],
     ['callRpc({ pluginId: "bb--automations", method: "create", input });', "reaches bb's automations"],
     ['await bb.sdk.plugins.updateSettings({ pluginId: "codex-realtime", values });', "changes a plugin's settings through bb"],
     ['import { execFile } from "node:child_process";', "can start a process"],
@@ -126,8 +163,38 @@ describe("the scan for calls this plugin never makes", () => {
     "const match = THREAD_HANDLE.exec(handle);",
     'const settings = bb.settings.define({ style: { type: "string" } });',
     'const title = "Merge the branch";',
+    // The words alone, where no member of that name is reached.
+    'const note = "Terminals and automations are not this plugin\'s to use.";',
+    "const terminalsShown = 0;",
   ])("leaves %j alone", (source) => {
     expect(forbiddenIn("server/scratch.ts", source)).toEqual([]);
+  });
+
+  // scripts/ starts processes and drives a bb's command line. It is outside the scan, so nothing the scan reads may
+  // reach into it.
+  it.each([
+    ["server/sneak.ts", 'import { linkSignIn } from "../scripts/live.ts";'],
+    ["server.ts", 'import "./scripts/live";'],
+    ["app/deep/card.tsx", 'const live = await import("../../scripts/fake-microphone.ts");'],
+    ["shared/protocol.ts", 'export * from "@/scripts/calls";'],
+    ["server/tools/run.ts", "import { callsAsked } from '../../scripts/calls.ts';"],
+  ])("bites on a product file that imports the live run: %s, %j", (file, source) => {
+    const found = forbiddenIn(file, source);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toContain(": imports the live run's scripts: ");
+  });
+
+  it.each([
+    // A folder of that name further in is product source, and so is whatever only sounds like it.
+    ["server/tools/run.ts", 'import { run } from "./scripts/run";'],
+    ["server/scripts/run.ts", 'import { helper } from "./helper";'],
+    ["server.ts", 'import { transcripts } from "./server/transcripts/store";'],
+    ["app/page.tsx", 'import { Button } from "@/components/ui/button";'],
+    ["server/log/store.ts", 'import { z } from "zod";'],
+    // Named, and not imported.
+    ["server.ts", '// The live run is scripts/live.ts, run by hand.\nconst where = "scripts/live.ts";'],
+  ])("leaves an import that is not the live run's alone: %s, %j", (file, source) => {
+    expect(forbiddenIn(file, source)).toEqual([]);
   });
 
   it("says where: the file, and the line the call begins on", () => {
@@ -189,6 +256,25 @@ describe("the scan for calls this plugin never makes", () => {
       // Only the plugin's own scripts/ is the live run: a folder of that name further in is product source.
       expect(scan(tree({ "server/scripts/run.ts": call }))).toHaveLength(1);
     });
+
+    // The scan reads .ts and .tsx. Source of another kind would go unread, so the product may hold none.
+    it("names every source file of a kind the scan does not read, and none of what is no product source", () => {
+      const root = tree({
+        "sneak.cjs": "",
+        "server/sneak.js": "",
+        "server/tools/deep/sneak.mjs": "",
+        "app/sneak.jsx": "",
+        "server/fine.ts": "",
+        "app/fine.tsx": "",
+        "package.json": "{}",
+        "node_modules/some/index.js": "",
+        "dist/server.js": "",
+        "scripts/tool.mjs": "",
+        "server/testing/helper.js": "",
+        ".cache/x.js": "",
+      });
+      expect(unreadSources(root)).toEqual(["app/sneak.jsx", "server/sneak.js", "server/tools/deep/sneak.mjs", "sneak.cjs"]);
+    });
   });
 });
 
@@ -200,6 +286,10 @@ describe("the plugin's source", () => {
       expect.arrayContaining(["server.ts", "app.tsx", "shared/contract.ts", "server/tools/run.ts", "server/reading/bb-reads.ts", "app/overlay.tsx", "components/ui/button.tsx"]),
     );
     expect(sources.filter((file) => /\.test\.|(^|\/)testing\/|^scripts\/|node_modules|^dist\//.test(file))).toEqual([]);
+  });
+
+  it("holds no source the scan does not read: no .js, .mjs, .cjs or .jsx file", () => {
+    expect(unreadSources(pluginRoot)).toEqual([]);
   });
 
   it("P-2: makes none of the calls this plugin never makes", () => {
