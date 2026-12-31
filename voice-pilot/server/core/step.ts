@@ -9,7 +9,7 @@
 import type { Client, EndReason } from "../../shared/protocol";
 import { onDeadlines, talkDeadline } from "./deadlines";
 import { noSpeech } from "./speech";
-import { activityOf, log, onGreetingFacts, onService, onSound, onToolDone, startNextReply } from "./talk";
+import { activityOf, log, onGreetingFacts, onService, onSound, onToolDone, settleHold, startNextReply } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
 import { noUtterances } from "./utterances";
 
@@ -144,13 +144,14 @@ function onTalk(state: State, event: EventOf<"service" | "sound" | "greeting.fac
 }
 
 /**
- * What follows whatever was heard, said or answered: the next reply is asked for when it may be, a goodbye
- * ends the session once nothing more is to be said (SE-5), and the view is published when what the session
- * is doing changed (SE-6).
+ * What follows whatever was heard, said or answered: a held reply is let go on or cut once that is known (N-2),
+ * the next reply is asked for when it may be, a goodbye ends the session once nothing more is to be said (SE-5),
+ * and the view is published when what the session is doing changed (SE-6).
  */
 function settled(before: State, changed: Out, at: number): Out {
-  const started = startNextReply(changed.state, at);
-  const effects = [...changed.effects, ...started.effects];
+  const decided = settleHold(changed.state);
+  const started = startNextReply(decided.state, at);
+  const effects = [...changed.effects, ...decided.effects, ...started.effects];
   const { state } = started;
   if (state.endingByVoice && state.speech.activeKey === null && state.waitingReplies.length === 0) {
     const ended = end(state, "ended by voice");

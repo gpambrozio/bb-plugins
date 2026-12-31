@@ -9,15 +9,17 @@ import type { Activity } from "../../shared/protocol";
 import { greetingInstructions } from "../instructions";
 import { type Reply, type ReplyPurpose, type Speech, asked, audioCut, audioEnded, audioStarted, created, finished, refused, replyOf, saidWords } from "./speech";
 import type { Effect, Event, LogKind, Out, ServiceEvent, State } from "./types";
-import { committed, speechStarted, transcribed, transcriptFailed } from "./utterances";
+import { type Utterance, committed, speechStarted, transcribed, transcriptFailed } from "./utterances";
 import { isNoise } from "./words";
 
 /** The service's code for a response.create it refused because a reply is under way. */
 const ACTIVE_RESPONSE = "conversation_already_has_active_response";
 /** The service's code for a response.cancel that found no reply under way. */
 const CANCEL_NOT_ACTIVE = "response_cancel_not_active";
-/** How often a reply the service ended before it made a sound is asked for again. */
+/** How often a reply that ended before it made a sound is asked for again. */
 export const UNHEARD_RETRIES = 2;
+/** What the log says of a sound that held the voice and was not the user's. */
+const PAUSED = "Paused for a sound that was not speech";
 
 type WaitingReply = State["waitingReplies"][number];
 
@@ -86,13 +88,15 @@ function quiet(state: State, itemId: string): State {
 }
 
 /**
- * SE-6: what a live session is doing. The user's voice wins over a reply still playing under it. The card says
- * Hearing you until the service heard the speech stop, though the replies stay held until the commit.
+ * SE-6: what a live session is doing. The user's voice wins over a reply. The card says Hearing you until the
+ * service heard the speech stop, though the replies stay held until the commit. A held reply is silent in the
+ * window, so it is not being spoken.
  */
 export function activityOf(state: State): Activity {
   if (state.talking !== null && state.talking.stoppedAt === null) return "hearing-you";
   const reply = activeReply(state);
-  return reply !== null && reply.audioStartedAt !== null && reply.heardAt === null && !reply.cut ? "speaking" : "listening";
+  const sounding = reply !== null && state.held === null && reply.audioStartedAt !== null && reply.heardAt === null && !reply.cut;
+  return sounding ? "speaking" : "listening";
 }
 
 /** A reply joins those waiting, under the session's next key: at the end, or at the front. */
@@ -214,15 +218,17 @@ function onCommitted(before: State, itemId: string, at: number): Out {
   return same({ ...state, utterances, openRequest });
 }
 
-function onWords(state: State, itemId: string, words: string): Out {
-  const utterances = transcribed(state.utterances, itemId, words);
-  if (!isNoise(words)) return { state: { ...state, utterances }, effects: [log("heard", "Heard", words)] };
+function onWords(before: State, itemId: string, words: string): Out {
+  const state: State = { ...before, utterances: transcribed(before.utterances, itemId, words) };
+  if (!isNoise(words)) return { state, effects: [log("heard", "Heard", words)] };
   // N-1: noise leaves the service's conversation, so the model never hears it as a turn, and leaves the request.
   const open = state.openRequest;
   const itemIds = open === null ? [] : open.itemIds.filter((held) => held !== itemId);
   const openRequest = open === null || itemIds.length === 0 ? null : { ...open, itemIds };
-  const ignored = log("ignored", "Ignored", words.trim() === "" ? null : words);
-  return { state: { ...state, utterances, openRequest }, effects: [send({ type: "conversation.item.delete", item_id: itemId }), ignored] };
+  // D-1: a sound that held the voice is logged as that.
+  const paused = heldSpeech(state).some((piece) => piece.itemId === itemId);
+  const ignored = log("ignored", paused ? PAUSED : "Ignored", words.trim() === "" ? null : words);
+  return { state: { ...state, openRequest }, effects: [send({ type: "conversation.item.delete", item_id: itemId }), ignored] };
 }
 
 /**
@@ -259,17 +265,17 @@ function onToolCall(state: State, event: ServiceEvent): Out {
 }
 
 /**
- * The service ended `reply` before any of its sound, and not as completed: mostly a sound in the moment before
- * the answer, for which the service cancels the answer. Nobody heard it, so it is asked for again, first among
- * those waiting and under a fresh key, UNHEARD_RETRIES times at most. A request is opened again with it: what
- * interrupted its reply joins it, or is dropped as noise (N-1). A reply whose tool will be followed up is left.
+ * `reply` ended before any of its sound: the user talked over it first, or the service ended it and not as
+ * completed. Nobody heard it, so it is asked for again, first among those waiting and under a fresh key,
+ * UNHEARD_RETRIES times at most. A request is opened again with it: what the user said meanwhile joins it
+ * (N-1). A reply whose tool will be followed up is left.
  */
 function unheard(state: State, reply: Reply): Out {
   const { purpose, requestId } = reply;
   const running = Object.values(state.toolCalls).some((call) => call.requestId === requestId);
   if (requestId !== null && (running || waits(state, "after-tool", requestId))) return same(state);
   if (reply.retries >= UNHEARD_RETRIES) {
-    const dropped = `The voice service ended it ${reply.retries + 1} times before it made a sound. It is not asked for again.`;
+    const dropped = `It ended ${reply.retries + 1} times before it made a sound. It is not asked for again.`;
     return { state, effects: [log("error", "A reply was dropped", dropped)] };
   }
   const answering = state.answering;
@@ -292,7 +298,8 @@ function onReplyDone(state: State, event: ServiceEvent, at: number): Out {
   // Whatever reply this was, the service has none under way now.
   const closed: State = { ...state, speech: finished(state.speech, id, status), serviceBusySince: null, replyDone };
   const failed = status === "failed" ? [log("error", "A reply failed", reason)] : [];
-  if (reply === null || reply.done || status === "completed" || reply.audioStartedAt !== null) return { state: closed, effects: failed };
+  // A reply this session cut itself was seen to then (cutShort): the service's report of it asks for nothing more.
+  if (reply === null || reply.done || reply.cut || status === "completed" || reply.audioStartedAt !== null) return { state: closed, effects: failed };
   const again = unheard(closed, reply);
   return { state: again.state, effects: [...failed, ...again.effects] };
 }
@@ -320,6 +327,76 @@ function onError(state: State, event: ServiceEvent, at: number): Out {
     return { state: { ...state, speech: refused(state.speech, awaited.key) }, effects: [entry] };
   }
   return { state, effects: [log("error", "The voice service reported an error", told === "" ? null : told)] };
+}
+
+/**
+ * N-2: speech began. The service only tells of it; stopping the sound is this session's job. A reply that is
+ * asked for, being made or sounding is held until the speech is known for what it was (settleHold): the window
+ * is told as soon as the service has named the reply. One hold at a time: speech that begins while a hold
+ * stands changes nothing yet.
+ */
+function hold(state: State, itemId: string): Out {
+  const reply = activeReply(state);
+  if (state.held !== null || reply === null || reply.cut || reply.heardAt !== null) return same(state);
+  const held: State = { ...state, held: { itemId, key: reply.key } };
+  return { state: held, effects: reply.responseId === null ? [] : [{ type: "sound.hold", responseId: reply.responseId }] };
+}
+
+/** The stretches of speech a hold is decided by: the one it began with, and every one since. */
+function heldSpeech(state: State): Utterance[] {
+  const { order, byId } = state.utterances;
+  return state.held === null ? [] : order.slice(order.indexOf(state.held.itemId)).map((itemId) => byId[itemId]);
+}
+
+/** What a stretch of speech proved to be: the user's, noise, or not known yet (null). */
+function verdict(state: State, piece: Utterance): "user" | "noise" | null {
+  // N-3: words that could not be written down count as the user's.
+  if (piece.failed) return "user";
+  if (piece.text !== null) return isNoise(piece.text) ? "noise" : "user";
+  // Neither committed nor being spoken any longer: a false start, which the service commits nothing of.
+  return piece.committedAt === null && state.talking?.itemId !== piece.itemId ? "noise" : null;
+}
+
+/**
+ * The user talked over `reply`: the window drops the rest of it, the service stops making it if it still is,
+ * and it counts as cut from now. The relay answers with how much was played (onSound). Cut before any of its
+ * sound, nobody heard it: it is asked for again with what the user said (unheard).
+ */
+function cutShort(state: State, reply: Reply, responseId: string): Out {
+  const cancel = reply.done ? [] : [send({ type: "response.cancel", response_id: responseId })];
+  const effects: Effect[] = [{ type: "sound.cut", responseId }, ...cancel, log("heard", "Stopped for what was said", null)];
+  const cut: State = { ...state, held: null, speech: audioCut(state.speech, responseId) };
+  if (reply.audioStartedAt !== null) return { state: cut, effects };
+  const again = unheard(cut, reply);
+  return { state: again.state, effects: [...effects, ...again.effects] };
+}
+
+/**
+ * N-2: decides a hold once the speech that caused it is known for what it was. Any stretch that is the user's
+ * cuts the reply; while one is still being spoken or awaits its words the hold stands; when all were noise or
+ * false starts the reply goes on where it was held. The words' and the speech's own deadlines make each stretch
+ * known in the end, so a hold needs no deadline of its own.
+ */
+export function settleHold(state: State): Out {
+  const held = state.held;
+  if (held === null) return same(state);
+  const free: State = { ...state, held: null };
+  // Refused before the service named it: no window was told to hold anything.
+  if (!Object.hasOwn(state.speech.byKey, held.key)) return same(free);
+  const reply = state.speech.byKey[held.key];
+  const { responseId } = reply;
+  // The reply ended some other way meanwhile: what the window kept of a cut one is dropped.
+  if (state.speech.activeKey !== held.key) {
+    return { state: free, effects: responseId === null ? [] : [{ type: reply.cut ? "sound.cut" : "sound.resume", responseId }] };
+  }
+  const verdicts = heldSpeech(state).map((piece) => verdict(state, piece));
+  // A reply the service has not named yet can be neither cut nor cancelled: it is, once it has a name.
+  if (verdicts.includes("user")) return responseId === null ? same(state) : cutShort(state, reply, responseId);
+  if (verdicts.includes(null)) return same(state);
+  // D-1: a sound that was written down has its entry already (onWords); a false start gets it here.
+  const written = heldSpeech(state).some((piece) => piece.text !== null);
+  const resume: Effect[] = responseId === null ? [] : [{ type: "sound.resume", responseId }];
+  return { state: free, effects: written ? resume : [...resume, log("ignored", PAUSED, null)] };
 }
 
 /**
@@ -354,7 +431,7 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
       const itemId = text(event.item_id);
       if (itemId === null) return unreadable(state, event, "item_id");
       const spoken = { itemId, startedAt: at, stoppedAt: null };
-      return same({ ...state, utterances: speechStarted(state.utterances, itemId, at), talking: spoken });
+      return hold({ ...state, utterances: speechStarted(state.utterances, itemId, at), talking: spoken }, itemId);
     }
     case "input_audio_buffer.speech_stopped":
       // A stop that names no stretch is the stop of the one being spoken: a hold never released silences the voice.
@@ -385,7 +462,10 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
       if (id === null) return unreadable(state, event, "response.id");
       // A reply without a key of this session's is not one it asked for, and a key it no longer holds was refused.
       const speech = key === null ? state.speech : created(state.speech, key, id);
-      return same(key === null || speech === state.speech ? state : { ...state, speech, replyCreated: { key, at } });
+      if (key === null || speech === state.speech) return same(state);
+      // Held before the service named it: the window can be told only now.
+      const late = state.held?.key === key && state.speech.byKey[key].responseId === null;
+      return { state: { ...state, speech, replyCreated: { key, at } }, effects: late ? [{ type: "sound.hold", responseId: id }] : [] };
     }
     case "response.output_audio_transcript.done": {
       const words = text(event.transcript);
