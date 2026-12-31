@@ -269,7 +269,7 @@ function anyEvent(state: State, at: number, random: () => number, fresh: () => n
   add(0.3, () => svc("error", { error: { code: pick(["conversation_already_has_active_response", "response_cancel_not_active", "invalid_value"]), event_id: active?.key } }));
   // A reply nobody asked for, and a report of some reply's sound: either drops an action that waits, so they are rare.
   add(0.1, () => svc("response.created", { response: { id: `r${fresh()}`, metadata: {} } }));
-  add(0.15, () => ({ type: "sound", at, what: pick(["started", "ended", "cut"] as const), responseId: pick([...tape.ids.keys(), "r_none"]), playedMs: 100, itemId: null }));
+  add(0.15, () => ({ type: "sound", at, what: pick(["started", "ended", "cut"] as const), responseId: random() < 0.3 ? "r_none" : pick([...tape.ids.keys(), "r_none"]), playedMs: 100, itemId: null }));
   add(0.2, () => ({ type: "greeting.facts", at, facts: "FACTS" }));
   add(0.03, () => pick<Event>([{ type: "intent", at, seq: fresh(), action: "end" }, { type: "sound.lost", at }, { type: "takeover", at }]));
   add(0.2, () => ({ type: "intent", at, seq: fresh(), action: pick(["mute", "unmute"] as const) }));
