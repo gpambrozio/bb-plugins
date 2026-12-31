@@ -216,7 +216,7 @@ describe("a reply's sound, downward", () => {
     expect(clock.waiting).toBe(0);
   });
 
-  it("numbers the replies upward from 1, and sends a later one only when the one before it has all gone out", async () => {
+  it("numbers the replies upward from 1, and sends a later one only when the one before it has all gone out and played out", async () => {
     relay.attach(window);
     delta("resp_a", 400, 1);
     done("resp_a");
@@ -224,6 +224,7 @@ describe("a reply's sound, downward", () => {
     done("resp_b");
     expect(window.frames().every((frame) => frame.reply === 1)).toBe(true);
     await plays(1, 500);
+    played(1, 400, "ended");
     expect(window.soundMs(1)).toBe(400);
     expect(window.soundMs(2)).toBe(80);
     const order = window.sent.map((data) => (typeof data === "string" ? (JSON.parse(data) as { t: string; reply?: number }) : null));
@@ -254,7 +255,69 @@ describe("a reply's sound, downward", () => {
     expect(relay.fromService({ type: "response.done", response: { id: "resp_1", status: "failed" } })).toBe(false);
     expect(window.soundMs(1)).toBe(100);
     expect(window.told().at(-1)).toEqual({ t: "end", reply: 1 });
+    played(1, 100, "ended");
     delta("resp_2", 80);
+    expect(window.soundMs(2)).toBe(80);
+  });
+
+  it("sends a later reply's first sound only once the window said the one before it played out", async () => {
+    relay.attach(window);
+    delta("resp_a", 200, 1);
+    done("resp_a");
+    delta("resp_b", 80, 2);
+    done("resp_b");
+    // All of the first went out and its end was told, and the window still plays it: its player holds one reply
+    // at a time, and the next one's first sound would drop the rest of this one.
+    expect(window.told().at(-1)).toEqual({ t: "end", reply: 1 });
+    await clock.advance(1_000);
+    played(1, 150, "playing");
+    expect(window.soundMs(2)).toBe(0);
+    played(1, 200, "ended");
+    expect(window.soundMs(2)).toBe(80);
+    expect(window.told().at(-1)).toEqual({ t: "end", reply: 2 });
+    // Nothing follows the second: once the timer that waited for the first has run, none is set again.
+    await clock.advance(10);
+    expect(clock.waiting).toBe(0);
+  });
+
+  it("a window that never says a reply played out keeps the next one back for two seconds from the end it was told, and no longer", async () => {
+    relay.attach(window);
+    delta("resp_a", 200, 1);
+    done("resp_a");
+    // Nothing follows it yet: no timer runs for a wait nobody is in.
+    expect(clock.waiting).toBe(0);
+    await clock.advance(500);
+    delta("resp_b", 80, 2);
+    done("resp_b");
+    await clock.advance(1_490);
+    expect(window.soundMs(2)).toBe(0);
+    await clock.advance(10);
+    expect(window.soundMs(2)).toBe(80);
+    expect(clock.waiting).toBe(0);
+  });
+
+  it("a reply the session gave up after its end was told keeps the next one back no longer", () => {
+    relay.attach(window);
+    delta("resp_a", 200, 1);
+    done("resp_a");
+    delta("resp_b", 80, 2);
+    expect(window.soundMs(2)).toBe(0);
+    relay.cut("resp_a");
+    expect(window.soundMs(2)).toBe(80);
+  });
+
+  it("a reply held after its end was told gets its two seconds from the resume", async () => {
+    relay.attach(window);
+    delta("resp_a", 200, 1);
+    done("resp_a");
+    relay.hold("resp_a");
+    played(1, 100, "held");
+    delta("resp_b", 80, 2);
+    await clock.advance(5_000);
+    relay.resume("resp_a");
+    await clock.advance(1_990);
+    expect(window.soundMs(2)).toBe(0);
+    await clock.advance(10);
     expect(window.soundMs(2)).toBe(80);
   });
 
@@ -323,7 +386,7 @@ describe("pacing: the window's reports are the only acknowledgement", () => {
     played(1, 99_999, "playing");
     delta("resp_1", 5_000);
     expect(window.soundMs(1)).toBeLessThanOrEqual(80 + LEAD_MS);
-    expect(told).toContain("note: The window reported more of a reply played than it was sent");
+    expect(told).toContain("note: The window reported more or less of a reply played than it was sent");
   });
 
   it("sets no timer while nothing waits to go out", async () => {
@@ -371,12 +434,36 @@ describe("what the window played", () => {
     done("resp_1");
     // It has, but most of the sound has not gone out yet.
     played(1, 200, "ended");
-    expect(told.slice(1)).toEqual(["started resp_1 at 100 ms, item item_of_resp_1", "note: The window reported more of a reply played than it was sent"]);
+    expect(told.slice(1)).toEqual(["started resp_1 at 100 ms, item item_of_resp_1", "note: The window reported more or less of a reply played than it was sent"]);
     // Once it all went out and the window says so again, it ended.
     await plays(1, 2_500);
     played(1, 2_000, "ended");
     expect(told.at(-1)).toBe("ended resp_1 at 2000 ms, item item_of_resp_1");
     expect(told.filter((line) => line.startsWith("note:"))).toHaveLength(1);
+  });
+
+  it("takes a reply as played out only at the figure it sent: a window that says so short of it is ignored, and noted once", async () => {
+    relay.attach(window);
+    delta("resp_1", 500);
+    done("resp_1");
+    played(1, 0, "playing");
+    await clock.advance(300);
+    expect(window.told().at(-1)).toEqual({ t: "end", reply: 1 });
+    // All 500 ms went out, and the window says the reply played out at less.
+    played(1, 300, "ended");
+    played(1, 498.9, "ended");
+    expect(told.slice(2)).toEqual(["note: The window reported more or less of a reply played than it was sent"]);
+    // Within a millisecond of what was sent is rounding.
+    played(1, 499.2, "ended");
+    expect(told.slice(3)).toEqual(["ended resp_1 at 499 ms, item item_of_resp_1"]);
+  });
+
+  it("takes a reply as played out from a window that says it played more than it was sent, at what was sent, and notes it", () => {
+    relay.attach(window);
+    delta("resp_1", 200);
+    done("resp_1");
+    played(1, 900, "ended");
+    expect(told.slice(1)).toEqual(["note: The window reported more or less of a reply played than it was sent", "ended resp_1 at 200 ms, item item_of_resp_1"]);
   });
 
   it("never counts more as played than was sent", () => {

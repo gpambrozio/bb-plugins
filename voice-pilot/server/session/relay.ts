@@ -15,6 +15,8 @@ export const LEAD_MS = 200;
 export const TRUST_MS = 300;
 /** How often sound that waits for the window to play on is tried again. */
 const PACE_MS = 10;
+/** How long a reply whose end was told may keep the next one back: a window that never says it played out must not silence the session. */
+const OVER_WAIT_MS = 2_000;
 
 const BYTES_PER_MS = (SOUND_RATE * 2) / 1000;
 const UP_FRAME_BYTES = UP_FRAME_SAMPLES * 2;
@@ -57,8 +59,9 @@ interface Reply {
   sentBytes: number;
   /** The service finished the reply's sound. */
   done: boolean;
-  /** The window was told that all of it was sent. */
+  /** The window was told that all of it was sent, and since when it has been free to play it out. */
   endTold: boolean;
+  endAt: number;
   held: boolean;
   /** The window answered the hold: it is silent, and what it said it had played stands until a resume. */
   silent: boolean;
@@ -86,7 +89,7 @@ export class Relay {
   private closed = false;
   /** The replies the relay has heard of, in that order: a reply's number is its place here, from 1. */
   private readonly replies: Reply[] = [];
-  /** The first reply that has not all gone out: those behind it wait. */
+  /** The first reply that is not over at the window, as far as the relay may wait for that: those behind it wait. */
   private sending = 0;
   private timer: unknown = null;
   private noted = false;
@@ -159,8 +162,9 @@ export class Relay {
     if (this.closed || reply === undefined || !reply.held) return;
     reply.held = false;
     reply.silent = false;
-    // Nothing played while it was held, so what the window can have played is counted from here again.
-    if (reply.played !== null) reply.played = { ms: reply.played.ms, at: this.ports.clock.now() };
+    // Nothing played while it was held, so what the window can have played, and its time to play out, count from here again.
+    reply.endAt = this.ports.clock.now();
+    if (reply.played !== null) reply.played = { ms: reply.played.ms, at: reply.endAt };
     this.tell({ t: "resume", reply: reply.no });
     this.drain();
   }
@@ -209,7 +213,7 @@ export class Relay {
     const known = this.replies.find((each) => each.responseId === responseId);
     if (known !== undefined) return known;
     const no = this.replies.length + 1;
-    const reply: Reply = { no, responseId, itemId: null, kept: [], keptBytes: 0, sentBytes: 0, done: false, endTold: false, held: false, silent: false, cut: "no", started: false, ended: false, played: null };
+    const reply: Reply = { no, responseId, itemId: null, kept: [], keptBytes: 0, sentBytes: 0, done: false, endTold: false, endAt: 0, held: false, silent: false, cut: "no", started: false, ended: false, played: null };
     this.replies.push(reply);
     return reply;
   }
@@ -228,7 +232,7 @@ export class Relay {
     const reply = said === null ? undefined : this.replies[said.reply - 1];
     if (said === null || reply === undefined || reply.ended || reply.cut === "told") return;
     const sentMs = reply.sentBytes / BYTES_PER_MS;
-    if (said.ms > sentMs) this.overstated();
+    if (said.ms > sentMs) this.misstated();
     // Never more than was sent, and never less than it said before.
     reply.played = { ms: Math.max(reply.played?.ms ?? 0, Math.min(said.ms, sentMs)), at: this.ports.clock.now() };
     if (said.state === "playing") {
@@ -239,10 +243,11 @@ export class Relay {
     } else if (said.state === "cut") {
       if (reply.cut === "asked") this.say("cut", reply);
     } else if (said.state === "ended" && reply.cut === "no") {
-      // Played out is only true of a reply the service finished and all of which went to the window. (One being
-      // cut says how far it got in its answer to the cut.)
-      if (reply.endTold) this.say("ended", reply);
-      else this.overstated();
+      // Played out is only true of a reply the service finished, all of which went to the window, at the figure
+      // that was sent, give or take a millisecond of rounding. (One being cut says how far it got in its answer
+      // to the cut.)
+      if (reply.endTold && said.ms >= sentMs - 1) this.say("ended", reply);
+      else this.misstated();
     }
     this.drain();
   }
@@ -254,10 +259,10 @@ export class Relay {
     this.ports.sound({ what, responseId: reply.responseId, playedMs: Math.floor(reply.played?.ms ?? 0), itemId: reply.itemId });
   }
 
-  private overstated(): void {
+  private misstated(): void {
     if (this.noted) return;
     this.noted = true;
-    this.ports.note("The window reported more of a reply played than it was sent", null);
+    this.ports.note("The window reported more or less of a reply played than it was sent", null);
   }
 
   private tell(word: ToWindow): void {
@@ -273,13 +278,16 @@ export class Relay {
       if (reply.cut === "no") {
         if (reply.held) break;
         this.send(reply, window, now);
-        if (!reply.endTold) break;
+        // The window's player holds one reply at a time: the next one's first sound would drop the rest of this one.
+        if (!reply.endTold || (reply.sentBytes > 0 && !reply.ended && now - reply.endAt < OVER_WAIT_MS)) break;
       }
       this.sending += 1;
     }
     const waiting = this.replies[this.sending];
-    // Time only helps while the window is still taken to play on; after that, only its next report does.
-    const timeHelps = waiting !== undefined && !waiting.held && this.nextFrame(waiting) > 0 && waiting.played !== null && now - waiting.played.at < TRUST_MS;
+    // Time only helps while the window is still taken to play on; after that, only its next report does. It also
+    // helps a later reply that waits for this one to be over.
+    const playsOn = waiting !== undefined && this.nextFrame(waiting) > 0 && waiting.played !== null && now - waiting.played.at < TRUST_MS;
+    const timeHelps = waiting !== undefined && !waiting.held && (waiting.endTold ? this.replies.length > this.sending + 1 : playsOn);
     if (!timeHelps || this.timer !== null) return;
     this.timer = this.ports.clock.setTimeout(() => {
       this.timer = null;
@@ -308,6 +316,7 @@ export class Relay {
     }
     if (reply.done && reply.keptBytes === 0 && !reply.endTold) {
       reply.endTold = true;
+      reply.endAt = now;
       this.tell({ t: "end", reply: reply.no });
     }
   }
