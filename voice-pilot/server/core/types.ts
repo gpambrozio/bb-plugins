@@ -15,7 +15,7 @@ export interface State {
   /** The user's own text about how the voice speaks, as it was at the session's start. The greeting is told it too. */
   style: string;
   phase: Phase;
-  /** The call to the voice service is up. */
+  /** The holding window's sound connection is up: sound can flow both ways. */
   connected: boolean;
   /** The number of the newest intent seen from the window; an intent numbered at or below it is stale (P-9). */
   lastIntent: number;
@@ -58,19 +58,37 @@ export interface State {
    * until it reports a reply done, or that takes too long (deadlines.ts).
    */
   serviceBusySince: number | null;
+  /**
+   * The stretch of speech `itemId` holds the reply `key`: the window was told to stop playing it and to keep
+   * it, until that speech turns out to be noise (the reply goes on) or the user's (the reply is cut). Null when
+   * nothing is held.
+   */
+  held: { itemId: string; key: string } | null;
   /** The user said goodbye: the session ends once nothing is being said and nothing waits to be said. */
   endingByVoice: boolean;
 }
 
-/** An event from the voice service's control connection, as the service sent it. */
+/** An event from the session's connection to the voice service, as the service sent it. Sound itself does not come this way: the relay takes it. */
 export type ServiceEvent = { type: string; [field: string]: unknown };
 
 /** Everything that can happen to a session. `at` is when it happened: the core reads no clock. */
 export type Event =
-  | { type: "call.connected"; at: number }
-  | { type: "call.failed"; at: number; message: string }
-  | { type: "call.lost"; at: number }
+  /** The holding window's sound connection is there: the session is live from here. */
+  | { type: "sound.connected"; at: number }
+  /** The Talk failed before it became a session. */
+  | { type: "start.failed"; at: number; message: string }
+  /** The service's connection or the window's sound connection closed. */
+  | { type: "sound.lost"; at: number }
+  /** A phone's page left the screen: its microphone and sound are gone (until pausing is built, slice 4). */
+  | { type: "away"; at: number }
   | { type: "service"; at: number; event: ServiceEvent }
+  /**
+   * What the relay knows of a reply's sound in the window. "started": its first sound played. "ended": the
+   * service finished it, all of it was sent and the window reported all of it played. "cut": the window dropped
+   * the rest after a `sound.cut`. `playedMs` is what was played, never more than was sent; `itemId` is the
+   * reply's audio item at the service, null when no sound of it ever arrived.
+   */
+  | { type: "sound"; at: number; what: "started" | "ended" | "cut"; responseId: string; playedMs: number; itemId: string | null }
   | { type: "intent"; at: number; seq: number; action: "end" | "mute" | "unmute" }
   | { type: "alive"; at: number }
   | { type: "takeover"; at: number }
@@ -91,5 +109,12 @@ export type Effect =
   | { type: "greeting.gather" }
   | { type: "tool.run"; callId: string; name: string; args: string; requestId: number }
   | { type: "window.signal"; signal: Signal }
-  | { type: "call.hangup" }
+  /** Closes the session's connection to the voice service, which ends its voice time. */
+  | { type: "service.close" }
+  /** The window stops playing the reply at once and keeps it; the relay sends no more of it meanwhile. May name a reply no sound of which has arrived yet. */
+  | { type: "sound.hold"; responseId: string }
+  /** The window goes on where it was held. */
+  | { type: "sound.resume"; responseId: string }
+  /** The window drops what is left of the reply; the relay answers with the event `sound` "cut". */
+  | { type: "sound.cut"; responseId: string }
   | { type: "log"; kind: LogKind; title: string; text: string | null };

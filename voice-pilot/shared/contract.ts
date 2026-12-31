@@ -9,8 +9,6 @@ import { z } from "zod";
 
 import { ClientSchema, EndReasonSchema, LogKindSchema, SessionViewSchema } from "./protocol";
 
-/** A WebRTC offer, as a window's browser wrote it. */
-const Sdp = z.string().min(10).max(20_000);
 /** A bb id, or the name a window gave itself. */
 const Id = z.string().min(1).max(200);
 
@@ -23,7 +21,6 @@ export const StartInputSchema = z.object({
    */
   intent: z.number().int().min(1),
   client: ClientSchema,
-  offerSdp: Sdp,
   /** The thread the window shows, and the machine a desktop window runs on. Kept for later: nothing reads them yet. */
   threadOnScreen: Id.nullable(),
   hostId: Id.nullable(),
@@ -35,8 +32,8 @@ export const CancelInputSchema = z.object({
   holderId: Id,
   intent: z.number().int().min(1),
   /**
-   * "failed" for a start the user did not end: the window could not join the call. A session the Talk already
-   * became then ends as "the connection was lost"; without it, as "ended by you".
+   * "failed" for a start the user did not end: the window could not open its sound connection. A session the
+   * Talk already became then ends as "the connection was lost"; without it, as "ended by you".
    */
   reason: z.literal("failed").optional(),
 });
@@ -47,16 +44,21 @@ export const IntentInputSchema = z.object({
   /** The control's number in its window. The server applies only the newest (P-9). */
   seq: z.number().int().min(1),
   /**
-   * The user's End, Mute or Unmute, or "lost": the window's connection to the call failed and it let the session
-   * go. That one is no control, so its number decides nothing, and the session ends as "the connection was lost".
+   * The user's End, Mute or Unmute, or what happened to the window. "lost": its sound connection failed and it
+   * let the session go, which ends as "the connection was lost". "away": a phone's page left the screen, where
+   * its microphone and sound stop, and the session ends as "the app stopped answering" (until pausing is built).
+   * Those two are no controls, so their numbers decide nothing.
    */
-  action: z.enum(["end", "mute", "unmute", "lost"]),
+  action: z.enum(["end", "mute", "unmute", "lost", "away"]),
 });
 export type IntentInput = z.infer<typeof IntentInputSchema>;
 
 export const rpcContract = defineRpcContract({
-  /** Talk: the window's offer goes in, the voice service's answer comes back. A start that fails is refused with a sentence to show. */
-  "session.start": { input: StartInputSchema, output: z.object({ sessionId: z.string(), answerSdp: z.string() }) },
+  /**
+   * Talk. Answered once the voice service has taken the session: with its id and the ticket the window opens
+   * the sound connection with (shared/sound.ts), which is good once. A start that fails is refused with a sentence to show.
+   */
+  "session.start": { input: StartInputSchema, output: z.object({ sessionId: z.string(), ticket: z.string() }) },
   /**
    * End for a Talk that has not been answered yet, or whose answer the window no longer waits for: the Talk is
    * given up, its `session.start` is refused, and a session it already became is ended: as "ended by you", or
@@ -64,7 +66,7 @@ export const rpcContract = defineRpcContract({
    * the same.
    */
   "session.cancel": { input: CancelInputSchema, output: z.object({ ok: z.literal(true) }) },
-  /** End, Mute or Unmute, or the word that the window lost the call. The window has already acted on its own microphone and sound. */
+  /** End, Mute or Unmute, or the word that the window lost its sound connection or left the screen. The window has already acted on its own microphone and sound. */
   "session.intent": { input: IntentInputSchema, output: z.object({ ok: z.literal(true) }) },
   /**
    * The holding window shows it is still there; `live` is false once the session is not. `muted` is the
