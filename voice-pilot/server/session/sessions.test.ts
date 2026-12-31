@@ -1,14 +1,16 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { StartInput } from "../../shared/contract";
 import { cardTitle, type Signal } from "../../shared/protocol";
 import { type Played, soundQuery } from "../../shared/sound";
 import { ALIVE_TIMEOUT_MS } from "../core/step";
+import type { ServiceEvent } from "../core/types";
 import { MIGRATIONS, logStore, type LogStore } from "../log/store";
 import { ConnectionError, callBearer } from "../service/credentials";
 import { type SessionConfig, sessionConfig } from "../settings";
 import { FakeBbReads, FakeClock, FakeRealtime, type FakeVoice, FakeWindow, settle } from "../testing/fakes";
+import { Runner } from "./runner";
 import { BEARER_WAIT_MS, MICROPHONE_ALIVE_MS, SERVICE_WAIT_MS, SETTINGS_WAIT_MS, SOUND_WAIT_MS, Sessions, type SessionsDeps, type SoundHandlers, StartEnded, WINDOW_WORD_MS } from "./sessions";
 
 let clock: FakeClock;
@@ -76,6 +78,10 @@ beforeEach(() => {
   sessions = make();
 });
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 /** What the windows were shown, as the card would title it, oldest first. */
 function shown(): string[] {
   return published.flatMap((signal) => (signal.kind === "view" ? [`${signal.view.sessionId}: ${cardTitle(signal.view)}`] : []));
@@ -115,9 +121,9 @@ function microphone(fill: number): Uint8Array {
   return new Uint8Array(960).fill(fill);
 }
 
-/** `ms` of a reply's sound, as the service sends it. */
-function sound(voice: FakeVoice, responseId: string, ms: number): void {
-  voice.emit({ type: "response.output_audio.delta", response_id: responseId, item_id: `item_of_${responseId}`, delta: Buffer.alloc(ms * 48, 1).toString("base64") });
+/** `ms` of a reply's sound, as the service sends it, every byte `fill`. */
+function sound(voice: FakeVoice, responseId: string, ms: number, fill = 1): void {
+  voice.emit({ type: "response.output_audio.delta", response_id: responseId, item_id: `item_of_${responseId}`, delta: Buffer.alloc(ms * 48, fill).toString("base64") });
 }
 
 /** The window says how much of a reply it has played, and what it is doing with it. */
@@ -853,6 +859,55 @@ describe("a Talk waits for the voice service, and not for ever", () => {
     realtime.last.open();
     realtime.last.emit({ type: "session.updated", session: {} });
     await expect(outcome).resolves.toEqual({ sessionId: "s1", ticket: "ticket-1" });
+  });
+
+  it("what the service sends behind its acceptance, in the same moment, is the session's: nothing is dropped, and the order is kept", async () => {
+    realtime.takes = "open";
+    const { outcome } = talk();
+    await settle();
+    const voice = realtime.last;
+    const pushed = vi.spyOn(Runner.prototype, "push");
+    // One read of the service's socket can hold several events: no promise settles between them.
+    voice.accept();
+    voice.emit({ type: "rate_limits.updated", rate_limits: [] });
+    sound(voice, "resp_1", 40, 1);
+    voice.emit({ type: "input_audio_buffer.speech_started", item_id: "item_1" });
+    sound(voice, "resp_1", 40, 2);
+    voice.emit({ type: "response.output_audio.done", response_id: "resp_1" });
+    // The core was handed every event that is its own, in the order they came.
+    expect(pushed.mock.calls.map(([happening]) => (happening.type === "service" ? happening.event.type : happening.type))).toEqual(["rate_limits.updated", "input_audio_buffer.speech_started"]);
+    // The sound is the relay's, which keeps it for the window: it goes down, in order, once the window is there.
+    const started = await outcome;
+    const { window } = joins(started.sessionId, started.ticket);
+    expect(window.frames().map((frame) => [frame.reply, frame.ms, frame.sound[0]])).toEqual([
+      [1, 40, 1],
+      [1, 40, 2],
+    ]);
+    expect(window.told()).toEqual([{ t: "ready" }, { t: "end", reply: 1 }]);
+  });
+
+  it("an acceptance that still arrives after the Talk was given up makes no session of it", async () => {
+    // A port that, against its word, goes on reporting after it was closed.
+    let late: (event: ServiceEvent) => void = () => undefined;
+    sessions = make({
+      realtime: {
+        open: (a) => {
+          late = a.onEvent;
+          queueMicrotask(a.onOpen);
+          return { send: () => undefined, close: () => undefined };
+        },
+      },
+    });
+    const { outcome } = talk();
+    await settle();
+    sessions.cancel({ holderId: "w1", intent: 1 });
+    expect(await failure(outcome)).toBeInstanceOf(StartEnded);
+    late({ type: "session.updated", session: {} });
+    await settle();
+    expect(sessions.view()).toBeNull();
+    expect(log.sessions()).toEqual([]);
+    expect(published).toEqual([]);
+    expect(clock.waiting).toBe(0);
   });
 
   it("End during the wait gives the Talk up: its connection is closed, and nothing failed", async () => {

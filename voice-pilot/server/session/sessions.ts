@@ -105,9 +105,9 @@ function viewOf(state: State): SessionView {
 }
 
 /** A promise settled from outside. A rejection that nobody waits for yet is read when its turn comes. */
-function deferred(): { promise: Promise<void>; resolve(): void; reject(error: Error): void } {
+function deferred(): { promise: Promise<void>; resolve(): void; reject(error: unknown): void } {
   let resolve: () => void = () => undefined;
-  let reject: (error: Error) => void = () => undefined;
+  let reject: (error: unknown) => void = () => undefined;
   const promise = new Promise<void>((yes, no) => {
     resolve = yes;
     reject = no;
@@ -257,7 +257,6 @@ class Session implements Shell {
   private async connect(bearer: string): Promise<void> {
     const opened = deferred();
     const settled = deferred();
-    let answer: ServiceEvent | null = null;
     const service = this.deps.realtime.open({
       model: this.config.model,
       bearer,
@@ -266,13 +265,16 @@ class Session implements Shell {
         // A reply's sound is the relay's, and megabytes of it: the core is told what was played of it instead.
         if (this.accepted) {
           if (!this.relay.fromService(event)) this.push({ type: "service", event });
-          return;
-        }
-        // Until the service has accepted the settings, only its answer to them is read.
-        if (event.type === "session.updated") {
-          answer ??= event;
-          settled.resolve();
         } else if (event.type === "error") settled.reject(refusedSession(event, bearer));
+        // Until the service has accepted the settings, only its answer to them is read.
+        else if (event.type === "session.updated" && !this.over) {
+          try {
+            this.accept(event);
+            settled.resolve();
+          } catch (error) {
+            settled.reject(error);
+          }
+        }
       },
       onClose: (code) => {
         if (this.accepted) return this.lost("The voice service closed the session's connection", `Code ${code}.`);
@@ -285,11 +287,18 @@ class Session implements Shell {
     await this.first(SERVICE_WAIT_MS, () => silent(`Its connection had not opened after ${SERVICE_WAIT_MS / 1000} seconds.`), () => opened.promise);
     service.send(sessionUpdate(this.config, standingInstructions(this.config.style), serviceTools(TOOLS)));
     await this.first(SETTINGS_WAIT_MS, () => silent(`It had not accepted the session's settings after ${SETTINGS_WAIT_MS / 1000} seconds.`), () => settled.promise);
-    // The Talk became a session: from here on it has a log, the windows are shown it, and its ticket is good.
+  }
+
+  /**
+   * The service accepted the settings: the Talk became a session. From here on it has a log, the windows are
+   * shown it, and its ticket is good. This is done at the accepting event itself and not when the Talk reads the
+   * answer, a moment later: what the service sends behind that event in the same moment is the session's already.
+   */
+  private accept(answer: ServiceEvent): void {
     this.deps.log.open({ id: this.id, startedAt: this.runner.state.startedAt });
     this.accepted = true;
     // D-1: what the service says it took, in its own words: the written words' language shows that the hint was accepted.
-    const language = (answer === null ? null : writtenLanguage(answer)) ?? "a language it did not name";
+    const language = writtenLanguage(answer) ?? "a language it did not name";
     this.log({ at: this.deps.clock.now(), kind: "session", title: "The voice service took the session", text: `Model ${this.config.model}. Words are written down in ${language}.` });
     this.awaitWindow(SOUND_WAIT_MS, "The window's sound connection did not open", `It had not opened ${SOUND_WAIT_MS / 1000} seconds after the Talk was answered.`);
   }
