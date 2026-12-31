@@ -8,7 +8,7 @@ import { StartEnded } from "./session/sessions";
 const CLIENT = { experimental_caller: { kind: "client" } } as never;
 const PLUGIN = { experimental_caller: { kind: "plugin", pluginId: "another-plugin" } } as never;
 
-const START = { holderId: "w1", intent: 1, client: "desktop" as const, offerSdp: "v=0 the offer of w1", threadOnScreen: null, hostId: null };
+const START = { holderId: "w1", intent: 1, client: "desktop" as const, threadOnScreen: null, hostId: null };
 
 /** An input each method takes. */
 const SAMPLE: { [Method in keyof typeof rpcContract]: unknown } = {
@@ -21,7 +21,7 @@ const SAMPLE: { [Method in keyof typeof rpcContract]: unknown } = {
   "log.entries": { sessionId: "s1" },
 };
 
-function setup(start: () => Promise<{ sessionId: string; answerSdp: string }> = async () => ({ sessionId: "s1", answerSdp: "v=0 answer" })) {
+function setup(start: () => Promise<{ sessionId: string; ticket: string }> = async () => ({ sessionId: "s1", ticket: "ticket-1" })) {
   const asked: string[] = [];
   const view = { sessionId: "s1", holderId: "w1", phase: { kind: "connecting" as const }, startedAt: 5 };
   const handlers = rpcHandlers(
@@ -81,7 +81,9 @@ describe("the caller gate (PS-3)", () => {
 
   it("serves bb's own app and command line", async () => {
     const { asked, call, view } = setup();
-    expect(await call("session.start", CLIENT)).toEqual({ sessionId: "s1", answerSdp: "v=0 answer" });
+    // A Talk is answered with the session and the ticket for its sound connection, and nothing else.
+    expect(await call("session.start", CLIENT)).toEqual({ sessionId: "s1", ticket: "ticket-1" });
+    expect(rpcContract["session.start"].output.safeParse({ sessionId: "s1" }).success).toBe(false);
     expect(await call("session.cancel", CLIENT)).toEqual({ ok: true });
     expect(await call("session.intent", CLIENT)).toEqual({ ok: true });
     // B5: the microphone as the server has it goes back with every sign of life.
@@ -105,6 +107,13 @@ describe("the caller gate (PS-3)", () => {
     const lost = rpcContract["session.intent"].input.parse({ sessionId: "s1", seq: 3, action: "lost" });
     expect(await call("session.intent", CLIENT, lost)).toEqual({ ok: true });
     expect(asked).toEqual(["intent s1 3 lost"]);
+  });
+
+  it("hands on a phone's word that its page left the screen, as the contract takes it", async () => {
+    const { asked, call } = setup();
+    const away = rpcContract["session.intent"].input.parse({ sessionId: "s1", seq: 4, action: "away" });
+    expect(await call("session.intent", CLIENT, away)).toEqual({ ok: true });
+    expect(asked).toEqual(["intent s1 4 away"]);
   });
 });
 
@@ -152,7 +161,7 @@ describe("the contract", () => {
   it("no RPC input has a field that takes a path", () => {
     const keys = Object.entries(rpcContract).map(([method, { input }]) => [method, inputKeys(input)] as const);
     expect(Object.fromEntries(keys)).toEqual({
-      "session.start": ["holderId", "intent", "client", "offerSdp", "threadOnScreen", "hostId"],
+      "session.start": ["holderId", "intent", "client", "threadOnScreen", "hostId"],
       "session.cancel": ["holderId", "intent", "reason"],
       "session.intent": ["sessionId", "seq", "action"],
       "session.alive": ["sessionId"],
@@ -172,8 +181,6 @@ describe("the contract", () => {
       { ...START, intent: 0 },
       { ...START, intent: 1.5 },
       { ...START, client: "watch" },
-      { ...START, offerSdp: "v=0" },
-      { ...START, offerSdp: "x".repeat(20_001) },
       { ...START, hostId: undefined },
     ];
     for (const input of broken) expect(start.safeParse(input).success, JSON.stringify(input).slice(0, 80)).toBe(false);
@@ -187,7 +194,7 @@ describe("the contract", () => {
       expect(cancel.safeParse(input).success, JSON.stringify(input)).toBe(false);
     }
     const intent = rpcContract["session.intent"].input;
-    for (const action of ["end", "mute", "unmute", "lost"]) expect(intent.safeParse({ sessionId: "s1", seq: 1, action }).success, action).toBe(true);
+    for (const action of ["end", "mute", "unmute", "lost", "away"]) expect(intent.safeParse({ sessionId: "s1", seq: 1, action }).success, action).toBe(true);
     expect(intent.safeParse({ sessionId: "s1", seq: 0, action: "mute" }).success).toBe(false);
     expect(intent.safeParse({ sessionId: "s1", seq: 1, action: "pause" }).success).toBe(false);
   });

@@ -1,8 +1,8 @@
 // voice-pilot — the server entry.
 //
 // Wiring only: the settings, the session log's database, the one live session with what it reaches outside
-// through, the RPCs, and the session's end when bb unloads the plugin. What each piece does is in the folder it
-// comes from, where it is tested without bb (see AGENTS.md).
+// through, the RPCs, the sound socket and the script of the window's sound processors, and the session's end
+// when bb unloads the plugin. What each piece does is in the folder it comes from, where it is tested without bb.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
@@ -14,9 +14,10 @@ import { type Clock, type RealtimePort, systemClock } from "./server/service/por
 import { type WireDeps, realtimePort } from "./server/service/wire";
 import { Sessions } from "./server/session/sessions";
 import { SETTINGS, sessionConfig } from "./server/settings";
-import { clearUnreadableStagedEdit } from "./server/style-edits";
 import { rpcContract } from "./shared/contract";
 import { SESSION_CHANNEL } from "./shared/protocol";
+import { SOUND_ROUTE, WORKLETS_ROUTE } from "./shared/sound";
+import { WORKLETS } from "./shared/worklets";
 
 export interface PluginOptions {
   /** The voice service. Tests hand in a fake; bb gets the real one. */
@@ -24,11 +25,11 @@ export interface PluginOptions {
   clock?: Clock;
 }
 
-/** The voice service over this process's own `fetch` and `WebSocket`. */
+/** The voice service over this process's own `WebSocket`. */
 function voiceService(): RealtimePort {
   // Node's WebSocket takes request headers in an init object where a browser's takes protocols, which is how
   // the DOM types this name. wire.ts sends the bearer that way, never in the address.
-  return realtimePort({ fetch: (url, init) => fetch(url, init), WebSocket: WebSocket as unknown as WireDeps["WebSocket"] });
+  return realtimePort({ WebSocket: WebSocket as unknown as WireDeps["WebSocket"] });
 }
 
 export function createPlugin(options: PluginOptions = {}) {
@@ -38,7 +39,6 @@ export function createPlugin(options: PluginOptions = {}) {
     const db = bb.storage.database();
     bb.storage.migrate(db, MIGRATIONS);
     const log = logStore(db, (message) => bb.log.warn(message));
-    if (await clearUnreadableStagedEdit(bb.storage.kv)) bb.log.info("Cleared a staged instructions edit that an earlier version of Voice Pilot left.");
 
     const sessions = new Sessions({
       realtime: options.realtime ?? voiceService(),
@@ -57,10 +57,15 @@ export function createPlugin(options: PluginOptions = {}) {
       warn: (message) => bb.log.warn(message),
       log,
       newId: () => `vp_${crypto.randomUUID()}`,
+      newTicket: () => crypto.randomUUID(),
     });
     bb.onDispose(() => sessions.dispose());
 
     bb.rpc.register(rpcContract, rpcHandlers(sessions, log));
+    // Both routes are behind bb's own sign-in ("local", the default); the socket also wants its session's ticket.
+    bb.http.experimental_websocket(SOUND_ROUTE, (context) => sessions.sound(context.url.searchParams));
+    const script = { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" };
+    bb.http.route("GET", WORKLETS_ROUTE, () => new Response(WORKLETS, { headers: script }));
   };
 }
 
