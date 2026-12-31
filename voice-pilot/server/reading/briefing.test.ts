@@ -154,12 +154,12 @@ describe("briefing", () => {
     const handles = newHandles();
     const text = briefing(working(300), new Map(), handles, 4000);
     expect(text.length).toBeLessThanOrEqual(4000);
-    expect(text).toMatch(/left out/i);
+    expect(text).toMatch(/left out/);
     const lines = text.split("\n");
     const shown = lines.length - 2;
     expect(shown).toBeGreaterThan(50);
     expect(lines[0]).toBe("300 threads, most urgent first.");
-    expect(lines.at(-1)).toBe(`Left out to keep this short: ${300 - shown} more threads (${300 - shown} working).`);
+    expect(lines.at(-1)).toBe(`${300 - shown} more threads (${300 - shown} working) were left out to keep this short.`);
     // A thread that was left out got no handle, so the model cannot name it.
     expect(handles.threadId(`T${shown}`)).not.toBeNull();
     expect(handles.threadId(`T${shown + 1}`)).toBeNull();
@@ -176,7 +176,7 @@ describe("briefing", () => {
     const none = briefing(many, long, newHandles(), 900);
     expect(none.length).toBeLessThanOrEqual(900);
     expect(none).not.toContain("Latest reply:");
-    expect(none.split("\n").at(-1)).toBe("Left out to keep this short: the latest replies.");
+    expect(none.split("\n").at(-1)).toBe("The latest replies were left out to keep this short.");
     expect(none).toContain('T12: "Thread 12"');
   });
 
@@ -185,7 +185,15 @@ describe("briefing", () => {
     const text = briefing(mixed, new Map([["thr_w1", "Some reply."]]), newHandles(), 1500);
     expect(text.length).toBeLessThanOrEqual(1500);
     expect(text.split("\n")[1]).toContain("Pick a database");
-    expect(text.split("\n").at(-1)).toMatch(/^Left out to keep this short: the latest replies, and \d+ more threads \(\d+ working, 60 idle\)\.$/);
+    expect(text.split("\n").at(-1)).toMatch(/^The latest replies and \d+ more threads \(\d+ working, 60 idle\) were left out to keep this short\.$/);
+  });
+
+  it("C-10: says it of one thread as of many", () => {
+    const rows = [...working(3), threadRow({ id: "thr_long", title: "Notes ".repeat(13) })];
+    const full = briefing(rows, new Map(), newHandles(), 4000);
+    const text = briefing(rows, new Map(), newHandles(), full.length - 1);
+    expect(text.split("\n")).toHaveLength(5);
+    expect(text.split("\n").at(-1)).toBe("1 more thread (1 idle) was left out to keep this short.");
   });
 
   it("Review Focus 4: a fifty-thousand-character reply that gives orders is cut short and quoted", () => {

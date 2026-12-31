@@ -180,18 +180,20 @@ function entryLine(entry: Entry, handle: (id: string) => string, replies: Map<st
 }
 
 /**
- * What the briefing says it left out: the replies, and the threads it did not tell, counted by kind
- * (`untold[urgency]`). Null when it left nothing out.
+ * What the briefing says was left out: the replies, and the threads it did not tell, counted by kind
+ * (`untold[urgency]`). Null when nothing was.
  */
 function leftOut(replies: boolean, untold: number[]): string | null {
   const total = untold.reduce((sum, count) => sum + count, 0);
   const parts: string[] = [];
-  if (replies) parts.push("the latest replies");
+  if (replies) parts.push("The latest replies");
   if (total > 0) {
     const kinds = untold.flatMap((count, urgency) => (count > 0 ? [`${count} ${URGENCY_KINDS[urgency]}`] : []));
     parts.push(`${counted(total, "more thread", "more threads")} (${kinds.join(", ")})`);
   }
-  return parts.length === 0 ? null : `Left out to keep this short: ${parts.join(", and ")}.`;
+  if (parts.length === 0) return null;
+  const oneThread = !replies && total === 1;
+  return `${parts.join(" and ")} ${oneThread ? "was" : "were"} left out to keep this short.`;
 }
 
 /** A handle as long as any real one, for measuring a line before a thread is given its handle. */
