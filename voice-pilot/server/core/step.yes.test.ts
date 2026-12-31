@@ -495,8 +495,14 @@ describe("AC-CF-2: given the voice said \"The message is: Add tests. Send it to 
     expect(ran(play(waitingSend, said("a1", words, 7_000)))).toHaveLength(1);
   });
 
-  it("a yes written with the full-width question mark is a question: nothing is sent", () => {
+  it("a yes written with the full-width question mark is a question: nothing is sent, and the voice asks again", () => {
     const out = play(waitingSend, said("a1", "Yes？", 7_000));
+    expect(ran(out)).toEqual([]);
+    expect(out.state.proposal).toMatchObject({ again: true, heardAt: null });
+  });
+
+  it("a longer question is not a plain yes: nothing is sent, and it is dropped", () => {
+    const out = play(waitingSend, said("a1", "Yes, okay?", 7_000));
     expect(ran(out)).toEqual([]);
     expect(out.state.proposal).toBeNull();
   });
@@ -857,6 +863,10 @@ describe("P-3: an answer that is unclear is asked for once more, and never taken
     ["words that did not come in time", [began("a1", 7_000), committed("a1", 7_010), tick(7_010 + WORDS_TIMEOUT_MS)]],
     ["a yes written in another script", said("a1", "はい", 7_000)],
     ["a short word written in another script", said("a1", "가", 7_000)],
+    // Seen live: "No." was written down as "Ne.". A yes can come out as shortly, and nobody can tell which it was.
+    ["a yes written in another spelling", said("a1", "Ja.", 7_000)],
+    ["a no written in another spelling", said("a1", "Ne.", 7_000)],
+    ["one very short word that is no English no", said("a1", "Eh?", 7_000)],
   ])("%s: the voice asks again and reads it back again, and the sound is no request", (_, events) => {
     const out = play(waiting, events);
     expect(ran(out)).toEqual([]);
@@ -865,6 +875,17 @@ describe("P-3: an answer that is unclear is asked for once more, and never taken
     expect(sent(out, "conversation.item.delete")).toEqual([{ type: "conversation.item.delete", item_id: "a1" }]);
     expect(out.state.openRequest).toBeNull();
     expect(out.state.waitingReplies).toEqual([]);
+  });
+
+  it("a yes in another spelling is never taken: said twice, nothing is stopped, and the voice says so", () => {
+    const first = play(waiting, said("a1", "Ja.", 7_000));
+    expect(logs(first)).toEqual(["Heard: Ja.", "Asked again: The answer could not be understood."]);
+    const again = readBack(first.state, keyOf(first), "rb2", AGAIN, 7_100, 11_000);
+    const second = play(again.state, said("a2", "Ja.", 12_000));
+    expect(ran(second)).toEqual([]);
+    expect(second.state.proposal).toBeNull();
+    expect(scripts(second)).toEqual([NOTHING_DONE]);
+    expect(logs(second, "session")).toEqual(["Not confirmed: The answer could not be understood, twice."]);
   });
 
   it("after it was read back again, a plain yes confirms it, once", () => {
@@ -916,10 +937,15 @@ describe("a yes is complete", () => {
     expect(twice.state.openRequest).toBeNull();
     expect(creates(twice)).toEqual([]);
     expect(ran(play(first.state, [committed("a2", 7_800), wrote("a2", "stop it", 7_900)]))).toHaveLength(1);
-    // Words of the second that could not be written down are not a yes (P-3).
+    // Words of the second that could not be written down are not a yes (P-3): the voice asks again.
     const unwritten = play(first.state, [committed("a2", 7_800), failed("a2", 7_900)]);
     expect(ran(unwritten)).toEqual([]);
-    expect(unwritten.state.proposal).toBeNull();
+    expect(unwritten.state.proposal).toMatchObject({ again: true, heardAt: null });
+    expect(unwritten.state.openRequest).toBeNull();
+    // After a longer yes they make it no plain yes, and it is dropped.
+    const longer = play(waiting, [began("a1", 7_000), committed("a1", 7_300), began("a2", 7_400), wrote("a1", "Yes, stop it.", 7_500), committed("a2", 7_800), failed("a2", 7_900)]);
+    expect(ran(longer)).toEqual([]);
+    expect(longer.state.proposal).toBeNull();
   });
 
   it("while the user goes on talking the yes is not acted on; more words make it no plain yes, a sound leaves it one", () => {

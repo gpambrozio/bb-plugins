@@ -9,7 +9,7 @@ import { type Reply, audioCut, heardToItsEnd } from "./speech";
 import { AFTER_READING, ASK_FIRST, ECHO_TAIL_MS, activeReply, afterReadBack, apart, log, onToolDone, queued, same, silenced, verdict, wordsOf } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
 import { type Utterance, usedAsAnswer } from "./utterances";
-import { endsInYes, hasEnglishLetter, isNoise, isPlainYes, plain } from "./words";
+import { endsInYes, hasEnglishLetter, isNoise, isPlainYes, isShortWord, plain } from "./words";
 
 /** CF-3: how long after the read-back's end the yes may begin. */
 export const YES_WINDOW_MS = 30_000;
@@ -198,7 +198,8 @@ function decided(state: State, waiting: Waiting, heardAt: number, at: number): O
   const whole = [answer, ...pieces.slice(first + 1).filter((_, n) => after[n] === "user")];
   // Words that could not be written down are no part of a yes (P-3): as a question mark they make it none.
   const said = whole.map((piece) => (piece.failed || piece.text === null ? "?" : piece.text.trim())).join(" ");
-  if (!isPlainYes(said, waiting.proposal.verb)) return dropped(state, at, "The answer was not a plain yes.");
+  // One very short word that is no plain yes may be a yes or a no in another spelling: it is asked about (P-3).
+  if (!isPlainYes(said, waiting.proposal.verb)) return isShortWord(said) ? unclear(state, waiting, whole, at, UNCLEAR) : dropped(state, at, "The answer was not a plain yes.");
   const heard = `${said}${afterReadBack(answer.startedAt, heardAt)}`;
   // A plain yes that soon may be the end of the voice's own sound, written down as a yes: it is not acted on.
   if (answer.startedAt < heardAt + YES_AFTER_MS) {

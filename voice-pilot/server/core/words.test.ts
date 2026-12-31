@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { endsInYes, isNoise, isOwnEnd, isOwnWords, isPlainYes, plain } from "./words";
+import { endsInYes, isNoise, isOwnEnd, isOwnWords, isPlainYes, isShortWord, plain } from "./words";
 
 it.each(["", "  ", ".", "Hm.", "um", "Uh...", "mm-hmm", "Shh", "tsk"])("%j is noise", (t) => expect(isNoise(t)).toBe(true));
 it.each(["yes", "no", "Stop.", "um, stop the login thread", "ok"])("%j is words", (t) => expect(isNoise(t)).toBe(false));
@@ -56,6 +56,9 @@ it.each([
 ])("%j is not a plain yes", (t) => expect(isPlainYes(t, "send")).toBe(false));
 // Seen live for short English words: the service wrote them in another language or script. None is a yes.
 it.each(["ja", "sí", "si", "oui", "da", "hai", "はい", "да", "예", "jo", "yess", "yea", "k"])("%j is another spelling, and is not a yes", (t) => expect(isPlainYes(t, "send")).toBe(false));
+// Such a word may have been a yes or a no: nobody can tell, so the voice asks again (proposal.ts).
+it.each(["ja", "Ja.", "sí", "si", "oui", "da", "hai", "jo", "yea", "k", "Ne.", "ne", "non", "Yes?", "eh?"])("%j is one very short word, and no English no", (t) => expect(isShortWord(t)).toBe(true));
+it.each(["No.", "no", "Nah.", "Bye.", "nope", "nein", "yess", "maybe", "Wait.", "Stop.", "ja ja", "No no.", "", "?", "はい, ja"])("%j is not such a word", (t) => expect(isShortWord(t)).toBe(false));
 // A question is no yes, in whatever script the service wrote its mark.
 it.each(["yes?", "Yes？", "yes؟", "¿Yes", "okay ?"])("%j is a question, and is not a yes", (t) => expect(isPlainYes(t, "send")).toBe(false));
 

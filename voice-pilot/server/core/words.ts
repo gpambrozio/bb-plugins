@@ -103,6 +103,19 @@ export function isOwnEnd(heard: string, said: string): boolean {
   return run.length > 0 && from >= 0 && run.every((word, at) => all[from + at] === word);
 }
 
+/** English words of three letters or fewer that are an answer of their own, and no yes. */
+const SHORT_ENGLISH = new Set(["no", "nah", "bye"]);
+
+/**
+ * Whether a text is one very short word, an English no aside. The service writes such a word in another
+ * spelling at times, although the hint is English ("No." came out as "Ne.", "Um." as "ähm"), so of an answer
+ * like "ja" or "ne" nobody can tell whether it was a yes or a no. It is asked about, and never taken.
+ */
+export function isShortWord(text: string): boolean {
+  const words = wordsIn(text);
+  return words.length === 1 && [...words[0]].length <= 3 && !SHORT_ENGLISH.has(words[0]);
+}
+
 /** Whether a text holds a letter of the English alphabet at all: a yes written in another script holds none. */
 export function hasEnglishLetter(text: string): boolean {
   return /[a-z]/i.test(text);

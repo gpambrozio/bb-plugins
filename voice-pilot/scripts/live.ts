@@ -6,6 +6,7 @@
 //   npm run live -- --out <folder> --live --echo         # and the echo try, some twenty seconds more
 //   npm run live -- --out <folder> --live --actions      # and the actions session, some four minutes more
 //   npm run live -- --out <folder> --live --actions-only # the actions session alone, to save voice time
+//   npm run live -- --out <folder> --live --actions-only --yes-rounds 0 # without the six rounds of the yes count
 //
 // A run holds no session unless it is given --live (--call, as older notes say it): voice time is spent only
 // when it is asked for.
@@ -109,6 +110,8 @@ const { values } = parseArgs({
     "max-session-seconds": { type: "string", default: "180" },
     /** The same for the actions session, which is the longest. */
     "max-actions-seconds": { type: "string", default: "300" },
+    /** How many read-backs the actions session's yes count answers with a plain "Yes.", after its other steps. */
+    "yes-rounds": { type: "string", default: "6" },
   },
 });
 /** Which sessions this run holds. Asked here, before anything is started. */
@@ -200,12 +203,14 @@ const ACTION_WORDS = {
   yesUnpin: "Yes, unpin it.",
   um: "Um.",
   no: "No.",
+  noLonger: "No, cancel that.",
   bye: "Goodbye.",
 } as const;
 type ActionWord = keyof typeof ACTION_WORDS;
 type ActionClips = Record<ActionWord, string>;
-/** How many read-backs the yes count answers with a plain "Yes.". */
-const YES_ROUNDS = 6;
+/** How many read-backs the yes count answers with a plain "Yes.": fewer save voice time, none leaves the count to the rename's yes. */
+const YES_ROUNDS = Number(values["yes-rounds"]);
+if (!Number.isInteger(YES_ROUNDS) || YES_ROUNDS < 0) throw new Error("--yes-rounds must be a whole number, zero or more.");
 
 // --- Small things -----------------------------------------------------------------------------------------
 
@@ -1447,10 +1452,12 @@ async function actionsSession(stage: Stage, clips: ActionClips, threadId: string
               const { step, waiting } = await readBackFor(t, "mark read, answered with a no", "unread", readBack.markRead(titleOf(thread()), PROJECT));
               if (!waiting) return;
               const before = thread();
-              const given = await answer(t, step, "no");
+              const short = await answer(t, step, "no");
+              // Written down in another spelling ("Ne."), a no is one very short word nobody can tell from a yes: the voice asks again.
+              const given = short.outcome === "asked again" ? await answer(t, step, "noLonger") : short;
               const after = thread();
               check({
-                what: `"${ACTION_WORDS.no}" for an answer: not confirmed, and the thread is as it was`,
+                what: `"${ACTION_WORDS.no}" for an answer, said at more length if the voice asks again: not confirmed, and the thread is as it was`,
                 ok: given.outcome === "not confirmed" && JSON.stringify(after) === JSON.stringify(before),
                 seen: `${answersTold(step)}; the thread was ${JSON.stringify(before)} right before the answer and is ${JSON.stringify(after)} now`,
               });
