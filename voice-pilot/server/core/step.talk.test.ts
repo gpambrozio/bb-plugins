@@ -603,14 +603,129 @@ describe("tools", () => {
     expect(creates(second)).toHaveLength(1);
   });
 
-  it("a tool called by a reply nobody asked for is not run, and the log says so", () => {
+  it("a tool that answers before the reply's next call is reported still gets one follow-up, after both answered", () => {
+    const fast = play(asked.state, [
+      created(askedKey, "r1"),
+      call,
+      { type: "tool.done", at: 20, callId: "c1", output: "{}", control: null },
+      svc("response.function_call_arguments.done", { response_id: "r1", call_id: "c2", name: "waiting", arguments: "{}" }),
+      done("r1"),
+    ]);
+    expect(sent(fast, "conversation.item.create")).toHaveLength(1);
+    // The reply that called is over, and the follow-up still waits: the second tool has not answered.
+    expect(fast.state.speech.activeKey).toBeNull();
+    expect(creates(fast)).toHaveLength(0);
+    const both = play(fast.state, [{ type: "tool.done", at: 21, callId: "c2", output: "{}", control: null }]);
+    expect(both.effects.map((effect) => (effect.type === "service.send" ? effect.event.type : effect.type))).toEqual([
+      "conversation.item.create",
+      "response.create",
+    ]);
+    expect(both.state.speech.byKey[keyOf(both)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+    expect(both.state.waitingReplies).toEqual([]);
+  });
+
+  it("a follow-up held by a tool still running does not hold back the reply to the user's next request", () => {
+    const first = play(called.state, [
+      svc("response.function_call_arguments.done", { response_id: "r1", call_id: "c2", name: "waiting", arguments: "{}" }),
+      { type: "tool.done", at: 20, callId: "c1", output: "{}", control: null },
+    ]);
+    expect(first.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["after-tool"]);
+    const next = play(first.state, said("i2", "And the tests?"));
+    expect(next.state.speech.byKey[keyOf(next)]).toMatchObject({ purpose: "request", requestId: 2 });
+    expect(next.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["after-tool"]);
+  });
+
+  it("a tool called by a reply nobody asked for is not run: it is answered with a sentence, and the log says so", () => {
     const out = play(greeting.state, [
       created(keyOf(greeting), "r0"),
       svc("response.function_call_arguments.done", { response_id: "r0", call_id: "c9", name: "briefing", arguments: "{}" }),
     ]);
     expect(ran(out)).toEqual([]);
     expect(out.state.toolCalls).toEqual({});
-    expect(logged(out, "error")).toEqual([{ type: "log", kind: "error", title: "A tool was called outside a request and was not run", text: "briefing" }]);
+    expect(logged(out, "error")).toEqual([
+      { type: "log", kind: "error", title: "A tool was called outside a request and was not run", text: "briefing" },
+    ]);
+    // The call is answered all the same, so it does not stay open in the service's conversation.
+    const outputs = sent(out, "conversation.item.create") as Array<{ item: { type: string; call_id: string; output: string } }>;
+    expect(outputs.map((output) => [output.item.type, output.item.call_id])).toEqual([["function_call_output", "c9"]]);
+    expect(JSON.parse(outputs[0].item.output)).toEqual({ error: expect.stringMatching(/has not asked.*Nothing was looked up/) });
+    expect(out.state.waitingReplies).toEqual([{ key: expect.any(String), purpose: "after-tool", requestId: null }]);
+
+    // One reply says so once the greeting is over, and it is speech only: it cannot call a tool again (P-6).
+    const after = play(out.state, [done("r0")]);
+    const followUp = creates(after)[0];
+    expect(followUp.response).toEqual({ metadata: { vp: followUp.event_id }, tool_choice: "none" });
+    expect(after.state.speech.byKey[followUp.event_id]).toMatchObject({ purpose: "after-tool", requestId: null });
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ["no name", { arguments: "{}" }, "name"],
+    ["arguments that are not text", { name: "read_reply", arguments: { thread: "T1" } }, "arguments as text"],
+    ["no arguments", { name: "briefing" }, "arguments as text"],
+  ])("a tool call with %s is not run: it is answered with a sentence, logged, and followed up", (_, fields, missing) => {
+    const made = play(asked.state, [created(askedKey, "r1")]).state;
+    const out = play(made, [svc("response.function_call_arguments.done", { response_id: "r1", call_id: "c1", ...fields })]);
+    expect(ran(out)).toEqual([]);
+    expect(out.state.toolCalls).toEqual({});
+    expect(logged(out, "error")).toEqual([
+      {
+        type: "log",
+        kind: "error",
+        title: "The voice service sent an event that could not be read",
+        text: `response.function_call_arguments.done without ${missing}`,
+      },
+    ]);
+    const outputs = sent(out, "conversation.item.create") as Array<{ item: { type: string; call_id: string; output: string } }>;
+    expect(outputs.map((output) => [output.item.type, output.item.call_id])).toEqual([["function_call_output", "c1"]]);
+    expect(JSON.parse(outputs[0].item.output)).toEqual({ error: expect.stringMatching(/could not be read.*Nothing was looked up/) });
+
+    // The follow-up belongs to the user's request, so it keeps the tools: the model may call again, properly.
+    const after = play(out.state, [done("r1")]);
+    const followUp = creates(after)[0];
+    expect(followUp.response).toEqual({ metadata: { vp: followUp.event_id } });
+    expect(after.state.speech.byKey[followUp.event_id]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+  });
+
+  it("a tool the list does not hold is passed on like any other: whoever runs the tools refuses it with a sentence", () => {
+    const out = play(asked.state, [
+      created(askedKey, "r1"),
+      svc("response.function_call_arguments.done", { response_id: "r1", call_id: "c1", name: "archive_all", arguments: "{}" }),
+      done("r1"),
+      { type: "tool.done", at: 20, callId: "c1", output: '{"error":"There is no such tool."}', control: null },
+    ]);
+    expect(ran(out)).toEqual([{ type: "tool.run", callId: "c1", name: "archive_all", args: "{}", requestId: 1 }]);
+    expect(sent(out, "conversation.item.create")).toEqual([
+      { type: "conversation.item.create", item: { type: "function_call_output", call_id: "c1", output: '{"error":"There is no such tool."}' } },
+    ]);
+    expect(out.state.speech.byKey[keyOf(out)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+  });
+
+  it.each<[string, string[]]>([
+    ["goodbye answers first", ["c1", "c2"]],
+    ["the lookup answers first", ["c2", "c1"]],
+  ])("SE-5: goodbye in one reply with a lookup ends the session only after the follow-up was said (%s)", (_, order) => {
+    const both = play(asked.state, [
+      created(askedKey, "r1"),
+      svc("response.function_call_arguments.done", { response_id: "r1", call_id: "c1", name: "end_session", arguments: "{}" }),
+      svc("response.function_call_arguments.done", { response_id: "r1", call_id: "c2", name: "briefing", arguments: "{}" }),
+      done("r1"),
+    ]);
+    const answer = (callId: string): Event => ({ type: "tool.done", at: 20, callId, output: "{}", control: callId === "c1" ? "end" : null });
+    // One tool has answered and the other still runs: nothing is said yet, and nothing ends.
+    const first = play(both.state, [answer(order[0])]);
+    expect(first.state.phase.kind).toBe("live");
+    expect(creates(first)).toHaveLength(0);
+    expect(first.effects.some((effect) => effect.type === "call.hangup")).toBe(false);
+
+    const second = play(first.state, [answer(order[1])]);
+    expect(second.state.phase.kind).toBe("live");
+    const [made, sounding, words, reported, played] = spoken(keyOf(second), "r2", "Two threads are working. Goodbye.");
+    const speaking = play(second.state, [made, sounding, words, reported]);
+    expect(speaking.state.phase.kind).toBe("live");
+    expect(play(speaking.state, [played]).state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
+    // A follow-up the service makes no sound for ends the session when it is done.
+    expect(play(second.state, [made]).state.phase.kind).toBe("live");
+    expect(play(second.state, [made, reported]).state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
   });
 
   it("SE-5: goodbye ends the session as ended by voice after the last words played", () => {
@@ -852,7 +967,6 @@ describe("what the service sends that the core cannot use", () => {
     ["response.done", {}, "response.id"],
     ["response.output_audio_transcript.done", { response_id: "r1" }, "transcript"],
     ["response.function_call_arguments.done", { name: "briefing" }, "call_id"],
-    ["response.function_call_arguments.done", { call_id: "c1" }, "name"],
   ])("%s without what it must carry is logged as an error and changes nothing", (type, fields, missing) => {
     const out = step(asked.state, svc(type, fields));
     expect(out.state).toBe(asked.state);

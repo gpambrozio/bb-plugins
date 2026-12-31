@@ -43,9 +43,14 @@ function fields(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 }
 
+/** What the log keeps of an event of the service's that lacks what it must carry. */
+function unread(event: ServiceEvent, missing: string): Effect {
+  return log("error", "The voice service sent an event that could not be read", `${event.type} without ${missing}`);
+}
+
 /** The service is another program: an event that lacks what it must carry is logged and changes nothing. */
 function unreadable(state: State, event: ServiceEvent, missing: string): Out {
-  return { state, effects: [log("error", "The voice service sent an event that could not be read", `${event.type} without ${missing}`)] };
+  return { state, effects: [unread(event, missing)] };
 }
 
 /** The session with its speech ledger as it now is; the same session when the ledger did not change. */
@@ -102,9 +107,10 @@ function requestReady(state: State): boolean {
 function replyRequest(state: State, reply: WaitingReply): Record<string, unknown> {
   const metadata = { vp: reply.key };
   if (reply.purpose === "script") throw new Error(`The reply "${reply.key}" is to say a script, and this session core has none to give it.`);
+  // P-6: a reply nobody asked for is speech only: the greeting, and what follows a tool called outside a request.
+  if (reply.purpose === "after-tool" && reply.requestId === null) return { metadata, tool_choice: "none" };
   if (reply.purpose !== "greeting") return { metadata };
   if (state.greetingInstructions === null) throw new Error(`The greeting "${reply.key}" has no instructions: its facts never arrived.`);
-  // P-6: a reply nobody asked for is speech only, so the greeting has no tools.
   return { metadata, tool_choice: "none", instructions: state.greetingInstructions };
 }
 
@@ -117,6 +123,9 @@ function waits(state: State, purpose: ReplyPurpose, requestId: number | null): b
 function mayStart(state: State, reply: WaitingReply): boolean {
   // N-1: a request still open when its turn comes may have got another piece, whose words are not in yet.
   if (reply.purpose === "request" && state.openRequest?.id === reply.requestId) return requestReady(state);
+  // One reply tells what all the tools of a request answered, so it waits for the last of them.
+  const running = Object.values(state.toolCalls);
+  if (reply.purpose === "after-tool") return !running.some((call) => call.requestId === reply.requestId);
   return true;
 }
 
@@ -174,18 +183,28 @@ export function onGreetingFacts(state: State, facts: string | null): Out {
   return same(queued({ ...state, greetingInstructions: greetingInstructions(facts, state.style) }, "greeting", null));
 }
 
+/** A tool's answer, or what a call that was not run is told, as it goes into the service's conversation. */
+function toolOutput(callId: string, output: string): Effect {
+  return send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output } });
+}
+
+/** The reply that tells what a request's tools answered joins those waiting, unless one already waits for it. */
+function followedUp(state: State, requestId: number | null): State {
+  return waits(state, "after-tool", requestId) ? state : queued(state, "after-tool", requestId);
+}
+
 /**
- * A tool answered. Its output goes into the service's conversation, and once every tool the reply called has
- * answered, one more reply is asked for, to tell the user. Mute and end are the session's to do (run.ts only
- * names them): a mute by voice also tells the window, which holds the microphone (M-1).
+ * A tool answered. Its output goes into the service's conversation, and one more reply is asked for, to tell
+ * the user: one for the request, however many tools it called, and only once the last of them has answered
+ * (mayStart). Mute and end are the session's to do (run.ts only names them): a mute by voice also tells the
+ * window, which holds the microphone (M-1).
  */
 export function onToolDone(state: State, done: Extract<Event, { type: "tool.done" }>): Out {
   if (!Object.hasOwn(state.toolCalls, done.callId)) return same(state);
   const { [done.callId]: call, ...toolCalls } = state.toolCalls;
-  const output = send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: done.callId, output: done.output } });
-  const others = Object.values(toolCalls).some((other) => other.requestId === call.requestId);
-  const next = others ? { ...state, toolCalls } : queued({ ...state, toolCalls }, "after-tool", call.requestId);
-  // SE-5: the session ends once the voice has said its last words (settled in step.ts).
+  const output = toolOutput(done.callId, done.output);
+  const next = followedUp({ ...state, toolCalls }, call.requestId);
+  // SE-5: the session ends once the voice has said its last words, in the reply now waiting (settled in step.ts).
   if (done.control === "end") return { state: { ...next, endingByVoice: true }, effects: [output] };
   if (done.control === "mute" && next.phase.kind === "live" && !next.phase.muted) {
     const mute: Effect = { type: "window.signal", signal: { kind: "mute", sessionId: next.sessionId, muted: true } };
@@ -218,18 +237,37 @@ function onWords(state: State, itemId: string, words: string): Out {
   return { state: { ...state, utterances, openRequest }, effects: [send({ type: "conversation.item.delete", item_id: itemId }), ignored] };
 }
 
+/**
+ * A tool call that is not run is answered all the same, with one sentence in the shape of a tool's own refusal
+ * (tools/run.ts), and followed up: otherwise the call stays open in the service's conversation and the user
+ * hears nothing. `entry` is what the log keeps of it.
+ */
+function notRun(state: State, callId: string, requestId: number | null, sentence: string, entry: Effect): Out {
+  const output = toolOutput(callId, JSON.stringify({ error: `${sentence} Nothing was looked up.` }));
+  return { state: followedUp(state, requestId), effects: [entry, output] };
+}
+
 function onToolCall(state: State, event: ServiceEvent): Out {
   const callId = text(event.call_id);
-  const name = text(event.name);
+  // Without its id a call cannot even be answered.
   if (callId === null) return unreadable(state, event, "call_id");
-  if (name === null) return unreadable(state, event, "name");
   // A call runs once, however often the service reports it.
   if (Object.hasOwn(state.toolCalls, callId)) return same(state);
-  // P-1, P-6: only a reply to something the user said may use a tool.
   const requestId = replyOf(state, text(event.response_id))?.requestId ?? null;
-  if (requestId === null) return { state, effects: [log("error", "A tool was called outside a request and was not run", name)] };
-  const run: Effect = { type: "tool.run", callId, name, args: text(event.arguments) ?? "", requestId };
-  return { state: { ...state, toolCalls: { ...state.toolCalls, [callId]: { name, requestId } } }, effects: [log("lookup", "Looked up", name), run] };
+  const name = text(event.name);
+  const args = text(event.arguments);
+  const garbled = "That tool call could not be read.";
+  if (name === null) return notRun(state, callId, requestId, garbled, unread(event, "name"));
+  if (args === null) return notRun(state, callId, requestId, garbled, unread(event, "arguments as text"));
+  // P-1, P-6: only a reply to something the user said may use a tool.
+  if (requestId === null) {
+    const outside = log("error", "A tool was called outside a request and was not run", name);
+    const notAsked = "No tool can be used in this reply: the user has not asked for anything.";
+    return notRun(state, callId, null, notAsked, outside);
+  }
+  const run: Effect = { type: "tool.run", callId, name, args, requestId };
+  const toolCalls = { ...state.toolCalls, [callId]: { name, requestId } };
+  return { state: { ...state, toolCalls }, effects: [log("lookup", "Looked up", name), run] };
 }
 
 function onReplyDone(state: State, event: ServiceEvent, at: number): Out {
