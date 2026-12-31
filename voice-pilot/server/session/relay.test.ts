@@ -6,6 +6,8 @@ import { DOWN_FRAME_MS, LEAD_MS, Relay, TRUST_MS } from "./relay";
 
 /** 16-bit samples at 24 kHz: this many bytes are one millisecond. */
 const BYTES_PER_MS = 48;
+/** What goes out before the window has played anything: the whole frames that fit in the lead. */
+const AT_ONCE_MS = Math.floor(LEAD_MS / DOWN_FRAME_MS) * DOWN_FRAME_MS;
 
 let clock: FakeClock;
 let window: FakeWindow;
@@ -339,25 +341,25 @@ describe("a reply's sound, downward", () => {
 
 describe("pacing: the window's reports are the only acknowledgement", () => {
   it("sends no more than the lead at once", () => {
-    expect([LEAD_MS, DOWN_FRAME_MS, TRUST_MS]).toEqual([200, 40, 300]);
+    expect([LEAD_MS, DOWN_FRAME_MS, TRUST_MS, AT_ONCE_MS]).toEqual([500, 40, 300, 480]);
     relay.attach(window);
     delta("resp_1", 5_000);
-    expect(window.soundMs(1)).toBe(LEAD_MS);
+    expect(window.soundMs(1)).toBe(AT_ONCE_MS);
   });
 
   it("before any report, sends on as time passes, and stops at the lead and three tenths of a second", async () => {
     relay.attach(window);
     delta("resp_1", 5_000);
     await clock.advance(100);
-    expect(window.soundMs(1)).toBe(280);
+    expect(window.soundMs(1)).toBe(600);
     await clock.advance(200);
-    // Twelve whole frames fit in the lead and the three tenths of a second.
-    expect(window.soundMs(1)).toBe(480);
+    // Twenty whole frames are the lead and the three tenths of a second.
+    expect(window.soundMs(1)).toBe(800);
     expect(window.soundMs(1)).toBeLessThanOrEqual(LEAD_MS + TRUST_MS);
     // A window that never reports gets no more, however long it lasts, and no timer runs for it.
     expect(clock.waiting).toBe(0);
     await clock.advance(10_000);
-    expect(window.soundMs(1)).toBe(480);
+    expect(window.soundMs(1)).toBe(800);
     expect(clock.waiting).toBe(0);
   });
 
@@ -366,8 +368,8 @@ describe("pacing: the window's reports are the only acknowledgement", () => {
     delta("resp_1", 5_000);
     const reported = await plays(1, 2_000);
     expect(reported).toBe(2_000);
-    // The lead beyond what the window said it played, and no more.
-    expect(window.soundMs(1)).toBe(reported + LEAD_MS);
+    // The lead beyond what the window said it played, in whole frames, and no more.
+    expect(window.soundMs(1)).toBe(reported + AT_ONCE_MS);
     // The reports stop: what goes out after the last one is bounded.
     await clock.advance(10_000);
     expect(window.soundMs(1)).toBeGreaterThan(reported + LEAD_MS);
@@ -375,7 +377,7 @@ describe("pacing: the window's reports are the only acknowledgement", () => {
     expect(clock.waiting).toBe(0);
     // And they come back: so does the sound.
     played(1, 2_400, "playing");
-    expect(window.soundMs(1)).toBe(2_400 + LEAD_MS);
+    expect(window.soundMs(1)).toBe(2_400 + AT_ONCE_MS);
   });
 
   it("never takes a window to have played more than it was sent", async () => {
@@ -398,7 +400,9 @@ describe("pacing: the window's reports are the only acknowledgement", () => {
     delta("resp_1", 130);
     expect(window.soundMs(1)).toBe(160);
     expect(clock.waiting).toBe(0);
-    delta("resp_1", 200);
+    // More than the lead: the rest waits for the window to play on.
+    delta("resp_1", 400);
+    expect(window.soundMs(1)).toBe(AT_ONCE_MS);
     expect(clock.waiting).toBe(1);
   });
 });
@@ -468,13 +472,13 @@ describe("what the window played", () => {
 
   it("never counts more as played than was sent", () => {
     relay.attach(window);
-    delta("resp_1", 1_000);
+    delta("resp_1", 5_000);
     played(1, 60_000, "playing");
     relay.cut("resp_1");
     played(1, 60_000, "cut");
-    // 200 ms went out at once, and the lead beyond the 200 the window was taken at its word for.
-    expect(told.at(-1)).toBe("cut resp_1 at 400 ms, item item_of_resp_1");
-    expect(window.soundMs(1)).toBe(400);
+    // 480 ms went out at once, and the lead beyond the 480 the window was taken at its word for.
+    expect(told.at(-1)).toBe("cut resp_1 at 960 ms, item item_of_resp_1");
+    expect(window.soundMs(1)).toBe(960);
   });
 });
 
@@ -515,7 +519,7 @@ describe("hold and resume", () => {
     expect(window.frames()).toEqual([]);
     relay.resume("resp_1");
     expect(window.told().at(-1)).toEqual({ t: "resume", reply: 1 });
-    expect(window.soundMs(1)).toBe(LEAD_MS);
+    expect(window.soundMs(1)).toBe(AT_ONCE_MS);
   });
 
   it("a hold that is resumed before any sound arrived holds nothing back", () => {
@@ -523,7 +527,7 @@ describe("hold and resume", () => {
     relay.hold("resp_1");
     relay.resume("resp_1");
     delta("resp_1", 1_000);
-    expect(window.soundMs(1)).toBe(LEAD_MS);
+    expect(window.soundMs(1)).toBe(AT_ONCE_MS);
   });
 
   it("a second hold, or a resume of a reply that is not held, tells the window nothing", () => {

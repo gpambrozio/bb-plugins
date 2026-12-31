@@ -9,8 +9,12 @@ import type { Clock } from "../service/ports";
 
 /** Sound goes to the window in frames of this length. */
 export const DOWN_FRAME_MS = 40;
-/** The window is never sent more than this much beyond what it can have played. */
-export const LEAD_MS = 200;
+/**
+ * The window is never sent more than this much beyond what it can have played. It is counted against a report
+ * that is one way old, and the sound takes one way back, so the window holds the lead less a round trip and a
+ * frame. Round trips through bb Connect were measured at 111 to 150 ms, with 250 ms at times.
+ */
+export const LEAD_MS = 500;
 /** How far past its last report a window is taken to have played on. One that stops reporting gets the lead beyond this, and no more. */
 export const TRUST_MS = 300;
 /** How often sound that waits for the window to play on is tried again. */
