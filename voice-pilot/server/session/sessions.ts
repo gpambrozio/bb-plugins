@@ -402,8 +402,9 @@ class Session implements Shell {
   }
 
   /**
-   * What would put the action back is kept for "undo that" (ACT-6), from whichever outcome bb gave last: none
-   * after an action that cannot be put back or was not done, and still kept when the answer came too late to be said.
+   * Carries the action out through the port. What would put it back is kept for "undo that" (ACT-6), from
+   * whichever outcome bb gave last: none after an action that cannot be put back or was not done, and kept also
+   * when the answer came too late for the voice to say it.
    */
   async act(proposal: Proposal): Promise<ActionOutcome> {
     const outcome = await this.deps.act(proposal);
@@ -573,7 +574,7 @@ export class Sessions {
     // Once the plugin has stopped, bb has closed its database.
     if (this.stopped) return null;
     try {
-      return this.deps.log.sessions().find((kept) => kept.id === sessionId)?.reason ?? null;
+      return this.deps.log.sessions().find((logged) => logged.id === sessionId)?.reason ?? null;
     } catch (error) {
       // The window is still told that the session is not live, which is what it must not miss.
       this.report(`Why a session ended could not be read from the session log: ${messageOf(error)}`);
