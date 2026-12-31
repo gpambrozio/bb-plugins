@@ -1,5 +1,5 @@
-// What the voice is told about bb comes through this port: the visible threads, a thread's latest reply
-// and bb's own search. It only reads. `sdkReads` is bb itself; tests use `FakeBbReads`.
+// What the voice is told about bb comes through this port: the visible threads, a thread's latest reply,
+// bb's own search and the projects. It only reads. `sdkReads` is bb itself; tests use `FakeBbReads`.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 export interface ThreadRow {
@@ -32,6 +32,8 @@ export interface BbReads {
   latestReply(threadId: string): Promise<{ text: string; at: number } | null>;
   /** The ids of the threads bb's search finds for these words, best first. */
   search(query: string): Promise<string[]>;
+  /** The projects a thread can be started in, without the personal one. A name is untrusted text. */
+  projects(): Promise<{ id: string; name: string }[]>;
 }
 
 type Sdk = BbPluginApi["sdk"];
@@ -144,6 +146,11 @@ export function sdkReads(bb: BbPluginApi): BbReads {
       if (words.replace(/\s/g, "").length < 2) return [];
       const found = await sdk.threads.search({ query: words, limitPerGroup: SEARCH_LIMIT });
       return found.active.results.map((result) => result.thread.id);
+    },
+
+    async projects() {
+      const listed = await sdk.projects.list();
+      return listed.filter((project) => project.kind !== "personal").map((project) => ({ id: project.id, name: project.name }));
     },
   };
 }

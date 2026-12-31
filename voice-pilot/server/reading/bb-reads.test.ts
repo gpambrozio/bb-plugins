@@ -211,6 +211,37 @@ describe("sdkReads: latestReply", () => {
   });
 });
 
+describe("sdkReads: projects", () => {
+  it("gives every project a thread can be started in by its name, and leaves the personal one out", async () => {
+    const { reads, calls } = load({
+      projects: {
+        list: () => [
+          { id: "proj_web", name: "web", kind: "standard" },
+          { id: "proj_personal", name: "Personal", kind: "personal" },
+          { id: "proj_api", name: "api", kind: "standard" },
+        ],
+      },
+    });
+    expect(await reads.projects()).toEqual([
+      { id: "proj_web", name: "web" },
+      { id: "proj_api", name: "api" },
+    ]);
+    // bb is not asked for the personal project; the filter holds even if it hands one over.
+    expect(calls("projects.list")).toEqual([[]]);
+  });
+
+  it("throws when bb cannot be read", async () => {
+    const { reads } = load({
+      projects: {
+        list: () => {
+          throw new Error("HTTP 503: bb is restarting");
+        },
+      },
+    });
+    await expect(reads.projects()).rejects.toThrow("HTTP 503: bb is restarting");
+  });
+});
+
 describe("sdkReads: search", () => {
   it("gives the ids of the threads bb's search found among those not archived, best first", async () => {
     const { reads, calls } = load({

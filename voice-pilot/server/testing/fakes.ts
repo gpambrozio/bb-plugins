@@ -27,7 +27,7 @@ export function threadRow(fields: Partial<ThreadRow> & Pick<ThreadRow, "id">): T
 /** bb as a test sets it up: the visible threads, their latest replies and what a search finds. */
 export class FakeBbReads implements BbReads {
   rows: ThreadRow[] = [];
-  /** Set to make `threads()` throw, as when bb cannot be read. */
+  /** Set to make `threads()` and `projects()` throw, as when bb cannot be read. */
   unreadable: Error | null = null;
   /** Set to make `threads()` say bb had more threads than it read. */
   incomplete = false;
@@ -35,6 +35,8 @@ export class FakeBbReads implements BbReads {
   readonly replyUnreadable = new Set<string>();
   /** Every query `search` was asked, oldest first. */
   readonly searches: string[] = [];
+  /** The projects a thread can be started in: the one every thread of `threadRow` is in, until a test sets others. */
+  projectList: { id: string; name: string }[] = [{ id: "proj_web", name: "web" }];
   private readonly replies = new Map<string, { text: string; at: number }>();
   private found: string[] = [];
 
@@ -68,6 +70,11 @@ export class FakeBbReads implements BbReads {
   async search(query: string): Promise<string[]> {
     this.searches.push(query);
     return [...this.found];
+  }
+
+  async projects(): Promise<{ id: string; name: string }[]> {
+    if (this.unreadable !== null) throw this.unreadable;
+    return [...this.projectList];
   }
 }
 
