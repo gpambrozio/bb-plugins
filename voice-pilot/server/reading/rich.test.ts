@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { growth } from "../testing/growth";
 import { type Handles, newHandles } from "./handles";
 import { flattenUi, parseUi, readableReply } from "./rich";
 
@@ -161,15 +162,26 @@ describe("readableReply", () => {
     expect(text).not.toMatch(/https?:|thr_/);
   });
 
-  // Each of these once took seconds at this length, in the bb server's own process, because every opening was
-  // read to the end of the reply: all of them together took most of a minute, and now take a few milliseconds.
-  it("Review Focus 4: a hostile reply is read in a time that grows with its length", () => {
-    const length = 100_000;
-    const shapes = ["[", "![", "<!--", "<https://x", "[a](@thread:thr_a", `${" ".repeat(length)}x`, `# ${" ".repeat(length)}x`];
-    const started = performance.now();
-    for (const shape of shapes) readableReply(shape.repeat(Math.ceil(length / shape.length)), newHandles());
-    expect(performance.now() - started).toBeLessThan(10_000);
-  });
+  // Each of these was once read again from every one of its characters, in the bb server's own process: seconds
+  // at 50,000 characters, and four times as long for twice the length. reply.test.ts holds the longer table.
+  const HOSTILE: [string, (length: number) => string][] = [
+    ["a line of backticks", (length) => "`".repeat(length)],
+    ["a line of tildes", (length) => "~".repeat(length)],
+    ["a code fence and a word that no line end follows", (length) => `${"```"}${"a".repeat(length)}`],
+    ["an address of dots that ends in a letter", (length) => `https://x/${".".repeat(length)}a`],
+    ["a line of spaces", (length) => `${" ".repeat(length)}x`],
+    ["a heading of spaces", (length) => `# ${" ".repeat(length)}x`],
+    ...["[", "![", "<!--", "<https://x", "[a](@thread:thr_a"].map((piece): [string, (length: number) => string] => [`${JSON.stringify(piece)} over and over`, (length) => piece.repeat(Math.ceil(length / piece.length))]),
+  ];
+
+  it.each(HOSTILE)(
+    "Review Focus 4: %s is read in a time that grows with its length, not with its square",
+    (_name, shape) => {
+      const { took, most } = growth((length) => readableReply(shape(length), newHandles()));
+      expect(took).toBeLessThanOrEqual(most);
+    },
+    300_000,
+  );
 
   it("drops a comment, keeps an unclosed one, and reads a link whose text is long or has brackets in it", () => {
     expect(readableReply("a <!-- one --> b <!-- two\nlines --> c <!-- open", newHandles())).toBe("a  b  c <!-- open");

@@ -214,15 +214,19 @@ const MD_IMAGE = new RegExp(String.raw`!\[(${LABEL_CHAR}*)\]\(${balancedRun("[^(
 const MD_THREAD_LINK = new RegExp(String.raw`\[(${LABEL_CHAR}+)\]\(@thread:(thr_[A-Za-z0-9]+)(?:#msg=(\d+))?\)`, "gu");
 /** An address in angle brackets. */
 const ANGLE_LINK = /<(https?:\/\/[^<>\s]+)>/gu;
-const URL_TRAIL = /[.,;:!?]+$/u;
+/** Punctuation that ends a sentence, not the address before it. */
+const URL_TRAIL = ".,;:!?";
 const THREAD_MENTION = /@thread:(thr_[A-Za-z0-9]+)(?:#msg=(\d+))?/gu;
 
 /** Plain text with its URLs and thread mentions replaced by numbered links. */
 function linked(text: string, handles: Handles): string {
   return text
     .replace(URL_IN_TEXT, (match) => {
-      const url = match.replace(URL_TRAIL, "");
-      return `${ref(url, handles)}${match.slice(url.length)}`;
+      // Counted back from the end. A pattern for "punctuation, then the end" reads a long run of it in the middle
+      // of an address again from each of its characters.
+      let end = match.length;
+      while (URL_TRAIL.includes(match[end - 1] ?? "")) end -= 1;
+      return `${ref(match.slice(0, end), handles)}${match.slice(end)}`;
     })
     .replace(THREAD_MENTION, (_match, id: string, msg: string | undefined) => `a thread ${ref(threadLink(id, msg), handles)}`);
 }
@@ -373,7 +377,67 @@ function withoutComments(text: string): string {
   }
 }
 
-const FENCE = /^([ \t]*)(`{3,}|~{3,})[ \t]*([\w+-]*)[^\n]*\n([\s\S]*?)(?:\n\1?\2[ \t]*(?=\n|$)|$(?![\s\S]))/gmu;
+/** The start of a line that opens a code block: indentation, three or more backticks or tildes, and a language. */
+const FENCE_OPENING = /([ \t]*)(`{3,}|~{3,})[ \t]*([\w+-]*)/y;
+
+/**
+ * Whether the line of `text` from `start` to `end` closes the code block that `fence` opened: the same fence,
+ * after the opening's indentation or none, with only spaces after it.
+ */
+function closesFence(text: string, start: number, end: number, indent: string, fence: string): boolean {
+  const from = indent !== "" && text.startsWith(indent, start) ? start + indent.length : start;
+  if (!text.startsWith(fence, from)) return false;
+  for (let at = from + fence.length; at < end; at += 1) {
+    if (text[at] !== " " && text[at] !== "\t") return false;
+  }
+  return true;
+}
+
+/**
+ * `text` with every fenced code block replaced by what `block` makes of its language and its body. A block
+ * opens on a line that another line follows, and runs to the first later line that closes it, or to the end of
+ * the text.
+ *
+ * It is read line by line. One pattern for a whole block read a long line of backticks, or a long word after a
+ * fence, again for each of its characters when no line followed it.
+ */
+function replaceFences(text: string, block: (language: string, body: string) => string): string {
+  const out: string[] = [];
+  /** Where what is not yet in `out` starts, and where the line now looked at starts. */
+  let kept = 0;
+  let at = 0;
+  for (;;) {
+    const lineEnd = text.indexOf("\n", at);
+    if (lineEnd === -1) break;
+    FENCE_OPENING.lastIndex = at;
+    const opening = FENCE_OPENING.exec(text);
+    if (opening === null) {
+      at = lineEnd + 1;
+      continue;
+    }
+    const [, indent = "", fence = "", language = ""] = opening;
+    const bodyStart = lineEnd + 1;
+    let bodyEnd = text.length;
+    let blockEnd = text.length;
+    // The line after the opening is never read as the closing one, as the pattern before this never did.
+    for (let lineBreak = text.indexOf("\n", bodyStart); lineBreak !== -1; ) {
+      const next = text.indexOf("\n", lineBreak + 1);
+      const end = next === -1 ? text.length : next;
+      if (closesFence(text, lineBreak + 1, end, indent, fence)) {
+        bodyEnd = lineBreak;
+        blockEnd = end;
+        break;
+      }
+      lineBreak = next;
+    }
+    out.push(text.slice(kept, at), block(language, text.slice(bodyStart, bodyEnd)));
+    kept = blockEnd;
+    // The closing line's own end stays in the text; the next line is looked at.
+    at = blockEnd < text.length ? blockEnd + 1 : blockEnd;
+  }
+  out.push(text.slice(kept));
+  return out.join("");
+}
 
 /**
  * A reply in full, as text: ```ui blocks flattened, other code blocks kept as their beginning and marked,
@@ -386,7 +450,7 @@ export function readableReply(markdown: string, handles: Handles): string {
     blocks.push(text);
     return `\u0000${blocks.length - 1}\u0000`;
   };
-  let text = markdown.replace(/\r\n?/gu, "\n").replace(FENCE, (_all, _indent: string, _fence: string, language: string, body: string) =>
+  let text = replaceFences(markdown.replace(/\r\n?/gu, "\n"), (language, body) =>
     hold(language.toLowerCase() === "ui" ? flattenUi(body, handles).join("\n") : codeLines(body.replace(/\n$/u, ""), language === "" ? null : language).join("\n")),
   );
   text = withoutComments(text)
