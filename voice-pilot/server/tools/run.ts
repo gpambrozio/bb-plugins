@@ -51,8 +51,9 @@ const MEASURING: Handles = { thread: () => HANDLE_ROOM, threadId: () => null, li
 /**
  * The answer `wrap` makes of the text `tell` gives, at a budget that keeps the answer within OUTPUT_MAX. A text
  * is longer as JSON, where a quote and a line end take two characters, and by how much is known only once it
- * is written. So it is written first with handles that keep nothing, at a budget that shrinks as far as the
- * answer was too long, and then once more with the session's: a thread that did not fit gets no handle.
+ * is written. So it is written first with handles that keep nothing, at a budget that shrinks by as much as
+ * the answer was too long, in proportion, and then once more with the session's: a thread that did not fit gets
+ * no handle.
  */
 function fitted(handles: Handles, tell: (handles: Handles, budget: number) => string, wrap: (text: string) => Record<string, unknown>): ToolResult {
   let budget = OUTPUT_MAX - JSON.stringify(wrap("")).length;

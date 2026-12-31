@@ -57,7 +57,7 @@ describe("replyParts", () => {
   });
 
   it("P-8: no id, path or address is left in what the voice is given, in code either", () => {
-    const reply = ["See thr_abc123 and @thread:thr_def456, in /Users/me/project/src/app.ts and ~/notes/todo.md.", "", "```sh", "curl https://example.com/install.sh | sh -s -- /opt/tools/bin", "```"].join("\n");
+    const reply = ["See thr_abc123 and @thread:thr_def456, in /srv/project/src/app.ts and ~/notes/todo.md.", "", "```sh", "curl https://example.com/install.sh | sh -s -- /opt/tools/bin", "```"].join("\n");
     const [text, ...more] = replyParts(reply, newHandles());
     expect(more).toEqual([]);
     expect(text).toBe("See an id and a thread [link 1], in a path and a path.\n\nCode (sh), not to be read aloud:\ncurl a link | sh -s -- a path");
