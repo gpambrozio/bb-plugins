@@ -2,8 +2,9 @@
 // Talk, End and Mute. The server decides what a session is; this decides what the device does, and does it first.
 //
 // - Talk starts the audio element inside the tap, before anything is awaited: a browser tab and the phone app
-//   play nothing from an element that was started later. Then the microphone, the leg's offer, and the
-//   server's answer to it (`session.start`).
+//   play nothing from an element that was started later. Then the microphone, the leg's offer, the server's
+//   answer to it (`session.start`), and the leg's connection. The window is starting until that connection is
+//   up, whatever the server already says of the session: until then no sound flows either way (SE-6).
 // - End and Mute act on the device and only then tell the server (SE-5, M-1), so that they hold whatever the
 //   network does. A control that never arrives is the server's to notice: it ends a session whose window has
 //   gone quiet (the sign of life below).
@@ -13,7 +14,9 @@
 // - Nothing the server sends unmutes (M-1) or starts anything: a signal can only mute, or end what is held.
 //
 // A start that fails leaves nothing open on the device, and shows one sentence (SE-3): the microphone's, the
-// server's own when the server refused, or a plain one. Whatever else is known goes to the console.
+// server's own when the server refused, the one for a call that could not connect from this window, or a plain
+// one. Whatever else is known goes to the console. A Talk the server was asked for is given up there, as a start
+// that failed unless it was the user's End, so that a session made for it is not logged "ended by you".
 //
 // A session that was held and is over is no failure: the window is idle again, and `ended()` says why it ended.
 // The window knows its own endings before the server says anything: "ended by you" at the user's End, and "the
@@ -52,6 +55,9 @@ export const MESSAGES = {
 
 /** What a start that failed shows when there is no better sentence for it. */
 const COULD_NOT_START = "Voice Pilot could not start.";
+
+/** What a start shows when the server made the call and this window's connection to it did not come up. */
+const COULD_NOT_CONNECT = "The call could not connect from this window. Check the network and tap Talk again.";
 
 /** How often the holding window shows the server it is still there. The server waits fifty seconds for it. */
 export const ALIVE_EVERY_MS = 15_000;
@@ -105,6 +111,8 @@ export class Controller {
   private session: string | null = null;
   /** Why that session ended; null while it has not, or while this window does not know. */
   private endedWhy: EndReason | null = null;
+  /** How many Unmutes the user has tapped: a word of the server's from before the newest one is stale (M-1). */
+  private unmutes = 0;
 
   constructor(private readonly deps: ControllerDeps) {}
 
@@ -144,20 +152,25 @@ export class Controller {
   end(): void {
     if (this.current.kind !== "starting" && this.current.kind !== "holding") return;
     this.endedWhy = "ended by you";
-    this.stop({ kind: "idle" });
+    this.stop({ kind: "idle" }, "the user's End");
   }
 
   /**
    * The window's copy of the plugin is going (it was reloaded, disabled or removed), and the microphone and the
    * sound go with it. That is no End of the user's: a held session is let go and the server told the call was
    * lost, as when its connection fails. A Talk that is still starting has no session to call lost, and is given
-   * up by its number like any other.
+   * up by its number, as a start that failed.
    */
   release(): void {
     const talk = this.talking;
     if (talk === null) return;
     if (this.current.kind === "holding") this.lost(talk);
-    else this.stop({ kind: "idle" });
+    else this.stop({ kind: "idle" }, "failed");
+  }
+
+  /** Asks the server now, and not at the next sign of life, whether it still has the session this window holds. */
+  check(): void {
+    if (this.current.kind === "holding") void this.alive(this.current.sessionId);
   }
 
   /** Mutes or unmutes the microphone first, then tells the server. There is no mute before a session is held. */
@@ -165,6 +178,7 @@ export class Controller {
     const state = this.current;
     if (state.kind !== "holding" || state.muted === muted) return;
     this.enableMicrophone(!muted);
+    if (!muted) this.unmutes += 1;
     this.set({ ...state, muted });
     this.tell("session.intent", { sessionId: state.sessionId, seq: this.nextIntent(), action: muted ? "mute" : "unmute" } satisfies IntentInput);
   }
@@ -251,7 +265,7 @@ export class Controller {
       // would leave a call open and paid for until the server misses this window. So the Talk is given up
       // there, which does nothing where there is none.
       console.warn("[voice-pilot] the server did not start a session", error);
-      this.stop({ kind: "failed", message: COULD_NOT_START });
+      this.stop({ kind: "failed", message: COULD_NOT_START }, "failed");
       return;
     }
     if (!current()) {
@@ -263,13 +277,14 @@ export class Controller {
     // Ended at the server before its answer arrived here (another window's Talk took over).
     if (this.endedBeforeHeld(talk, started.sessionId)) return;
 
+    // The window stays starting until the leg's connection is up (SE-6). End closes the leg, which ends the wait.
     try {
       await talk.leg.accept(started.answerSdp);
     } catch (error) {
       if (current()) {
-        // The server made the session for this Talk, so it is told to give the Talk up.
-        console.warn("[voice-pilot] the voice service's answer could not be taken", error);
-        this.stop({ kind: "failed", message: COULD_NOT_START });
+        // The server made the session for this Talk, so it is told to give the Talk up: nobody ended it.
+        console.warn("[voice-pilot] the call could not connect from this window", error);
+        this.stop({ kind: "failed", message: COULD_NOT_CONNECT }, "failed");
       }
       return;
     }
@@ -300,7 +315,7 @@ export class Controller {
     if (state.kind !== "holding") {
       // A start that failed: the Talk is given up at the server like any other that got no further.
       console.warn("[voice-pilot] the call's connection failed before its session was held");
-      this.stop({ kind: "failed", message: COULD_NOT_START });
+      this.stop({ kind: "failed", message: COULD_NOT_CONNECT }, "failed");
       return;
     }
     // The session was held and is over, which this window knows before the server does. The server is told
@@ -323,16 +338,17 @@ export class Controller {
 
   /**
    * The device stops, and only then is the server told (SE-5): a held session is ended by its id, and a Talk
-   * that has none yet is given up by its number.
+   * that has none yet is given up by its number, with the word that it failed when the user did not end it.
    */
-  private stop(next: DeviceState): void {
+  private stop(next: DeviceState, why: "the user's End" | "failed"): void {
     const state = this.current;
     const talk = this.talking;
     this.letGo(next);
     if (state.kind === "holding") {
       this.tell("session.intent", { sessionId: state.sessionId, seq: this.nextIntent(), action: "end" } satisfies IntentInput);
     } else if (talk?.asked === true) {
-      this.tell("session.cancel", { holderId: this.deps.holderId, intent: talk.intent } satisfies CancelInput);
+      const given = { holderId: this.deps.holderId, intent: talk.intent };
+      this.tell("session.cancel", (why === "failed" ? { ...given, reason: "failed" } : given) satisfies CancelInput);
     }
   }
 
@@ -356,18 +372,30 @@ export class Controller {
     this.signOfLife = null;
   }
 
-  /** Shows the server this window still holds the session, and lets go of a session the server no longer has. */
+  /**
+   * Shows the server this window still holds the session, and lets go of a session the server no longer has. The
+   * answer also says whether the server has the microphone muted: a mute by voice is told once, on a channel
+   * that can lose it, so a window the server calls muted mutes here, unless the user has unmuted since this was
+   * asked. Nothing unmutes from it (M-1).
+   */
   private async alive(sessionId: string): Promise<void> {
-    let live: boolean;
+    const unmutes = this.unmutes;
+    let answer: { live: boolean; muted?: boolean };
     try {
-      ({ live } = await this.deps.rpc.call("session.alive", { sessionId }));
+      answer = await this.deps.rpc.call("session.alive", { sessionId });
     } catch (error) {
       // One missed is not an ending. The server ends a session it stops hearing from, and says so.
       console.warn("[voice-pilot] session.alive did not reach the server", error);
       return;
     }
-    if (live || this.current.kind !== "holding" || this.current.sessionId !== sessionId) return;
-    this.letGo({ kind: "idle" });
+    const state = this.current;
+    if (state.kind !== "holding" || state.sessionId !== sessionId) return;
+    if (!answer.live) {
+      this.letGo({ kind: "idle" });
+    } else if (answer.muted === true && !state.muted && this.unmutes === unmutes) {
+      this.enableMicrophone(false);
+      this.set({ ...state, muted: true });
+    }
   }
 
   /**

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { makeLeg, play } from "./webrtc";
+import { CONNECT_WAIT_MS, makeLeg, play } from "./webrtc";
 
 /** The browser's connection, as far as a leg uses it. */
 class FakePeer {
@@ -106,10 +106,82 @@ describe("one leg of a call", () => {
     expect(peer.local).toEqual({ type: "offer", sdp: "v=0 the offer" });
   });
 
-  it("takes the voice service's answer", async () => {
+  /** Whether a promise has settled yet, and how. */
+  function watched(promise: Promise<void>): { outcome: "pending" | "resolved" | Error } {
+    const seen: { outcome: "pending" | "resolved" | Error } = { outcome: "pending" };
+    promise.then(
+      () => {
+        seen.outcome = "resolved";
+      },
+      (error: Error) => {
+        seen.outcome = error;
+      },
+    );
+    return seen;
+  }
+
+  it("takes the voice service's answer, and has joined the call only once its connection is up", async () => {
     const { leg, peer } = await offered();
-    await leg.accept("v=0 the answer");
+    const joining = watched(leg.accept("v=0 the answer"));
+    await settled();
     expect(peer.remote).toEqual({ type: "answer", sdp: "v=0 the answer" });
+    // The answer was taken, and no sound can flow yet.
+    expect(joining.outcome).toBe("pending");
+    peer.becomes("connecting");
+    await settled();
+    expect(joining.outcome).toBe("pending");
+    peer.becomes("connected");
+    await settled();
+    expect(joining.outcome).toBe("resolved");
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
+  it("has joined at once when the connection came up while the answer was being taken", async () => {
+    const { leg, peer } = await offered();
+    vi.spyOn(peer, "setRemoteDescription").mockImplementation(async () => peer.becomes("connected"));
+    await expect(leg.accept("v=0 the answer")).resolves.toBeUndefined();
+  });
+
+  it.each(["failed", "closed"])("a connection that %s before it came up fails the joining, and is no session lost", async (state) => {
+    const { leg, peer } = await offered();
+    const joining = watched(leg.accept("v=0 the answer"));
+    await settled();
+    peer.becomes("connecting");
+    peer.becomes(state);
+    await settled();
+    expect(joining.outcome).toBeInstanceOf(Error);
+    expect((joining.outcome as Error).message).toMatch(/before it came up/u);
+    expect(onLost).not.toHaveBeenCalled();
+  });
+
+  it("a connection that has not come up after fifteen seconds fails the joining", async () => {
+    expect(CONNECT_WAIT_MS).toBe(15_000);
+    vi.useFakeTimers();
+    try {
+      const { leg, peer } = await offered();
+      const joining = watched(leg.accept("v=0 the answer"));
+      peer.becomes("connecting");
+      await vi.advanceTimersByTimeAsync(CONNECT_WAIT_MS - 1);
+      expect(joining.outcome).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect((joining.outcome as Error).message).toBe("The call's connection had not come up after 15 seconds.");
+      // What becomes of it afterwards is nobody's news.
+      peer.becomes("connected");
+      peer.becomes("failed");
+      expect(onLost).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a leg closed while it is joining stops waiting", async () => {
+    const { leg } = await offered();
+    const joining = watched(leg.accept("v=0 the answer"));
+    await settled();
+    leg.close();
+    await settled();
+    expect((joining.outcome as Error).message).toMatch(/closed before it came up/u);
+    expect(onLost).not.toHaveBeenCalled();
   });
 
   it("puts what the call sends on the audio element and plays it", async () => {
@@ -120,7 +192,7 @@ describe("one leg of a call", () => {
     expect(audio.plays).toBe(1);
   });
 
-  it("says a connection that failed is lost, once, and says nothing of one that only wavers", async () => {
+  it("says a connection that failed after it was up is lost, once, and says nothing of one that only wavers", async () => {
     const { peer } = await offered();
     peer.becomes("connecting");
     peer.becomes("connected");

@@ -28,7 +28,10 @@ export class FakeLeg implements Leg {
   closed = false;
   /** Set to make `offer` fail, as where the browser has no WebRTC. */
   offerFails: Error | null = null;
-  /** Set to make `accept` wait on a test, or fail. */
+  /**
+   * Set to make `accept` wait on a test, or fail: a real leg's `accept` settles when its connection is up, or
+   * could not come up. Left alone, the call connects at once.
+   */
   accepting: Promise<void> = Promise.resolve();
 
   constructor(private readonly sdp: string) {}
@@ -140,7 +143,7 @@ export class FakeRpc {
   private readonly standing = new Map<string, () => Promise<unknown>>([
     ["session.cancel", async () => ({ ok: true })],
     ["session.intent", async () => ({ ok: true })],
-    ["session.alive", async () => ({ live: true })],
+    ["session.alive", async () => ({ live: true, muted: false })],
   ]);
 
   call(method: string, input: unknown): Promise<unknown> {

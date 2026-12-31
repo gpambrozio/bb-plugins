@@ -437,6 +437,35 @@ describe("the card", () => {
     expect(starts).toEqual([]);
   });
 
+  it("B1: a call that never connects from this window reads Connecting, then what failed and what to do, and never Listening", async () => {
+    mount();
+    await asked();
+    const noRoute = new Error("The call's connection failed before it came up.");
+    const leg = device.legs[0];
+    if (leg === undefined) throw new Error("The window made no leg.");
+    const connecting = deferred<void>();
+    leg.accepting = connecting.promise;
+    // The server has the session, and calls it live: its own connection to the call is open.
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", LIVE) });
+    await answered("s1");
+    // The answer was taken, and the window's own connection to the call is not up: still Connecting (SE-6).
+    expect(card().title).toBe("Voice Pilot · Connecting");
+    expect(buttons()).toEqual(["End"]);
+    await act(async () => {
+      connecting.reject(noRoute);
+      await settled();
+    });
+
+    expect(card().title).toBe("The call could not connect from this window. Check the network and tap Talk again.");
+    expect(buttons()).toEqual(["Talk"]);
+    expect(titles()).not.toContain("Voice Pilot · Listening");
+    expect(device.open()).toBe(false);
+    // The server's session is given up as a start that failed, not as the user's End.
+    expect(slot.rpcCalls.filter((call) => call.method === "session.cancel").map((call) => call.input)).toEqual([{ holderId: HOLDER_ID, intent: 1, reason: "failed" }]);
+    expect(warn.mock.calls).toEqual([["[voice-pilot] the call could not connect from this window", noRoute]]);
+    warn.mockClear();
+  });
+
   it("a window that holds no session and never did shows no card", async () => {
     current = view("s0", LIVE, "another-window");
     mount();
@@ -463,20 +492,74 @@ describe("the card", () => {
     expect(toast.dismiss).not.toHaveBeenCalled();
   });
 
-  it("reads the session again when the connection comes back, and learns there that it ended", async () => {
-    mount();
-    await live();
-    expect(slot.rpcCalls.filter((call) => call.method === "session.view")).toHaveLength(1);
+  const signsOfLife = (): number => slot.rpcCalls.filter((call) => call.method === "session.alive").length;
 
-    // The word of the ending was published while this window was not connected.
+  /** The connection drops and comes back, and the window reads the session again. */
+  async function reconnected(): Promise<void> {
+    const reads = slot.rpcCalls.filter((call) => call.method === "session.view").length;
     await slot.setRealtimeConnectionState("reconnecting");
-    current = view("s1", { kind: "ended", reason: "quiet for ten minutes" });
     await slot.setRealtimeConnectionState("connected");
     await act(settled);
+    expect(slot.rpcCalls.filter((call) => call.method === "session.view")).toHaveLength(reads + 1);
+  }
 
-    expect(slot.rpcCalls.filter((call) => call.method === "session.view")).toHaveLength(2);
-    expect(card().title).toBe("Voice ended: quiet for ten minutes.");
+  // The server answers null once a session ended: it never answers an ended view.
+  it("B2: a session that ended while the window was not connected is learned of when the connection comes back, without waiting for the next sign of life", async () => {
+    mount();
+    await live();
+    // The word of the ending was published while this window was not connected, and the server has no session now.
+    current = null;
+    alive = false;
+    sessionLog = () => [{ id: "s1", startedAt: 1_000, endedAt: 2_000, reason: "the app stopped answering" }];
+    const shownBefore = titles().length;
+    await reconnected();
+
+    // Asked at once, and not fifteen seconds later.
+    expect(signsOfLife()).toBe(1);
     expect(device.open()).toBe(false);
+    expect(card().title).toBe("Voice ended: the app stopped answering.");
+    // The card never went back to Connecting over a session that was gone.
+    expect(titles().slice(shownBefore)).toEqual(["Voice ended.", "Voice ended: the app stopped answering."]);
+    expect(buttons()).toEqual(["Talk"]);
+  });
+
+  it("B2: after another window took over meanwhile, the card stops saying Listening when the connection comes back", async () => {
+    mount();
+    await live();
+    // What the server now answers is the other window's session.
+    current = view("s2", LIVE, "another-window");
+    alive = false;
+    sessionLog = () => [
+      { id: "s2", startedAt: 3_000, endedAt: null, reason: null },
+      { id: "s1", startedAt: 1_000, endedAt: 2_000, reason: "a new session took over" },
+    ];
+    await reconnected();
+
+    expect(signsOfLife()).toBe(1);
+    expect(device.open()).toBe(false);
+    expect(card().title).toBe("Voice ended: a new session took over.");
+  });
+
+  it("B2: a read that answers no session does not let go of one the server still has", async () => {
+    mount();
+    await live();
+    // A read made before the session existed answers null too: the server is asked, and says it is live.
+    current = null;
+    await reconnected();
+
+    expect(signsOfLife()).toBe(1);
+    expect(device.open()).toBe(true);
+    expect(card().title).toBe("Voice Pilot · Listening");
+    expect(buttons()).toEqual(["Mute", "End"]);
+  });
+
+  it("a read that answers the held session itself asks nothing more", async () => {
+    mount();
+    await live();
+    current = view("s1", { kind: "live", muted: false, activity: "speaking" });
+    await reconnected();
+    expect(signsOfLife()).toBe(0);
+    expect(card().title).toBe("Voice Pilot · Speaking");
   });
 
   it("does not let a late answer about the session replace what the server said since", async () => {

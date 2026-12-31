@@ -11,14 +11,21 @@ export interface LegOptions {
   stream: MediaStream;
   /** Where the voice is played. It must have been started inside the user's tap, or a browser plays nothing. */
   audio: HTMLAudioElement;
-  /** Called once, if the connection fails. Not called for a leg that was closed. */
+  /**
+   * Called once, if the connection fails after it was up. Not called for a leg that was closed, nor for a
+   * connection that never came up: `accept` tells of that.
+   */
   onLost(): void;
 }
 
 export interface Leg {
   /** Makes the connection and resolves with its offer, for the voice service to answer. Once per leg. */
   offer(options: LegOptions): Promise<string>;
-  /** Takes the voice service's answer to the offer. */
+  /**
+   * Takes the voice service's answer to the offer, and resolves once the connection is up: only then can sound
+   * flow either way. Rejects when the answer cannot be taken, when the connection fails or is closed first, and
+   * when it has not come up within CONNECT_WAIT_MS.
+   */
   accept(answerSdp: string): Promise<void>;
   /** Lets the connection go. */
   close(): void;
@@ -35,8 +42,15 @@ export function play(audio: HTMLAudioElement): void {
   });
 }
 
+/** How long a call's connection has to come up once its answer was taken. */
+export const CONNECT_WAIT_MS = 15_000;
+
 export function makeLeg(): Leg {
   let pc: RTCPeerConnection | null = null;
+  /** Whether the connection has been up. Until then what becomes of it is `accept`'s to tell, not `onLost`'s. */
+  let up = false;
+  /** Tells the `accept` that is waiting for the connection what state it is in now. */
+  let joining: ((state: string) => void) | null = null;
   return {
     async offer({ stream, audio, onLost }) {
       if (pc !== null) throw new Error("The leg has already made its offer.");
@@ -49,7 +63,13 @@ export function makeLeg(): Leg {
         play(audio);
       };
       connection.onconnectionstatechange = () => {
-        if (connection.connectionState !== "failed") return;
+        const state = connection.connectionState;
+        if (!up) {
+          up = state === "connected";
+          joining?.(state);
+          return;
+        }
+        if (state !== "failed") return;
         connection.onconnectionstatechange = null;
         onLost();
       };
@@ -60,13 +80,36 @@ export function makeLeg(): Leg {
     },
     async accept(answerSdp) {
       if (pc === null) throw new Error("The leg was given an answer before it made an offer.");
-      await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
+      const connection = pc;
+      await connection.setRemoteDescription({ type: "answer", sdp: answerSdp });
+      await new Promise<void>((resolve, reject) => {
+        const settle = (tell: () => void): void => {
+          clearTimeout(limit);
+          joining = null;
+          tell();
+        };
+        const never = (how: string): void =>
+          settle(() => {
+            // Nothing more is told of a connection that did not come up: not as lost, should it fail later.
+            connection.onconnectionstatechange = null;
+            reject(new Error(`The call's connection ${how}.`));
+          });
+        const limit = setTimeout(() => never(`had not come up after ${CONNECT_WAIT_MS / 1000} seconds`), CONNECT_WAIT_MS);
+        joining = (state) => {
+          if (state === "connected") settle(resolve);
+          else if (state === "failed" || state === "closed") never(`${state === "failed" ? "failed" : "was closed"} before it came up`);
+        };
+        // It may have come up, or failed, while the answer was being taken.
+        joining(connection.connectionState);
+      });
     },
     close() {
       if (pc === null) return;
       pc.onconnectionstatechange = null;
       pc.ontrack = null;
       pc.close();
+      // The browser reports nothing for a connection closed here: an `accept` still waiting is told.
+      joining?.("closed");
     },
   };
 }

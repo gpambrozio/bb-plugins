@@ -231,7 +231,10 @@ export function VoiceOverlay({ device = BROWSER }: { device?: Device }) {
   });
 
   // A signal published while the window was not connected is gone, so the session is read on mount and again
-  // whenever the connection comes back.
+  // whenever the connection comes back. The server answers the session there now is, or none: never one that
+  // ended. So an answer that is not about the session this window holds does not say what became of that one (a
+  // read made before the session existed answers none as well): the server is asked at once whether it still has
+  // it, and the window lets go on that answer, not on this one.
   useEffect(() => {
     let current = true;
     const asked = pushed.current;
@@ -244,7 +247,9 @@ export function VoiceOverlay({ device = BROWSER }: { device?: Device }) {
           console.warn("[voice-pilot] a session this version cannot read was left unread", view.error);
           return;
         }
-        if (view.data === null) sync(null);
+        const { device } = state;
+        if (device.kind === "holding" && view.data?.sessionId !== device.sessionId) controller?.check();
+        else if (view.data === null) sync(null);
         else heard({ kind: "view", view: view.data });
       })
       .catch((error: unknown) => console.warn("[voice-pilot] the session could not be read", error));
