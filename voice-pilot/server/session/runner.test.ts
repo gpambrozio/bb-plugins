@@ -583,7 +583,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     await own.advance(ACTION_TIMEOUT_MS - 1);
     expect(done()).toEqual([]);
     await own.advance(1);
-    expect(done()).toEqual([{ type: "action.done", at: own.now(), proposalId: 7, ok: false, sentence: "Not done: bb did not answer in time." }]);
+    expect(done()).toEqual([{ type: "action.done", at: own.now(), proposalId: 7, ok: false, sentence: "bb did not answer in time, so it may or may not have been done. Look in bb before asking again." }]);
     expect(acting.logged).toEqual([{ at: own.now(), kind: "error", title: "An action took too long", text: "rename had not been answered after 20 seconds." }]);
     // bb answers after all: the core has had its one answer, and gets no second.
     acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: null });

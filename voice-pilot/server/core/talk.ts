@@ -256,6 +256,11 @@ export function onToolDone(state: State, done: Extract<Event, { type: "tool.done
     const mute: Effect = { type: "window.signal", signal: { kind: "mute", sessionId: next.sessionId, muted: true } };
     return { state: { ...next, phase: { ...next.phase, muted: true } }, effects: [output, mute] };
   }
+  // T-5: showing a thread is the holding window's to do, and changes nothing.
+  if (typeof done.control === "object" && done.control !== null && "show" in done.control) {
+    const show: Effect = { type: "window.signal", signal: { kind: "show", sessionId: next.sessionId, threadId: done.control.show } };
+    return { state: next, effects: [output, show] };
+  }
   return { state: next, effects: [output] };
 }
 

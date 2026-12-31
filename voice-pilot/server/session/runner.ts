@@ -26,7 +26,8 @@ const TOOL_FAILED = "bb could not be read just now.";
 const TOOL_TOO_SLOW = "bb took too long to answer.";
 /** What the voice says of an action that has no outcome of bb's to tell (F-3): a sentence, never the error itself. */
 const ACTION_FAILED = "Not done: it could not be carried out.";
-const ACTION_TOO_SLOW = "Not done: bb did not answer in time.";
+/** The call to bb is not taken back when its time is up, so it may still land: the sentence must not say it was not done. */
+const ACTION_TOO_SLOW = "bb did not answer in time, so it may or may not have been done. Look in bb before asking again.";
 
 export interface LogEntry {
   at: number;

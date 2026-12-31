@@ -224,7 +224,7 @@ describe("a session, from Talk to its end", () => {
     expect(voice.sent).toHaveLength(1);
     const opened = voice.settings as { instructions: string; tools: Array<{ name: string }>; audio: { input: { turn_detection: { create_response: boolean; interrupt_response: boolean } } } };
     expect(opened.instructions).toContain("Speak like a ship's bosun.");
-    expect(opened.tools.map((tool) => tool.name)).toEqual(["briefing", "waiting", "find_threads", "read_reply", "mute_microphone", "end_session"]);
+    expect(opened.tools.map((tool) => tool.name)).toEqual(["briefing", "waiting", "find_threads", "read_reply", "mute_microphone", "end_session", "find_action", "propose", "selected_thread", "show_thread"]);
     expect(opened.audio.input.turn_detection).toMatchObject({ create_response: false, interrupt_response: false });
     // The Talk was answered once the service had accepted the settings. The session is connecting until its
     // window's sound connection is there, and no window has been shown anything yet.

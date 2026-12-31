@@ -1174,6 +1174,13 @@ describe("tools", () => {
     expect(views.map(cardTitle)).toEqual(["Voice Pilot · Muted"]);
   });
 
+  it("T-5: a tool that shows a thread has the holding window told to show it, and changes nothing else", () => {
+    const shown = play(called.state, [{ type: "tool.done", at: 20, callId: "c1", output: '{"result":"It is being shown."}', control: { show: "thr_9" } }]);
+    expect(shown.effects).toContainEqual({ type: "window.signal", signal: { kind: "show", sessionId: called.state.sessionId, threadId: "thr_9" } });
+    expect(shown.state.phase).toEqual(called.state.phase);
+    expect(shown.state.proposal).toBeNull();
+  });
+
   it("M-1: mute by voice in a session already muted tells the window nothing new", () => {
     const already = play(called.state, [{ type: "intent", at: 15, seq: 1, action: "mute" }]).state;
     const muted = play(already, [{ type: "tool.done", at: 20, callId: "c1", output: "{}", control: "mute" }]);

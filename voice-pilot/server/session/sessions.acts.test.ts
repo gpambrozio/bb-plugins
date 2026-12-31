@@ -240,7 +240,7 @@ describe("what the user said yes to", () => {
       await clock.advance(10_000);
       sessions.alive(sessionId);
     }
-    expect(done()).toEqual([expect.objectContaining({ type: "action.done", proposalId: 1, ok: false, sentence: "Not done: bb did not answer in time." })]);
+    expect(done()).toEqual([expect.objectContaining({ type: "action.done", proposalId: 1, ok: false, sentence: "bb did not answer in time, so it may or may not have been done. Look in bb before asking again." })]);
     expect(tools.lastDone.undo).toBeNull();
     answer(RENAMED);
     await settle();

@@ -64,9 +64,6 @@ const SERVICE_REFUSED = "The voice service did not take the connection. Check th
 /** What a Talk is told when it failed for a reason that is not the connection's own, and so has no sentence. */
 const START_FAILED = "Voice Pilot could not start the voice session. bb's log of the plugin says why.";
 
-/** A tool as a session runs it: with the request the call is about, which the tools take as their fourth argument. */
-const runToolAbout: (name: string, args: string, context: ToolContext, about: ToolAbout) => Promise<ToolResult> = runTool;
-
 export interface SessionsDeps {
   realtime: RealtimePort;
   clock: Clock;
@@ -398,7 +395,7 @@ class Session implements Shell {
   }
 
   tool(name: string, args: string, about: ToolAbout): Promise<ToolResult> {
-    return runToolAbout(name, args, this.tools, about);
+    return runTool(name, args, this.tools, about);
   }
 
   /**

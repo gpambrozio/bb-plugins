@@ -24,9 +24,6 @@ import { SESSION_CHANNEL } from "./shared/protocol";
 import { SOUND_ROUTE, WORKLETS_ROUTE } from "./shared/sound";
 import { WORKLETS } from "./shared/worklets";
 
-/** An action as the wiring has it carried out: through the port, with what its outcome's sentence reads bb through as the third argument. */
-const carryOutWith: (port: ActionsPort, proposal: Proposal, reads: BbReads) => Promise<ActionOutcome> = carryOut;
-
 export interface PluginOptions {
   /** The voice service. Tests hand in a fake; bb gets the real one. */
   realtime?: RealtimePort;
@@ -59,7 +56,7 @@ export function createPlugin(options: PluginOptions = {}) {
         }),
       // The one place a change to bb starts from, and only for what the session's core asks for after a plain yes
       // (CF-8). The port is made when an action is carried out, never while the plugin loads.
-      act: (proposal) => carryOutWith(sdkActions(bb), proposal, reads),
+      act: (proposal) => carryOut(sdkActions(bb), proposal, reads),
       publish: (signal) => bb.realtime.publish(SESSION_CHANNEL, signal),
       warn: (message) => bb.log.warn(message),
       log,
