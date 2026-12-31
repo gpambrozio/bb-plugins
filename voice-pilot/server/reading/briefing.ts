@@ -166,7 +166,7 @@ function leftOut(replies: boolean, untold: number[]): string | null {
 }
 
 /** A handle as long as any real one, for measuring a line before a thread is given its handle. */
-const HANDLE_ROOM = "T000000";
+export const HANDLE_ROOM = "T000000";
 
 /**
  * C-1: every root thread, most urgent first: title, project, state, the latest reply in short and the
