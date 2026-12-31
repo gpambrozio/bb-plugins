@@ -1,8 +1,10 @@
-// Plain stand-ins for the outside world, for tests of everything above the ports: bb as it is read, time, and
-// the voice service.
+// Plain stand-ins for the outside world, for tests of everything above the ports: bb as it is read, time, the
+// voice service, and the holding window's end of the sound socket.
+import { DOWN_HEADER_BYTES, SOUND_RATE, type ToWindow } from "../../shared/sound";
 import type { ServiceEvent } from "../core/types";
 import type { BbReads, ThreadRow } from "../reading/bb-reads";
 import { CallAborted, type Clock, type RealtimePort, type Sideband } from "../service/ports";
+import type { WindowSocket } from "../session/relay";
 
 // --- bb --------------------------------------------------------------------------------------------
 
@@ -269,4 +271,45 @@ function aborted(signal: AbortSignal | undefined): Promise<void> {
     if (signal.aborted) resolve();
     else signal.addEventListener("abort", () => resolve(), { once: true });
   });
+}
+
+// --- The window ------------------------------------------------------------------------------------
+
+/** The holding window's end of the sound socket: it records what the server sends it. */
+export class FakeWindow implements WindowSocket {
+  readyState = 1;
+  readonly sent: Array<string | Uint8Array> = [];
+  /** The code the server closed it with; null while it has not. */
+  closedWith: number | null = null;
+
+  /** As a real socket: nothing goes out once it is closed. */
+  send(data: string | Uint8Array): void {
+    if (this.readyState === 1) this.sent.push(data);
+  }
+
+  close(code?: number): void {
+    if (this.readyState !== 1) return;
+    this.closedWith = code ?? null;
+    this.readyState = 3;
+  }
+
+  /** The server's words, oldest first. */
+  told(): ToWindow[] {
+    return this.sent.flatMap((data) => (typeof data === "string" ? [JSON.parse(data) as ToWindow] : []));
+  }
+
+  /** The sound frames, oldest first: each one's reply, its length, and its samples as bytes. */
+  frames(): Array<{ reply: number; ms: number; sound: Buffer }> {
+    return this.sent.flatMap((data) => {
+      if (typeof data === "string") return [];
+      const frame = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+      const sound = frame.subarray(DOWN_HEADER_BYTES);
+      return [{ reply: frame.readUInt32LE(0), ms: sound.length / ((SOUND_RATE * 2) / 1000), sound }];
+    });
+  }
+
+  /** How many milliseconds of a reply's sound the window was sent. */
+  soundMs(reply: number): number {
+    return this.frames().reduce((ms, frame) => (frame.reply === reply ? ms + frame.ms : ms), 0);
+  }
 }
