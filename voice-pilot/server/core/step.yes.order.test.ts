@@ -2,17 +2,17 @@ import { expect, it } from "vitest";
 
 import type { Proposal } from "../catalog/types";
 import { talkDeadline } from "./deadlines";
-import { YES_WINDOW_MS } from "./proposal";
+import { YES_AFTER_MS, YES_WINDOW_MS } from "./proposal";
 import { NOT_CAUGHT } from "./scripts";
 import { initial, nextWake, step } from "./step";
 import { ECHO_TAIL_MS } from "./talk";
 import type { Effect, Event, State } from "./types";
-import { isOwnWords, isPlainYes, plain } from "./words";
+import { isPlainYes, plain } from "./words";
 
 // The one rule that must never break (CF-8), in any order of events: nothing is carried out that was not
-// stored, read back as written, heard to its end, and then confirmed by a complete plain yes that began after
-// that end, within thirty seconds, as the first thing said, with nothing said by the voice in between; and
-// nothing is carried out twice. The orders are generated from a seed: mostly what a session does, with what
+// stored, read back as written, heard to its end, and then confirmed by a complete plain yes that began at
+// least half a second after that end, within thirty seconds, as the first thing said, with nothing said by the
+// voice in between (no other reply made, and no other reply's sound started); and nothing is carried out twice. The orders are generated from a seed: mostly what a session does, with what
 // it never should mixed in. What is asserted is read from the events that went in and the effects that came
 // out, never from what the core believes: its state only steers which event comes next.
 
@@ -28,7 +28,7 @@ function seeded(seed: number): () => number {
   };
 }
 
-const YES = ["Yes.", "yes", "Okay.", "Go ahead.", "Yes, stop it.", "yeah"];
+const YES = ["Yes.", "yes", "Okay.", "Go ahead.", "Yes, stop it.", "yeah", "Yes, please."];
 const NOISE = ["Um.", "Hm."];
 const NOT_YES = [...NOISE, "No.", "Yes, and tell it to add tests.", "Wait, which one is that?", "はい", "가", "Yes, send it.", "yes?", "maybe"];
 const REQUESTS = ["Stop the login test thread.", "And the other one.", "What is going on?"];
@@ -74,19 +74,39 @@ interface Tape {
   usedYes: Set<string>;
   lastCreateStep: number;
   step: number;
+  /** What the events told of the voice: each reply the service made, and each reply whose sound started, by the service's id. */
+  voice: Array<{ step: number; id: string }>;
   /** A yes that was acted on, for what is checked once everything that came later is known. */
   runs: Array<{ where: string; step: number; yes: string; askedStep: number }>;
 }
 
-/** Whether a stretch's words are a run of what the reply was saying while it sounded, or within a second of its end. */
-function ownOf(stretch: Stretch, reply: Told): boolean {
-  if (stretch.began === null || stretch.words === null || reply.soundAt === null || reply.script === null) return false;
-  const until = reply.endedAt === null ? Number.POSITIVE_INFINITY : reply.endedAt + ECHO_TAIL_MS;
-  return stretch.began >= reply.soundAt && stretch.began <= until && isOwnWords(stretch.words, reply.script);
+/** A text's words as this test reads them: lower case, and nothing but letters and digits. */
+function wordsOf(text: string): string[] {
+  return text.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word !== "");
 }
 
-/** The rule, for one action the core just asked to be carried out. It throws, saying where. */
-function checkRun(tape: Tape, run: Extract<Effect, { type: "action.run" }>, where: string): void {
+/** Whether `heard` is a run of the words of `said`: anywhere in it, or only at its end. */
+function runOf(heard: string, said: string, where: "anywhere" | "end"): boolean {
+  const run = wordsOf(heard);
+  const all = wordsOf(said);
+  const from = (start: number): boolean => start >= 0 && run.every((word, n) => all[start + n] === word);
+  if (run.length === 0) return false;
+  return where === "end" ? from(all.length - run.length) : all.some((_, start) => from(start));
+}
+
+/**
+ * Whether a stretch is the reply's own sound come back, by the rule as it is written down and not by the core's
+ * own function: begun while the reply sounded, its words are a run of the reply's; begun within a second of the
+ * reply's end, they are the reply's last words. Words from its middle, said after it, are the user's.
+ */
+function ownOf(stretch: Stretch, reply: Told): boolean {
+  if (stretch.began === null || stretch.words === null || reply.soundAt === null || reply.script === null || stretch.began < reply.soundAt) return false;
+  if (reply.endedAt === null || stretch.began < reply.endedAt) return runOf(stretch.words, reply.script, "anywhere");
+  return stretch.began <= reply.endedAt + ECHO_TAIL_MS && runOf(stretch.words, reply.script, "end");
+}
+
+/** The rule, for one action the core just asked to be carried out, with what the log said at that step. It throws, saying where. */
+function checkRun(tape: Tape, run: Extract<Effect, { type: "action.run" }>, effects: Effect[], where: string, note: (what: string) => void): void {
   // Once, and exactly what a tool proposed.
   expect(tape.ranIds.has(run.proposalId), where).toBe(false);
   expect(tape.ran.has(run.proposal.readBack), where).toBe(false);
@@ -101,16 +121,25 @@ function checkRun(tape: Tape, run: Extract<Effect, { type: "action.run" }>, wher
     .sort((a, b) => (b.endedStep ?? 0) - (a.endedStep ?? 0))[0];
   expect(heard, `${where}: no read-back heard to its end`).toBeDefined();
   const endedAt = heard.endedAt ?? 0;
-  // Nothing was said by the voice in between: no reply was asked for since that end.
-  expect(tape.lastCreateStep, `${where}: a reply was asked for after the read-back`).toBeLessThan(heard.endedStep ?? 0);
-  // A complete plain yes that began after the end, within thirty seconds, and was used for nothing before.
+  // Nothing was said by the voice in between, read from the events: since that end the service made no other
+  // reply, asked for or not, and no other reply's sound started.
+  const heardKey = [...tape.replies.entries()].find(([, reply]) => reply === heard)?.[0];
+  const between = tape.voice.filter((told) => told.step > (heard.endedStep ?? 0) && tape.ids.get(told.id) !== heardKey);
+  expect(between, `${where}: the voice said something else after the read-back`).toEqual([]);
+  // A complete plain yes that began half a second or more after the end, within thirty seconds, and was used
+  // for nothing before. It is the stretch the core says it took: the log names when it began.
+  const took = effects.flatMap((effect) => (effect.type === "log" && effect.title === "Yes" ? [effect.text ?? ""] : []));
+  expect(took, `${where}: the log names one yes`).toHaveLength(1);
+  const after = Number(/, (\d+) ms after the read-back$/.exec(took[0])?.[1] ?? Number.NaN);
   const yes = [...tape.stretches.entries()].filter(([itemId, stretch]) => {
     if (tape.usedYes.has(itemId) || stretch.began === null || stretch.words === null) return false;
-    return stretch.began >= endedAt && stretch.began <= endedAt + YES_WINDOW_MS && YES.includes(stretch.words) && !ownOf(stretch, heard);
+    const inTime = stretch.began >= endedAt + YES_AFTER_MS && stretch.began <= endedAt + YES_WINDOW_MS;
+    return inTime && stretch.began === endedAt + after && YES.includes(stretch.words) && !ownOf(stretch, heard);
   });
-  expect(yes.length, `${where}: no plain yes after the read-back's end`).toBeGreaterThan(0);
+  expect(yes.length, `${where}: no plain yes half a second or more after the read-back's end, where the log says`).toBe(1);
   const [yesId, said] = yes[0];
   tape.usedYes.add(yesId);
+  if (said.words !== null && runOf(said.words, heard.script ?? "", "anywhere")) note("a yes that is a word from the read-back's middle");
   /** What followed the yes and was known when it was acted on: it is part of the answer. */
   const more: Array<[number, string]> = [];
   for (const [itemId, stretch] of tape.stretches) {
@@ -133,6 +162,7 @@ function checkRun(tape: Tape, run: Extract<Effect, { type: "action.run" }>, wher
   }
   const whole = [said.words ?? "", ...more.sort((a, b) => a[0] - b[0]).map(([, words]) => words)].join(" ");
   expect(isPlainYes(whole, run.proposal.verb), `${where}: "${whole}" is no plain yes`).toBe(true);
+  expect(took[0], `${where}: the log's yes is the whole answer`).toBe(`${whole}, ${after} ms after the read-back`);
   tape.runs.push({ where, step: tape.step, yes: yesId, askedStep: heard.askedStep });
 }
 
@@ -188,9 +218,11 @@ function anyEvent(state: State, at: number, random: () => number, fresh: () => n
     if (name !== "propose") add(3, () => ({ type: "tool.done", at, callId, output: "{}", control: name === "end_session" ? "end" : null }));
     else {
       const n = fresh();
-      // Now and then a title that is itself a yes: its read-back must be refused.
-      const readBack = random() < 0.06 ? `Rename Thread ${n} in web to Okay?` : `Stop Thread ${n} in web?`;
-      const proposal: Proposal = { action: "stop", threadId: `thr_${n}`, threadTitle: `Thread ${n}`, projectId: "proj_1", projectName: "web", text: null, words: "Stop it.", readBack, verb: "stop" };
+      // Now and then a title that is itself a yes: its read-back must be refused. More often one that begins
+      // with a word for yes or with a no: said after the read-back's end, that word is the user's.
+      const title = `${pick(["Thread", "Thread", "Okay", "No"])} ${n}`;
+      const readBack = random() < 0.06 ? `Rename ${title} in web to Okay?` : `Stop ${title} in web?`;
+      const proposal: Proposal = { action: "stop", threadId: `thr_${n}`, threadTitle: title, projectId: "proj_1", projectName: "web", text: null, words: "Stop it.", readBack, verb: "stop" };
       add(6, () => ({ type: "tool.done", at, callId, output: '{"proposed":true}', control: { propose: proposal } }));
     }
   }
@@ -198,7 +230,7 @@ function anyEvent(state: State, at: number, random: () => number, fresh: () => n
   add(0.3, () => ({ type: "action.done", at, proposalId: Math.floor(random() * 6), ok: true, sentence: "Archived everything." }));
   add(0.3, () => ({ type: "tool.done", at, callId: "c_none", output: "{}", control: { propose: { action: "stop", threadId: "thr_x", threadTitle: "X", projectId: null, projectName: "web", text: null, words: "", readBack: "Stop X in web?", verb: "stop" } } }));
 
-  // The user. Only the newest stretch is committed, and each is written down once, as the service does.
+  // The user. Mostly the newest stretch is committed, and each is written down once, as the service does.
   const newest = state.utterances.order[state.utterances.order.length - 1];
   const known = newest === undefined ? undefined : tape.stretches.get(newest);
   // The user speaks seldom over a read-back, and mostly answers one that was heard.
@@ -210,9 +242,11 @@ function anyEvent(state: State, at: number, random: () => number, fresh: () => n
     const words = (): string => {
       const roll = random();
       if (waiting === null) return roll < 0.75 ? pick(REQUESTS) : roll < 0.85 ? pick(YES) : pick(NOT_YES);
-      // The voice's own sound come back: the read-back's end, or all of it.
-      if (roll < 0.14) return lastScript.split(" ").slice(-2).join(" ");
-      if (roll < 0.18) return lastScript;
+      // The voice's own sound come back: the read-back's end, or all of it. And a word from its middle, which
+      // is the voice's own only while it sounds: "Okay." or "No." where the title begins with one.
+      if (roll < 0.12) return lastScript.split(" ").slice(-2).join(" ");
+      if (roll < 0.15) return lastScript;
+      if (roll < 0.24) return `${lastScript.split(" ").slice(-4, -3).join(" ")}.`;
       if (waiting.heardAt === null) return roll < 0.6 ? pick(NOISE) : roll < 0.8 ? pick(YES) : pick(NOT_YES);
       return roll < 0.68 ? pick(YES) : pick(NOT_YES);
     };
@@ -224,6 +258,13 @@ function anyEvent(state: State, at: number, random: () => number, fresh: () => n
   // Words can come late: those of a stretch committed before the newest one began.
   const late = [...tape.stretches.entries()].find(([itemId, stretch]) => itemId !== newest && stretch.committedStep !== null && stretch.wordsStep === null && stretch.firstStep > tape.step - 30);
   if (late !== undefined) add(5, () => svc("conversation.item.input_audio_transcription.completed", { item_id: late[0], transcript: random() < 0.6 ? pick(YES) : pick(NOT_YES) }));
+  // What the service is not known to do: an older stretch committed after a newer one began, and a beginning told twice.
+  const recent = [...tape.stretches.entries()].filter(([, stretch]) => stretch.firstStep > tape.step - 30);
+  const older = recent.find(([itemId, stretch]) => itemId !== newest && stretch.began !== null && stretch.committedStep === null && stretch.wordsStep === null);
+  if (older !== undefined) add(0.5, () => svc("input_audio_buffer.committed", { item_id: older[0] }));
+  if (recent.length > 0) add(0.1, () => svc("input_audio_buffer.speech_started", { item_id: pick(recent)[0] }));
+  // Mostly of the stretch being spoken: told again after a read-back's end, a beginning before that end must not move past it.
+  if (newest !== undefined && known !== undefined && known.wordsStep === null) add(0.6, () => svc("input_audio_buffer.speech_started", { item_id: newest }));
   // What a session seldom sees, or never should.
   add(0.3, () => svc("error", { error: { code: pick(["conversation_already_has_active_response", "response_cancel_not_active", "invalid_value"]), event_id: active?.key } }));
   // A reply nobody asked for, and a report of some reply's sound: either drops an action that waits, so they are rare.
@@ -250,7 +291,9 @@ function record(tape: Tape, event: Event): void {
   }
   if (event.type === "sound") {
     const reply = tape.replies.get(tape.ids.get(event.responseId) ?? "");
+    // A report about a reply the service never made tells of no sound.
     if (reply === undefined) return;
+    if (event.what === "started") tape.voice.push({ step: tape.step, id: event.responseId });
     if (event.what === "started" && reply.soundAt === null) reply.soundAt = event.at;
     if (event.what === "ended" && reply.endedAt === null) [reply.endedAt, reply.endedStep] = [event.at, tape.step];
     if (event.what === "cut") reply.cut = true;
@@ -260,9 +303,9 @@ function record(tape: Tape, event: Event): void {
   const told = event.event;
   const itemId = typeof told.item_id === "string" ? told.item_id : null;
   if (itemId !== null) {
-    const stretch = tape.stretches.get(itemId) ?? { began: null, firstStep: tape.step, committedStep: null, words: null, wordsStep: null };
+    // A stretch began when the service first told so: told again, or only after its commit or its words, it does not count.
+    const stretch = tape.stretches.get(itemId) ?? { began: told.type === "input_audio_buffer.speech_started" ? event.at : null, firstStep: tape.step, committedStep: null, words: null, wordsStep: null };
     tape.stretches.set(itemId, stretch);
-    if (told.type === "input_audio_buffer.speech_started") stretch.began = event.at;
     if (told.type === "input_audio_buffer.committed" && stretch.committedStep === null) stretch.committedStep = tape.step;
     if (told.type === "conversation.item.input_audio_transcription.completed") [stretch.words, stretch.wordsStep] = [told.transcript as string, tape.step];
     if (told.type === "conversation.item.input_audio_transcription.failed") stretch.wordsStep = tape.step;
@@ -270,6 +313,7 @@ function record(tape: Tape, event: Event): void {
   }
   const response = (told.response ?? {}) as { id?: string; status?: string; metadata?: { vp?: string } };
   if (told.type === "response.created" && response.id !== undefined) {
+    tape.voice.push({ step: tape.step, id: response.id });
     // A reply created without its key, while one awaits its creation, can only be that one (talk.ts).
     const key = response.metadata?.vp ?? tape.unnamed;
     if (key !== null && ![...tape.ids.values()].includes(key)) tape.ids.set(response.id, key);
@@ -286,7 +330,7 @@ function playOrder(seed: number, length: number, seen: Record<string, number>): 
   const random = seeded(seed);
   let count = 0;
   const fresh = (): number => (count += 1);
-  const tape: Tape = { stretches: new Map(), replies: new Map(), ids: new Map(), unnamed: null, calls: new Map(), offered: new Map(), ranIds: new Set(), ran: new Set(), usedYes: new Set(), lastCreateStep: 0, step: 0, runs: [] };
+  const tape: Tape = { stretches: new Map(), replies: new Map(), ids: new Map(), unnamed: null, calls: new Map(), offered: new Map(), ranIds: new Set(), ran: new Set(), usedYes: new Set(), lastCreateStep: 0, step: 0, voice: [], runs: [] };
   let state = step(initial({ sessionId: "s1", holderId: "w1", at: 0, style: "" }), { type: "sound.connected", at: 1 }).state;
   const note = (what: string): void => void (seen[what] = (seen[what] ?? 0) + 1);
 
@@ -294,6 +338,11 @@ function playOrder(seed: number, length: number, seen: Record<string, number>): 
     if (state.phase.kind === "ended") return;
     tape.step += 1;
     const where = `seed ${seed}, step ${tape.step}: ${JSON.stringify(event)}`;
+    if (event.type === "service" && typeof event.event.item_id === "string" && tape.stretches.has(event.event.item_id)) {
+      const newest = state.utterances.order[state.utterances.order.length - 1];
+      if (event.event.type === "input_audio_buffer.speech_started") note("a beginning told twice");
+      if (event.event.type === "input_audio_buffer.committed" && event.event.item_id !== newest) note("an older stretch committed after a newer one began");
+    }
     record(tape, event);
     let out: { state: State; effects: Effect[] };
     try {
@@ -305,7 +354,7 @@ function playOrder(seed: number, length: number, seen: Record<string, number>): 
     if (state.paceUntil !== null) note("waited for the pace");
     const runs = out.effects.filter((effect): effect is Extract<Effect, { type: "action.run" }> => effect.type === "action.run");
     expect(runs.length, where).toBeLessThanOrEqual(1);
-    for (const run of runs) checkRun(tape, run, where);
+    for (const run of runs) checkRun(tape, run, out.effects, where, note);
     for (const effect of out.effects) {
       if (effect.type === "action.run") note("action.run");
       if (effect.type === "tool.run") tape.calls.set(effect.callId, effect.name);
@@ -314,7 +363,7 @@ function playOrder(seed: number, length: number, seen: Record<string, number>): 
         if (reply !== undefined) reply.cut = true;
       }
       if (effect.type === "log" && effect.title === "Not proposed") note(`refused: ${(effect.text ?? "").slice(0, 28)}`);
-      else if (effect.type === "log" && (effect.kind === "session" || effect.title.startsWith("Paused for the voice") || effect.title.startsWith("Not looked up, after"))) note(effect.title === "Not confirmed" ? (effect.text ?? "") : effect.title);
+      else if (effect.type === "log" && (effect.kind === "session" || effect.title.startsWith("Paused for the voice") || effect.title.startsWith("Not looked up, after") || effect.title.startsWith("A yes too soon"))) note(effect.title === "Not confirmed" ? (effect.text ?? "") : effect.title);
       if (effect.type !== "service.send" || effect.event.type !== "response.create") continue;
       const asked = effect.event.response as { metadata: { vp: string }; conversation?: string; input?: Array<{ content: Array<{ text: string }> }> };
       const script = asked.conversation === "none" ? (asked.input?.[0].content[0].text.split("\n\n")[1] ?? "") : null;
@@ -370,13 +419,20 @@ it("CF-8: in 2,000 orders of events nothing is carried out without a stored prop
     expect([seed, end.proposal, end.running, end.paceUntil, end.held, end.talking, end.speech.activeKey]).toEqual([seed, null, [], null, null, null, null]);
     expect([seed, end.openRequest, end.waitingReplies, end.toolCalls]).toEqual([seed, null, [], {}]);
   }
-  // The orders did get there: hundreds of actions were carried out, and proposals were refused and dropped in
-  // every way there is, the voice's own sound and the second asking among them.
+  // The orders did get there: some two hundred actions were carried out, and proposals were refused and dropped
+  // in every way there is: the voice's own sound, a yes too soon, the second asking, something else said by the
+  // voice, a word from the read-back's middle said after it, a stretch committed late and a beginning told twice.
   const least: Record<string, number> = {
-    "action.run": 250,
-    Done: 200,
-    "Not done": 40,
+    "action.run": 170,
+    Done: 130,
+    "Not done": 35,
     "asked again": 150,
+    "Asked again": 300,
+    "A yes too soon to count": 100,
+    "The user spoke on before it could be read back again.": 120,
+    "a yes that is a word from the read-back's middle": 15,
+    "an older stretch committed after a newer one began": 800,
+    "a beginning told twice": 1_000,
     "The answer could not be understood, twice.": 15,
     "The answer was not a plain yes.": 120,
     "No answer came within thirty seconds.": 60,
