@@ -14,8 +14,12 @@
 //
 // A start that fails leaves nothing open on the device, and shows one sentence (SE-3): the microphone's, the
 // server's own when the server refused, or a plain one. Whatever else is known goes to the console.
+//
+// A session that was held and is over is no failure: the window is idle again, and `ended()` says why it ended.
+// That is the server's reason for it, or "the connection was lost" when this window lost the call itself,
+// which it tells the server as that and not as the user's End.
 import type { CancelInput, IntentInput, StartInput } from "../shared/contract";
-import { type Client, type Signal, endingSentence } from "../shared/protocol";
+import type { Client, EndReason, Signal } from "../shared/protocol";
 import { type Leg, play } from "./webrtc";
 
 export type DeviceState =
@@ -61,8 +65,8 @@ interface Talk {
   leg: Leg | null;
   /** Whether the server was asked for it. Only then is there anything to give up there. */
   asked: boolean;
-  /** The sessions the server said had ended while the Talk was starting. One may be its own. */
-  readonly endedMeanwhile: Set<string>;
+  /** The sessions the server said had ended while the Talk was starting, and why. One may be its own. */
+  readonly endedMeanwhile: Map<string, EndReason>;
 }
 
 /** The sentence for a microphone that could not be opened. */
@@ -75,19 +79,16 @@ function microphoneSentence(error: unknown): string {
 }
 
 /**
- * The sentence for a start the server did not answer. The server refuses a Talk that could not start with a
- * sentence meant for the user (`server/rpc.ts`), and bb's app hands that on as the error's message, with the
- * refusal's code (bb 0.52.1, `useRpc().call`). bb's own SDK client puts "HTTP 409: " in front of it, which is
- * taken off. Anything else (a crash in the server, no network) has no sentence to show, least of all its own.
+ * The server's sentence for a Talk it refused, or null when the start failed some other way. The server refuses
+ * a Talk that could not start with a sentence meant for the user (`server/rpc.ts`), and bb's app hands that on
+ * as the error's message, with the refusal's code (bb 0.52.1, `useRpc().call`). Anything else (a crash in the
+ * server, no network, an answer that never came) has no sentence to show, least of all its own.
  */
-function refusalSentence(error: unknown): string {
+function refusalSentence(error: unknown): string | null {
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  if (code === "conflict" && typeof message === "string") {
-    const sentence = message.replace(/^HTTP \d{3}: /u, "").trim();
-    if (sentence !== "") return sentence;
-  }
-  console.warn("[voice-pilot] the server did not start a session", error);
-  return COULD_NOT_START;
+  if (code !== "conflict" || typeof message !== "string") return null;
+  const sentence = message.trim();
+  return sentence === "" ? null : sentence;
 }
 
 export class Controller {
@@ -99,11 +100,25 @@ export class Controller {
   /** The last number given to something this window asked. */
   private intents = 0;
   private signOfLife: ReturnType<typeof setInterval> | null = null;
+  /** The session this window's last Talk became, once it was held: the one whose ending is this window's own. */
+  private session: string | null = null;
+  /** Why that session ended; null while it has not, or while this window does not know. */
+  private endedWhy: EndReason | null = null;
 
   constructor(private readonly deps: ControllerDeps) {}
 
   state(): DeviceState {
     return this.current;
+  }
+
+  /**
+   * Why this window's last session ended: the server's reason for it, or "the connection was lost" when the
+   * window lost the call itself. Null before any session, while one is starting or held, after a start that
+   * failed, and until the server's word arrives for a session it ended without this window hearing why.
+   * `onChange` is called when it changes.
+   */
+  ended(): EndReason | null {
+    return this.endedWhy;
   }
 
   /** Must be called inside the tap: it starts the audio element before anything is awaited. */
@@ -112,8 +127,11 @@ export class Controller {
     const audio = (this.audio ??= this.deps.makeAudio());
     audio.autoplay = true;
     play(audio);
-    const talk: Talk = { intent: this.nextIntent(), stream: null, leg: null, asked: false, endedMeanwhile: new Set() };
+    const talk: Talk = { intent: this.nextIntent(), stream: null, leg: null, asked: false, endedMeanwhile: new Map() };
     this.talking = talk;
+    // The session before this one is done with: its ending is not this Talk's, and a late word of it changes nothing.
+    this.session = null;
+    this.endedWhy = null;
     this.set({ kind: "starting" });
     return this.start(talk, audio);
   }
@@ -138,12 +156,13 @@ export class Controller {
     if (signal.kind === "view") {
       const { view } = signal;
       if (view.phase.kind !== "ended") return;
-      if (state.kind === "holding" && view.sessionId === state.sessionId) {
-        // The server ended it and says why to every window; there is nothing to tell it.
-        this.letGo({ kind: "idle" });
-      } else if (state.kind === "starting") {
+      if (state.kind === "starting") {
         // It may be the session of the Talk now starting, whose id the answer has not brought yet.
-        this.talking?.endedMeanwhile.add(view.sessionId);
+        this.talking?.endedMeanwhile.set(view.sessionId, view.phase.reason);
+      } else if (view.sessionId === this.session) {
+        // The server ended it and says why to every window; there is nothing to tell it. A window that had let
+        // the session go already (its own End, a lost connection) learns here what the server made of it.
+        this.endedAs(view.phase.reason);
       }
       return;
     }
@@ -202,8 +221,18 @@ export class Controller {
       started = await this.deps.rpc.call("session.start", input);
     } catch (error) {
       // After End the server refuses the Talk as ended, which is the ending that was asked for.
-      // Otherwise the server refused it or could not be reached, and holds nothing that End could reach.
-      if (current()) this.letGo({ kind: "failed", message: refusalSentence(error) });
+      if (!current()) return;
+      const sentence = refusalSentence(error);
+      if (sentence !== null) {
+        // The server refused it, and holds nothing of it.
+        this.letGo({ kind: "failed", message: sentence });
+        return;
+      }
+      // Anything else can come after the server took the Talk (an answer lost on its way, or too late), and
+      // would leave a call open and paid for until the server misses this window. So the Talk is given up
+      // there, which does nothing where there is none.
+      console.warn("[voice-pilot] the server did not start a session", error);
+      this.stop({ kind: "failed", message: COULD_NOT_START });
       return;
     }
     if (!current()) {
@@ -212,11 +241,8 @@ export class Controller {
       this.tell("session.intent", { sessionId: started.sessionId, seq: this.nextIntent(), action: "end" } satisfies IntentInput);
       return;
     }
-    if (talk.endedMeanwhile.has(started.sessionId)) {
-      // Ended at the server before its answer arrived here (another window's Talk took over).
-      this.letGo({ kind: "idle" });
-      return;
-    }
+    // Ended at the server before its answer arrived here (another window's Talk took over).
+    if (this.endedBeforeHeld(talk, started.sessionId)) return;
 
     try {
       await talk.leg.accept(started.answerSdp);
@@ -229,16 +255,51 @@ export class Controller {
       return;
     }
     if (!current()) return;
+    // Or while the leg took the answer: the answer and the word of the take-over come moments apart.
+    if (this.endedBeforeHeld(talk, started.sessionId)) return;
 
+    this.session = started.sessionId;
     this.set({ kind: "holding", sessionId: started.sessionId, muted: false });
     this.signOfLife = setInterval(() => void this.alive(started.sessionId), ALIVE_EVERY_MS);
+  }
+
+  /**
+   * Whether the server said the Talk's session had ended while the Talk was still starting. If so the session
+   * is not held: the device lets go, and the server, which ended it, is told nothing.
+   */
+  private endedBeforeHeld(talk: Talk, sessionId: string): boolean {
+    const reason = talk.endedMeanwhile.get(sessionId);
+    if (reason === undefined) return false;
+    this.endedAs(reason);
+    return true;
   }
 
   /** The leg's connection failed. With no sound either way there is no session to hold on this device. */
   private lost(talk: Talk): void {
     if (this.talking !== talk) return;
-    const message = this.current.kind === "holding" ? endingSentence("the connection was lost") : COULD_NOT_START;
-    this.stop({ kind: "failed", message });
+    const state = this.current;
+    if (state.kind !== "holding") {
+      // A start that failed: the Talk is given up at the server like any other that got no further.
+      console.warn("[voice-pilot] the call's connection failed before its session was held");
+      this.stop({ kind: "failed", message: COULD_NOT_START });
+      return;
+    }
+    // The session was held and is over, which this window knows before the server does. The server is told
+    // what happened, so that it does not record an End the user never tapped.
+    this.endedAs("the connection was lost");
+    this.tell("session.intent", { sessionId: state.sessionId, seq: this.nextIntent(), action: "lost" } satisfies IntentInput);
+  }
+
+  /**
+   * This window's session ended, for `reason`. Whatever of it is still open on the device is let go, and the
+   * window is told once: of the idle state and the reason together, or of the reason alone when the device had
+   * let go before and the reason is news.
+   */
+  private endedAs(reason: EndReason): void {
+    const news = this.endedWhy !== reason;
+    this.endedWhy = reason;
+    if (this.talking !== null) this.letGo({ kind: "idle" });
+    else if (news) this.deps.onChange(this.current);
   }
 
   /**

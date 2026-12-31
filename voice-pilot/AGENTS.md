@@ -18,7 +18,7 @@ later slice. Keep the table, and this file, in step with each slice.
 | `server.ts` | Wiring only: the settings, the log's database and its migrations, the one `Sessions`, the RPCs, and `sessions.dispose()` when bb unloads the plugin. `createPlugin({ realtime, clock })` lets a test hand in a fake voice service. |
 | `app.tsx` | Registrations only. The Voice page in the sidebar, which shows the plugin's name. |
 | `shared/protocol.ts` | What the server and every window share, importing only zod: phases, the ending reasons (F-1) and how an ending is worded, `SessionView`, `Signal`, the log's kinds, the channel's name, the card's title. |
-| `shared/contract.ts` | The RPC contract: `session.start`, `.cancel`, `.intent`, `.alive`, `.view`, `log.sessions`, `log.entries`. It imports the SDK's root, so the app imports its type only. No input takes a path. |
+| `shared/contract.ts` | The RPC contract: `session.start`, `.cancel` (a Talk given up before it was answered), `.intent` (End, Mute, Unmute, or `lost`: the window lost the call), `.alive`, `.view`, `log.sessions`, `log.entries`. It imports the SDK's root, so the app imports its type only. No input takes a path. |
 | `server/rpc.ts` | The handlers, each behind the caller gate (PS-3). A Talk that could not start is answered as a refusal that carries its sentence. |
 | `server/settings.ts` | The settings as bb draws them, and `SessionConfig`: the plain values one session starts with. |
 | `server/instructions.ts` | What the voice is told: the fixed rules, the marked part that holds the user's own text, the greeting's instructions. |
@@ -39,11 +39,11 @@ later slice. Keep the table, and this file, in step with each slice.
 | `server/reading/rich.ts`, `links.ts`, `spoken.ts` | bb's rich reply blocks flattened and links numbered; what a link may open; the rules for other people's text on its way to the voice. |
 | `server/tools/specs.ts`, `run.ts` | The voice model's tools, which is the whole list (P-2), and what each answers. |
 | `server/session/runner.ts` | The shell around one session's core: events stepped one at a time in the order they arrived, effects run through a `Shell`, one answer for every tool, one timer at the next deadline. |
-| `server/session/sessions.ts` | The one live session (SE-4): Talks taken one at a time, take-over, the call and its hang-up, the plugin stopping. |
+| `server/session/sessions.ts` | The one live session (SE-4): Talks taken one at a time, take-over, the call and its hang-up, the plugin stopping. A window's `session.cancel` gives a Talk up by its number; its `session.intent` is a numbered control for the core, except `lost`, which ends the session as "the connection was lost" like the server's own connection dropping. |
 | `server/log/scrub.ts` | Credential shapes taken out of a text (D-3), in time that grows in step with its length. |
 | `server/log/store.ts` | The session log in the plugin's database: its migrations, the last five sessions (D-2), each text scrubbed and cut. |
 | `server/testing/` | `fakes.ts`: bb as it is read, a clock a test moves, the voice service. `play.ts`: events played into the core. `growth.ts`: how time grows with length. |
-| `app/controller.ts` | The device's side of a session, one per window: the microphone, the leg, the audio element, and Talk, End and Mute. It acts on the device first and tells the server afterwards, numbers everything it asks (P-9), and leaves nothing open when a start fails (SE-3). Nothing draws it yet. |
+| `app/controller.ts` | The device's side of a session, one per window: the microphone, the leg, the audio element, and Talk, End and Mute. It acts on the device first and tells the server afterwards, numbers everything it asks (P-9), and leaves nothing open when a start fails (SE-3): `session.cancel` goes out for every Talk the server may have taken. `state()` is what the device does; `ended()` is why this window's last session ended (the server's reason, or "the connection was lost" when the window lost the call, which it reports as `lost`, never as End). Nothing draws it yet. |
 | `app/webrtc.ts` | One leg of a call: the window's own connection to the voice service, the microphone out and the voice onto an audio element. |
 | `app/platform.ts` | Which bb client a window runs in: the desktop app, the phone app or a browser tab. |
 | `app/testing/fake-leg.ts` | Stand-ins for what the controller reaches outside through: the leg, the microphone, the audio element, the server's RPCs. |

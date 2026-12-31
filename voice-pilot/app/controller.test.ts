@@ -1,6 +1,6 @@
 import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Signal } from "../shared/protocol";
+import type { EndReason, Signal } from "../shared/protocol";
 import { ALIVE_EVERY_MS, Controller, type DeviceState, MESSAGES } from "./controller";
 import { FakeAudio, FakeLeg, FakeMicrophone, FakeRpc, deferred, refusal, settled } from "./testing/fake-leg";
 
@@ -10,7 +10,7 @@ function named(name: string): Error {
   return Object.assign(new Error("x"), { name });
 }
 
-function ended(sessionId: string, holderId: string, reason: "ended by voice" | "a new session took over" = "ended by voice"): Signal {
+function ended(sessionId: string, holderId: string, reason: EndReason = "ended by voice"): Signal {
   return { kind: "view", view: { sessionId, holderId, phase: { kind: "ended", reason }, startedAt: 0 } };
 }
 
@@ -24,6 +24,8 @@ describe("the window's side of a session", () => {
   /** Set to make the next leg fail its offer. */
   let offerFails: Error | null;
   let states: DeviceState[];
+  /** What `ended()` answered at each change the window was told of, beside `states`. */
+  let reasons: Array<EndReason | null>;
   let onScreen: string | null;
   let controller: Controller;
   let warn: MockInstance<typeof console.warn>;
@@ -69,6 +71,7 @@ describe("the window's side of a session", () => {
     legs = [];
     offerFails = null;
     states = [];
+    reasons = [];
     onScreen = null;
     warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     controller = new Controller({
@@ -87,7 +90,10 @@ describe("the window's side of a session", () => {
       holderId: "win_a",
       client: "desktop",
       threadOnScreen: () => onScreen,
-      onChange: (state) => states.push(state),
+      onChange: (state) => {
+        states.push(state);
+        reasons.push(controller.ended());
+      },
     });
   });
 
@@ -192,13 +198,6 @@ describe("the window's side of a session", () => {
       await holding();
     });
 
-    it("shows the server's sentence alone when it came with an HTTP status in front", async () => {
-      const { pending } = await asked();
-      rpc.reject("session.start", refusal("HTTP 409: The sign-in did not answer. Try again."));
-      await pending;
-      expect(controller.state()).toEqual({ kind: "failed", message: "The sign-in did not answer. Try again." });
-    });
-
     it("shows a plain sentence, never the error's own text, when a start fails with anything else", async () => {
       const crash = Object.assign(new Error("TypeError: undefined is not a function\n    at start (server.js:1:1)"), { code: "handler_error", status: 500 });
       const offline = new TypeError("Failed to fetch");
@@ -211,6 +210,37 @@ describe("the window's side of a session", () => {
         expect(warn.mock.calls).toEqual([["[voice-pilot] the server did not start a session", error]]);
         warn.mockClear();
       }
+    });
+
+    it("SE-3: a start that fails without the server's refusal gives the Talk up there, since the server may have taken it", async () => {
+      // The answer was lost on its way or came too late: the server may hold a call that is being paid for.
+      const timedOut = Object.assign(new Error("The request timed out."), { code: "transport_error" });
+      const first = await asked();
+      rpc.reject("session.start", timedOut);
+      await first.pending;
+      expect(controller.state()).toEqual({ kind: "failed", message: COULD_NOT_START });
+      expect(rpc.calls("session.cancel")).toEqual([{ holderId: "win_a", intent: 1 }]);
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+      expect(warn.mock.calls).toEqual([["[voice-pilot] the server did not start a session", timedOut]]);
+      warn.mockClear();
+
+      // With no network the word to give it up does not arrive either, and the console says both.
+      const offline = new TypeError("Failed to fetch");
+      rpc.fails("session.cancel", offline);
+      const second = await asked();
+      rpc.reject("session.start", offline);
+      await second.pending;
+      await settled();
+      expect(rpc.calls("session.cancel")).toEqual([
+        { holderId: "win_a", intent: 1 },
+        { holderId: "win_a", intent: 2 },
+      ]);
+      expect(warn.mock.calls).toEqual([
+        ["[voice-pilot] the server did not start a session", offline],
+        ["[voice-pilot] session.cancel did not reach the server", offline],
+      ]);
+      warn.mockClear();
+      expectNothingOpen();
     });
 
     it("a leg that cannot make its offer fails the start before the server is asked", async () => {
@@ -246,6 +276,47 @@ describe("the window's side of a session", () => {
       expectNothingOpen();
       expect(rpc.calls("session.intent")).toHaveLength(0);
       expect(rpc.calls("session.cancel")).toHaveLength(0);
+    });
+
+    it("Review Focus 5: a session another Talk took over while the leg takes its answer is not held", async () => {
+      vi.useFakeTimers();
+      const taking = deferred<void>();
+      const { pending } = await asked();
+      leg().accepting = taking.promise;
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await settled();
+      // The loser's answer and the view that says its session was taken over arrive within milliseconds.
+      controller.onSignal(ended("s1", "win_a", "a new session took over"));
+      taking.resolve();
+      await pending;
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expect(states).toEqual([{ kind: "starting" }, { kind: "idle" }]);
+      expectNothingOpen();
+      expect(controller.ended()).toBe("a new session took over");
+      // The server ended it: there is nothing to tell it, and no sign of life to show it.
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+      expect(rpc.calls("session.cancel")).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 2);
+      expect(rpc.calls("session.alive")).toHaveLength(0);
+    });
+
+    it("a connection that fails while the Talk is starting fails the start, the console says why, and the Talk is given up", async () => {
+      const { pending } = await asked();
+      leg().lose();
+      expect(controller.state()).toEqual({ kind: "failed", message: COULD_NOT_START });
+      expectNothingOpen();
+      expect(warn.mock.calls).toEqual([["[voice-pilot] the call's connection failed before its session was held"]]);
+      warn.mockClear();
+      expect(rpc.calls("session.cancel")).toEqual([{ holderId: "win_a", intent: 1 }]);
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+      // No session of this window ended: none began.
+      expect(controller.ended()).toBeNull();
+      // The answer that comes all the same is thrown away, like one that comes after End.
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await pending;
+      expect(controller.state()).toEqual({ kind: "failed", message: COULD_NOT_START });
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "end" }]);
+      expect(leg().answers).toEqual([]);
     });
 
     it("the ending of an earlier session of this window does not stop the Talk after it", async () => {
@@ -464,12 +535,17 @@ describe("the window's side of a session", () => {
       expect(rpc.calls("session.intent")).toHaveLength(0);
     });
 
-    it("a connection that fails stops the microphone, says so, and has the server end the session", async () => {
+    it("a connection that fails stops the microphone and the sound, then tells the server it was lost, not ended by the user", async () => {
       await holding();
+      const atTheCall: unknown[] = [];
+      rpc.onCall = () => atTheCall.push({ microphone: tracks()[0]?.readyState, soundPaused: audio.paused, legClosed: leg().closed, state: controller.state() });
       leg().lose();
-      expect(controller.state()).toEqual({ kind: "failed", message: "Voice ended: the connection was lost." });
+      expect(atTheCall).toEqual([{ microphone: "ended", soundPaused: true, legClosed: true, state: { kind: "idle" } }]);
+      // Not a failed start: the session was held, and it is over. Why is `ended()`'s to say.
+      expect(controller.state()).toEqual({ kind: "idle" });
       expectNothingOpen();
-      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "end" }]);
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "lost" }]);
+      expect(rpc.calls("session.cancel")).toHaveLength(0);
     });
 
     it("a leg that was let go says nothing of the session after it", async () => {
@@ -478,6 +554,107 @@ describe("the window's side of a session", () => {
       await holding("s2");
       leg(0).lose();
       expect(controller.state()).toEqual({ kind: "holding", sessionId: "s2", muted: false });
+    });
+  });
+
+  describe("why this window's session ended", () => {
+    it("is nothing before any session, and nothing while one is held", async () => {
+      expect(controller.ended()).toBeNull();
+      await holding();
+      expect(controller.ended()).toBeNull();
+      expect(reasons).toEqual([null, null]);
+    });
+
+    it("is the reason the server gave for this window's own session, told with the state it changed with", async () => {
+      await holding();
+      controller.onSignal(ended("s9", "win_b", "the plugin stopped"));
+      expect(controller.ended()).toBeNull();
+      controller.onSignal(ended("s1", "win_a", "quiet for ten minutes"));
+      expect(controller.ended()).toBe("quiet for ten minutes");
+      expect(states).toEqual([{ kind: "starting" }, { kind: "holding", sessionId: "s1", muted: false }, { kind: "idle" }]);
+      expect(reasons).toEqual([null, null, "quiet for ten minutes"]);
+    });
+
+    it("is the connection was lost when this window lost its leg, said here without waiting for the server", async () => {
+      await holding();
+      leg().lose();
+      expect(controller.ended()).toBe("the connection was lost");
+      expect(states.at(-1)).toEqual({ kind: "idle" });
+      expect(reasons).toEqual([null, null, "the connection was lost"]);
+      // The server's own word for it changes nothing, and is not told again.
+      controller.onSignal(ended("s1", "win_a", "the connection was lost"));
+      expect(reasons).toHaveLength(3);
+    });
+
+    it("is the server's reason when that comes after the leg was lost: a take-over hangs the call up before its view arrives", async () => {
+      await holding();
+      leg().lose();
+      controller.onSignal(ended("s1", "win_a", "a new session took over"));
+      expect(controller.ended()).toBe("a new session took over");
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expect(states.slice(2)).toEqual([{ kind: "idle" }, { kind: "idle" }]);
+      expect(reasons).toEqual([null, null, "the connection was lost", "a new session took over"]);
+    });
+
+    it("is the server's reason for a session this window ended itself, once the server says it", async () => {
+      await holding();
+      controller.end();
+      expect(controller.ended()).toBeNull();
+      controller.onSignal(ended("s1", "win_a", "ended by you"));
+      expect(controller.ended()).toBe("ended by you");
+      expect(states.slice(2)).toEqual([{ kind: "idle" }, { kind: "idle" }]);
+      expect(reasons.slice(2)).toEqual([null, "ended by you"]);
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "end" }]);
+    });
+
+    it("is cleared when the next Talk begins, and a late word about the session before it does not bring it back", async () => {
+      await holding();
+      controller.onSignal(ended("s1", "win_a", "ended by voice"));
+      expect(controller.ended()).toBe("ended by voice");
+      const { pending } = await asked();
+      expect(controller.ended()).toBeNull();
+      expect(states.at(-1)).toEqual({ kind: "starting" });
+      expect(reasons.at(-1)).toBeNull();
+      controller.onSignal(ended("s1", "win_a", "ended by voice"));
+      rpc.resolve("session.start", { sessionId: "s2", answerSdp: "v=0 answer" });
+      await pending;
+      controller.onSignal(ended("s1", "win_a", "ended by voice"));
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s2", muted: false });
+      expect(controller.ended()).toBeNull();
+    });
+
+    it("is nothing after a Talk that failed, though the server says only now how the session before it ended", async () => {
+      await holding();
+      controller.end();
+      media.getUserMedia.mockRejectedValueOnce(named("NotAllowedError"));
+      await controller.talk();
+      const told = states.length;
+      controller.onSignal(ended("s1", "win_a", "ended by you"));
+      expect(controller.ended()).toBeNull();
+      expect(states).toHaveLength(told);
+      expect(controller.state()).toEqual({ kind: "failed", message: MESSAGES.denied });
+    });
+
+    it("is the reason of a session that ended before its answer arrived", async () => {
+      const { pending } = await asked();
+      controller.onSignal(ended("s1", "win_a", "a new session took over"));
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await pending;
+      expect(controller.ended()).toBe("a new session took over");
+      expect(states).toEqual([{ kind: "starting" }, { kind: "idle" }]);
+      expect(reasons).toEqual([null, "a new session took over"]);
+    });
+
+    it("is nothing after a start that failed, whatever the server then says of the Talk it gave up", async () => {
+      const { pending } = await asked();
+      leg().accepting = Promise.reject(new Error("Failed to parse SessionDescription."));
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "nonsense" });
+      await pending;
+      warn.mockClear();
+      controller.onSignal(ended("s1", "win_a", "ended by you"));
+      expect(controller.state()).toEqual({ kind: "failed", message: COULD_NOT_START });
+      expect(controller.ended()).toBeNull();
+      expect(states).toEqual([{ kind: "starting" }, { kind: "failed", message: COULD_NOT_START }]);
     });
   });
 
