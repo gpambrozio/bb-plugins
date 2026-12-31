@@ -264,8 +264,9 @@ function onCommitted(before: State, itemId: string, at: number): Out {
   const state = quiet(before, itemId);
   const utterances = committed(state.utterances, itemId, at);
   // Written down before its commit, and noise: it left the conversation then (onWords), and is part of no request.
-  const { text: words, own } = utterances.byId[itemId];
-  if (words !== null && (own || isNoise(words))) return same({ ...state, utterances });
+  // The same for the voice's own sound, and for the answer to a read-back, which was used when it was written down.
+  const { text: words, own, used } = utterances.byId[itemId];
+  if (used || (words !== null && (own || isNoise(words)))) return same({ ...state, utterances });
   const open = state.openRequest;
   if (open === null) {
     const requestSeq = state.requestSeq + 1;

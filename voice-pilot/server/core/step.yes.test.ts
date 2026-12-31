@@ -485,6 +485,17 @@ describe("AC-CF-2: given the voice said \"The message is: Add tests. Send it to 
     expect(again.state.speech.byKey[keyOf(again)]).toMatchObject({ purpose: "request" });
   });
 
+  it("P-4: a yes written down before its commit is used once: at its commit it is no request, and nothing answers it", () => {
+    const early = play(waitingSend, [began("a1", 7_000), wrote("a1", "Yes.", 7_100), committed("a1", 7_200)]);
+    expect(ran(early)).toHaveLength(1);
+    expect(early.state.openRequest).toBeNull();
+    expect(creates(early)).toEqual([]);
+    // The same for an answer that was unclear: it was asked about, and is no request.
+    const unclear = play(waitingSend, [began("a1", 7_000), wrote("a1", "はい", 7_100), committed("a1", 7_200)]);
+    expect(scripts(unclear)).toHaveLength(1);
+    expect(unclear.state.openRequest).toBeNull();
+  });
+
   it.each(["yes", "Yeah.", "Okay.", "Go ahead.", "Yes, send it.", "Go ahead and send it."])("%j is a plain yes to it", (words) => {
     expect(ran(play(waitingSend, said("a1", words, 7_000)))).toHaveLength(1);
   });
@@ -788,6 +799,13 @@ describe("P-4: a request that got two replies, as when the service refused one a
     expect(second.state.proposal).toBeNull();
     expect(ran(second)).toEqual([]);
     expect(scripts(second)).toEqual([]);
+  });
+
+  it("the same when a later request has proposed since: an older request's words are used all the more", () => {
+    const later: State = { ...greeted, proposed: 5 };
+    const out = proposing(later, STOP, 2_000);
+    expect(outputs(out).c1).toContain("proposed an action already");
+    expect(out.state.proposal).toBeNull();
   });
 });
 

@@ -8,7 +8,7 @@ import { NOT_CAUGHT, NOT_CONFIRMED, NOT_RIGHT, NOTHING_DONE, told } from "./scri
 import { type Reply, audioCut, heardToItsEnd } from "./speech";
 import { AFTER_READING, activeReply, apart, log, onToolDone, queued, same, silenced, verdict, wordsOf } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
-import type { Utterance } from "./utterances";
+import { type Utterance, usedAsAnswer } from "./utterances";
 import { endsInYes, hasEnglishLetter, isNoise, isPlainYes, plain } from "./words";
 
 /** CF-3: how long after the read-back's end the yes may begin. */
@@ -36,12 +36,18 @@ function readBackOf(state: State, waiting: Waiting): Reply | null {
   return waiting.key !== null && Object.hasOwn(state.speech.byKey, waiting.key) ? state.speech.byKey[waiting.key] : null;
 }
 
+/** P-4: the stretch was the answer to a read-back. It is used, and no request: it leaves the open one, and joins none later. */
+function answeredBy(state: State, itemId: string): State {
+  return apart({ ...state, utterances: usedAsAnswer(state.utterances, itemId) }, itemId);
+}
+
 /** CF-1: why a proposal is not read back, as a sentence for the voice; null when it may be. */
 function refusal(state: State, proposal: Proposal, requestId: number, at: number): string | null {
   // P-5: also when the proposal was called for before the reading and is answered after it.
   if (state.readContent === requestId) return AFTER_READING;
   // P-4, CF-6: a request's words are used once, and one action waits at a time.
-  if (state.proposal !== null || state.proposed === requestId) return ALREADY;
+  // A request older than the last one that proposed is one the session has long answered.
+  if (state.proposal !== null || (state.proposed !== null && requestId <= state.proposed)) return ALREADY;
   // P-1: the request must be the user's own written words.
   if (wordsOf(state, requestId) === "") return NO_WORDS;
   // What the user said since is not lost: it joins the request, and the follow-up answers both (talk.ts).
@@ -123,7 +129,7 @@ function lost(state: State, waiting: Waiting): boolean {
 function unclear(state: State, waiting: Waiting, answer: Utterance, at: number): Out {
   const noise = !answer.failed && answer.text !== null && isNoise(answer.text);
   const gone: Effect[] = noise ? [] : [{ type: "service.send", event: { type: "conversation.item.delete", item_id: answer.itemId } }];
-  const rest = apart(state, answer.itemId);
+  const rest = answeredBy(state, answer.itemId);
   if (waiting.again) {
     const out = dropped(rest, at, "The answer could not be understood, twice.", { say: NOTHING_DONE });
     return { state: out.state, effects: [...gone, ...out.effects] };
@@ -156,7 +162,7 @@ function decided(state: State, waiting: Waiting, heardAt: number, at: number): O
   if (after.includes(null)) return same(state);
   if (after.includes("user")) return dropped(state, at, "More was said after the yes.");
   // The yes is no request: nothing answers it, and bb's answer is what the voice says next (P-7).
-  const spent: State = { ...apart(state, answer.itemId), proposal: null, actions: [...recent(state.actions, at), at], running: [...state.running, waiting.id] };
+  const spent: State = { ...answeredBy(state, answer.itemId), proposal: null, actions: [...recent(state.actions, at), at], running: [...state.running, waiting.id] };
   return { state: spent, effects: [log("heard", "Yes", words), { type: "action.run", proposalId: waiting.id, proposal: waiting.proposal }] };
 }
 

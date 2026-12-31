@@ -15,6 +15,8 @@ export interface Utterance {
   failed: boolean;
   /** Its words are the voice's own sound come back through the microphone (talk.ts): noise, whatever they say. */
   own: boolean;
+  /** It was the answer to a read-back (proposal.ts): used once, and part of no request, whenever its commit comes (P-4). */
+  used: boolean;
 }
 
 export interface Utterances {
@@ -27,7 +29,7 @@ export const noUtterances: Utterances = { byId: {}, order: [] };
 
 function change(u: Utterances, itemId: string, fields: Partial<Omit<Utterance, "itemId">>): Utterances {
   const known = Object.hasOwn(u.byId, itemId);
-  const before: Utterance = known ? u.byId[itemId] : { itemId, startedAt: null, committedAt: null, text: null, failed: false, own: false };
+  const before: Utterance = known ? u.byId[itemId] : { itemId, startedAt: null, committedAt: null, text: null, failed: false, own: false, used: false };
   return { byId: { ...u.byId, [itemId]: { ...before, ...fields } }, order: known ? u.order : [...u.order, itemId] };
 }
 
@@ -45,6 +47,10 @@ export function transcribed(u: Utterances, itemId: string, text: string, own = f
 
 export function transcriptFailed(u: Utterances, itemId: string): Utterances {
   return change(u, itemId, { failed: true });
+}
+
+export function usedAsAnswer(u: Utterances, itemId: string): Utterances {
+  return change(u, itemId, { used: true });
 }
 
 type Committed = Utterance & { committedAt: number };
