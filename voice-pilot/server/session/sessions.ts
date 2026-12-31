@@ -261,7 +261,8 @@ class Session implements Shell {
       this.placing.signal.removeEventListener("abort", giveUp);
     }
     if (this.over || silent) {
-      // The call was made all the same, and nobody will join it: it is hung up, and that hang-up lasts.
+      // The call was made all the same, and nobody will join it: it is hung up, and that hang-up lasts. What is
+      // thrown is the Talk's failure only when the session has not ended (`place`).
       this.hangingUp = this.hangUp({ callId: made.callId, bearer });
       throw new ConnectionError(CALL_SILENT);
     }

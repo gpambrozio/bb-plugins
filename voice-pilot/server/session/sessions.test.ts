@@ -898,6 +898,20 @@ describe("a Talk waits for the voice service, and not for ever", () => {
     expect(warnings).toEqual([]);
   });
 
+  it("a window that gives its start up as failed during the wait ends the Talk as the connection was lost, and its call is hung up", async () => {
+    realtime.sidebandsOpen = "by-hand";
+    const { outcome } = talk();
+    await settle();
+    sessions.cancel({ holderId: "w1", intent: 1, reason: "failed" });
+    const gone = await failure(outcome);
+    expect(gone).toBeInstanceOf(StartEnded);
+    expect(gone.message).toBe("Voice ended: the connection was lost.");
+    expect(realtime.hungUp).toEqual(["rtc_1"]);
+    nothingLeft();
+    // It never was a session, so what the window said goes to bb's own log of the plugin.
+    expect(warnings).toEqual(["The window could not join the call, and gave it up"]);
+  });
+
   it("the plugin stopping during the wait ends the Talk as the plugin stopped, and hangs its call up", async () => {
     realtime.sidebandsOpen = "by-hand";
     const { outcome } = talk();
