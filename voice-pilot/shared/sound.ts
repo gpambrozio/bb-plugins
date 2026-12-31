@@ -36,5 +36,10 @@ export interface Played {
  * "ready": the connection is the session's, and sound may flow. "end": all of that reply's sound has been
  * sent. "hold": stop playing it at once and keep it. "resume": go on where it was held. "cut": drop what is
  * left of it, and any of its sound that still arrives.
+ *
+ * A close with code 1000 means the side that closed let go itself: the window after End, a failed start or
+ * leaving the screen (its own word follows over the RPCs, and the server waits a moment for it); the server at
+ * a session's end (the reason follows in the session's view and stays in its log). Any other close is a
+ * connection lost.
  */
 export type ToWindow = { t: "ready" } | { t: "end" | "hold" | "resume" | "cut"; reply: number };
