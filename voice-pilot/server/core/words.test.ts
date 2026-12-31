@@ -64,6 +64,12 @@ it.each<[string, boolean]>([
   ["Rename Fix the login test in web to Do it?", true],
   ["Stop Yes yes in web?", false],
   ["Rename Notes in web to Okay rename it?", true],
+  // A yes can be longer than three words: every ending is tried.
+  ["Rename Fix the login test in web to Go ahead rename it?", true],
+  ["Rename Notes in web to Yes yes okay go ahead and do it?", true],
+  ["Rename Notes in web to Um okay please?", true],
+  ["Rename Notes in web to Please?", false],
+  ["Rename Go ahead in web to Launch plan?", false],
   ["The message is: Add tests. Send it to Fix the login test in web?", false],
   ["Answer Fix the login test in web with Postgres. Send it?", false],
   ["Stop Fix the login test in web?", false],

@@ -44,29 +44,42 @@ const QUESTION = /[?？؟¿]/u;
  * breath ("um, yes"). A question is not a yes, and neither is a yes with anything more attached.
  */
 export function isPlainYes(text: string, verb: string): boolean {
-  return !QUESTION.test(text) && yesWords(wordsIn(text), verb);
+  return !QUESTION.test(text) && yesFrom(withoutPlease(wordsIn(text)), verb, 0);
 }
 
-/** The same, over words: no mark is left in them to make a question. */
-function yesWords(words: string[], verb: string): boolean {
-  let rest = words.filter((word) => word !== "please");
-  while (rest.length > 0 && FILLER.test(rest[0])) rest = rest.slice(1);
-  const leading = (): string[] | undefined => YES.find((phrase) => phrase.every((word, at) => rest[at] === word));
+function withoutPlease(words: string[]): string[] {
+  return words.filter((word) => word !== "please");
+}
+
+/**
+ * The same over words, from the word at `from` to the last: no mark is left in them to make a question, and no
+ * "please". It reads no further than a yes can reach, so that trying every ending of a long text stays cheap.
+ */
+function yesFrom(words: string[], verb: string, from: number): boolean {
+  let at = from;
+  while (at < words.length && FILLER.test(words[at])) at += 1;
+  const leading = (): string[] | undefined => YES.find((phrase) => phrase.every((word, n) => words[at + n] === word));
   let said = 0;
   for (let phrase = leading(); phrase !== undefined; phrase = leading()) {
-    rest = rest.slice(phrase.length);
+    at += phrase.length;
     said += 1;
   }
   if (said === 0) return false;
-  if (rest.length === 0) return true;
-  const tail = (rest[0] === "and" ? rest.slice(1) : rest).join(" ");
-  return tail === "do it" || tail === [...wordsIn(verb), "it"].join(" ");
+  if (at === words.length) return true;
+  if (words[at] === "and") at += 1;
+  const action = [...wordsIn(verb), "it"];
+  if (words.length - at > Math.max(action.length, 2)) return false;
+  const tail = words.slice(at).join(" ");
+  return tail === "do it" || tail === action.join(" ");
 }
 
-/** Whether a read-back's last one, two or three words are themselves a plain yes: its echo could then pass for one. */
+/**
+ * Whether a read-back ends in words that are themselves a plain yes: its echo could then pass for one. Every
+ * ending is tried, since a yes can be long ("go ahead rename it").
+ */
 export function endsInYes(readBack: string, verb: string): boolean {
-  const words = wordsIn(readBack);
-  return [1, 2, 3].some((count) => isPlainYes(words.slice(-count).join(" "), verb));
+  const words = withoutPlease(wordsIn(readBack));
+  return words.some((_, from) => yesFrom(words, verb, from));
 }
 
 /**

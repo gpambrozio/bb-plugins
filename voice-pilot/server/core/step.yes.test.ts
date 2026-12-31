@@ -169,6 +169,11 @@ describe("CF-1: a proposal that is refused is answered with its reason, followed
     expect(out.state.proposed).toBeNull();
   });
 
+  it("the same when the yes it would end in is longer than three words", () => {
+    const long: Proposal = { ...STOP, action: "rename", text: "Go ahead rename it", readBack: "Rename Fix the login test in web to Go ahead rename it?", verb: "rename" };
+    expectRefused(proposing(greeted, long, 2_000), "c1", "That cannot be read back, because its last words would themselves sound like a yes. Ask the user to word it differently.");
+  });
+
   it("what the user said meanwhile makes it out of date: the follow-up answers both", () => {
     const asked = play(greeted, said("q1", STOP.words, 2_000));
     const called = play(asked.state, [created(keyOf(asked), "rq1", 2_100), toolCall("rq1", "c1", "propose", 2_110), done("rq1", 2_120), ...said("q2", "No, the other one.", 2_121)]);
