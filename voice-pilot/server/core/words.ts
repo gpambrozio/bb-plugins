@@ -71,6 +71,17 @@ export function isOwnWords(heard: string, said: string): boolean {
   return run.length > 0 && all.some((_, from) => run.every((word, at) => all[from + at] === word));
 }
 
+/**
+ * Whether what was heard is the end of what the voice said: a run of its words that ends at its last word.
+ * Once a reply's sound has ended, nothing else of it can still be coming back.
+ */
+export function isOwnEnd(heard: string, said: string): boolean {
+  const run = wordsIn(heard);
+  const all = wordsIn(said);
+  const from = all.length - run.length;
+  return run.length > 0 && from >= 0 && run.every((word, at) => all[from + at] === word);
+}
+
 /** Whether a text holds a letter of the English alphabet at all: a yes written in another script holds none. */
 export function hasEnglishLetter(text: string): boolean {
   return /[a-z]/i.test(text);

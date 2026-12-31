@@ -11,7 +11,7 @@ import { scriptRequest } from "./scripts";
 import { type Reply, type ReplyPurpose, type Speech, asked, audioCut, audioEnded, audioStarted, created, finished, refused, replyOf, saidWords } from "./speech";
 import type { Effect, Event, LogKind, Out, ServiceEvent, State } from "./types";
 import { type Utterance, awaitingWords, committed, speechStarted, transcribed, transcriptFailed } from "./utterances";
-import { isNoise, isOwnWords } from "./words";
+import { isNoise, isOwnEnd, isOwnWords } from "./words";
 
 /** The service's code for a response.create it refused because a reply is under way. */
 const ACTIVE_RESPONSE = "conversation_already_has_active_response";
@@ -282,18 +282,21 @@ function onCommitted(before: State, itemId: string, at: number): Out {
 }
 
 /**
- * Whether a stretch's words are the voice's own sound come back: it began while a reply sounded, or within
- * ECHO_TAIL_MS of that sound's end, and its words are a run of what that reply says. Slice 1 had no such rule,
- * and the voice answered its own greeting. A reply's words are known once the service wrote them down, and a
- * script's from the start.
+ * Whether a stretch's words are the voice's own sound come back. It began while a reply sounded, and its words
+ * are a run of what that reply says; or it began within ECHO_TAIL_MS of that sound's end, and its words are
+ * the reply's last words: once the sound has ended nothing else of it can still be coming back, so "No." from
+ * the middle of a read-back, said after it, is the user's. Slice 1 had no such rule, and the voice answered its
+ * own greeting. A reply's words are known once the service wrote them down, and a script's from the start.
  */
 function ownSound(state: State, itemId: string, words: string): boolean {
   const began = state.utterances.byId[itemId]?.startedAt ?? null;
   if (began === null) return false;
   return Object.values(state.speech.byKey).some((reply) => {
     if (reply.audioStartedAt === null || began < reply.audioStartedAt) return false;
-    const sounding = reply.heardAt === null ? reply.key === state.speech.activeKey && !reply.cut : began <= reply.heardAt + ECHO_TAIL_MS;
-    return sounding && isOwnWords(words, reply.script ?? reply.said);
+    const says = reply.script ?? reply.said;
+    if (reply.heardAt === null) return reply.key === state.speech.activeKey && !reply.cut && isOwnWords(words, says);
+    if (began < reply.heardAt) return isOwnWords(words, says);
+    return began <= reply.heardAt + ECHO_TAIL_MS && isOwnEnd(words, says);
   });
 }
 

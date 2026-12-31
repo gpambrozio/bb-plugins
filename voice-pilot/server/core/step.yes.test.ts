@@ -516,7 +516,7 @@ describe("the end of a read-back played back as speech is not a yes", () => {
     expect(ran(play(ended.state, said("a1", "Yes.", 7_000)))).toHaveLength(1);
   });
 
-  it.each(["web", "send it to fix the login test in web", "Send it"])("%j begun within a second of its end: it is ignored like noise, does not count as an unclear answer, and a real yes still confirms", (echo) => {
+  it.each(["web", "send it to fix the login test in web"])("%j, its last words, begun within a second of its end: ignored like noise, no unclear answer, and a real yes still confirms", (echo) => {
     const out = play(waitingSend, said("e1", echo, HEARD + ECHO_TAIL_MS));
     expect(ran(out)).toEqual([]);
     expect(out.state.proposal).toMatchObject({ heardAt: HEARD, again: false });
@@ -525,15 +525,41 @@ describe("the end of a read-back played back as speech is not a yes", () => {
     expect(ran(play(out.state, said("a1", "Yes.", 7_000)))).toHaveLength(1);
   });
 
-  it("a read-back that holds a word for yes in its middle: that word, come back within a second of the end, is no yes", () => {
+  // Once the sound has ended only its last words can still be coming back: words from its middle are the user's.
+  it("words from its middle, said after its end, are the user's: \"Send it\" is no echo, and drops the proposal", () => {
+    const out = play(waitingSend, said("a1", "Send it", HEARD + 600));
+    expect(ran(out)).toEqual([]);
+    expect(out.state.proposal).toBeNull();
+    expect(logs(out)).toEqual(["Heard: Send it", "Not confirmed: The answer was not a plain yes."]);
+    expect(sent(out, "conversation.item.delete")).toEqual([]);
+  });
+
+  it("a read-back that holds a word for yes in its middle: that word, said within a second of the end, is the user's yes", () => {
     const okay: Proposal = { ...STOP, action: "rename", text: "Launch", readBack: "Rename Okay in web to Launch plan?", verb: "rename" };
     const prop = proposing(greeted, okay, 2_000);
     const open = readBack(prop.state, creates(prop)[1].response.metadata.vp, "rb1", okay.readBack, 2_200, HEARD).state;
-    const echo = play(open, said("e1", "Okay", HEARD + 300));
-    expect(ran(echo)).toEqual([]);
-    expect(echo.state.proposal).not.toBeNull();
-    // Later than a second after the end it can only be the user.
-    expect(ran(play(echo.state, said("a1", "Okay.", HEARD + ECHO_TAIL_MS + 1)))).toHaveLength(1);
+    expect(ran(play(open, said("a1", "Okay", HEARD + 600)))).toHaveLength(1);
+  });
+
+  describe("a dictated message that holds \"no\" and \"wait\"", () => {
+    const hold: Proposal = { ...SEND, text: "No, wait for the review.", readBack: "The message is: No, wait for the review. Send it to Fix the login test in web?" };
+    const prop = proposing(greeted, hold, 2_000);
+    const open = readBack(prop.state, creates(prop)[1].response.metadata.vp, "rb1", hold.readBack, 2_200, HEARD).state;
+
+    it.each(["No.", "Wait."])("%j said in the first second after its end is the user's: the proposal is dropped, and a later yes sends nothing", (words) => {
+      const out = play(open, said("a1", words, HEARD + 400));
+      expect(out.state.proposal).toBeNull();
+      expect(logs(out)).toEqual([`Heard: ${words}`, "Not confirmed: The answer was not a plain yes."]);
+      const reply = readBack(out.state, keyOf(out), "r2", "All right.", 5_500, 9_000);
+      expect(ran(play(reply.state, said("a2", "Okay.", 11_000)))).toEqual([]);
+    });
+
+    it.each(["No, wait.", "Wait."])("a yes with %j attached inside that second sends nothing", (more) => {
+      const out = play(open, [began("a1", HEARD + 600), committed("a1", HEARD + 700), began("a2", HEARD + 900), wrote("a1", "Yes.", HEARD + 950), committed("a2", HEARD + 1_200), wrote("a2", more, HEARD + 1_500)]);
+      expect(ran(out)).toEqual([]);
+      expect(out.state.proposal).toBeNull();
+      expect(logs(out, "session")).toEqual(["Not confirmed: The answer was not a plain yes."]);
+    });
   });
 
   it("a sound over the read-back is no answer either: it is held and goes on, and the window opens with the first asking still to come", () => {

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { endsInYes, isNoise, isOwnWords, isPlainYes, plain } from "./words";
+import { endsInYes, isNoise, isOwnEnd, isOwnWords, isPlainYes, plain } from "./words";
 
 it.each(["", "  ", ".", "Hm.", "um", "Uh...", "mm-hmm", "Shh", "tsk"])("%j is noise", (t) => expect(isNoise(t)).toBe(true));
 it.each(["yes", "no", "Stop.", "um, stop the login thread", "ok"])("%j is words", (t) => expect(isNoise(t)).toBe(false));
@@ -61,6 +61,11 @@ it.each(["web", "Web?", "in web", "send it to fix the login test in web", "The m
 );
 it.each(["yes", "", "...", "web in", "add the tests", "the message is send it", "webs", "we"])("%j is not a run of the read-back's words", (heard) => expect(isOwnWords(heard, READ_BACK)).toBe(false));
 it("nothing is a run of nothing", () => expect(isOwnWords("hello", "")).toBe(false));
+
+// Once its sound has ended, only the end of what the voice said can still be coming back.
+it.each(["web", "Web?", "in web", "send it to fix the login test in web", READ_BACK])("%j is the end of the read-back", (heard) => expect(isOwnEnd(heard, READ_BACK)).toBe(true));
+it.each(["Send it", "The message is add tests", "add tests", "in", "yes", "", "web web", "the web"])("%j is not the end of the read-back", (heard) => expect(isOwnEnd(heard, READ_BACK)).toBe(false));
+it("nothing is the end of nothing", () => expect(isOwnEnd("hello", "")).toBe(false));
 
 it("plain: a text with case, punctuation and spacing aside", () => {
   expect(plain("Rename  “Fix the log-in test” in web, to: Launch plan?")).toBe(plain("rename fix the login test in web to launch plan"));
