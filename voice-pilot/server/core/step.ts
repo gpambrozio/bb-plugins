@@ -26,7 +26,6 @@ export function initial(a: { sessionId: string; holderId: string; client: Client
     startedAt: a.at,
     style: a.style,
     phase: { kind: "connecting" },
-    connected: false,
     // A window numbers its intents from 1, so the first one is newer than this.
     lastIntent: 0,
     // The window that tapped Talk was there then, so its deadline runs from the start.
@@ -115,7 +114,7 @@ function published(state: State): Effect {
  * `step` threw and cannot be asked.
  */
 export function end(state: State, reason: EndReason, why?: Effect): Out {
-  const ended: State = { ...state, phase: { kind: "ended", reason }, connected: false };
+  const ended: State = { ...state, phase: { kind: "ended", reason } };
   const effects: Effect[] = [{ type: "service.close" }, log("session", "Voice ended", reason), published(ended)];
   return { state: ended, effects: why === undefined ? effects : [why, ...effects] };
 }
@@ -168,7 +167,6 @@ function onConnected(state: State): Out {
   const live: State = {
     ...state,
     phase: { kind: "live", muted: false, activity: "listening" },
-    connected: true,
     greeting: owed ? "asked" : state.greeting,
   };
   return { state: live, effects: owed ? [published(live), { type: "greeting.gather" }] : [published(live)] };

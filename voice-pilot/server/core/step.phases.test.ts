@@ -34,7 +34,6 @@ describe("a new session", () => {
       startedAt: 0,
       style: "Speak plainly.",
       phase: { kind: "connecting" },
-      connected: false,
       lastIntent: 0,
       lastAliveAt: 0,
       greeting: "owed",
@@ -62,7 +61,6 @@ describe("the call connecting", () => {
   it("makes the session live, unmuted and listening, and asks once for the greeting's facts", () => {
     const out = play(start, [{ type: "sound.connected", at: 1 }]);
     expect(out.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
-    expect(out.state.connected).toBe(true);
     expect(out.state.greeting).toBe("asked");
     expect(out.effects.filter((e) => e.type === "greeting.gather")).toHaveLength(1);
     expect(out.effects.some((e) => e.type === "service.send")).toBe(false);
@@ -122,7 +120,6 @@ describe("intents from the window", () => {
   it("M-1: muting sends nothing to the service and keeps the session live", () => {
     const out = play(live, [{ type: "intent", at: 2, seq: 1, action: "mute" }]);
     expect(out.state.phase).toEqual({ kind: "live", muted: true, activity: "listening" });
-    expect(out.state.connected).toBe(true);
     expect(out.effects.some((e) => e.type === "service.send" || e.type === "service.close")).toBe(false);
     expect(views(out.effects).map((view) => view.phase)).toEqual([{ kind: "live", muted: true, activity: "listening" }]);
   });
@@ -167,7 +164,6 @@ describe("endings", () => {
       const out = step(live, ending);
       if (out.state.phase.kind !== "ended") throw new Error(`${ending.type} did not end the session`);
       const { reason } = out.state.phase;
-      expect(out.state.connected).toBe(false);
       expect(out.effects).toEqual([
         { type: "service.close" },
         { type: "log", kind: "session", title: "Voice ended", text: reason },
@@ -179,7 +175,6 @@ describe("endings", () => {
   it("SE-3: a start that fails ends with its message logged and leaves no call", () => {
     const out = play(start, [{ type: "start.failed", at: 5, message: "The voice service refused the call." }]);
     expect(out.state.phase).toEqual({ kind: "ended", reason: "the connection was lost" });
-    expect(out.state.connected).toBe(false);
     expect(logged(out.effects).filter((entry) => entry.kind === "error")).toEqual([
       { type: "log", kind: "error", title: "Voice could not start", text: "The voice service refused the call." },
     ]);
@@ -191,7 +186,6 @@ describe("endings", () => {
     for (const from of [start, live]) {
       const out = step(from, { type: "away", at: 7 });
       expect(out.state.phase).toEqual({ kind: "ended", reason: "the app stopped answering" });
-      expect(out.state.connected).toBe(false);
       expect(out.effects).toEqual([
         {
           type: "log",

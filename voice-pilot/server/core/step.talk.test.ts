@@ -1129,7 +1129,6 @@ describe("tools", () => {
   it("M-1: mute by voice mutes, tells the window, and the session stays live", () => {
     const muted = play(called.state, [{ type: "tool.done", at: 20, callId: "c1", output: '{"result":"The microphone is muted now."}', control: "mute" }]);
     expect(muted.state.phase).toEqual({ kind: "live", muted: true, activity: "listening" });
-    expect(muted.state.connected).toBe(true);
     expect(muted.effects.filter((effect) => effect.type === "window.signal" && effect.signal.kind === "mute")).toEqual([
       { type: "window.signal", signal: { kind: "mute", sessionId: "s1", muted: true } },
     ]);

@@ -15,8 +15,6 @@ export interface State {
   /** The user's own text about how the voice speaks, as it was at the session's start. The greeting is told it too. */
   style: string;
   phase: Phase;
-  /** The holding window's sound connection is up: sound can flow both ways. */
-  connected: boolean;
   /** The number of the newest intent seen from the window; an intent numbered at or below it is stale (P-9). */
   lastIntent: number;
   /** When the holding window last showed it is there: at the session's start, then at each `alive`. */
@@ -40,8 +38,9 @@ export interface State {
    */
   openRequest: { id: number; itemIds: string[] } | null;
   /**
-   * The request whose reply was last asked for, as it was closed. It is opened again when the service ends that
-   * reply before it made a sound.
+   * The request whose reply was last asked for, as it was closed, with what the user said that a follow-up of
+   * it took along (talk.ts, `joined`). It is opened again when the service ends its reply before it made a
+   * sound, and when the user's words cut its reply, or a follow-up of it, before any sound.
    */
   answering: { id: number; itemIds: string[] } | null;
   /** The tool calls that are running, by the service's call id. */
