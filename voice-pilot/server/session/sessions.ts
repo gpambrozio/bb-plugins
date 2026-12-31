@@ -7,7 +7,7 @@
 import type { CancelInput, IntentInput, StartInput } from "../../shared/contract";
 import { type EndReason, type SessionView, type Signal, endingSentence } from "../../shared/protocol";
 import { initial } from "../core/step";
-import type { ServiceEvent, State } from "../core/types";
+import type { ServiceEvent } from "../core/types";
 import { standingInstructions } from "../instructions";
 import { type LogStore, kept } from "../log/store";
 import type { BbReads } from "../reading/bb-reads";
@@ -98,10 +98,6 @@ export class StartEnded extends Error {
   }
 }
 
-function viewOf(state: State): SessionView {
-  return { sessionId: state.sessionId, holderId: state.holderId, phase: state.phase, startedAt: state.startedAt };
-}
-
 /** A promise settled from outside. A rejection that nobody waits for yet is read when its turn comes. */
 function deferred(): { promise: Promise<void>; resolve(): void; reject(error: unknown): void } {
   let resolve: () => void = () => undefined;
@@ -163,7 +159,7 @@ class Session implements Shell {
         this.awaitWindow(WINDOW_WORD_MS, "The window's sound connection closed", `Code ${code}, and the window said nothing of it within ${WINDOW_WORD_MS} ms.`),
       note: (title, text) => this.log({ at: deps.clock.now(), kind: "error", title, text }),
     });
-    const state = initial({ sessionId: this.id, holderId: start.holderId, client: start.client, at: deps.clock.now(), style: config.style });
+    const state = initial({ sessionId: this.id, holderId: start.holderId, at: deps.clock.now(), style: config.style });
     this.runner = new Runner(state, deps.clock, this);
   }
 
@@ -174,7 +170,8 @@ class Session implements Shell {
 
   /** The session as the windows see it; null while it is not one yet. */
   view(): SessionView | null {
-    return this.accepted ? viewOf(this.runner.state) : null;
+    const { sessionId, holderId, phase, startedAt } = this.runner.state;
+    return this.accepted ? { sessionId, holderId, phase, startedAt } : null;
   }
 
   push(happening: Happening): void {
@@ -404,8 +401,6 @@ export class Sessions {
   private readonly talks = new Set<Talk>();
   /** The session the windows are shown, once the voice service has taken it. */
   private current: Session | null = null;
-  /** The session of the Talk being taken, until it was answered or failed. */
-  private starting: Session | null = null;
   /** The Talks before the next one: each is taken when the one before it is through. */
   private turn: Promise<unknown> = Promise.resolve();
   /** The plugin has stopped: no Talk is taken any more, and bb has closed its database, so nothing more is written. */
@@ -489,10 +484,9 @@ export class Sessions {
     };
   }
 
-  /** The plugin stops: the session ends as "the plugin stopped", its connections are closed, and no Talk is taken any more. */
+  /** The plugin stops: every Talk's session, the live one and the one being taken, ends as "the plugin stopped", and no Talk is taken any more. */
   dispose(): void {
-    const open = new Set([this.starting, this.current].filter((session) => session !== null));
-    for (const session of open) session.push({ type: "dispose" });
+    for (const talk of this.talks) talk.session?.push({ type: "dispose" });
     this.stopped = true;
   }
 
@@ -506,23 +500,18 @@ export class Sessions {
     this.unlessOff(talk);
     const session = new Session(this.deps, config, a, this.write, this.report, this.forget);
     talk.session = session;
-    this.starting = session;
+    let bearer: string;
     try {
-      let bearer: string;
-      try {
-        bearer = await session.bearer();
-      } catch (error) {
-        throw session.over ? session.gone() : session.fail(error);
-      }
-      if (session.over) throw session.gone();
-      // SE-4: the session before this one ends now, and not earlier: a Talk that could not get a connection
-      // leaves it alone. Its voice time is over before the new session's begins.
-      this.current?.push({ type: "takeover" });
-      this.current = session;
-      return await session.open(bearer);
-    } finally {
-      this.starting = null;
+      bearer = await session.bearer();
+    } catch (error) {
+      throw session.over ? session.gone() : session.fail(error);
     }
+    if (session.over) throw session.gone();
+    // SE-4: the session before this one ends now, and not earlier: a Talk that could not get a connection
+    // leaves it alone. Its voice time is over before the new session's begins.
+    this.current?.push({ type: "takeover" });
+    this.current = session;
+    return session.open(bearer);
   }
 
   /** Throws when the Talk is not to be taken any further: the plugin stopped, or its window gave it up. */
@@ -531,8 +520,9 @@ export class Sessions {
     if (talk.cancelled) throw new StartEnded("ended by you");
   }
 
+  /** The session the windows were shown under that id, while it lasts. No window knows a session's id before that. */
   private find(sessionId: string): Session | null {
-    return [this.current, this.starting].find((session) => session !== null && session.id === sessionId && !session.over) ?? null;
+    return this.current !== null && this.current.id === sessionId && !this.current.over ? this.current : null;
   }
 
   private readonly forget = (session: Session): void => {

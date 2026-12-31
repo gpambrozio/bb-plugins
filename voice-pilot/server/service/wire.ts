@@ -102,15 +102,10 @@ export function realtimePort(deps: WireDeps): RealtimePort {
 function eventFrom(data: unknown): ServiceEvent | null {
   const text = typeof data === "string" ? data : data instanceof ArrayBuffer ? new TextDecoder().decode(data) : null;
   if (text === null) return null;
-  let event: unknown;
   try {
-    event = JSON.parse(text);
+    const event = JSON.parse(text) as { type?: unknown } | null;
+    return typeof event === "object" && event !== null && typeof event.type === "string" ? (event as ServiceEvent) : null;
   } catch {
     return null;
   }
-  return isEvent(event) ? event : null;
-}
-
-function isEvent(value: unknown): value is ServiceEvent {
-  return typeof value === "object" && value !== null && typeof (value as { type?: unknown }).type === "string";
 }

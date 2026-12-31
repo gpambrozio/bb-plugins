@@ -25,13 +25,6 @@ export interface PluginOptions {
   clock?: Clock;
 }
 
-/** The voice service over this process's own `WebSocket`. */
-function voiceService(): RealtimePort {
-  // Node's WebSocket takes request headers in an init object where a browser's takes protocols, which is how
-  // the DOM types this name. wire.ts sends the bearer that way, never in the address.
-  return realtimePort({ WebSocket: WebSocket as unknown as WireDeps["WebSocket"] });
-}
-
 export function createPlugin(options: PluginOptions = {}) {
   return async function plugin(bb: BbPluginApi): Promise<void> {
     const settings = bb.settings.define(SETTINGS);
@@ -41,7 +34,9 @@ export function createPlugin(options: PluginOptions = {}) {
     const log = logStore(db, (message) => bb.log.warn(message));
 
     const sessions = new Sessions({
-      realtime: options.realtime ?? voiceService(),
+      // The voice service over this process's own WebSocket. Node's takes request headers in an init object where a
+      // browser's takes protocols, which is how the DOM types this name. wire.ts sends the bearer that way.
+      realtime: options.realtime ?? realtimePort({ WebSocket: WebSocket as unknown as WireDeps["WebSocket"] }),
       clock: options.clock ?? systemClock,
       reads: sdkReads(bb),
       config: async () => sessionConfig(await settings.get()),

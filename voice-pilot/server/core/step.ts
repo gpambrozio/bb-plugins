@@ -4,7 +4,7 @@
 // dispatcher, and holds a session's phases: the sound connecting, the window's intents and sign of life, and
 // every way a session ends. Hearing and answering are in talk.ts and their deadlines in deadlines.ts; what
 // follows each of their changes is settled here.
-import type { Client, EndReason } from "../../shared/protocol";
+import type { EndReason } from "../../shared/protocol";
 import { onDeadlines, talkDeadline } from "./deadlines";
 import { noSpeech } from "./speech";
 import { activityOf, log, onGreetingFacts, onService, onSound, onToolDone, same, settleHold, startNextReply } from "./talk";
@@ -18,11 +18,10 @@ const AWAY = "A session held by a phone ends when its page leaves the screen. Pa
 type EventOf<T extends Event["type"]> = Extract<Event, { type: T }>;
 
 /** A session whose Talk was just tapped: its window's sound is still to connect, and its greeting is owed. */
-export function initial(a: { sessionId: string; holderId: string; client: Client; at: number; style: string }): State {
+export function initial(a: { sessionId: string; holderId: string; at: number; style: string }): State {
   return {
     sessionId: a.sessionId,
     holderId: a.holderId,
-    client: a.client,
     startedAt: a.at,
     style: a.style,
     phase: { kind: "connecting" },

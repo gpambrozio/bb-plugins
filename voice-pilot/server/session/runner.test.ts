@@ -127,7 +127,7 @@ function callTool(callId: string, name: string): void {
 beforeEach(() => {
   clock = new FakeClock();
   shell = new RecordingShell();
-  runner = new Runner(initial({ sessionId: "s1", holderId: "w1", client: "desktop", at: clock.now(), style: "Plainly." }), clock, shell);
+  runner = new Runner(initial({ sessionId: "s1", holderId: "w1", at: clock.now(), style: "Plainly." }), clock, shell);
 });
 
 describe("the runner", () => {
@@ -246,7 +246,7 @@ describe("the runner", () => {
     expect(shell.logged.at(-1)).toMatchObject({ kind: "error", title: "The threads could not be read for the greeting", text: "bb did not answer" });
 
     const slow = new RecordingShell();
-    const second = new Runner(initial({ sessionId: "s2", holderId: "w1", client: "desktop", at: clock.now(), style: "Plainly." }), clock, slow);
+    const second = new Runner(initial({ sessionId: "s2", holderId: "w1", at: clock.now(), style: "Plainly." }), clock, slow);
     second.push({ type: "sound.connected" });
     await clock.advance(GREETING_TIMEOUT_MS - 1);
     expect(slow.creates()).toEqual([]);
@@ -339,7 +339,7 @@ describe("what the core asks of the session's sound", () => {
       },
       nextWake,
     };
-    const running = new Runner(initial({ sessionId: "s2", holderId: "w1", client: "desktop", at: own.now(), style: "Plainly." }), own, asked, core);
+    const running = new Runner(initial({ sessionId: "s2", holderId: "w1", at: own.now(), style: "Plainly." }), own, asked, core);
     running.push(svc("input_audio_buffer.speech_started", { item_id: "item_1" }));
     expect(asked.asked).toEqual(["hold resp_1", "resume resp_1", "hold resp_2", "cut resp_2"]);
     // The session's end closes its connection to the service, which is all there is to close.
@@ -357,7 +357,7 @@ describe("what the core asks of the session's sound", () => {
       },
       nextWake,
     };
-    const running = new Runner(initial({ sessionId: "s2", holderId: "w1", client: "desktop", at: own.now(), style: "Plainly." }), own, new RecordingShell(), core);
+    const running = new Runner(initial({ sessionId: "s2", holderId: "w1", at: own.now(), style: "Plainly." }), own, new RecordingShell(), core);
     running.push({ type: "sound", what: "cut", responseId: "resp_1", playedMs: 4_448, itemId: "item_9" });
     running.push({ type: "away" });
     expect(seen).toEqual([
@@ -381,7 +381,7 @@ describe("a core that throws", () => {
       nextWake,
     };
     const startedAt = own.now();
-    const failing = new Runner(initial({ sessionId: "s3", holderId: "w1", client: "desktop", at: startedAt, style: "Plainly." }), own, broken, core);
+    const failing = new Runner(initial({ sessionId: "s3", holderId: "w1", at: startedAt, style: "Plainly." }), own, broken, core);
     expect(own.waiting).toBe(1);
     // The session's first deadline: the tick is stepped, and the core throws.
     await own.advance(ALIVE_TIMEOUT_MS);
@@ -411,7 +411,7 @@ describe("a core that throws", () => {
       },
       nextWake,
     };
-    runner = new Runner(initial({ sessionId: "s4", holderId: "w1", client: "desktop", at: own.now(), style: "Plainly." }), own, broken, core);
+    runner = new Runner(initial({ sessionId: "s4", holderId: "w1", at: own.now(), style: "Plainly." }), own, broken, core);
     shell = broken;
     await askedSomething();
     callTool("call_1", "briefing");
@@ -446,7 +446,7 @@ describe("a core that throws", () => {
         return nextWake(state);
       },
     };
-    const failing = new Runner(initial({ sessionId: "s5", holderId: "w1", client: "desktop", at: own.now(), style: "Plainly." }), own, broken, core);
+    const failing = new Runner(initial({ sessionId: "s5", holderId: "w1", at: own.now(), style: "Plainly." }), own, broken, core);
     expect(() => failing.push({ type: "alive" })).not.toThrow();
     expect(broken.asked).toEqual(["log error: Voice Pilot failed at something it had to do", ...ENDING]);
     expect(broken.logged[0].text).toBe("no deadline can be told");
@@ -466,7 +466,7 @@ describe("a core that throws", () => {
         throw new Error("no deadline can be told");
       },
     };
-    const failing = new Runner(initial({ sessionId: "s6", holderId: "w1", client: "desktop", at: own.now(), style: "Plainly." }), own, broken, core);
+    const failing = new Runner(initial({ sessionId: "s6", holderId: "w1", at: own.now(), style: "Plainly." }), own, broken, core);
     expect(failing.state.phase).toEqual({ kind: "ended", reason: "the plugin stopped" });
     expect(broken.endings).toHaveLength(1);
     expect(own.waiting).toBe(0);

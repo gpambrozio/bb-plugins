@@ -1,6 +1,6 @@
 // The session core's vocabulary: the state of one voice session, the events that reach it and the
 // effects it asks for. Plain data only, so a session can be played in a test from a list of events.
-import type { Client, LogKind, Phase, Signal } from "../../shared/protocol";
+import type { LogKind, Phase, Signal } from "../../shared/protocol";
 import type { Reply, Speech } from "./speech";
 import type { Utterances } from "./utterances";
 
@@ -10,7 +10,6 @@ export interface State {
   sessionId: string;
   /** The window that holds the session's microphone and sound. */
   holderId: string;
-  client: Client;
   startedAt: number;
   /** The user's own text about how the voice speaks, as it was at the session's start. The greeting is told it too. */
   style: string;

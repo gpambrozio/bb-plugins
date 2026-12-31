@@ -79,7 +79,7 @@ function playOrder(seed: number, length: number, told: Record<string, number>): 
   const random = seeded(seed);
   let count = 0;
   const fresh = (): number => (count += 1);
-  let state = step(initial({ sessionId: "s1", holderId: "w1", client: "desktop", at: 0, style: "" }), { type: "sound.connected", at: 1 }).state;
+  let state = step(initial({ sessionId: "s1", holderId: "w1", at: 0, style: "" }), { type: "sound.connected", at: 1 }).state;
   /** The replies the window was told to hold, and those the service reported done. */
   const heldInWindow = new Set<string>();
   const done = new Set<string>();

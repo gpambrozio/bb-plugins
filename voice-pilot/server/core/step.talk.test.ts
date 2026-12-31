@@ -116,7 +116,7 @@ function spoken(key: string, id: string, words = "Words."): Event[] {
 
 /** A session whose Talk was just tapped. */
 const STYLE = "Greet me like a ship's bosun would.";
-const connecting = initial({ sessionId: "s1", holderId: "w1", client: "desktop", at: 0, style: STYLE });
+const connecting = initial({ sessionId: "s1", holderId: "w1", at: 0, style: STYLE });
 /** Its call connected: live, the greeting's facts asked for. */
 const live = play(connecting, [{ type: "sound.connected", at: 1 }]).state;
 /** The greeting asked of the service. */
