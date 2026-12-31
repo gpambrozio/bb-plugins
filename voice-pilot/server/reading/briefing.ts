@@ -2,9 +2,10 @@
 // what waits on the user. Plain text for the voice model, with handles for threads and no bb id.
 //
 // Titles, project names and replies are other people's text. They are never read for meaning here: only
-// put on one line, cut, and quoted.
+// made plain, cut, and quoted, by the rules in spoken.ts.
 import type { ThreadRow } from "./bb-reads";
 import type { Handles } from "./handles";
+import { cut, excerpt, plain, quoted } from "./spoken";
 
 export const SPOKEN_TITLE_MAX = 80;
 const PROJECT_NAME_MAX = 40;
@@ -16,46 +17,6 @@ const GREETING_MAX = 5;
 
 export const GREETING_UNREADABLE = "The threads could not be read just now.";
 
-const BB_ID = /\b(?:thr|proj|pint)_[A-Za-z0-9]+/g;
-/** An address, without the punctuation of the sentence it ends. */
-const ADDRESS = /\bhttps?:\/\/[^\s"'<>]*[^\s"'<>.,;:!?)\]]/g;
-/** A path from the root or the home folder, of two parts or more: `/a/b`, `~/a/b.txt`. Not `and/or`. */
-const PATH = /(?<![\w.])~?\/(?:[\w.@+-]+\/)+(?:[\w.@+-]*[\w@+-])?/g;
-
-/**
- * Untrusted text made fit to quote in a sentence: on one line with no control characters, with no double
- * quote to end the quotation, and with a word in place of each bb id, address and path, which are never
- * said aloud (P-8).
- */
-function plain(text: string): string {
-  return text
-    .replace(ADDRESS, "a link")
-    .replace(PATH, "a path")
-    .replace(BB_ID, "an id")
-    .replaceAll('"', "'")
-    .replace(/[\s\p{Cc}]+/gu, " ")
-    .trim();
-}
-
-/** `text` when it fits, else its beginning up to the last whole word that fits, and "…". */
-function cut(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const space = text.lastIndexOf(" ", max);
-  // A word break in the first half would lose most of what fits: cut inside the word instead.
-  let end = space >= max / 2 ? space : max;
-  // Never through the two halves of one character, an emoji for one.
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return `${text.slice(0, end)}…`;
-}
-
-/** The beginning of a reply, for quoting. A reply can be very long, so only its start is looked at. */
-function excerpt(reply: string, max: number): string {
-  const window = max * 10;
-  const text = plain(reply.slice(0, window));
-  return reply.length > window && text.length <= max ? `${text}…` : cut(text, max);
-}
-
 const UNTITLED = "an untitled thread";
 
 export function spokenTitle(row: Pick<ThreadRow, "title">): string {
@@ -66,13 +27,13 @@ export function spokenTitle(row: Pick<ThreadRow, "title">): string {
 /** The title in quotes, as someone else's words; a thread without one is named, not quoted. */
 function quotedTitle(row: ThreadRow): string {
   const title = spokenTitle(row);
-  return title === UNTITLED ? title : `"${title}"`;
+  return title === UNTITLED ? title : quoted(title);
 }
 
 /** The thread as a sentence names it: its title, its project, and whether it is a sub-thread. */
 export function spokenThread(row: ThreadRow): string {
   const project = plain(row.projectName);
-  const where = project === "" ? "in an unnamed project" : `in the project "${cut(project, PROJECT_NAME_MAX)}"`;
+  const where = project === "" ? "in an unnamed project" : `in the project ${quoted(cut(project, PROJECT_NAME_MAX))}`;
   return `${quotedTitle(row)}, ${where}${row.root ? "" : ", a sub-thread"}`;
 }
 
@@ -175,7 +136,7 @@ function entryLine(entry: Entry, handle: (id: string) => string, replies: Map<st
     line += ` Sub-threads that need someone: ${subs.join("; ")}.`;
   }
   const reply = replies.get(entry.row.id);
-  if (replyMax > 0 && reply !== undefined && reply.trim() !== "") line += ` Latest reply: "${excerpt(reply, replyMax)}"`;
+  if (replyMax > 0 && reply !== undefined && reply.trim() !== "") line += ` Latest reply: ${quoted(excerpt(reply, replyMax))}`;
   return line;
 }
 

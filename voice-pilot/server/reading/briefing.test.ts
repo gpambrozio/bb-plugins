@@ -23,23 +23,9 @@ describe("spokenTitle", () => {
     expect(long).toMatch(/^(word )+word…$/);
   });
 
-  it("leaves a title that fits as it is, on one line", () => {
-    expect(spokenTitle({ title: "Fix the  login\n page\x07\x1b[1m now" })).toBe("Fix the login page [1m now");
-    expect(spokenTitle({ title: "x".repeat(SPOKEN_TITLE_MAX) })).toBe("x".repeat(SPOKEN_TITLE_MAX));
-  });
-
-  it("cuts a four-hundred-character title with no space in it, and never through an emoji", () => {
+  it("makes a title plain before it is told: no id, on one line, and it cannot close its own quotation", () => {
+    expect(spokenTitle({ title: 'Look at thr_abc123\n "now"' })).toBe("Look at an id 'now'");
     expect(spokenTitle({ title: "x".repeat(400) })).toBe(`${"x".repeat(SPOKEN_TITLE_MAX)}…`);
-    const cut = spokenTitle({ title: `${"x".repeat(SPOKEN_TITLE_MAX - 1)}🚀${"y".repeat(50)}` });
-    expect(cut).toBe(`${"x".repeat(SPOKEN_TITLE_MAX - 1)}…`);
-  });
-
-  it("tells a title that holds an id, an address or a path without them, and cannot close its own quotation", () => {
-    expect(spokenTitle({ title: "Look at thr_abc123 and proj_9z" })).toBe("Look at an id and an id");
-    expect(spokenTitle({ title: "Review https://example.com/pull/7?x=1 today" })).toBe("Review a link today");
-    expect(spokenTitle({ title: "Fix /Users/someone/app/src/main.ts and ~/notes/todo.md" })).toBe("Fix a path and a path");
-    expect(spokenTitle({ title: "Read/write and TCP/IP at 1/2 speed" })).toBe("Read/write and TCP/IP at 1/2 speed");
-    expect(spokenTitle({ title: 'The "big" one' })).toBe("The 'big' one");
   });
 });
 
