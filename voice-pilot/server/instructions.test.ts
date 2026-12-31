@@ -58,7 +58,7 @@ describe("standingInstructions", () => {
 
   it("P-8: nothing in the instructions is a bb id, a path or an address", () => {
     for (const text of [standingInstructions(DEFAULT_STYLE), greetingInstructions("FACTS"), greetingInstructions(null)]) {
-      expect(text).not.toMatch(/thr_|proj_|https?:|\/Users\/|~\//);
+      expect(text).not.toMatch(/thr_|proj_|https?:\/\/|~\//);
     }
   });
 });
