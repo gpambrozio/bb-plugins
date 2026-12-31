@@ -750,6 +750,26 @@ describe("propose", () => {
       expect(await refusal({ action: "start", project: "api", text: "Go." })).toBe('More than one project matches "api": "Web API", "API docs" and "old-api"; ask the user which one.');
     });
 
+    // I-3: one repository is often a project per machine. Asked "which one", whatever the user says matches both
+    // again, so the voice is not told to ask.
+    it("projects that are said alike cannot be chosen between: the refusal says so, and to start it in bb", async () => {
+      const alike = (count: string, name: string) => `${count} projects are called ${name}, and the voice cannot tell them apart yet. Start it in bb.`;
+      reads.projectList.push({ id: "proj_web_2", name: "Web" });
+      expect(await refusal({ action: "start", project: "web", text: "Go." })).toBe(alike("Two", '"web"'));
+      reads.projectList.push({ id: "proj_web_3", name: "web." });
+      expect(await refusal({ action: "start", project: "web", text: "Go." })).toBe(alike("Several", '"web"'));
+      // Found by a part of their name, too.
+      reads.projectList = [
+        { id: "proj_here", name: "bb-plugins" },
+        { id: "proj_there", name: "bb-plugins" },
+      ];
+      expect(await refusal({ action: "start", project: "plugins", text: "Go." })).toBe(alike("Two", '"bb-plugins"'));
+      // With one among them that is said otherwise, the user can still say which.
+      reads.projectList.push({ id: "proj_old", name: "old plugins" });
+      expect(await refusal({ action: "start", project: "plugins", text: "Go." })).toBe('More than one project matches "plugins": "bb-plugins", "bb-plugins" and "old plugins"; ask the user which one.');
+      expect((await proposed({ action: "start", project: "old plugins", text: "Go." })).proposal?.projectId).toBe("proj_old");
+    });
+
     it("names at most ten projects in a refusal, and counts the rest; a name is other people's text, made plain", async () => {
       reads.projectList = Array.from({ length: 14 }, (_, index) => ({ id: `proj_${index}`, name: `area ${index}` }));
       reads.projectList[0].name = 'Say "yes" thr_abc123';
