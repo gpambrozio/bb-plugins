@@ -233,6 +233,31 @@ describe("a reply's sound, downward", () => {
     expect(firstOfSecond).toBeGreaterThan(endOfFirst);
   });
 
+  it("a reply that was held before it made a sound, and made none, keeps no later reply's sound back", () => {
+    relay.attach(window);
+    // Speech began while the reply was being made, and the reply turned out to call a tool and say nothing.
+    relay.hold("resp_1");
+    expect(relay.fromService({ type: "response.done", response: { id: "resp_1", status: "completed" } })).toBe(false);
+    relay.resume("resp_1");
+    delta("resp_2", 80);
+    done("resp_2");
+    expect(window.soundMs(2)).toBe(80);
+    expect(window.told().at(-1)).toEqual({ t: "end", reply: 2 });
+    expect(clock.waiting).toBe(0);
+  });
+
+  it("a reply the service ended without saying that its sound was finished goes out to its last piece, and the next one follows", () => {
+    relay.attach(window);
+    delta("resp_1", 100);
+    expect(window.soundMs(1)).toBe(80);
+    // It failed half-way: no word that its sound is finished comes, only that the reply is over. The core reads that too.
+    expect(relay.fromService({ type: "response.done", response: { id: "resp_1", status: "failed" } })).toBe(false);
+    expect(window.soundMs(1)).toBe(100);
+    expect(window.told().at(-1)).toEqual({ t: "end", reply: 1 });
+    delta("resp_2", 80);
+    expect(window.soundMs(2)).toBe(80);
+  });
+
   it("keeps the sound of a reply that comes before the window is attached, and sends it then", () => {
     delta("resp_1", 80);
     expect(window.sent).toEqual([]);

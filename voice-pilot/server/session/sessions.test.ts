@@ -1297,6 +1297,28 @@ describe("talking over the voice (N-2), from the service's word to the window an
     expect(clock.waiting).toBe(1);
   });
 
+  it("a noise while a reply only calls a tool keeps nothing back: the reply that tells what was found is heard", async () => {
+    const session = await live();
+    const { voice, window } = session;
+    speaks(session, "vp_1", "resp_1", "Hello.");
+    says(voice, "item_1", "What's going on?");
+    voice.emit({ type: "response.created", response: { id: "resp_2", metadata: { vp: "vp_2" } } });
+    // A cough while the reply is being made. It turns out to call a tool, and makes no sound at all.
+    voice.emit({ type: "input_audio_buffer.speech_started", item_id: "item_2" });
+    voice.emit({ type: "response.function_call_arguments.done", response_id: "resp_2", call_id: "call_1", name: "briefing", arguments: "{}" });
+    voice.emit({ type: "response.done", response: { id: "resp_2", status: "completed" } });
+    await settle();
+    writtenDown(voice, "item_2", "");
+    // Whatever was held for the cough is let go, and the next reply's sound reaches the window, whole.
+    const key = asked(voice).at(-1) ?? "";
+    expect(key).not.toBe("vp_2");
+    const reply = speaks(session, key, "resp_3", "Nothing is waiting.");
+    expect(reply).toBeGreaterThan(1);
+    expect(window.soundMs(reply)).toBe(SPOKEN_MS);
+    expect(window.told().at(-1)).toEqual({ t: "end", reply });
+    expect(shown().at(-1)).toBe("s1: Voice Pilot · Listening");
+  });
+
   it("a window that already said how far it got when it was held is not waited for: the reply is cut back at once", async () => {
     const session = await answering(5_000);
     const { voice, window } = session;

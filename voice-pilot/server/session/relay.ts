@@ -117,15 +117,28 @@ export class Relay {
     this.ports.lost(code);
   }
 
-  /** Takes the service's two sound events; false for any other event, which is the core's. */
+  /**
+   * Takes the service's two sound events; false for any other event, which is the core's. The service's word that
+   * a reply is over is read on its way there: no more of that reply's sound comes, whether the service said so or
+   * not (a reply that failed, or one held here that only called a tool), and it must not keep the next one back.
+   */
   fromService(event: ServiceEvent): boolean {
+    if (event.type === "response.done") this.finished((event.response as { id?: unknown } | null | undefined)?.id);
     if (event.type !== "response.output_audio.delta" && event.type !== "response.output_audio.done") return false;
     const responseId = event.response_id;
     if (this.closed || typeof responseId !== "string") return true;
-    if (event.type === "response.output_audio.delta") this.keep(this.reply(responseId), event);
-    else for (const reply of this.replies) if (reply.responseId === responseId) reply.done = true;
-    this.drain();
+    if (event.type === "response.output_audio.done") this.finished(responseId);
+    else {
+      this.keep(this.reply(responseId), event);
+      this.drain();
+    }
     return true;
+  }
+
+  /** The service has no more of the reply's sound to send: what is kept of it goes out to its last piece. */
+  private finished(responseId: unknown): void {
+    for (const reply of this.replies) if (reply.responseId === responseId) reply.done = true;
+    this.drain();
   }
 
   /**
