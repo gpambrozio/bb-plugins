@@ -6,6 +6,7 @@
 // credential goes into that connection's header and nowhere else: not to a window, not into a log.
 import type { CancelInput, IntentInput, StartInput } from "../../shared/contract";
 import { type EndReason, type SessionView, type Signal, endingSentence } from "../../shared/protocol";
+import type { ActionOutcome, Proposal } from "../catalog/types";
 import { initial } from "../core/step";
 import type { ServiceEvent } from "../core/types";
 import { standingInstructions } from "../instructions";
@@ -13,12 +14,13 @@ import { type LogStore, kept } from "../log/store";
 import type { BbReads } from "../reading/bb-reads";
 import { greetingFacts } from "../reading/briefing";
 import { newHandles } from "../reading/handles";
+import { type ScreenHistory, noScreen, selected, shown } from "../screen/history";
 import { ConnectionError } from "../service/credentials";
 import type { Clock, RealtimePort, VoiceSocket } from "../service/ports";
 import { sessionUpdate, writtenLanguage } from "../service/session-config";
 import { refusedSession } from "../service/wire";
 import type { SessionConfig } from "../settings";
-import { type ToolContext, type ToolResult, runTool } from "../tools/run";
+import { type ToolAbout, type ToolContext, type ToolResult, runTool } from "../tools/run";
 import { TOOLS, serviceTools } from "../tools/specs";
 import { Relay, type WindowSocket } from "./relay";
 import { type Happening, type LogEntry, Runner, type Shell, messageOf } from "./runner";
@@ -62,6 +64,9 @@ const SERVICE_REFUSED = "The voice service did not take the connection. Check th
 /** What a Talk is told when it failed for a reason that is not the connection's own, and so has no sentence. */
 const START_FAILED = "Voice Pilot could not start the voice session. bb's log of the plugin says why.";
 
+/** A tool as a session runs it: with the request the call is about, which the tools take as their fourth argument. */
+const runToolAbout: (name: string, args: string, context: ToolContext, about: ToolAbout) => Promise<ToolResult> = runTool;
+
 export interface SessionsDeps {
   realtime: RealtimePort;
   clock: Clock;
@@ -70,6 +75,8 @@ export interface SessionsDeps {
   config(): Promise<SessionConfig>;
   /** The bearer for the next session, or a ConnectionError whose sentence says what to do. */
   bearer(config: SessionConfig): Promise<string>;
+  /** Carries out what the user said yes to, through the actions port, and says what became of it (P-7). */
+  act(proposal: Proposal): Promise<ActionOutcome>;
   publish(signal: Signal): void;
   /** bb's own log of the plugin: where a Talk that never became a session says what failed. */
   warn(message: string): void;
@@ -134,6 +141,8 @@ class Session implements Shell {
   private accepted = false;
   /** The limit on what is waited for from the window: its sound connection, then its word on why that closed. */
   private windowLimit: unknown = null;
+  /** What the holding window showed, by its own reports. It only ever chooses what is proposed (T-4). */
+  private screens: ScreenHistory = noScreen;
 
   constructor(
     private readonly deps: SessionsDeps,
@@ -148,7 +157,13 @@ class Session implements Shell {
     this.id = deps.newId();
     this.ticket = deps.newTicket();
     // The session's own: a handle given by one tool is read by the next, and means nothing in another session.
-    this.tools = { reads: deps.reads, handles: newHandles(), replies: new Map() };
+    this.tools = {
+      reads: deps.reads,
+      handles: newHandles(),
+      replies: new Map(),
+      screen: { selected: (beganAt) => selected(this.screens, beganAt) },
+      lastDone: { undo: null },
+    };
     this.relay = new Relay({
       clock: deps.clock,
       toService: (frame) => this.microphone(frame),
@@ -166,6 +181,17 @@ class Session implements Shell {
   /** Whether the session has ended, whichever way. */
   get over(): boolean {
     return this.runner.state.phase.kind === "ended";
+  }
+
+  /** Why the session ended; null while it has not. */
+  get endedFor(): EndReason | null {
+    const { phase } = this.runner.state;
+    return phase.kind === "ended" ? phase.reason : null;
+  }
+
+  /** The holding window says which thread it now shows, or that it shows none. The time is when the server heard it. */
+  screen(seq: number, threadId: string | null): void {
+    this.screens = shown(this.screens, { seq, threadId, at: this.deps.clock.now() });
   }
 
   /** The session as the windows see it; null while it is not one yet. */
@@ -371,8 +397,18 @@ class Session implements Shell {
     else if (entry.kind === "error") this.report(entry.text === null ? entry.title : `${entry.title}: ${entry.text}`);
   }
 
-  tool(name: string, args: string): Promise<ToolResult> {
-    return runTool(name, args, this.tools);
+  tool(name: string, args: string, about: ToolAbout): Promise<ToolResult> {
+    return runToolAbout(name, args, this.tools, about);
+  }
+
+  /**
+   * What would put the action back is kept for "undo that" (ACT-6), from whichever outcome bb gave last: none
+   * after an action that cannot be put back or was not done, and still kept when the answer came too late to be said.
+   */
+  async act(proposal: Proposal): Promise<ActionOutcome> {
+    const outcome = await this.deps.act(proposal);
+    this.tools.lastDone.undo = outcome.undo;
+    return outcome;
   }
 
   async greetingFacts(): Promise<string> {
@@ -456,12 +492,19 @@ export class Sessions {
   /**
    * The holding window shows it is still there. `live` is false when that session is not live, which tells the
    * window. `muted` says again what a mute by voice told the window once, on a channel that may lose it (M-1).
+   * `reason` is why a session that is not live ended, for a window that was not shown its ending: the session's
+   * own word when it ended at this very sign of life, else what the kept sessions say of it.
    */
-  alive(sessionId: string): { live: boolean; muted: boolean } {
+  alive(sessionId: string): { live: boolean; muted: boolean; reason: EndReason | null } {
     const session = this.find(sessionId);
-    if (session === null) return { live: false, muted: false };
-    session.push({ type: "alive" });
-    return { live: !session.over, muted: session.muted };
+    session?.push({ type: "alive" });
+    if (session !== null && !session.over) return { live: true, muted: session.muted, reason: null };
+    return { live: false, muted: false, reason: session?.endedFor ?? this.keptReason(sessionId) };
+  }
+
+  /** The thread the holding window shows, as it reports it (T-1). A report for a session that is not live does nothing. */
+  screen(a: { sessionId: string; seq: number; threadId: string | null }): void {
+    this.find(a.sessionId)?.screen(a.seq, a.threadId);
   }
 
   view(): SessionView | null {
@@ -523,6 +566,19 @@ export class Sessions {
   /** The session the windows were shown under that id, while it lasts. No window knows a session's id before that. */
   private find(sessionId: string): Session | null {
     return this.current !== null && this.current.id === sessionId && !this.current.over ? this.current : null;
+  }
+
+  /** Why the session log says a session ended; null when it is not kept, gave no reason, or cannot be read. */
+  private keptReason(sessionId: string): EndReason | null {
+    // Once the plugin has stopped, bb has closed its database.
+    if (this.stopped) return null;
+    try {
+      return this.deps.log.sessions().find((kept) => kept.id === sessionId)?.reason ?? null;
+    } catch (error) {
+      // The window is still told that the session is not live, which is what it must not miss.
+      this.report(`Why a session ended could not be read from the session log: ${messageOf(error)}`);
+      return null;
+    }
   }
 
   private readonly forget = (session: Session): void => {

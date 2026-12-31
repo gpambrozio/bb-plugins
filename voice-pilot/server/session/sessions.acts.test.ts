@@ -1,0 +1,251 @@
+/**
+ * The session's part in an action, played on its own: the core that waits for a yes and the tools that propose
+ * are built elsewhere, so both are stood in for here. The core asks for what a test gives it at the next sign of
+ * life, and the tools only keep what they were handed.
+ */
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ActionOutcome, Proposal } from "../catalog/types";
+import type { Effect, Event } from "../core/types";
+import { MIGRATIONS, logStore } from "../log/store";
+import { sessionConfig } from "../settings";
+import { FakeBbReads, FakeClock, FakeRealtime, FakeWindow, settle } from "../testing/fakes";
+import type { ToolAbout, ToolContext } from "../tools/run";
+import { soundQuery } from "../../shared/sound";
+import { ACTION_TIMEOUT_MS } from "./runner";
+import { Sessions } from "./sessions";
+
+const played = vi.hoisted(() => ({
+  /** What the core asks for at the next sign of life. */
+  effects: [] as unknown[],
+  /** What the core was told of the tools and actions it asked for. */
+  answers: [] as unknown[],
+  /** Every tool call the session ran: its name, the session's context, and what the call is about. */
+  tools: [] as Array<{ name: string; args: string; context: unknown; about: unknown }>,
+}));
+
+vi.mock("../core/step", async (original) => {
+  const real = await original<typeof import("../core/step")>();
+  const step: typeof real.step = (state, event) => {
+    if (event.type === "tool.done" || event.type === "action.done") {
+      played.answers.push(event);
+      return { state, effects: [] };
+    }
+    const out = real.step(state, event);
+    return event.type === "alive" ? { ...out, effects: [...out.effects, ...(played.effects.splice(0) as Effect[])] } : out;
+  };
+  return { ...real, step };
+});
+
+vi.mock("../tools/run", () => ({
+  runTool: async (name: string, args: string, context: unknown, about: unknown) => {
+    played.tools.push({ name, args, context, about });
+    return { output: "{}", control: null };
+  },
+}));
+
+const RENAME: Proposal = {
+  action: "rename",
+  threadId: "thr_a",
+  threadTitle: "Fix the login test",
+  projectId: "proj_web",
+  projectName: "web",
+  text: "Login error path",
+  words: "Rename the login thread to Login error path.",
+  readBack: "Rename Fix the login test in web to Login error path?",
+  verb: "rename",
+};
+const BACK: ActionOutcome["undo"] = { action: "rename", threadId: "thr_a", threadTitle: "Login error path", projectId: "proj_web", projectName: "web", text: "Fix the login test" };
+const RENAMED: ActionOutcome = { ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: BACK };
+
+let clock: FakeClock;
+let sessions: Sessions;
+/** Every proposal the session handed on to be carried out, oldest first. */
+let carried: Proposal[];
+/** What bb answers for the next action. */
+let outcome: () => Promise<ActionOutcome>;
+
+/** A live session: Talk, the service's acceptance, the window's sound connection. */
+async function live(holderId = "w1"): Promise<string> {
+  const started = await sessions.start({ holderId, intent: 1, client: "desktop", threadOnScreen: null, hostId: null });
+  sessions.sound(new URLSearchParams(soundQuery(started.sessionId, started.ticket))).onOpen(new FakeWindow());
+  await settle();
+  return started.sessionId;
+}
+
+/** The session's core asks for `effects`, and everything they lead to without the clock happens. */
+async function asks(sessionId: string, ...effects: Effect[]): Promise<void> {
+  played.effects.push(...effects);
+  sessions.alive(sessionId);
+  await settle();
+}
+
+/** The session's tools as a tool sees them: what a call was handed. */
+async function toolsOf(sessionId: string): Promise<ToolContext> {
+  await asks(sessionId, { type: "tool.run", callId: `call_${played.tools.length}`, name: "selected_thread", args: "{}", requestId: 1, words: "", beganAt: 0 });
+  return played.tools.at(-1)?.context as ToolContext;
+}
+
+const run = (proposalId: number, proposal = RENAME): Effect => ({ type: "action.run", proposalId, proposal });
+/** What the core was told of everything it asked for, and of the actions alone. */
+const told = (): Event[] => played.answers as Event[];
+const done = (): Event[] => told().filter((event) => event.type === "action.done");
+
+beforeEach(() => {
+  played.effects.length = 0;
+  played.answers.length = 0;
+  played.tools.length = 0;
+  clock = new FakeClock();
+  carried = [];
+  outcome = async () => RENAMED;
+  const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
+  const db = bb.storage.database();
+  bb.storage.migrate(db, MIGRATIONS);
+  let ids = 0;
+  sessions = new Sessions({
+    realtime: new FakeRealtime(),
+    clock,
+    reads: new FakeBbReads(),
+    config: async () => sessionConfig({}),
+    bearer: async () => "tok",
+    act: (proposal) => {
+      carried.push(proposal);
+      return outcome();
+    },
+    publish: () => undefined,
+    warn: (message) => {
+      throw new Error(message);
+    },
+    log: logStore(db, (message) => {
+      throw new Error(message);
+    }),
+    newId: () => `s${(ids += 1)}`,
+    newTicket: () => "ticket",
+  });
+});
+
+describe("a tool call", () => {
+  it("is handed the request it is about: its words, and when they began", async () => {
+    const sessionId = await live();
+    await asks(sessionId, { type: "tool.run", callId: "call_1", name: "propose", args: '{"action":"stop"}', requestId: 4, words: "Stop the selected thread.", beganAt: 77_000 });
+    expect(played.tools.map(({ name, args, about }) => ({ name, args, about }))).toEqual([
+      { name: "propose", args: '{"action":"stop"}', about: { words: "Stop the selected thread.", beganAt: 77_000 } satisfies ToolAbout },
+    ]);
+    expect(told()).toEqual([expect.objectContaining({ type: "tool.done", callId: "call_1", output: "{}", control: null })]);
+  });
+
+  it("is handed the same context every time, and another session has its own", async () => {
+    const first = await live("w1");
+    const tools = await toolsOf(first);
+    expect(await toolsOf(first)).toBe(tools);
+    expect(tools.lastDone).toEqual({ undo: null });
+    const second = await live("w2");
+    expect(await toolsOf(second)).not.toBe(tools);
+  });
+});
+
+describe("the thread on the holding window's screen (T-1, T-3)", () => {
+  it("is none until the window says one", async () => {
+    const tools = await toolsOf(await live());
+    expect(tools.screen.selected(clock.now())).toEqual({ then: null, now: null });
+  });
+
+  it("AC-T-1: a move after the request's words began is seen, by the time each report arrived", async () => {
+    const sessionId = await live();
+    const tools = await toolsOf(sessionId);
+    sessions.screen({ sessionId, seq: 1, threadId: "thr_a" });
+    await clock.advance(2_000);
+    const beganAt = clock.now();
+    await clock.advance(600);
+    sessions.screen({ sessionId, seq: 2, threadId: "thr_b" });
+    expect(tools.screen.selected(beganAt)).toEqual({ then: "thr_a", now: "thr_b" });
+    // AC-T-2: a request that begins after the move means the thread moved to.
+    await clock.advance(600);
+    expect(tools.screen.selected(clock.now())).toEqual({ then: "thr_b", now: "thr_b" });
+  });
+
+  it("P-9: only the newest report counts, and a window that shows no thread says so", async () => {
+    const sessionId = await live();
+    const tools = await toolsOf(sessionId);
+    sessions.screen({ sessionId, seq: 3, threadId: "thr_c" });
+    sessions.screen({ sessionId, seq: 2, threadId: "thr_b" });
+    expect(tools.screen.selected(clock.now())).toEqual({ then: "thr_c", now: "thr_c" });
+    sessions.screen({ sessionId, seq: 4, threadId: null });
+    expect(tools.screen.selected(clock.now())).toEqual({ then: null, now: null });
+  });
+
+  it("a report for a session that is not live does nothing, and is no other session's", async () => {
+    const first = await live("w1");
+    const second = await live("w2");
+    const tools = await toolsOf(second);
+    expect(() => sessions.screen({ sessionId: first, seq: 1, threadId: "thr_a" })).not.toThrow();
+    expect(() => sessions.screen({ sessionId: "s9", seq: 1, threadId: "thr_a" })).not.toThrow();
+    expect(tools.screen.selected(clock.now())).toEqual({ then: null, now: null });
+  });
+});
+
+describe("what the user said yes to", () => {
+  it("is carried out exactly as the core stored it, once, and the core is told what bb answered", async () => {
+    const sessionId = await live();
+    await asks(sessionId, run(1));
+    expect(carried).toEqual([RENAME]);
+    expect(carried[0]).toBe(RENAME);
+    expect(done()).toEqual([expect.objectContaining({ type: "action.done", proposalId: 1, ok: true, sentence: RENAMED.sentence })]);
+  });
+
+  it('ACT-6: what would put the last action back is kept for "undo that", and nothing once the last one cannot be put back', async () => {
+    const sessionId = await live();
+    const tools = await toolsOf(sessionId);
+    await asks(sessionId, run(1));
+    expect(tools.lastDone.undo).toEqual(BACK);
+    // A message cannot be taken back: after it there is nothing to undo, not the rename before it either.
+    outcome = async () => ({ ok: true, sentence: "Sent to Login error path in web.", undo: null });
+    await asks(sessionId, run(2, { ...RENAME, action: "send", text: "Add tests.", readBack: "The message is: Add tests. Send it to Login error path in web?", verb: "send" }));
+    expect(tools.lastDone.undo).toBeNull();
+    expect(carried.map((proposal) => proposal.action)).toEqual(["rename", "send"]);
+  });
+
+  it("an action that was not done leaves nothing to undo", async () => {
+    const sessionId = await live();
+    const tools = await toolsOf(sessionId);
+    await asks(sessionId, run(1));
+    outcome = async () => ({ ok: false, sentence: "Not done: that thread is gone.", undo: null });
+    await asks(sessionId, run(2));
+    expect(tools.lastDone.undo).toBeNull();
+    expect(done().at(-1)).toMatchObject({ type: "action.done", proposalId: 2, ok: false, sentence: "Not done: that thread is gone." });
+  });
+
+  it("one that fails against its word is said as not done, and what was last done stays what it was", async () => {
+    const sessionId = await live();
+    const tools = await toolsOf(sessionId);
+    await asks(sessionId, run(1));
+    outcome = async () => {
+      throw new Error("HTTP 500");
+    };
+    await asks(sessionId, run(2));
+    expect(done().at(-1)).toMatchObject({ type: "action.done", proposalId: 2, ok: false, sentence: "Not done: it could not be carried out." });
+    expect(tools.lastDone.undo).toEqual(BACK);
+  });
+
+  it("one bb answers only after the time limit was said as not done, and can still be undone once it is there", async () => {
+    const sessionId = await live();
+    const tools = await toolsOf(sessionId);
+    let answer: (outcome: ActionOutcome) => void = () => undefined;
+    outcome = () => new Promise<ActionOutcome>((resolve) => (answer = resolve));
+    played.effects.push(run(1));
+    sessions.alive(sessionId);
+    // Signs of life go on meanwhile, as the window's do.
+    for (let waited = 0; waited < ACTION_TIMEOUT_MS; waited += 10_000) {
+      await clock.advance(10_000);
+      sessions.alive(sessionId);
+    }
+    expect(done()).toEqual([expect.objectContaining({ type: "action.done", proposalId: 1, ok: false, sentence: "Not done: bb did not answer in time." })]);
+    expect(tools.lastDone.undo).toBeNull();
+    answer(RENAMED);
+    await settle();
+    // The voice has said its one sentence. What bb did after all is what "undo that" now means.
+    expect(done()).toHaveLength(1);
+    expect(tools.lastDone.undo).toEqual(BACK);
+  });
+});
