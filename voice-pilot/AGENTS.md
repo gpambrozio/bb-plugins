@@ -16,7 +16,7 @@ later slice. Keep the table, and this file, in step with each slice.
 | File | What it owns |
 | --- | --- |
 | `server.ts` | Wiring only: the settings, the log's database and its migrations, the one `Sessions`, the RPCs, and `sessions.dispose()` when bb unloads the plugin. `createPlugin({ realtime, clock })` lets a test hand in a fake voice service. |
-| `app.tsx` | Registrations only. The Voice page in the sidebar, which shows the plugin's name. |
+| `app.tsx` | Registrations only: the overlay bb mounts once in every window, the Voice page in the sidebar, and Talk in every thread's header and in the command palette (SE-1). |
 | `shared/protocol.ts` | What the server and every window share, importing only zod: phases, the ending reasons (F-1) and how an ending is worded, `SessionView`, `Signal`, the log's kinds, the channel's name, the card's title. |
 | `shared/contract.ts` | The RPC contract: `session.start`, `.cancel` (a Talk given up before it was answered), `.intent` (End, Mute, Unmute, or `lost`: the window lost the call), `.alive`, `.view`, `log.sessions`, `log.entries`. It imports the SDK's root, so the app imports its type only. No input takes a path. |
 | `server/rpc.ts` | The handlers, each behind the caller gate (PS-3). A Talk that could not start is answered as a refusal that carries its sentence. |
@@ -43,13 +43,20 @@ later slice. Keep the table, and this file, in step with each slice.
 | `server/log/scrub.ts` | Credential shapes taken out of a text (D-3), in time that grows in step with its length. |
 | `server/log/store.ts` | The session log in the plugin's database: its migrations, the last five sessions (D-2), each text scrubbed and cut. |
 | `server/testing/` | `fakes.ts`: bb as it is read, a clock a test moves, the voice service. `play.ts`: events played into the core. `growth.ts`: how time grows with length. |
-| `app/controller.ts` | The device's side of a session, one per window: the microphone, the leg, the audio element, and Talk, End and Mute. It acts on the device first and tells the server afterwards, numbers everything it asks (P-9), and leaves nothing open when a start fails (SE-3): `session.cancel` goes out for every Talk the server may have taken. `state()` is what the device does; `ended()` is why this window's last session ended (the server's reason, or "the connection was lost" when the window lost the call, which it reports as `lost`, never as End). Nothing draws it yet. |
+| `app/controller.ts` | The device's side of a session, one per window: the microphone, the leg, the audio element, and Talk, End and Mute. It acts on the device first and tells the server afterwards, numbers everything it asks (P-9), and leaves nothing open when a start fails (SE-3): `session.cancel` goes out for every Talk the server may have taken. `state()` is what the device does; `ended()` is why this window's last session ended (the server's reason, or "the connection was lost" when the window lost the call, which it reports as `lost`, never as End). |
+| `app/overlay.tsx` | The window's holder: it makes the one Controller when bb mounts the overlay and ends its session when the overlay goes, hears the server's signals, reads the session on mount and on reconnect, and keeps what the window knows at module level, one for each load, for the page and the entry points (`useVoice`, `useCard`, `talk`, `end`, `setMuted`, `talkOrEnd`). It shows the card as a toast in bb's own stack: no time-out, and no way to put it away while a session is starting or held (SE-2). bb draws the toast's row outside the plugin's part of the page, so the row carries the plugin's scope for its styles and reads the holder itself. |
+| `app/card.tsx` | The card's words and controls from what the window knows: Connecting until the device holds a session the server calls live, Muted when either the device or the server says so (SE-6), then why the session ended, or what failed, with Talk. A window that holds no session and never did has no card. |
+| `app/page.tsx` | The Voice page: the card's state and controls, and the newest kept session's log, read again when the server says a session changed. Every field of the log is read as possibly missing. It draws no bb id. |
+| `app/entry.tsx` | Talk outside the page: the header's button ("Talk", or "End voice" while this window is starting or holding) and the palette's command. Both call the Controller inside their own handler, which is what lets the sound start. |
 | `app/webrtc.ts` | One leg of a call: the window's own connection to the voice service, the microphone out and the voice onto an audio element. |
 | `app/platform.ts` | Which bb client a window runs in: the desktop app, the phone app or a browser tab. |
-| `app/testing/fake-leg.ts` | Stand-ins for what the controller reaches outside through: the leg, the microphone, the audio element, the server's RPCs. |
+| `app/testing/fake-leg.ts` | Stand-ins for what the controller reaches outside through: the leg, the microphone, the audio element, the server's RPCs, and a whole device made of them. |
+| `app/testing/bb-icon-names.ts` | bb 0.52.1's icon names, which `app.test.ts` checks the names used here against: bb draws a generic bolt for a name it does not know, and says nothing. |
+| `components/ui/`, `lib/` | bb's own button and its helpers, from the `@bb` registry, unchanged. |
 
 Each of these has its tests beside it. `server.test.ts` loads the whole server in the SDK's fake host with a fake
-voice service: no test reaches the voice service or a bb.
+voice service, and `app.test.ts` loads the app's registrations in the SDK's app harness: no test reaches the voice
+service, a microphone or a bb.
 
 ## The design in short
 

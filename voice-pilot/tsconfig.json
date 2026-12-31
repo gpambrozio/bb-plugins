@@ -24,6 +24,7 @@
     "server.ts",
     "server.test.ts",
     "app.tsx",
+    "app.test.ts",
     "server",
     "shared",
     "app",
