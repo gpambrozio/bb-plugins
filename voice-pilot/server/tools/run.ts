@@ -1,6 +1,7 @@
 // What the voice model's tools answer. Each reads bb through the port, or only names what the session is to do
 // (mute, end, show a thread, read a proposal back): nothing here changes anything in bb, and nothing here is
-// given a way to. An answer is one JSON string of at most OUTPUT_MAX characters. What was read in bb is under
+// given a way to. Showing is the one that leaves a mark: the window opens the thread, and bb marks a thread read
+// when it opens. An answer is one JSON string of at most OUTPUT_MAX characters. What was read in bb is under
 // "information", with a note when it holds what a thread said (P-5); a refusal is one sentence under "error".
 import type { z } from "zod";
 
@@ -344,7 +345,10 @@ async function propose(args: z.infer<typeof ProposeArgs>, ctx: ToolContext, abou
  */
 async function selectedThread(ctx: ToolContext, about: ToolAbout): Promise<ToolResult> {
   const { then, now } = ctx.screen.selected(about.beganAt);
-  if (then === null && now === null) return answer({ information: NOTHING_ON_SCREEN });
+  // The sentence asks the voice model to ask the user; the control tells the session, which then lets this
+  // request propose nothing more, whatever the model does with the sentence.
+  const ask = (information: string): ToolResult => answer({ information }, { ask: true });
+  if (then === null && now === null) return ask(NOTHING_ON_SCREEN);
   const { rows } = await ctx.reads.threads();
   /** A thread as it is told, by its handle, which it gets now if it had none; null when it cannot be told. */
   const told = (id: string | null): string | null => {
@@ -352,20 +356,19 @@ async function selectedThread(ctx: ToolContext, about: ToolAbout): Promise<ToolR
     return row === undefined ? null : `${ctx.handles.thread(row.id)}: ${spokenThread(row)}`;
   };
   const [was, is] = [told(then), told(now)];
-  if (was === null && is === null) {
-    return answer({ information: now === null ? NOTHING_ON_SCREEN : "The thread on screen is not one the voice can name. Ask the user which thread they mean." });
-  }
+  if (was === null && is === null) return ask(now === null ? NOTHING_ON_SCREEN : "The thread on screen is not one the voice can name. Ask the user which thread they mean.");
   if (then === now) return answer({ information: `The selected thread is ${is}.` });
   const side = (line: string | null, id: string | null): string => line ?? (id === null ? "no thread" : "a thread the voice cannot name");
-  return answer({
-    information: `The screen changed since the user began to speak. It showed ${side(was, then)}. It shows ${side(is, now)}. Ask the user which one they mean.`,
-  });
+  return ask(`The screen changed since the user began to speak. It showed ${side(was, then)}. It shows ${side(is, now)}. Ask the user which one they mean.`);
 }
 
-/** T-5: asks the session to show the thread in the user's window. Showing changes nothing in bb. */
+/**
+ * T-5: asks the session to show the thread in the user's window. The answer is given before the window has done
+ * anything, so it says what was asked and not what is shown.
+ */
 async function showThread(args: z.infer<typeof ShowThreadArgs>, ctx: ToolContext): Promise<ToolResult> {
   const row = await threadNamed(args.thread, ctx);
-  return row === null ? refused(NO_THREAD) : answer({ result: "The thread is being shown on the user's screen." }, { show: row.id });
+  return row === null ? refused(NO_THREAD) : answer({ result: "The window was asked to show it." }, { show: row.id });
 }
 
 /** `run` with the arguments `schema` reads in `raw`, or the refusal of arguments it cannot read. */

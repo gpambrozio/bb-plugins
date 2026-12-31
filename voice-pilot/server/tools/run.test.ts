@@ -453,6 +453,7 @@ describe("mute_microphone and end_session", () => {
 
   it("no other tool asks anything of the session", async () => {
     reads.reply("thr_a", "Done.");
+    screen = { then: "thr_a", now: "thr_a" };
     const calls = [["briefing", "{}"], ["waiting", "{}"], ["find_threads", '{"query":"docs"}'], ["read_reply", '{"thread":"T1"}'], ["find_action", '{"query":"pin"}'], ["selected_thread", "{}"]];
     for (const [name, args] of [...calls, ["nothing", "{}"], ["read_reply", "{"], ["propose", "{"], ["show_thread", "{}"]]) {
       expect((await runTool(name, args, ctx, about)).control).toBeNull();
@@ -878,7 +879,29 @@ describe("selected_thread", () => {
     expect(JSON.parse(output)).toEqual({
       information: `The screen changed since the user began to speak. It showed T1: "Docs", in the project "web". It shows T2: "Notes", in the project "api". ${ASK}`,
     });
-    expect(control).toBeNull();
+    expect(control).toEqual({ ask: true });
+  });
+
+  // M-6: the sentence only asks the voice model. The control tells the session, which then lets this request
+  // propose nothing more: the user is to be asked first, and what they answer is a new request.
+  it("T-3: whenever it tells the voice to ask the user, it tells the session so too; not when it names the one thread", async () => {
+    const moved = [
+      { then: null, now: null },
+      { then: "thr_a", now: "thr_b" },
+      { then: null, now: "thr_b" },
+      { then: "thr_a", now: null },
+      { then: "thr_hidden", now: "thr_hidden" },
+      { then: "thr_hidden", now: "thr_a" },
+      { then: "thr_hidden", now: null },
+    ];
+    for (const each of moved) {
+      screen = each;
+      const { output, control } = await runTool("selected_thread", "{}", ctx, about);
+      expect((JSON.parse(output) as { information: string }).information).toMatch(/Ask the user which (?:one|thread) they mean\.$/);
+      expect(control).toEqual({ ask: true });
+    }
+    screen = { then: "thr_b", now: "thr_b" };
+    expect((await runTool("selected_thread", "{}", ctx, about)).control).toBeNull();
   });
 
   it("T-3: a move to or from no thread is asked about too, with the one that exists", async () => {
@@ -917,18 +940,23 @@ describe("selected_thread", () => {
 });
 
 describe("show_thread", () => {
-  it("T-5: asks the session to show the thread, and changes nothing", async () => {
+  // M-6: the answer is given before the window has done anything, so it says what was asked, not what is shown.
+  it("T-5: asks the session to show the thread, and says no more than that it asked", async () => {
     const result = await runTool("show_thread", '{"thread":"T1"}', ctx, about);
     expect(result.control).toEqual({ show: "thr_a" });
-    expect(JSON.parse(result.output)).toEqual({ result: "The thread is being shown on the user's screen." });
+    expect(JSON.parse(result.output)).toEqual({ result: "The window was asked to show it." });
   });
 
-  it("shows no thread the session was not told of", async () => {
+  it("shows no thread the session was not told of, and none that was told of and is gone since", async () => {
     for (const thread of ["T7", "thr_a"]) {
       const result = await runTool("show_thread", JSON.stringify({ thread }), ctx, about);
       expect(result.control).toBeNull();
       expect(JSON.parse(result.output)).toEqual(NO_THREAD);
     }
+    reads.rows = [];
+    const gone = await runTool("show_thread", '{"thread":"T1"}', ctx, about);
+    expect(gone.control).toBeNull();
+    expect(JSON.parse(gone.output)).toEqual(NO_THREAD);
   });
 });
 
@@ -952,7 +980,12 @@ describe("what the new tools are said to be", () => {
   it('selected_thread is for "the selected thread", "this thread" and "this one" of what is on screen', () => {
     for (const said of ['"the selected thread"', '"this thread"', '"this one"']) expect(described("selected_thread")).toContain(said);
     expect(described("selected_thread")).toMatch(/on their screen/);
-    expect(described("show_thread")).toMatch(/changes nothing/);
+  });
+
+  // M-6: bb's thread view marks a thread read when it opens, so showing one is not nothing.
+  it("show_thread is not said to change nothing in bb: the thread it shows is marked as read", () => {
+    expect(described("show_thread")).not.toMatch(/changes nothing/);
+    expect(described("show_thread")).toMatch(/marks it as read/);
   });
 
   it("P-8: no description holds a bb id, a path or an address", () => {

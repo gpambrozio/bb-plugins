@@ -1,6 +1,7 @@
 // The voice model's tools: what each is called, what the model is told about it, and what it takes. This is the
-// whole list (P-2): the voice reads, shows and proposes, and none of its tools changes anything in bb. A
-// proposal is carried out by the session, on the user's yes alone. run.ts answers them.
+// whole list (P-2): the voice reads, shows and proposes, and none of its tools changes anything in bb itself. A
+// proposal is carried out by the session, on the user's yes alone; a thread that is shown is opened by the
+// window, which marks it read as any opening does. run.ts answers them.
 import { z } from "zod";
 
 export interface ToolSpec {
@@ -146,7 +147,10 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: "show_thread",
-    description: ['Call this when the user asks to see a thread: "show me the release thread".', "It shows the thread in the user's window. It changes nothing in bb."].join(" "),
+    description: [
+      'Call this when the user asks to see a thread: "show me the release thread".',
+      "It shows the thread in the user's window. Opening a thread there marks it as read, as when the user opens it themselves.",
+    ].join(" "),
     parameters: ShowThreadArgs,
     readsContent: false,
   },
