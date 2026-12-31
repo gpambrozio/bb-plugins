@@ -211,6 +211,20 @@ describe("briefing, waiting and find_threads", () => {
     expect(ctx.handles.threadId("T2")).toBe("thr_b");
   });
 
+  // The briefing once cut the reply as it was written, so a reply that opens with a card began with its markup.
+  it("the briefing gives the beginning of a reply as it is read aloud: a card's content, a link as its number", async () => {
+    reads.thread({ id: "thr_b", title: "Pull requests", projectName: "api", state: "waiting" });
+    reads.reply("thr_b", ["```ui", 'Card("Open pull requests", [Metric("Open", "3", "2 need you")])', "```", "", "Two of them are **yours**: see [the board](https://example.com/board)."].join("\n"));
+    const text = (await answer("briefing")).information as string;
+    expect(text.split("\n")[1]).toBe(
+      'T2: "Pull requests", in the project "api", is waiting on the user. Latest reply: "Open pull requests: - Open: 3 (2 need you) Two of them are yours: see the board [link 1]."',
+    );
+    expect(text).not.toMatch(/```|Card\(|\*\*|https?:/);
+    // The number is the session's: read_reply gives the same link the same one.
+    expect(ctx.handles.linkUrl(1)).toBe("https://example.com/board");
+    expect((await answer("read_reply", { thread: "T2" })).information).toContain("see the board [link 1].");
+  });
+
   it("the briefing reads the latest reply of the eight most urgent threads only", async () => {
     for (let n = 1; n <= 12; n += 1) {
       reads.thread({ id: `thr_w${n}`, title: `Work ${n}`, state: n % 2 === 0 ? "waiting" : "working", updatedAt: n });

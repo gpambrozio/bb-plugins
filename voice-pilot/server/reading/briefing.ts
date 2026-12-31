@@ -170,7 +170,8 @@ export const HANDLE_ROOM = "T000000";
 
 /**
  * C-1: every root thread, most urgent first: title, project, state, the latest reply in short and the
- * sub-threads that need someone. `replies` holds the latest reply of the threads that have one, by id.
+ * sub-threads that need someone. `replies` holds the latest reply of the threads that have one, by id, as the
+ * text rich.ts makes of it: what is cut here is what is quoted, so markup would be quoted as markup.
  * The text is at most `budget` characters: with many threads the replies are cut shorter, then dropped,
  * then the least urgent threads are counted instead of told, and the last line says what was left out
  * (C-10). Only a thread that is told gets a handle.

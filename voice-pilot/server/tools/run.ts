@@ -9,6 +9,7 @@ import { HANDLE_ROOM, briefing, briefingOrder, waiting } from "../reading/briefi
 import { findThreads } from "../reading/find";
 import type { Handles } from "../reading/handles";
 import { replyParts } from "../reading/reply";
+import { readableReply } from "../reading/rich";
 import { FindThreadsArgs, NoArgs, ReadReplyArgs, TOOLS } from "./specs";
 
 export interface ToolContext {
@@ -73,15 +74,14 @@ function fitted(handles: Handles, tell: (handles: Handles, budget: number) => st
 
 async function tellBriefing(ctx: ToolContext): Promise<ToolResult> {
   const rows = await ctx.reads.threads();
+  const urgent = briefingOrder(rows).slice(0, BRIEFING_REPLIES);
+  const read = await Promise.all(urgent.map((id) => ctx.reads.latestReply(id)));
+  // A reply is excerpted as read_reply would read it, not as it was written: a card's content and not its
+  // markup, a link as its number. In the briefing's order, so that the links are numbered the same every time.
   const replies = new Map<string, string>();
-  await Promise.all(
-    briefingOrder(rows)
-      .slice(0, BRIEFING_REPLIES)
-      .map(async (id) => {
-        const reply = await ctx.reads.latestReply(id);
-        if (reply !== null) replies.set(id, reply.text);
-      }),
-  );
+  read.forEach((reply, index) => {
+    if (reply !== null) replies.set(urgent[index], readableReply(reply.text, ctx.handles));
+  });
   return fitted(
     ctx.handles,
     (handles, budget) => briefing(rows, replies, handles, budget),
