@@ -96,7 +96,7 @@ function refusalSentence(error: unknown): string | null {
 }
 
 /** Why a session ended, from an answer of the server's; null for none, and for a reason this version does not know. */
-function reasonOf(told: unknown): EndReason | null {
+export function reasonOf(told: unknown): EndReason | null {
   return END_REASONS.find((reason) => reason === told) ?? null;
 }
 

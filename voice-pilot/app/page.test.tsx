@@ -8,7 +8,7 @@ import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { rpcContract } from "../shared/contract";
-import { type Phase, SESSION_CHANNEL, type SessionView } from "../shared/protocol";
+import { type EndReason, type Phase, SESSION_CHANNEL, type SessionView } from "../shared/protocol";
 import { ALIVE_EVERY_MS } from "./controller";
 import { HOLDER_ID, VoiceOverlay } from "./overlay";
 import { VoicePage } from "./page";
@@ -50,8 +50,9 @@ describe("the Voice page", () => {
   /** The server's kept sessions, newest first, and each one's entries. */
   let sessions: unknown[];
   let entries: Record<string, unknown[]>;
-  /** What `session.alive` answers: whether the server still has the session. */
+  /** What `session.alive` answers: whether the server still has the session, and why it ended when it has not. */
   let alive: boolean;
+  let reason: EndReason | null;
   /** Set to make reading the sessions fail. */
   let sessionsFail: Error | null;
   /** When set, each read of a session's entries waits here for the test, oldest first. */
@@ -75,7 +76,8 @@ describe("the Voice page", () => {
         },
         "session.cancel": () => ({ ok: true }),
         "session.intent": () => ({ ok: true }),
-        "session.alive": () => ({ live: alive, muted: false }),
+        "session.alive": () => ({ live: alive, muted: false, reason }),
+        "session.screen": () => ({ ok: true }),
         "session.view": () => null,
         "log.sessions": () => {
           if (sessionsFail !== null) throw sessionsFail;
@@ -105,6 +107,7 @@ describe("the Voice page", () => {
     ];
     entries = { sess_newest: NEWEST, sess_older: [{ seq: 1, at: at(8, 0, 0), kind: "session", title: "An older session", text: null }] };
     alive = true;
+    reason = null;
     sessionsFail = null;
     slowEntries = null;
     warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -264,9 +267,8 @@ describe("the Voice page", () => {
     expect(status()).toBe("Voice ended: ended by you.");
     expect(buttons()).toEqual(["Talk"]);
   });
-  it('SE-6: a session gone at the server without a reason reads "Voice ended." with Talk, then why once the log says', async () => {
+  it('SE-6: a session gone at the server without a reason reads "Voice ended." with Talk, then why once the server says', async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    // The log knows the window's session, and no reason for it yet.
     sessions = [{ id: "s1", startedAt: at(9, 0, 5), endedAt: null, reason: null }];
     entries = {};
     mount();
@@ -290,7 +292,8 @@ describe("the Voice page", () => {
     expect(status()).toBe("Voice ended.");
     expect(buttons()).toEqual(["Talk"]);
 
-    sessions = [{ id: "s1", startedAt: at(9, 0, 5), endedAt: at(9, 4, 0), reason: "the plugin stopped" }];
+    // The window asks the server why, again when the connection comes back, and now it knows.
+    reason = "the plugin stopped";
     await slot.setRealtimeConnectionState("reconnecting");
     await slot.setRealtimeConnectionState("connected");
     await act(settled);
