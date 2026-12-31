@@ -102,6 +102,33 @@ describe("textRefusal", () => {
     expect(textRefusal(needs("rename"), "")).toBe("That needs the new title.");
   });
 
+  // M-1: the yes is to what was heard. The compare of the read-back with what was said looks at letters and digits
+  // only, so a text without any, or with characters nobody hears, could be written without ever being said.
+  it("a text with no letter or digit in it has nothing to read back", () => {
+    for (const text of ["…", "🔥🔥", "?!", "- - -"]) {
+      expect(textRefusal(needs("send"), text)).toBe("That message has no letter or digit in it, so there is nothing to read back.");
+      expect(textRefusal(needs("start"), text)).toBe("That request has no letter or digit in it, so there is nothing to read back.");
+      expect(textRefusal(needs("rename"), text)).toBe("That title has no letter or digit in it, so there is nothing to read back.");
+    }
+    expect(textRefusal(needs("start"), "42")).toBeNull();
+    expect(textRefusal(needs("rename"), "Größe 7 🔥")).toBeNull();
+  });
+
+  it("a text with a character that cannot be said aloud is refused: one that only formats, or only controls", () => {
+    const unsaid = (what: string) => `That ${what} holds a character that cannot be said aloud: word it in plain text.`;
+    // A NUL, an escape sequence, a bidi override, a zero-width space, a soft hyphen, a next-line control.
+    for (const text of ["a\u{0}b", "a\u{1b}[31mb", "\u{202E}evil", "a\u{200B}b", "soft\u{AD}hyphen", "One\u{85}two"]) {
+      expect(textRefusal(needs("send"), text)).toBe(unsaid("message"));
+      expect(textRefusal(needs("start"), text)).toBe(unsaid("request"));
+    }
+    for (const text of ["a\u{0}b", "a\u{1b}[31mb", "\u{202E}evil", "a\u{200B}b", "One\ttwo"]) expect(textRefusal(needs("rename"), text)).toBe(unsaid("title"));
+  });
+
+  it("a message keeps its line breaks and tabs; a title is one line, whatever ends the line", () => {
+    expect(textRefusal(needs("send"), "One\ntwo\r\n\tthree\u{2028}four")).toBeNull();
+    for (const text of ["One\rtwo", "One\u{2028}two", "One\u{2029}two", "One\u{85}two"]) expect(textRefusal(needs("rename"), text)).toBe("A title is one line.");
+  });
+
   it("an action that takes no text is never refused for it", () => {
     expect(textRefusal(needs("stop"), "")).toBeNull();
   });

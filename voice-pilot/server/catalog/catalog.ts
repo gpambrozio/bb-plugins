@@ -69,17 +69,27 @@ export function readBack(action: ActionId, of: ReadBackOf): string {
   return READ_BACKS[action](of);
 }
 
-/** CF-1: why a proposal's text cannot be taken, as a sentence for the voice; null when it can. */
+/** Whatever ends a line: the two line breaks, the next-line control, and the line and paragraph separators. */
+const LINE_END = /[\r\n\u{85}\u{2028}\u{2029}]/u;
+/** Characters nobody hears: those that only control and those that only format (a bidi override, a zero-width space). */
+const UNSAID = /[\p{Cc}\p{Cf}]/u;
+/** The same, but for the line break and the tab, which a message may hold. */
+const UNSAID_IN_LINES = /(?![\r\n\t])[\p{Cc}\p{Cf}]/u;
+
+/**
+ * CF-1: why a proposal's text cannot be taken, as a sentence for the voice; null when it can. The yes is to what
+ * was heard, and the read-back is compared with what was said by its letters and digits alone. So a text must
+ * hold some, and nothing that is written and never said.
+ */
 export function textRefusal(needs: CatalogEntry["needs"]["text"], text: string): string | null {
   if (needs === "none") return null;
-  if (needs === "title") {
-    if (text === "") return "That needs the new title.";
-    // What is written is what was read (ACT-6), and a title is read as one line.
-    if (/[\r\n]/.test(text)) return "A title is one line.";
-    return text.length > TITLE_MAX ? "That title is too long: the most is 200 characters." : null;
-  }
-  if (text === "") return `That needs the words of the ${needs}.`;
-  return text.length > TEXT_MAX ? `That ${needs} is too long: the most is 4,000 characters.` : null;
+  const title = needs === "title";
+  if (text === "") return title ? "That needs the new title." : `That needs the words of the ${needs}.`;
+  if (text.length > (title ? TITLE_MAX : TEXT_MAX)) return title ? "That title is too long: the most is 200 characters." : `That ${needs} is too long: the most is 4,000 characters.`;
+  // What is written is what was read (ACT-6), and a title is read as one line.
+  if (title && LINE_END.test(text)) return "A title is one line.";
+  if ((title ? UNSAID : UNSAID_IN_LINES).test(text)) return `That ${needs} holds a character that cannot be said aloud: word it in plain text.`;
+  return /[\p{L}\p{N}]/u.test(text) ? null : `That ${needs} has no letter or digit in it, so there is nothing to read back.`;
 }
 
 /** What a request for each action sounds like. A stem, so that "renaming" and "renamed" are found too. */

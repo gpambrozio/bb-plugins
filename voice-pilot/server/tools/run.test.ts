@@ -618,6 +618,13 @@ describe("propose", () => {
     expect(proposal?.readBack).toContain("x".repeat(4000));
   });
 
+  it("M-1: refuses a text nobody could hear: one with no letter or digit, or with a character that is not said", async () => {
+    expect(await refusal({ action: "send", thread: "T2", text: "…" })).toBe("That message has no letter or digit in it, so there is nothing to read back.");
+    expect(await refusal({ action: "rename", thread: "T2", text: "🔥🔥" })).toBe("That title has no letter or digit in it, so there is nothing to read back.");
+    expect(await refusal({ action: "rename", thread: "T2", text: "Docs\u{202E}evil" })).toBe("That title holds a character that cannot be said aloud: word it in plain text.");
+    expect(await refusal({ action: "start", project: "web", text: "Go\u{200B}." })).toBe("That request holds a character that cannot be said aloud: word it in plain text.");
+  });
+
   it("ACT-6: refuses a title that is missing, of two lines, or longer than two hundred characters", async () => {
     expect(await refusal({ action: "rename", thread: "T2" })).toBe("That needs the new title.");
     expect(await refusal({ action: "rename", thread: "T2", text: "One\ntwo" })).toBe("A title is one line.");
