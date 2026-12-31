@@ -31,6 +31,8 @@ describe("the card", () => {
   let starts: Array<ReturnType<typeof deferred<Started>>>;
   /** What `session.view` answers. */
   let current: SessionView | null;
+  /** Set to make `session.view` wait for the test, and then answer with what the test gives it. */
+  let slowView: ReturnType<typeof deferred<SessionView | null>> | null;
   let slot: ReturnType<typeof renderSlot>;
   let warn: MockInstance<typeof console.warn>;
 
@@ -46,7 +48,7 @@ describe("the card", () => {
         "session.cancel": () => ({ ok: true }),
         "session.intent": () => ({ ok: true }),
         "session.alive": () => ({ live: true }),
-        "session.view": () => current,
+        "session.view": () => slowView?.promise ?? current,
         "log.sessions": () => [],
         "log.entries": () => [],
       },
@@ -109,6 +111,7 @@ describe("the card", () => {
     device = new FakeDevice();
     starts = [];
     current = null;
+    slowView = null;
     warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.mocked(toast).mockClear();
     vi.mocked(toast.dismiss).mockClear();
@@ -293,6 +296,25 @@ describe("the card", () => {
     expect(slot.rpcCalls.filter((call) => call.method === "session.view")).toHaveLength(2);
     expect(card().title).toBe("Voice ended: quiet for ten minutes.");
     expect(device.open()).toBe(false);
+  });
+
+  it("does not let a late answer about the session replace what the server said since", async () => {
+    slowView = deferred<SessionView | null>();
+    mount();
+    await asked();
+    tap("End");
+    // The server's word of the ending arrives while the window's first read of the session is still out.
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "ended", reason: "ended by you" }) });
+    expect(card().title).toBe("Voice ended: ended by you.");
+    vi.mocked(toast.dismiss).mockClear();
+
+    // That read was answered before there was a session, and says so.
+    await act(async () => {
+      slowView?.resolve(null);
+      await settled();
+    });
+    expect(card().title).toBe("Voice ended: ended by you.");
+    expect(toast.dismiss).not.toHaveBeenCalled();
   });
 
   it("leaves a signal it cannot read unread, and says so in the console", async () => {

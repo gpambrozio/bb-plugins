@@ -166,7 +166,8 @@ export function VoicePage(_props: PluginNavPanelProps) {
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-6">
         <section aria-label="Voice session" className="flex flex-col gap-3">
           <h1 className="text-lg font-semibold text-foreground">Voice Pilot</h1>
-          <p role="status" className="text-sm text-foreground">
+          {/* No live region: the state changes with every sentence, and would be read out each time. */}
+          <p data-testid="state" className="text-sm text-foreground">
             {card.title}
           </p>
           <CardRow card={card} controls={controls} />

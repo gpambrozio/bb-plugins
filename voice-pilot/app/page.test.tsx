@@ -51,6 +51,8 @@ describe("the Voice page", () => {
   let entries: Record<string, unknown[]>;
   /** Set to make reading the sessions fail. */
   let sessionsFail: Error | null;
+  /** When set, each read of a session's entries waits here for the test, oldest first. */
+  let slowEntries: Array<ReturnType<typeof deferred<unknown[]>>> | null;
   let slot: ReturnType<typeof renderSlot>;
   let warn: MockInstance<typeof console.warn>;
 
@@ -76,13 +78,18 @@ describe("the Voice page", () => {
           if (sessionsFail !== null) throw sessionsFail;
           return sessions as never;
         },
-        "log.entries": ({ sessionId }) => (entries[sessionId] ?? []) as never,
+        "log.entries": ({ sessionId }) => {
+          if (slowEntries === null) return (entries[sessionId] ?? []) as never;
+          const read = deferred<unknown[]>();
+          slowEntries.push(read);
+          return read.promise as never;
+        },
       },
     });
   }
 
   const buttons = (): string[] => screen.queryAllByRole("button").map((button) => button.textContent ?? "");
-  const status = (): string => screen.getByRole("status").textContent ?? "";
+  const status = (): string => screen.getByTestId("state").textContent ?? "";
   const rows = (): HTMLElement[] => screen.queryAllByRole("listitem");
   const logReads = (): unknown[] => slot.rpcCalls.filter((call) => call.method === "log.entries").map((call) => call.input);
 
@@ -95,6 +102,7 @@ describe("the Voice page", () => {
     ];
     entries = { sess_newest: NEWEST, sess_older: [{ seq: 1, at: at(8, 0, 0), kind: "session", title: "An older session", text: null }] };
     sessionsFail = null;
+    slowEntries = null;
     warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
   });
 
@@ -144,6 +152,29 @@ describe("the Voice page", () => {
     await slot.emitRealtime(SESSION_CHANNEL, { kind: "mute", sessionId: "s9", muted: true });
     await act(settled);
     expect(logReads()).toHaveLength(reads);
+  });
+
+  it("does not let a read that answers late replace what a later read brought", async () => {
+    slowEntries = [];
+    mount();
+    await act(settled);
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s9", LIVE, "another-window") });
+    await act(settled);
+    expect(slowEntries).toHaveLength(2);
+
+    const later = [...NEWEST, { seq: 7, at: at(9, 2, 0), kind: "said", title: "Answer", text: "It is about the release." }];
+    await act(async () => {
+      slowEntries?.[1]?.resolve(later);
+      await settled();
+    });
+    expect(rows()).toHaveLength(7);
+
+    await act(async () => {
+      slowEntries?.[0]?.resolve(NEWEST);
+      await settled();
+    });
+    expect(rows()).toHaveLength(7);
+    expect(screen.getByText("It is about the release.")).toBeTruthy();
   });
 
   it("shows an entry as far as it can be read, and the rest of the log with it", async () => {
