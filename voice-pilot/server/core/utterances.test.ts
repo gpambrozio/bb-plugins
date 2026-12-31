@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { awaitingWords, committed, noUtterances, since, speechStarted, transcribed, transcriptFailed, type Utterances } from "./utterances";
+import { awaitingWords, committed, noUtterances, speechStarted, transcribed, transcriptFailed } from "./utterances";
 
 const ids = (list: { itemId: string }[]): string[] => list.map((utterance) => utterance.itemId);
 
 it("starts with nothing said", () => {
   expect(noUtterances).toEqual({ byId: {}, order: [] });
   expect(awaitingWords(noUtterances)).toEqual([]);
-  expect(since(noUtterances, 0)).toEqual([]);
 });
 
 it("keeps one entry per audio item, from the start of speech to its words", () => {
@@ -40,7 +39,7 @@ it("a transcript goes to its own item when a later one was committed meanwhile",
   u = committed(u, "i2", 30);
   u = transcribed(u, "i2", "second");
   u = transcribed(u, "i1", "first");
-  expect(since(u, 0).map((utterance) => utterance.text)).toEqual(["first", "second"]);
+  expect(u.order.map((itemId) => u.byId[itemId].text)).toEqual(["first", "second"]);
 });
 
 describe("awaitingWords", () => {
@@ -80,29 +79,6 @@ describe("awaitingWords", () => {
     u = committed(u, "i3", 40);
     u = transcribed(u, "i2", "yes");
     expect(ids(awaitingWords(u))).toEqual(["i1", "i3"]);
-  });
-});
-
-describe("since", () => {
-  let u: Utterances = committed(noUtterances, "i1", 20);
-  u = committed(u, "i2", 30);
-  u = speechStarted(u, "i3", 35);
-
-  it("gives what was committed after a moment, oldest first", () => {
-    expect(ids(since(u, 0))).toEqual(["i1", "i2"]);
-    expect(ids(since(u, 20))).toEqual(["i2"]);
-    expect(since(u, 30)).toEqual([]);
-  });
-
-  it("leaves out speech that is not committed", () => {
-    expect(ids(since(u, 0))).not.toContain("i3");
-  });
-
-  it("orders by when each was committed, not by when it was first seen", () => {
-    let seenOutOfOrder = transcribed(noUtterances, "i2", "second");
-    seenOutOfOrder = committed(seenOutOfOrder, "i1", 20);
-    seenOutOfOrder = committed(seenOutOfOrder, "i2", 30);
-    expect(ids(since(seenOutOfOrder, 0))).toEqual(["i1", "i2"]);
   });
 });
 

@@ -68,10 +68,3 @@ function committedOnes(u: Utterances): Committed[] {
 export function awaitingWords(u: Utterances): Committed[] {
   return committedOnes(u).filter((utterance) => utterance.text === null && !utterance.failed);
 }
-
-/** Committed after `at`, oldest first. */
-export function since(u: Utterances, at: number): Utterance[] {
-  return committedOnes(u)
-    .filter((utterance) => utterance.committedAt > at)
-    .sort((a, b) => a.committedAt - b.committedAt);
-}
