@@ -152,6 +152,17 @@ class Session implements Shell {
   }
 
   /**
+   * A connection to the call was lost, and the session ends for it. Either of two can be: the server's own
+   * control connection, or the window's, which the window tells of. The ending's reason is the same for both, so
+   * the log says which it was.
+   */
+  lost(which: string, how: string | null): void {
+    if (this.over) return;
+    this.log({ at: this.deps.clock.now(), kind: "error", title: which, text: how });
+    this.push({ type: "call.lost" });
+  }
+
+  /**
    * The Talk failed. The session ends without ever having been one, and what is thrown to the window is a
    * sentence: the connection's own, which says what to do, or a plain one. What lay behind it (what another
    * plugin answered, which may name a file) goes to bb's own log of the plugin only, with the sentence.
@@ -210,12 +221,16 @@ class Session implements Shell {
     }
     this.call = { callId: made.callId, bearer };
     try {
+      let opened = false;
       this.sideband = this.deps.realtime.openSideband({
         callId: made.callId,
         bearer,
-        onOpen: () => this.push({ type: "call.connected" }),
+        onOpen: () => {
+          opened = true;
+          this.push({ type: "call.connected" });
+        },
         onEvent: (event) => this.push({ type: "service", event }),
-        onClose: () => this.push({ type: "call.lost" }),
+        onClose: (code) => this.lost("The control connection to the voice service closed", `Code ${code}, ${opened ? "after" : "before"} it had opened.`),
       });
     } catch (error) {
       const failure = this.fail(error);
@@ -347,7 +362,7 @@ export class Sessions {
     if (session === null) return;
     // A lost connection is no control of the user's but what happened to the call, as when the server's own
     // connection to it drops: the session ends for that reason, whatever number the controls have reached.
-    if (a.action === "lost") session.push({ type: "call.lost" });
+    if (a.action === "lost") session.lost("The window lost its connection to the call", null);
     else session.push({ type: "intent", seq: a.seq, action: a.action });
   }
 

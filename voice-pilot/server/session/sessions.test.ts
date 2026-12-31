@@ -636,6 +636,33 @@ describe("a session, from Talk to its end", () => {
     expect(logged(sessionId).at(-1)).toBe("session: Voice ended: the connection was lost");
   });
 
+  // A live run ended one second after its Talk as "the connection was lost", and nothing said which of the two
+  // connections it was, or whether the control connection had ever opened.
+  it("says in the log which connection was lost: the control connection, with its close code, and whether it had opened", async () => {
+    const opened = await live("w1");
+    opened.sideband.drop(1011);
+    await settle();
+    expect(logged(opened.sessionId).slice(-2)).toEqual([
+      "error: The control connection to the voice service closed: Code 1011, after it had opened.",
+      "session: Voice ended: the connection was lost",
+    ]);
+
+    const { sessionId } = await sessions.start(input("w1", 2));
+    realtime.last.drop(1006);
+    await settle();
+    expect(logged(sessionId)).toEqual([
+      "error: The control connection to the voice service closed: Code 1006, before it had opened.",
+      "session: Voice ended: the connection was lost",
+    ]);
+  });
+
+  it("says in the log that it was the window that lost the call", async () => {
+    const { sessionId } = await live();
+    sessions.intent({ sessionId, seq: 2, action: "lost" });
+    await settle();
+    expect(logged(sessionId).slice(-2)).toEqual(["error: The window lost its connection to the call", "session: Voice ended: the connection was lost"]);
+  });
+
   it("a lost connection said of a session that is over, or of none, does nothing", async () => {
     expect(() => sessions.intent({ sessionId: "s0", seq: 1, action: "lost" })).not.toThrow();
     const first = await live("w1");
