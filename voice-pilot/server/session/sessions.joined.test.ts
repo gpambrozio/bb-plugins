@@ -220,7 +220,7 @@ describe("the parts of slice 2, joined", () => {
     answer();
     await settle();
     expect(actions.calls).toEqual([["pin", "thr_a"]]);
-    expect(logged(sessionId).slice(-3)).toEqual(["heard: Yes: Yes.", "session: Voice ended: ended by you", "session: An action bb answered late: Pinned Fix the login test in web."]);
+    expect(logged(sessionId).slice(-3)).toEqual(["heard: Yes: Yes., 500 ms after the read-back", "session: Voice ended: ended by you", "session: An action bb answered late: Pinned Fix the login test in web."]);
   });
 
   it('ACT-6: "undo that", said of an action bb has not answered, is not read back as undoing the action before it', async () => {

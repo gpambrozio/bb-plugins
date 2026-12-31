@@ -29,7 +29,7 @@ export const said: Match = (entry) => entry.kind === "said";
  * What the user was heard to say, words that could not be written down included. The words taken as a yes have
  * an entry of their own (`yes`), which is not counted here: they would be heard twice.
  */
-export const heard: Match = (entry) => entry.kind === "heard" && entry.title !== "Stopped for what was said" && entry.title !== "Yes";
+export const heard: Match = (entry) => entry.kind === "heard" && entry.title !== "Stopped for what was said" && entry.title !== "Yes" && entry.title !== "A yes too soon to count";
 export const paused: Match = (entry) => entry.kind === "ignored" && entry.title === PAUSED;
 
 /** An action stored to be read back: its words are the read-back. */
@@ -37,7 +37,7 @@ export const proposed: Match = (entry) => entry.kind === "lookup" && entry.title
 /** The words taken as the yes to a read-back. */
 export const yes: Match = (entry) => entry.kind === "heard" && entry.title === "Yes";
 /** What became of an action a yes was taken for: its words are the sentence the voice says of it. */
-export const carriedOut: Match = (entry) => entry.kind === "session" && (entry.title === "Done" || entry.title === "Not done");
+export const carriedOut: Match = (entry) => entry.kind === "session" && (entry.title === "Done" || entry.title === "Not done" || entry.title === "Not known");
 /** A proposal dropped: its words say why. */
 export const notConfirmed: Match = (entry) => entry.kind === "session" && entry.title === "Not confirmed";
 /** The voice asking once more after an answer it could not take, before it reads the action back again. */

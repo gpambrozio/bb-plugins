@@ -21,8 +21,9 @@ export const StartInputSchema = z.object({
    */
   intent: z.number().int().min(1),
   client: ClientSchema,
-  /** The thread the window shows, and the machine a desktop window runs on. Kept for later: nothing reads them yet. */
+  /** The thread the window shows when Talk is pressed: where "the selected thread" starts from, until the window's screen reports say more. */
   threadOnScreen: Id.nullable(),
+  /** The machine a desktop window runs on. Kept for later: nothing reads it yet. */
   hostId: Id.nullable(),
 });
 export type StartInput = z.infer<typeof StartInputSchema>;

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { play } from "../testing/play";
 import { ECHO_TAIL_MS } from "./talk";
-import { began, committed, created, creates, done, greeted, greeting, keyOf, logs, said, sent, sound, told, wordsOfReply, wrote } from "./testing";
+import { began, committed, created, creates, done, greeted, greeting, keyOf, logs, said, sent, sound, told, wordsOfReply, wrote } from "./testing/events";
 
 const OWN = "Paused for the voice's own sound";
 

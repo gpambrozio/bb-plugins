@@ -9,7 +9,7 @@ import { NOT_CAUGHT, NOT_CONFIRMED, NOT_RIGHT, NOTHING_DONE } from "./scripts";
 import { heardToItsEnd } from "./speech";
 import { nextWake, step } from "./step";
 import { AFTER_READING, ECHO_TAIL_MS } from "./talk";
-import { type Create, type Played, began, committed, created, creates, done, failed, greeted, keyOf, logs, said, sent, sound, spoken, svc, told, wordsOfReply, wrote } from "./testing";
+import { type Create, type Played, began, committed, created, creates, done, failed, greeted, keyOf, logs, said, sent, sound, spoken, svc, told, wordsOfReply, wrote } from "./testing/events";
 import type { Effect, Event, State } from "./types";
 
 const STOP: Proposal = {

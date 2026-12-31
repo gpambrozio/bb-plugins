@@ -1,8 +1,8 @@
 // What the core's tests of the yes and of the echo share: the events a session gets, as short calls, what came
 // out of playing them, and a session that was greeted. For tests only: no product code reads this file.
-import { play } from "../testing/play";
-import { initial } from "./step";
-import type { Effect, Event, State } from "./types";
+import { play } from "../../testing/play";
+import { initial } from "../step";
+import type { Effect, Event, State } from "../types";
 
 export type Played = { state: State; effects: Effect[] };
 
