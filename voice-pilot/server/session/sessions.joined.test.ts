@@ -8,14 +8,16 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { type Played, soundQuery } from "../../shared/sound";
 import { carryOut } from "../actions/run";
-import { MIGRATIONS, logStore } from "../log/store";
+import { type LogStore, MIGRATIONS, logStore } from "../log/store";
 import { sessionConfig } from "../settings";
 import { FakeActions, FakeBbReads, FakeClock, FakeRealtime, type FakeVoice, FakeWindow, settle } from "../testing/fakes";
+import { ACTION_TIMEOUT_MS } from "./runner";
 import { Sessions, type SoundHandlers } from "./sessions";
 
 let clock: FakeClock;
 let realtime: FakeRealtime;
 let reads: FakeBbReads;
+let log: LogStore;
 let sessions: Sessions;
 let actions: FakeActions;
 /** Numbers the replies, the calls and the stretches of speech a test plays. */
@@ -35,6 +37,7 @@ beforeEach(() => {
   const fails = (message: string): never => {
     throw new Error(message);
   };
+  log = logStore(db, fails);
   let ids = 0;
   sessions = new Sessions({
     realtime,
@@ -45,11 +48,28 @@ beforeEach(() => {
     act: (proposal) => carryOut(actions, proposal, reads),
     publish: () => undefined,
     warn: fails,
-    log: logStore(db, fails),
+    log,
     newId: () => `s${(ids += 1)}`,
     newTicket: () => "ticket",
   });
 });
+
+/** A session's log as lines. */
+function logged(sessionId: string): string[] {
+  return log.entries(sessionId).map((entry) => `${entry.kind}: ${entry.title}${entry.text === null ? "" : `: ${entry.text}`}`);
+}
+
+/** bb takes the pin and answers it only when the function this returns is called. */
+function slowPin(): () => void {
+  let answer: () => void = () => undefined;
+  const waited = new Promise<void>((resolve) => (answer = resolve));
+  const pin = actions.pin;
+  actions.pin = async (threadId) => {
+    await waited;
+    return pin(threadId);
+  };
+  return answer;
+}
 
 /** Talk, the service's acceptance and the window's sound connection: a live session. */
 async function live(): Promise<Sounding> {
@@ -158,5 +178,45 @@ describe("the parts of slice 2, joined", () => {
     says(voice, "Yes.");
     await settle();
     expect(actions.calls).toEqual([["pin", "thr_a"]]);
+  });
+
+  it("D-1: bb answers after the time limit: the voice said nobody knows, and the log keeps what bb did after all", async () => {
+    const session = await greeted();
+    const { voice, sessionId } = session;
+    await proposes(session, "Pin the selected thread.", { action: "pin", thread: "T1" });
+    const answer = slowPin();
+    await clock.advance(500);
+    says(voice, "Yes.");
+    await settle();
+    // Signs of life go on meanwhile, as the window's do.
+    for (let waited = 0; waited < ACTION_TIMEOUT_MS; waited += 10_000) {
+      await clock.advance(10_000);
+      sessions.alive(sessionId);
+    }
+    expect(script(voice)).toBe("bb did not answer in time, so it may or may not have been done. Look in bb before asking again.");
+    expect(actions.calls).toEqual([]);
+    const sent = voice.sent.length;
+    answer();
+    await settle();
+    expect(actions.calls).toEqual([["pin", "thr_a"]]);
+    expect(logged(sessionId).at(-1)).toBe("session: An action bb answered late: Pinned Fix the login test in web.");
+    // The voice is told nothing more of it: that would be a reply nobody asked for.
+    expect(voice.sent).toHaveLength(sent);
+  });
+
+  it("D-1: End while bb carries the action out: the action lands, and the ended session's log says so", async () => {
+    const session = await greeted();
+    const { voice, sessionId } = session;
+    await proposes(session, "Pin the selected thread.", { action: "pin", thread: "T1" });
+    const answer = slowPin();
+    await clock.advance(500);
+    says(voice, "Yes.");
+    await settle();
+    sessions.intent({ sessionId, seq: 1, action: "end" });
+    await settle();
+    answer();
+    await settle();
+    expect(actions.calls).toEqual([["pin", "thr_a"]]);
+    expect(logged(sessionId).slice(-3)).toEqual(["heard: Yes: Yes.", "session: Voice ended: ended by you", "session: An action bb answered late: Pinned Fix the login test in web."]);
   });
 });

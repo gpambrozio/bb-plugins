@@ -575,7 +575,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     expect(acting.logged.map((entry) => entry.text)).toEqual(["no port"]);
   });
 
-  it("one that has not answered after twenty seconds is not done, and what it answers later is dropped", async () => {
+  it("one that has not answered after twenty seconds is told as not known, and what bb answers later goes to the log and never to the core", async () => {
     session([RUN]);
     ran.push({ type: "alive" });
     expect(ACTION_TIMEOUT_MS).toBe(20_000);
@@ -583,12 +583,27 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     await own.advance(ACTION_TIMEOUT_MS - 1);
     expect(done()).toEqual([]);
     await own.advance(1);
-    expect(done()).toEqual([{ type: "action.done", at: own.now(), proposalId: 7, ok: false, sentence: "bb did not answer in time, so it may or may not have been done. Look in bb before asking again." }]);
-    expect(acting.logged).toEqual([{ at: own.now(), kind: "error", title: "An action took too long", text: "rename had not been answered after 20 seconds." }]);
-    // bb answers after all: the core has had its one answer, and gets no second.
+    // Neither done nor not done: the call was not taken back, so nobody knows.
+    expect(done()).toEqual([{ type: "action.done", at: own.now(), proposalId: 7, ok: null, sentence: "bb did not answer in time, so it may or may not have been done. Look in bb before asking again." }]);
+    const tooLong = { at: own.now(), kind: "error", title: "An action took too long", text: "rename had not been answered after 20 seconds." };
+    expect(acting.logged).toEqual([tooLong]);
+    // bb answers after all: the core has had its one answer, and gets no second. What bb did is kept (D-1).
+    await own.advance(3_000);
     acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: null });
     await settle();
     expect(done()).toHaveLength(1);
+    expect(acting.logged).toEqual([tooLong, { at: own.now(), kind: "session", title: "An action bb answered late", text: "Renamed: it was Fix the login test, it is now Login error path." }]);
+  });
+
+  it("one that fails after its time limit has no outcome of bb's to keep, and one answered in time is not kept twice", async () => {
+    session([RUN, { ...RUN, proposalId: 8 }]);
+    ran.push({ type: "alive" });
+    acting.acts[1].answer.resolve({ ok: true, sentence: "Renamed.", undo: null });
+    await settle();
+    await own.advance(ACTION_TIMEOUT_MS);
+    acting.acts[0].answer.reject(new Error("HTTP 500"));
+    await settle();
+    expect(acting.logged.map((entry) => entry.title)).toEqual(["An action took too long"]);
   });
 
   it("CF-4: a proposal is carried out once, however often the core asks for it, and the second asking is in the log", async () => {
@@ -617,7 +632,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     expect(done().map((event) => (event.type === "action.done" ? [event.proposalId, event.ok] : []))).toEqual([[8, true], [7, false]]);
   });
 
-  it("nothing is told of an action whose session ended meanwhile, and its time limit goes with the session", async () => {
+  it("the core is told nothing of an action whose session ended meanwhile, the log is told what bb answered, and its time limit goes with the session", async () => {
     own = new FakeClock();
     acting = new RecordingShell();
     stepped = [];
@@ -634,10 +649,15 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     ran.push({ type: "intent", seq: 1, action: "end" });
     expect(ran.state.phase).toEqual({ kind: "ended", reason: "ended by you" });
     expect(own.waiting).toBe(0);
+    expect(acting.logged.at(-1)).toMatchObject({ kind: "session", title: "Voice ended", text: "ended by you" });
+    await own.advance(400);
     acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed.", undo: null });
     await settle();
+    // The session's log is still there to be written to: what bb did after the ending is its last entry.
+    expect(acting.logged.at(-1)).toEqual({ at: own.now(), kind: "session", title: "An action bb answered late", text: "Renamed." });
     await own.advance(ACTION_TIMEOUT_MS * 2);
     expect(done()).toEqual([]);
+    expect(acting.logged.filter((entry) => entry.title === "An action bb answered late")).toHaveLength(1);
   });
 });
 

@@ -14,7 +14,7 @@ import type { Relay } from "./relay";
 
 /** How long a tool has to answer. After that the voice is told it took too long, and a late answer is dropped. */
 export const TOOL_TIMEOUT_MS = 20_000;
-/** How long bb has to answer for an action. After that the voice says it was not done, and a late answer is dropped. */
+/** How long bb has to answer for an action. After that the voice says nobody knows whether it was done, and a late answer goes to the log only. */
 export const ACTION_TIMEOUT_MS = 20_000;
 /** How long the greeting's facts have to arrive. After that the greeting is said without them (G-3). */
 export const GREETING_TIMEOUT_MS = 10_000;
@@ -213,14 +213,17 @@ export class Runner {
 
   /**
    * The core asked for it after a plain yes, and is told exactly once what became of it. Only an outcome bb gave
-   * is said as done (P-7): an action that failed here, or has not answered in time, is said as not done. The core
-   * asks for a proposal once. Were it to ask again, that would be a fault of its own with no yes behind it, so it
-   * is not carried out again, and the log says so.
+   * is said as done (P-7): an action that failed here is said as not done, and of one bb has not answered in
+   * time nobody knows (`ok: null`), since the call is not taken back. What bb answers after that, or after the
+   * session's end, is told to nobody any more, so it is kept in the session's log (D-1): an ended session's log
+   * still takes it while it is kept. Once the plugin has stopped nothing can be written, and such an outcome is
+   * recorded nowhere. The core asks for a proposal once. Were it to ask again, that would be a fault of its own
+   * with no yes behind it, so it is not carried out again, and the log says so.
    */
   private runAction(run: Extract<Effect, { type: "action.run" }>): void {
     if (this.acted.has(run.proposalId)) throw new Error(`The session core asked for action ${run.proposalId} a second time. It was not carried out again.`);
     this.acted.add(run.proposalId);
-    const done = (ok: boolean, sentence: string): void => this.push({ type: "action.done", proposalId: run.proposalId, ok, sentence });
+    const done = (ok: boolean | null, sentence: string): void => this.push({ type: "action.done", proposalId: run.proposalId, ok, sentence });
     this.within(ACTION_TIMEOUT_MS, () => this.shell.act(run.proposal), {
       answered: (outcome) => done(outcome.ok, outcome.sentence),
       failed: (error) => {
@@ -229,8 +232,9 @@ export class Runner {
       },
       late: () => {
         this.note("An action took too long", `${run.proposal.action} had not been answered after ${ACTION_TIMEOUT_MS / 1000} seconds.`);
-        done(false, ACTION_TOO_SLOW);
+        done(null, ACTION_TOO_SLOW);
       },
+      afterwards: (outcome) => this.shell.log({ at: this.clock.now(), kind: "session", title: "An action bb answered late", text: outcome.sentence }),
     });
   }
 
@@ -251,23 +255,32 @@ export class Runner {
 
   /**
    * Starts `work` and tells exactly one of its three outcomes: it answered, it failed, or it had done neither
-   * within `limitMs`. Whatever it does after the limit is dropped, and so is everything once the session ended.
+   * within `limitMs`. Whatever it does after the limit is dropped, and so is everything once the session ended,
+   * but for an answer `afterwards` asks for: that one is handed over there, and the core hears nothing of it.
    */
-  private within<T>(limitMs: number, work: () => Promise<T>, outcome: { answered(value: T): void; failed(error: unknown): void; late(): void }): void {
+  private within<T>(
+    limitMs: number,
+    work: () => Promise<T>,
+    outcome: { answered(value: T): void; failed(error: unknown): void; late(): void; afterwards?(value: T): void },
+  ): void {
     let settled = false;
-    const settle = (tell: () => void): void => {
-      if (settled || this.over) return;
+    /** False when the outcome came too late to be told. */
+    const settle = (tell: () => void): boolean => {
+      if (settled || this.over) return false;
       settled = true;
       this.clock.clearTimeout(limit);
       this.limits.delete(limit);
       tell();
+      return true;
     };
     const limit = this.clock.setTimeout(() => settle(outcome.late), limitMs);
     this.limits.add(limit);
     // Started inside a promise, so that work which throws before it returns one is a failure like any other.
     new Promise<T>((resolve) => resolve(work())).then(
-      (value) => settle(() => outcome.answered(value)),
-      (error: unknown) => settle(() => outcome.failed(error)),
+      (value) => {
+        if (!settle(() => outcome.answered(value))) outcome.afterwards?.(value);
+      },
+      (error: unknown) => void settle(() => outcome.failed(error)),
     );
   }
 

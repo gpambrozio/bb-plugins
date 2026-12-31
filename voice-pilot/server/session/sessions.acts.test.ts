@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ActionOutcome, Proposal } from "../catalog/types";
 import type { Effect, Event } from "../core/types";
-import { MIGRATIONS, logStore } from "../log/store";
+import { type LogStore, MIGRATIONS, logStore } from "../log/store";
 import { sessionConfig } from "../settings";
 import { FakeBbReads, FakeClock, FakeRealtime, FakeWindow, settle } from "../testing/fakes";
 import type { ToolAbout, ToolContext } from "../tools/run";
@@ -61,6 +61,7 @@ const RENAMED: ActionOutcome = { ok: true, sentence: "Renamed: it was Fix the lo
 
 let clock: FakeClock;
 let sessions: Sessions;
+let log: LogStore;
 /** Every proposal the session handed on to be carried out, oldest first. */
 let carried: Proposal[];
 /** What bb answers for the next action. */
@@ -91,6 +92,8 @@ const run = (proposalId: number, proposal = RENAME): Effect => ({ type: "action.
 /** What the core was told of everything it asked for, and of the actions alone. */
 const told = (): Event[] => played.answers as Event[];
 const done = (): Event[] => told().filter((event) => event.type === "action.done");
+/** A session's log as lines. */
+const logged = (sessionId: string): string[] => log.entries(sessionId).map((entry) => `${entry.kind}: ${entry.title}${entry.text === null ? "" : `: ${entry.text}`}`);
 
 beforeEach(() => {
   played.effects.length = 0;
@@ -102,6 +105,9 @@ beforeEach(() => {
   const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
   const db = bb.storage.database();
   bb.storage.migrate(db, MIGRATIONS);
+  log = logStore(db, (message) => {
+    throw new Error(message);
+  });
   let ids = 0;
   sessions = new Sessions({
     realtime: new FakeRealtime(),
@@ -117,9 +123,7 @@ beforeEach(() => {
     warn: (message) => {
       throw new Error(message);
     },
-    log: logStore(db, (message) => {
-      throw new Error(message);
-    }),
+    log,
     newId: () => `s${(ids += 1)}`,
     newTicket: () => "ticket",
   });
@@ -228,7 +232,7 @@ describe("what the user said yes to", () => {
     expect(tools.lastDone.undo).toEqual(BACK);
   });
 
-  it("one bb answers only after the time limit was said as not done, and can still be undone once it is there", async () => {
+  it("one bb answers only after the time limit: nobody knew, the log keeps what bb did after all, and it can be undone once it is there", async () => {
     const sessionId = await live();
     const tools = await toolsOf(sessionId);
     let answer: (outcome: ActionOutcome) => void = () => undefined;
@@ -240,12 +244,43 @@ describe("what the user said yes to", () => {
       await clock.advance(10_000);
       sessions.alive(sessionId);
     }
-    expect(done()).toEqual([expect.objectContaining({ type: "action.done", proposalId: 1, ok: false, sentence: "bb did not answer in time, so it may or may not have been done. Look in bb before asking again." })]);
+    expect(done()).toEqual([expect.objectContaining({ type: "action.done", proposalId: 1, ok: null, sentence: "bb did not answer in time, so it may or may not have been done. Look in bb before asking again." })]);
     expect(tools.lastDone.undo).toBeNull();
+    expect(logged(sessionId).at(-1)).toBe("error: An action took too long: rename had not been answered after 20 seconds.");
     answer(RENAMED);
     await settle();
-    // The voice has said its one sentence. What bb did after all is what "undo that" now means.
+    // The voice has said its one sentence. What bb did after all is in the log (D-1), and is what "undo that" now means.
     expect(done()).toHaveLength(1);
+    expect(logged(sessionId).at(-1)).toBe(`session: An action bb answered late: ${RENAMED.sentence}`);
     expect(tools.lastDone.undo).toEqual(BACK);
+  });
+
+  it("one bb answers after the session ended is kept in that session's log, after its ending", async () => {
+    const sessionId = await live();
+    let answer: (outcome: ActionOutcome) => void = () => undefined;
+    outcome = () => new Promise<ActionOutcome>((resolve) => (answer = resolve));
+    await asks(sessionId, run(1));
+    sessions.intent({ sessionId, seq: 1, action: "end" });
+    await settle();
+    expect(logged(sessionId).at(-1)).toBe("session: Voice ended: ended by you");
+    answer(RENAMED);
+    await settle();
+    expect(done()).toEqual([]);
+    expect(logged(sessionId).slice(-2)).toEqual(["session: Voice ended: ended by you", `session: An action bb answered late: ${RENAMED.sentence}`]);
+  });
+
+  it("one bb answers after the plugin stopped is written nowhere: bb has closed the plugin's database", async () => {
+    const sessionId = await live();
+    let answer: (outcome: ActionOutcome) => void = () => undefined;
+    outcome = () => new Promise<ActionOutcome>((resolve) => (answer = resolve));
+    await asks(sessionId, run(1));
+    sessions.dispose();
+    const before = logged(sessionId);
+    expect(before.at(-1)).toBe("session: Voice ended: the plugin stopped");
+    const append = vi.spyOn(log, "append");
+    answer(RENAMED);
+    await settle();
+    expect(append).not.toHaveBeenCalled();
+    expect(logged(sessionId)).toEqual(before);
   });
 });
