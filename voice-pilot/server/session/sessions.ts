@@ -265,8 +265,10 @@ class Session implements Shell {
         // A reply's sound is the relay's, and megabytes of it: the core is told what was played of it instead.
         if (this.accepted) {
           if (!this.relay.fromService(event)) this.push({ type: "service", event });
-        } else if (event.type === "error") settled.reject(refusedSession(event, bearer));
+          return;
+        }
         // Until the service has accepted the settings, only its answer to them is read.
+        if (event.type === "error") settled.reject(refusedSession(event, bearer));
         else if (event.type === "session.updated" && !this.over) {
           try {
             this.accept(event);
