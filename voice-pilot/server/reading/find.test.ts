@@ -45,9 +45,44 @@ describe("findThreads", () => {
     expect(findThreads(rows, ["thr_archived"], "timeouts", newHandles())).toBe("No thread matches that.");
   });
 
-  it("matches whatever the case and the accents, and a word by its beginning", () => {
+  it("matches whatever the case and the accents, and a word by its stem", () => {
     const accented = [threadRow({ id: "thr_cafe", title: "Café MENU import" })];
     expect(findThreads(accented, [], "cafe menus", newHandles())).toContain('T1: "Café MENU import"');
+  });
+
+  it("matches a word by its stem: a plural or a short ending, either way round", () => {
+    const stems = [
+      threadRow({ id: "thr_pay", title: "Payments refactor" }),
+      threadRow({ id: "thr_hook", title: "Webhook retries for payment events" }),
+      threadRow({ id: "thr_test", title: "Fix the flaky test" }),
+    ];
+    expect(findThreads(stems, [], "payment", newHandles())).toContain('"Payments refactor"');
+    expect(findThreads(stems, [], "payments", newHandles())).toContain('"Webhook retries for payment events"');
+    expect(findThreads(stems, [], "the tests one", newHandles())).toBe('1 thread matches.\nT1: "Fix the flaky test", in the project "web", is idle.');
+    expect(findThreads(stems, [], "refactored", newHandles())).toContain('"Payments refactor"');
+    // An ending of three letters or more is another word, and so is a word that begins with one of three.
+    expect(findThreads(stems, [], "testing", newHandles())).toBe("No thread matches that.");
+    expect(findThreads(stems, [], "fixes", newHandles())).toBe("No thread matches that.");
+  });
+
+  describe("a title word that only begins the word asked for", () => {
+    const alike = [
+      threadRow({ id: "thr_docs", title: "Docs for the release" }),
+      threadRow({ id: "thr_add", title: "Add retry to the uploader" }),
+      threadRow({ id: "thr_fix", title: "Fix the login page" }),
+      threadRow({ id: "thr_and", title: "Login page and signup" }),
+      threadRow({ id: "thr_hook", title: "Webhook retries for payment events" }),
+      threadRow({ id: "thr_said", title: "Tidy the changelog" }),
+    ];
+
+    // for → format, the → theme, add → address, fix → fixtures, and → android, for → fork.
+    it.each(["the format one", "the theme thread", "the address one", "fixtures", "the android one", "the fork"])("is no match for %j", (query) => {
+      expect(findThreads(alike, [], query, newHandles())).toBe("No thread matches that.");
+    });
+
+    it.each(["the format one", "the theme thread", "the address one", "fixtures", "the android one", "the fork"])("is not put ahead of what bb's search found for %j", (query) => {
+      expect(findThreads(alike, ["thr_said"], query, newHandles())).toBe('1 thread matches.\nT1: "Tidy the changelog", in the project "web", is idle.');
+    });
   });
 
   it("does not match on the small words alone, unless they are all there is", () => {

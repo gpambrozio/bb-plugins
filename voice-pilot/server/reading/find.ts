@@ -15,9 +15,18 @@ function wordsOf(text: string): string[] {
   return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
-/** Whether two words are the same or one begins the other, as "payment" and "payments" do. */
+/** The shortest word that can stand for a longer one, and how much longer that one can be. */
+const STEM_MIN = 4;
+const ENDING_MAX = 2;
+
+/**
+ * Whether two words are the same, or one is the other with a short ending, as "payment" and "payments".
+ * A short word that only begins a longer one is another word: "for" is not "format", "fix" not "fixtures".
+ */
 function sameWord(a: string, b: string): boolean {
-  return a === b || (b.length >= 3 && a.startsWith(b)) || (a.length >= 3 && b.startsWith(a));
+  if (a === b) return true;
+  const [stem, longer] = a.length < b.length ? [a, b] : [b, a];
+  return stem.length >= STEM_MIN && longer.length - stem.length <= ENDING_MAX && longer.startsWith(stem);
 }
 
 /**
@@ -30,9 +39,11 @@ export function findThreads(rows: ThreadRow[], searched: string[], query: string
   const all = wordsOf(query);
   const topic = all.filter((word) => !SMALL_WORDS.has(word));
   const wanted = topic.length > 0 ? topic : all;
+  // A title's small words say nothing of its topic either. They count only when small words are all that was asked.
+  const titleWords = (title: string): string[] => (topic.length > 0 ? wordsOf(title).filter((word) => !SMALL_WORDS.has(word)) : wordsOf(title));
   const scored = rows
     .map((row) => {
-      const title = wordsOf(row.title);
+      const title = titleWords(row.title);
       return { row, score: wanted.filter((word) => title.some((each) => sameWord(each, word))).length };
     })
     .filter((each) => each.score > 0)
