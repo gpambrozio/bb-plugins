@@ -10,7 +10,7 @@ import { noUtterances } from "./utterances";
 /** A session whose Talk was just tapped: the call is being placed. */
 const start = initial({ sessionId: "s1", holderId: "w1", client: "desktop", at: 0, style: "Speak plainly." });
 /** The same session once its call connected. */
-const live = play(start, [{ type: "call.connected", at: 1 }]).state;
+const live = play(start, [{ type: "sound.connected", at: 1 }]).state;
 
 /** The views the effects publish, oldest first. */
 function views(effects: Effect[]): SessionView[] {
@@ -58,7 +58,7 @@ describe("a new session", () => {
 
 describe("the call connecting", () => {
   it("makes the session live, unmuted and listening, and asks once for the greeting's facts", () => {
-    const out = play(start, [{ type: "call.connected", at: 1 }]);
+    const out = play(start, [{ type: "sound.connected", at: 1 }]);
     expect(out.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
     expect(out.state.connected).toBe(true);
     expect(out.state.greeting).toBe("asked");
@@ -67,22 +67,22 @@ describe("the call connecting", () => {
   });
 
   it("a session that does not owe its greeting connects without asking for one", () => {
-    const out = step({ ...start, greeting: "said" }, { type: "call.connected", at: 1 });
+    const out = step({ ...start, greeting: "said" }, { type: "sound.connected", at: 1 });
     expect(out.state.phase.kind).toBe("live");
     expect(out.state.greeting).toBe("said");
     expect(out.effects.some((e) => e.type === "greeting.gather")).toBe(false);
   });
 
   it("a second report of the same connection changes nothing and greets nothing", () => {
-    const out = step(live, { type: "call.connected", at: 5 });
+    const out = step(live, { type: "sound.connected", at: 5 });
     expect(out.state).toBe(live);
     expect(out.effects).toEqual([]);
   });
 
   it("AC-SE-1: End while connecting hangs up, greets nothing, and a late connection changes nothing", () => {
-    const out = play(start, [{ type: "intent", at: 10, seq: 1, action: "end" }, { type: "call.connected", at: 900 }]);
+    const out = play(start, [{ type: "intent", at: 10, seq: 1, action: "end" }, { type: "sound.connected", at: 900 }]);
     expect(out.state.phase).toEqual({ kind: "ended", reason: "ended by you" });
-    expect(out.effects.filter((e) => e.type === "call.hangup")).toHaveLength(1);
+    expect(out.effects.filter((e) => e.type === "service.close")).toHaveLength(1);
     expect(out.effects.some((e) => e.type === "greeting.gather" || e.type === "service.send")).toBe(false);
   });
 });
@@ -110,7 +110,7 @@ describe("intents from the window", () => {
     const out = play(start, [
       { type: "intent", at: 2, seq: 3, action: "mute" },
       { type: "intent", at: 3, seq: 2, action: "end" },
-      { type: "call.connected", at: 4 },
+      { type: "sound.connected", at: 4 },
     ]);
     expect(out.state.lastIntent).toBe(3);
     expect(out.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
@@ -121,7 +121,7 @@ describe("intents from the window", () => {
     const out = play(live, [{ type: "intent", at: 2, seq: 1, action: "mute" }]);
     expect(out.state.phase).toEqual({ kind: "live", muted: true, activity: "listening" });
     expect(out.state.connected).toBe(true);
-    expect(out.effects.some((e) => e.type === "service.send" || e.type === "call.hangup")).toBe(false);
+    expect(out.effects.some((e) => e.type === "service.send" || e.type === "service.close")).toBe(false);
     expect(views(out.effects).map((view) => view.phase)).toEqual([{ kind: "live", muted: true, activity: "listening" }]);
   });
 
@@ -149,7 +149,7 @@ describe("endings", () => {
     expect(play(live, [{ type: "intent", at: 1, seq: 1, action: "end" }]).state.phase).toEqual({ kind: "ended", reason: "ended by you" });
     expect(play(live, [{ type: "takeover", at: 1 }]).state.phase).toEqual({ kind: "ended", reason: "a new session took over" });
     expect(play(live, [{ type: "dispose", at: 1 }]).state.phase).toEqual({ kind: "ended", reason: "the plugin stopped" });
-    expect(play(live, [{ type: "call.lost", at: 1 }]).state.phase).toEqual({ kind: "ended", reason: "the connection was lost" });
+    expect(play(live, [{ type: "sound.lost", at: 1 }]).state.phase).toEqual({ kind: "ended", reason: "the connection was lost" });
     expect(play(live, [{ type: "tick", at: ALIVE_TIMEOUT_MS + 1 }]).state.phase).toEqual({ kind: "ended", reason: "the app stopped answering" });
   });
 
@@ -158,7 +158,7 @@ describe("endings", () => {
       { type: "intent", at: 2, seq: 1, action: "end" },
       { type: "takeover", at: 2 },
       { type: "dispose", at: 2 },
-      { type: "call.lost", at: 2 },
+      { type: "sound.lost", at: 2 },
       { type: "tick", at: ALIVE_TIMEOUT_MS },
     ];
     for (const ending of endings) {
@@ -167,7 +167,7 @@ describe("endings", () => {
       const { reason } = out.state.phase;
       expect(out.state.connected).toBe(false);
       expect(out.effects).toEqual([
-        { type: "call.hangup" },
+        { type: "service.close" },
         { type: "log", kind: "session", title: "Voice ended", text: reason },
         { type: "window.signal", signal: { kind: "view", view: { sessionId: "s1", holderId: "w1", phase: { kind: "ended", reason }, startedAt: 0 } } },
       ]);
@@ -175,22 +175,22 @@ describe("endings", () => {
   });
 
   it("SE-3: a start that fails ends with its message logged and leaves no call", () => {
-    const out = play(start, [{ type: "call.failed", at: 5, message: "The voice service refused the call." }]);
+    const out = play(start, [{ type: "start.failed", at: 5, message: "The voice service refused the call." }]);
     expect(out.state.phase).toEqual({ kind: "ended", reason: "the connection was lost" });
     expect(out.state.connected).toBe(false);
     expect(logged(out.effects).filter((entry) => entry.kind === "error")).toEqual([
       { type: "log", kind: "error", title: "Voice could not start", text: "The voice service refused the call." },
     ]);
-    expect(out.effects.filter((e) => e.type === "call.hangup")).toHaveLength(1);
+    expect(out.effects.filter((e) => e.type === "service.close")).toHaveLength(1);
     expect(out.effects.some((e) => e.type === "greeting.gather" || e.type === "service.send")).toBe(false);
   });
 
   it("an ended session ignores every later event and emits nothing", () => {
     const ended = play(live, [{ type: "intent", at: 2, seq: 1, action: "end" }]).state;
     const later: Event[] = [
-      { type: "call.connected", at: 3 },
-      { type: "call.failed", at: 3, message: "late" },
-      { type: "call.lost", at: 3 },
+      { type: "sound.connected", at: 3 },
+      { type: "start.failed", at: 3, message: "late" },
+      { type: "sound.lost", at: 3 },
       { type: "service", at: 3, event: { type: "input_audio_buffer.committed", item_id: "i1" } },
       { type: "intent", at: 3, seq: 9, action: "unmute" },
       { type: "intent", at: 3, seq: 10, action: "end" },
@@ -210,7 +210,7 @@ describe("endings", () => {
 
   it("every phase change publishes the view, and ending publishes it last", () => {
     const out = play(start, [
-      { type: "call.connected", at: 1 },
+      { type: "sound.connected", at: 1 },
       { type: "intent", at: 2, seq: 1, action: "mute" },
       { type: "intent", at: 3, seq: 2, action: "unmute" },
       { type: "takeover", at: 4 },
@@ -240,7 +240,7 @@ describe("the app's sign of life", () => {
   it("a session still connecting whose app went silent ends too", () => {
     const out = play(start, [{ type: "tick", at: ALIVE_TIMEOUT_MS }]);
     expect(out.state.phase).toEqual({ kind: "ended", reason: "the app stopped answering" });
-    expect(out.effects.filter((e) => e.type === "call.hangup")).toHaveLength(1);
+    expect(out.effects.filter((e) => e.type === "service.close")).toHaveLength(1);
   });
 
   it("each sign of life moves the deadline, and a tick before it changes nothing", () => {
@@ -268,7 +268,7 @@ it("an event of a kind the core does not know fails loudly instead of being drop
 
 describe("play", () => {
   it("steps the events in order and returns every effect, oldest first", () => {
-    const events: Event[] = [{ type: "call.connected", at: 1 }, { type: "call.lost", at: 2 }];
+    const events: Event[] = [{ type: "sound.connected", at: 1 }, { type: "sound.lost", at: 2 }];
     const first = step(start, events[0]);
     const second = step(first.state, events[1]);
     expect(play(start, events)).toEqual({ state: second.state, effects: [...first.effects, ...second.effects] });
@@ -276,7 +276,7 @@ describe("play", () => {
 
   it("never changes the state it was given", () => {
     const before = structuredClone(start);
-    play(start, [{ type: "call.connected", at: 1 }, { type: "intent", at: 2, seq: 1, action: "mute" }, { type: "alive", at: 3 }, { type: "dispose", at: 4 }]);
+    play(start, [{ type: "sound.connected", at: 1 }, { type: "intent", at: 2, seq: 1, action: "mute" }, { type: "alive", at: 3 }, { type: "dispose", at: 4 }]);
     expect(start).toEqual(before);
   });
 });

@@ -107,7 +107,7 @@ function spoken(key: string, id: string, words = "Words."): Event[] {
 const STYLE = "Greet me like a ship's bosun would.";
 const connecting = initial({ sessionId: "s1", holderId: "w1", client: "desktop", at: 0, style: STYLE });
 /** Its call connected: live, the greeting's facts asked for. */
-const live = play(connecting, [{ type: "call.connected", at: 1 }]).state;
+const live = play(connecting, [{ type: "sound.connected", at: 1 }]).state;
 /** The greeting asked of the service. */
 const greeting = play(live, [{ type: "greeting.facts", at: 2, facts: "FACTS" }]);
 /** The greeting said and heard to its end: nothing is active and nothing waits. */
@@ -118,7 +118,7 @@ const askedKey = keyOf(asked);
 
 describe("the greeting", () => {
   it("G-2: the greeting is asked for once, with tools off, and never again in the session", () => {
-    const out = play(connecting, [{ type: "call.connected", at: 1 }, { type: "greeting.facts", at: 2, facts: "FACTS" }]);
+    const out = play(connecting, [{ type: "sound.connected", at: 1 }, { type: "greeting.facts", at: 2, facts: "FACTS" }]);
     const asked = creates(out);
     expect(asked).toHaveLength(1);
     expect(asked[0].response.tool_choice).toBe("none");
@@ -198,7 +198,7 @@ describe("the greeting", () => {
 
   it("facts that arrive before the call connected, or for a greeting not owed, start nothing", () => {
     expect(step(connecting, { type: "greeting.facts", at: 1, facts: "FACTS" })).toEqual({ state: connecting, effects: [] });
-    const notOwed = play({ ...connecting, greeting: "said" }, [{ type: "call.connected", at: 1 }]).state;
+    const notOwed = play({ ...connecting, greeting: "said" }, [{ type: "sound.connected", at: 1 }]).state;
     expect(step(notOwed, { type: "greeting.facts", at: 2, facts: "FACTS" })).toEqual({ state: notOwed, effects: [] });
   });
 });
@@ -931,7 +931,7 @@ describe("tools", () => {
     const first = play(both.state, [answer(order[0])]);
     expect(first.state.phase.kind).toBe("live");
     expect(creates(first)).toHaveLength(0);
-    expect(first.effects.some((effect) => effect.type === "call.hangup")).toBe(false);
+    expect(first.effects.some((effect) => effect.type === "service.close")).toBe(false);
 
     const second = play(first.state, [answer(order[1])]);
     expect(second.state.phase.kind).toBe("live");
@@ -959,12 +959,12 @@ describe("tools", () => {
     const [made, sounding, words, reported, played] = spoken(last, "r2", "Goodbye.");
     const speaking = play(bye.state, [made, sounding, words, reported]);
     expect(speaking.state.phase).toEqual({ kind: "live", muted: false, activity: "speaking" });
-    expect(speaking.effects.some((effect) => effect.type === "call.hangup")).toBe(false);
+    expect(speaking.effects.some((effect) => effect.type === "service.close")).toBe(false);
 
     const ended = play(speaking.state, [played]);
     expect(ended.state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
     expect(ended.effects).toEqual([
-      { type: "call.hangup" },
+      { type: "service.close" },
       { type: "log", kind: "session", title: "Voice ended", text: "ended by voice" },
       { type: "window.signal", signal: { kind: "view", view: { sessionId: "s1", holderId: "w1", phase: { kind: "ended", reason: "ended by voice" }, startedAt: 0 } } },
     ]);
@@ -1011,7 +1011,7 @@ describe("tools", () => {
 
     const never = play(bye.state, [{ type: "tick", at: 20 + REPLY_START_TIMEOUT_MS }]);
     expect(never.state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
-    expect(never.effects.filter((effect) => effect.type === "call.hangup")).toHaveLength(1);
+    expect(never.effects.filter((effect) => effect.type === "service.close")).toHaveLength(1);
   });
 
   it("M-1: mute by voice mutes, tells the window, and the session stays live", () => {
@@ -1022,7 +1022,7 @@ describe("tools", () => {
       { type: "window.signal", signal: { kind: "mute", sessionId: "s1", muted: true } },
     ]);
     expect(phases(muted)).toEqual([{ kind: "live", muted: true, activity: "listening" }]);
-    expect(muted.effects.some((effect) => effect.type === "call.hangup")).toBe(false);
+    expect(muted.effects.some((effect) => effect.type === "service.close")).toBe(false);
     // The voice still says that it muted, and the card says Muted while it does (SE-6).
     const telling = play(muted.state, [created(keyOf(muted), "r2"), svc("output_audio_buffer.started", { response_id: "r2" })]);
     expect(telling.state.phase).toEqual({ kind: "live", muted: true, activity: "speaking" });
@@ -1085,7 +1085,7 @@ describe("what the card says the session is doing", () => {
     const out = play(connecting, [
       // Before the call connected nothing is heard, and nothing says Listening.
       svc("input_audio_buffer.speech_started", { item_id: "i0" }),
-      { type: "call.connected", at: 1 },
+      { type: "sound.connected", at: 1 },
       svc("input_audio_buffer.speech_started", { item_id: "i1" }),
       svc("input_audio_buffer.committed", { item_id: "i1" }),
       svc("conversation.item.input_audio_transcription.completed", { item_id: "i1", transcript: "What is going on?" }),
@@ -1301,7 +1301,7 @@ describe("a reply reported done before its sound", () => {
     const last = keyOf(bye);
     const reported = play(bye.state, [created(last, "r2"), words("r2", "Goodbye."), done("r2")]);
     expect(reported.state.phase.kind).toBe("live");
-    expect(reported.effects.some((effect) => effect.type === "call.hangup")).toBe(false);
+    expect(reported.effects.some((effect) => effect.type === "service.close")).toBe(false);
     const sounding = play(reported.state, [svc("output_audio_buffer.started", { response_id: "r2" })]);
     expect(sounding.state.phase.kind).toBe("live");
     expect(play(sounding.state, [svc("output_audio_buffer.stopped", { response_id: "r2" })]).state.phase).toEqual({ kind: "ended", reason: "ended by voice" });

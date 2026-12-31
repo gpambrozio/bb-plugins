@@ -46,6 +46,7 @@ export function initial(a: { sessionId: string; holderId: string; client: Client
     replyCreated: null,
     replyDone: null,
     serviceBusySince: null,
+    held: null,
     endingByVoice: false,
   };
 }
@@ -55,16 +56,16 @@ export function step(state: State, event: Event): Out {
   // nothing and starts nothing (AC-SE-1).
   if (state.phase.kind === "ended") return unchanged(state);
   switch (event.type) {
-    case "call.connected":
+    case "sound.connected":
       return onConnected(state);
-    case "call.failed": {
+    case "start.failed": {
       // A start that failed never became a session, so none of the product's reasons (F-1) is its own.
       // Its message is what the log keeps.
       const failed: Effect = { type: "log", kind: "error", title: "Voice could not start", text: event.message };
       const ended = end(state, "the connection was lost");
       return { state: ended.state, effects: [failed, ...ended.effects] };
     }
-    case "call.lost":
+    case "sound.lost":
       return end(state, "the connection was lost");
     case "intent":
       return onIntent(state, event);
@@ -118,7 +119,7 @@ function published(state: State): Effect {
 export function end(state: State, reason: EndReason): Out {
   const ended: State = { ...state, phase: { kind: "ended", reason }, connected: false };
   const logged: Effect = { type: "log", kind: "session", title: "Voice ended", text: reason };
-  return { state: ended, effects: [{ type: "call.hangup" }, logged, published(ended)] };
+  return { state: ended, effects: [{ type: "service.close" }, logged, published(ended)] };
 }
 
 /** Hearing, answering, the greeting and the tools (talk.ts), and a reply's deadline at a tick. */
