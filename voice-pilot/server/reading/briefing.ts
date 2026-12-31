@@ -128,6 +128,14 @@ function entries(rows: ThreadRow[]): Entry[] {
     .sort((a, b) => a.urgency - b.urgency || byNewest(a.row, b.row));
 }
 
+/**
+ * The ids of the threads the briefing tells, in its order: most urgent first. For whoever gathers the replies
+ * and cannot read every thread's.
+ */
+export function briefingOrder(rows: ThreadRow[]): string[] {
+  return entries(rows).map((entry) => entry.row.id);
+}
+
 /** An entry's line. `handle` names a thread; `replyMax` 0 leaves the reply out. */
 function entryLine(entry: Entry, handle: (id: string) => string, replies: Map<string, string>, replyMax: number): string {
   let line = `${handle(entry.row.id)}: ${spokenThread(entry.row)}, ${stateWords(entry.row)}.`;
@@ -195,10 +203,28 @@ export function briefing(rows: ThreadRow[], replies: Map<string, string>, handle
   }
 }
 
-/** C-2: every thread with a question or an approval pending, sub-threads too, most recent first. */
-export function waiting(rows: ThreadRow[], handles: Handles): string {
+/**
+ * C-2: every thread with a question or an approval pending, sub-threads too, most recent first. The text is at
+ * most `budget` characters: with more threads than fit, the ones that have waited longest are counted instead
+ * of told, and the last line says so (C-10). Only a thread that is told gets a handle.
+ */
+export function waiting(rows: ThreadRow[], handles: Handles, budget = Number.POSITIVE_INFINITY): string {
   const pending = rows.filter((row) => row.state === "waiting").sort(byNewest);
   if (pending.length === 0) return "Nothing waits on the user.";
   const head = pending.length === 1 ? "1 thread waits on the user." : `${pending.length} threads wait on the user, most recent first.`;
-  return [head, ...pending.map((row) => `${handles.thread(row.id)}: ${spokenThread(row)}.`)].join("\n");
+  const line = (row: ThreadRow, handle: string): string => `${handle}: ${spokenThread(row)}.`;
+  const lengths = pending.map((row) => line(row, HANDLE_ROOM).length);
+  let length = lengths.reduce((sum, each) => sum + each + 1, head.length);
+  let shown = pending.length;
+  for (;;) {
+    const untold = pending.length - shown;
+    const note = untold === 0 ? null : `${counted(untold, "more thread waits", "more threads wait")} on the user, left out to keep this short.`;
+    // A budget too small for even the note is kept by cutting the text.
+    if (shown === 0 || length + (note === null ? 0 : note.length + 1) <= budget) {
+      const told = pending.slice(0, shown).map((row) => line(row, handles.thread(row.id)));
+      return [head, ...told, ...(note === null ? [] : [note])].join("\n").slice(0, budget);
+    }
+    shown -= 1;
+    length -= lengths[shown] + 1;
+  }
 }

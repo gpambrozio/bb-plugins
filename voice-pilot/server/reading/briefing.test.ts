@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { threadRow } from "../testing/fakes";
 import type { ThreadRow } from "./bb-reads";
-import { briefing, greetingFacts, GREETING_UNREADABLE, SPOKEN_TITLE_MAX, spokenTitle, waiting } from "./briefing";
+import { briefing, briefingOrder, greetingFacts, GREETING_UNREADABLE, SPOKEN_TITLE_MAX, spokenTitle, waiting } from "./briefing";
 import { newHandles } from "./handles";
 
 /** `count` working root threads, "Thread 1" … in the project "web". */
@@ -206,6 +206,24 @@ describe("briefing", () => {
   });
 });
 
+describe("briefingOrder", () => {
+  it("gives the briefing's threads in its order, most urgent first, without the sub-threads told under them", () => {
+    const rows = [
+      threadRow({ id: "thr_idle", title: "Idle" }),
+      threadRow({ id: "thr_working", title: "Working", state: "working" }),
+      threadRow({ id: "thr_parent", title: "Parent" }),
+      threadRow({ id: "thr_child", title: "Child", parentId: "thr_parent", state: "failed" }),
+      threadRow({ id: "thr_failed", title: "Failed", state: "failed" }),
+      threadRow({ id: "thr_waiting", title: "Waiting", state: "waiting" }),
+    ];
+    expect(briefingOrder(rows)).toEqual(["thr_waiting", "thr_parent", "thr_failed", "thr_working", "thr_idle"]);
+    const handles = newHandles();
+    const told = briefing(rows, new Map(), handles, 4000).split("\n").slice(1);
+    expect(briefingOrder(rows).map((id) => handles.thread(id))).toEqual(told.map((line) => line.slice(0, line.indexOf(":"))));
+    expect(briefingOrder([])).toEqual([]);
+  });
+});
+
 describe("waiting", () => {
   it("C-2: every thread with something pending, sub-threads too, most recent first", () => {
     const rows = [
@@ -226,5 +244,37 @@ describe("waiting", () => {
   it("says so when one thread waits, and when none does", () => {
     expect(waiting([waitingRow("Pick a database", "api")], newHandles())).toBe('1 thread waits on the user.\nT1: "Pick a database", in the project "api".');
     expect(waiting(working(3), newHandles())).toBe("Nothing waits on the user.");
+  });
+
+  it("Review Focus 3: three hundred waiting threads fit a budget, and the ones left out are counted (C-10)", () => {
+    const rows = Array.from({ length: 300 }, (_, index) => waitingRow(`Question ${index + 1}`, "api", { updatedAt: index }));
+    const handles = newHandles();
+    const lines = waiting(rows, handles, 4000).split("\n");
+    expect(lines.join("\n").length).toBeLessThanOrEqual(4000);
+    expect(lines[0]).toBe("300 threads wait on the user, most recent first.");
+    expect(lines[1]).toBe('T1: "Question 300", in the project "api".');
+    const told = lines.length - 2;
+    expect(told).toBeGreaterThan(50);
+    expect(lines.at(-1)).toBe(`${300 - told} more threads wait on the user, left out to keep this short.`);
+    // Only a thread that is told has a handle.
+    expect(handles.threadId(`T${told}`)).not.toBeNull();
+    expect(handles.threadId(`T${told + 1}`)).toBeNull();
+  });
+
+  it("counts one thread left out as one, and tells them all when they fit exactly", () => {
+    const rows = [1, 2, 3].map((n) => waitingRow(`Question ${n} ${"with many words ".repeat(4)}`, "api", { updatedAt: n }));
+    const full = waiting(rows, newHandles());
+    // A handle is given room for more digits than T1 has, so the room that just fits is a little more than the text.
+    const room = full.length + 3 * "00000".length;
+    expect(waiting(rows, newHandles(), room)).toBe(full);
+    const lines = waiting(rows, newHandles(), room - 1).split("\n");
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe("3 threads wait on the user, most recent first.");
+    expect(lines.at(-1)).toBe("1 more thread waits on the user, left out to keep this short.");
+  });
+
+  it("keeps a budget too small for the note about the rest by cutting the text", () => {
+    const rows = [1, 2, 3].map((n) => waitingRow(`Question ${n}`, "api"));
+    expect(waiting(rows, newHandles(), 30)).toBe("3 threads wait on the user, mo");
   });
 });
