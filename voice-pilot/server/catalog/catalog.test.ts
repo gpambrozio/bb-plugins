@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { CATALOG, HAND_OVER_LATER, TEXT_MAX, TITLE_MAX, entryOf, findActions, howToPropose, readBack, spokenProject, textRefusal } from "./catalog";
+import { CATALOG, HAND_OVER_LATER, TEXT_MAX, TITLE_MAX, entryOf, findActions, howToPropose, readBack, textRefusal } from "./catalog";
 import type { ActionId } from "./types";
 
 const ids = (query: string): ActionId[] => findActions(query).entries.map((entry) => entry.id);
@@ -72,13 +72,6 @@ describe("the read-backs", () => {
     expect(readBack("start", { thread: null, project: "web", text: "Ship it!" })).toBe("The request is: Ship it! Start it as a new thread in web?");
     const long = `${"word ".repeat(799)}last`;
     expect(readBack("send", { ...of, text: long })).toContain(`The message is: ${long}. Send it to`);
-  });
-
-  it("a project is named as the briefing names it: plain, cut, and said to have no name when it has none", () => {
-    expect(spokenProject("web")).toBe("web");
-    expect(spokenProject("  ")).toBe("an unnamed project");
-    expect(spokenProject("notes thr_abc123 /Users/someone/code")).toBe("notes an id a path");
-    expect(spokenProject("p".repeat(60))).toBe(`${"p".repeat(40)}…`);
   });
 });
 

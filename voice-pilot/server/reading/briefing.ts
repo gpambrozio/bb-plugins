@@ -18,6 +18,7 @@ const GREETING_MAX = 5;
 export const GREETING_UNREADABLE = "The threads could not be read just now.";
 
 const UNTITLED = "an untitled thread";
+const UNNAMED = "an unnamed project";
 
 export function spokenTitle(row: Pick<ThreadRow, "title">): string {
   const title = plain(row.title);
@@ -30,10 +31,16 @@ function quotedTitle(row: ThreadRow): string {
   return title === UNTITLED ? title : quoted(title);
 }
 
+/** A project as it is said, in a thread's line and in a read-back alike: its name made plain and cut. */
+export function spokenProject(name: string): string {
+  const project = plain(name);
+  return project === "" ? UNNAMED : cut(project, PROJECT_NAME_MAX);
+}
+
 /** The thread as a sentence names it: its title, its project, and whether it is a sub-thread. */
 export function spokenThread(row: ThreadRow): string {
-  const project = plain(row.projectName);
-  const where = project === "" ? "in an unnamed project" : `in the project ${quoted(cut(project, PROJECT_NAME_MAX))}`;
+  const project = spokenProject(row.projectName);
+  const where = project === UNNAMED ? `in ${UNNAMED}` : `in the project ${quoted(project)}`;
   return `${quotedTitle(row)}, ${where}${row.root ? "" : ", a sub-thread"}`;
 }
 

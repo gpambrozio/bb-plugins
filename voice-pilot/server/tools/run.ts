@@ -4,10 +4,10 @@
 // "information", with a note when it holds what a thread said (P-5); a refusal is one sentence under "error".
 import type { z } from "zod";
 
-import { CATALOG, HAND_OVER_LATER, entryOf, findActions, howToPropose, readBack, spokenProject, textRefusal } from "../catalog/catalog";
+import { CATALOG, HAND_OVER_LATER, entryOf, findActions, howToPropose, readBack, textRefusal } from "../catalog/catalog";
 import type { ActionOutcome, Proposal } from "../catalog/types";
 import type { BbReads, ThreadRow } from "../reading/bb-reads";
-import { HANDLE_ROOM, briefing, briefingOrder, repliesNotRead, spokenThread, spokenTitle, waiting } from "../reading/briefing";
+import { HANDLE_ROOM, briefing, briefingOrder, repliesNotRead, spokenProject, spokenThread, spokenTitle, waiting } from "../reading/briefing";
 import { findThreads } from "../reading/find";
 import type { Handles } from "../reading/handles";
 import { replyParts } from "../reading/reply";

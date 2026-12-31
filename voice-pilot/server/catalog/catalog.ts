@@ -1,15 +1,12 @@
 // The action catalog (ACT-3): the direct actions the voice can propose, as data. Each entry says what a proposal
 // of it must name; beside the entries stand each one's read-back in the PRD's words (CF-2), the limits on its
 // text, and the search the voice model looks an action up with. Nothing here acts, and nothing changes an entry.
-import { cut, plain } from "../reading/spoken";
 import type { ActionId, CatalogEntry } from "./types";
 
 /** CF-1: the most characters of a message or of a new thread's request. */
 export const TEXT_MAX = 4000;
 /** The most characters of a new title, which is one line. */
 export const TITLE_MAX = 200;
-/** A project's name is cut for speech where the briefing cuts it. */
-const PROJECT_NAME_MAX = 40;
 
 function entry(id: ActionId, name: string, description: string, needs: CatalogEntry["needs"], verb: string): CatalogEntry {
   // ACT-5: frozen, so that no code that is handed an entry can make it another kind or loosen what it needs.
@@ -33,12 +30,6 @@ export const CATALOG: readonly CatalogEntry[] = Object.freeze([
 export function entryOf(id: string): CatalogEntry | null {
   const wanted = id.trim().toLowerCase();
   return CATALOG.find((each) => each.id === wanted) ?? null;
-}
-
-/** A project as a sentence names it: its name made plain and cut, as the briefing says it. */
-export function spokenProject(name: string): string {
-  const project = plain(name);
-  return project === "" ? "an unnamed project" : cut(project, PROJECT_NAME_MAX);
 }
 
 /** The text as the end of a sentence: whole, with a full stop only where it does not end one itself. */

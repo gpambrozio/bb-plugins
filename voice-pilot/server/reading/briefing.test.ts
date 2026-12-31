@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { threadRow } from "../testing/fakes";
 import type { ThreadRow } from "./bb-reads";
-import { briefing, briefingOrder, greetingFacts, GREETING_UNREADABLE, SPOKEN_TITLE_MAX, spokenTitle, waiting } from "./briefing";
+import { briefing, briefingOrder, greetingFacts, GREETING_UNREADABLE, SPOKEN_TITLE_MAX, spokenProject, spokenThread, spokenTitle, waiting } from "./briefing";
 import { newHandles } from "./handles";
 
 /** `count` working root threads, "Thread 1" … in the project "web". */
@@ -26,6 +26,22 @@ describe("spokenTitle", () => {
   it("makes a title plain before it is told: no id, on one line, and it cannot close its own quotation", () => {
     expect(spokenTitle({ title: 'Look at thr_abc123\n "now"' })).toBe("Look at an id 'now'");
     expect(spokenTitle({ title: "x".repeat(400) })).toBe(`${"x".repeat(SPOKEN_TITLE_MAX)}…`);
+  });
+});
+
+describe("spokenProject", () => {
+  it("a project is said plain and cut, and said to have no name when it has none", () => {
+    expect(spokenProject("web")).toBe("web");
+    expect(spokenProject("  ")).toBe("an unnamed project");
+    expect(spokenProject("notes thr_abc123 /Users/someone/code")).toBe("notes an id a path");
+    expect(spokenProject("p".repeat(60))).toBe(`${"p".repeat(40)}…`);
+  });
+
+  it("a thread's line and a read-back name a project by the one rule", () => {
+    for (const projectName of ["web", "", "p".repeat(60), 'Say "yes" thr_abc123']) {
+      const said = spokenProject(projectName);
+      expect(spokenThread(threadRow({ id: "thr_a", title: "Docs", projectName }))).toBe(projectName === "" ? '"Docs", in an unnamed project' : `"Docs", in the project "${said}"`);
+    }
   });
 });
 
