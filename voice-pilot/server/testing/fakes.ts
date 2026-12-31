@@ -1,5 +1,10 @@
-// Plain stand-ins for the outside world, for tests of everything above the ports.
+// Plain stand-ins for the outside world, for tests of everything above the ports: bb as it is read, time, and
+// the voice service.
+import type { ServiceEvent } from "../core/types";
 import type { BbReads, ThreadRow } from "../reading/bb-reads";
+import { CallAborted, type Clock, type RealtimePort, type Sideband } from "../service/ports";
+
+// --- bb --------------------------------------------------------------------------------------------
 
 /** A whole thread row from the fields a test cares about: an idle, read root thread in the project "web". */
 export function threadRow(fields: Partial<ThreadRow> & Pick<ThreadRow, "id">): ThreadRow {
@@ -60,4 +65,196 @@ export class FakeBbReads implements BbReads {
     this.searches.push(query);
     return [...this.found];
   }
+}
+
+// --- Time ------------------------------------------------------------------------------------------
+
+/** A clock a test moves by hand. */
+export class FakeClock implements Clock {
+  private time = Date.UTC(2026, 11, 30, 14, 0);
+  private timers: Array<{ at: number; fn: () => void; id: number }> = [];
+  private nextId = 1;
+
+  now(): number {
+    return this.time;
+  }
+
+  setTimeout(fn: () => void, ms: number): unknown {
+    const id = this.nextId;
+    this.nextId += 1;
+    this.timers.push({ at: this.time + ms, fn, id });
+    return id;
+  }
+
+  clearTimeout(handle: unknown): void {
+    this.timers = this.timers.filter((timer) => timer.id !== handle);
+  }
+
+  /** How many timers are set and have not run. */
+  get waiting(): number {
+    return this.timers.length;
+  }
+
+  /** Moves time on, running each timer that falls due in order, and lets promises settle between them. */
+  async advance(ms: number): Promise<void> {
+    const end = this.time + ms;
+    for (;;) {
+      const due = this.timers.filter((timer) => timer.at <= end).sort((a, b) => a.at - b.at || a.id - b.id)[0];
+      if (due === undefined) break;
+      this.timers = this.timers.filter((timer) => timer !== due);
+      this.time = due.at;
+      due.fn();
+      await settle();
+    }
+    this.time = end;
+    await settle();
+  }
+}
+
+/** Lets pending promise callbacks run. */
+export async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+// --- The voice service -----------------------------------------------------------------------------
+
+type SidebandHandlers = Pick<Parameters<RealtimePort["openSideband"]>[0], "onOpen" | "onEvent" | "onClose">;
+
+/** A call's control connection: it records what the server sends, and a test plays the service's side. */
+export class FakeSideband implements Sideband {
+  readonly sent: Array<Record<string, unknown>> = [];
+  closed = false;
+  private opened = false;
+
+  constructor(
+    readonly callId: string,
+    private readonly handlers: SidebandHandlers,
+  ) {}
+
+  /** As the real one: dropped when the connection is not open. */
+  send(event: Record<string, unknown>): void {
+    if (this.opened && !this.closed) this.sent.push(event);
+  }
+
+  /** The server closes it. As the real one, nothing is reported after this. */
+  close(): void {
+    this.closed = true;
+  }
+
+  /** The service opened it. */
+  open(): void {
+    this.opened = true;
+    if (!this.closed) this.handlers.onOpen();
+  }
+
+  /** The service sends an event. */
+  emit(event: ServiceEvent): void {
+    if (!this.closed) this.handlers.onEvent(event);
+  }
+
+  /** The service's side closes it: the window closed its end, or the network dropped. */
+  drop(code = 1006): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.handlers.onClose(code);
+  }
+
+  ofType(type: string): Array<Record<string, unknown>> {
+    return this.sent.filter((event) => event.type === type);
+  }
+
+  /** The answer of every tool call the server answered, parsed, by the call's id. */
+  outputs(): Record<string, unknown> {
+    const answered: Record<string, unknown> = {};
+    for (const event of this.ofType("conversation.item.create")) {
+      const item = event.item as { type?: string; call_id?: string; output?: string };
+      if (item.type === "function_call_output" && item.call_id !== undefined) answered[item.call_id] = JSON.parse(item.output ?? "null");
+    }
+    return answered;
+  }
+}
+
+/** The voice service as a test sets it up: it makes calls, hangs them up and opens their control connections. */
+export class FakeRealtime implements RealtimePort {
+  /** Every call the service made, oldest first. */
+  readonly calls: Array<{ callId: string; offerSdp: string; session: unknown; bearer: string }> = [];
+  readonly hungUp: string[] = [];
+  readonly sidebands: FakeSideband[] = [];
+  /** Set to make the service finish a call whose request was given up, as when the abort reaches it too late. */
+  deafToAborts = false;
+  private failure: Error | null = null;
+  private hangupFailure: Error | null = null;
+  private held: Promise<void> | null = null;
+
+  /** The next call is refused with `error`. */
+  failNextCall(error: Error): void {
+    this.failure = error;
+  }
+
+  /** The next hang-up fails with `error`, and the call stays open. */
+  failNextHangup(error: Error): void {
+    this.hangupFailure = error;
+  }
+
+  /** Every call from now on waits until the returned function is called: the service is still making it. */
+  holdCalls(): () => void {
+    let release: () => void = () => undefined;
+    this.held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return () => {
+      this.held = null;
+      release();
+    };
+  }
+
+  /** The calls the service made and nobody hung up: each is open, and paid for. */
+  openCalls(): string[] {
+    return this.calls.map((call) => call.callId).filter((callId) => !this.hungUp.includes(callId));
+  }
+
+  /** The newest control connection. */
+  get last(): FakeSideband {
+    const sideband = this.sidebands.at(-1);
+    if (sideband === undefined) throw new Error("No control connection was opened.");
+    return sideband;
+  }
+
+  async createCall(a: { offerSdp: string; session: unknown; bearer: string; signal?: AbortSignal }): Promise<{ callId: string; answerSdp: string }> {
+    if (this.held !== null) await (this.deafToAborts ? this.held : Promise.race([this.held, aborted(a.signal)]));
+    if (a.signal?.aborted && !this.deafToAborts) throw new CallAborted();
+    if (this.failure !== null) {
+      const error = this.failure;
+      this.failure = null;
+      throw error;
+    }
+    const callId = `rtc_${this.calls.length + 1}`;
+    this.calls.push({ callId, offerSdp: a.offerSdp, session: a.session, bearer: a.bearer });
+    return { callId, answerSdp: `answer for ${callId}` };
+  }
+
+  async hangup(a: { callId: string; bearer: string }): Promise<void> {
+    if (this.hangupFailure !== null) {
+      const error = this.hangupFailure;
+      this.hangupFailure = null;
+      throw error;
+    }
+    this.hungUp.push(a.callId);
+  }
+
+  openSideband(a: Parameters<RealtimePort["openSideband"]>[0]): Sideband {
+    const sideband = new FakeSideband(a.callId, a);
+    this.sidebands.push(sideband);
+    return sideband;
+  }
+}
+
+/** Settles when `signal` is aborted; never without one. */
+function aborted(signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal === undefined) return;
+    if (signal.aborted) resolve();
+    else signal.addEventListener("abort", () => resolve(), { once: true });
+  });
 }

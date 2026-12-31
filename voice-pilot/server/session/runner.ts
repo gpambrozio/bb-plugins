@@ -1,0 +1,231 @@
+// The shell around one session's core. The core (core/step.ts) is pure: it is handed what happened and answers
+// what the session now is and what must be done about it. The runner is where that meets time: it gives each
+// thing that happens the time it arrived at, steps them one at a time in the order they arrived, does what each
+// step asks through its Shell, and keeps one timer at the session's next deadline.
+//
+// A tool and the greeting's facts are started and not waited for: each comes back as one more event. Whatever
+// they do, the core gets exactly one answer for each: a tool that fails or takes too long is answered with a
+// plain sentence, and facts that cannot be read, or come too late, are no facts.
+//
+// `push` never throws: it is called from sockets, timers and promises, where a throw would be the bb server's.
+import type { EndReason, LogKind, Signal } from "../../shared/protocol";
+import { nextWake, step } from "../core/step";
+import type { Effect, Event, State } from "../core/types";
+import type { Clock } from "../service/ports";
+import type { ToolResult } from "../tools/run";
+
+/** How long a tool has to answer. After that the voice is told it took too long, and a late answer is dropped. */
+export const TOOL_TIMEOUT_MS = 20_000;
+/** How long the greeting's facts have to arrive. After that the greeting is said without them (G-3). */
+export const GREETING_TIMEOUT_MS = 10_000;
+/** The least a deadline is waited for: a timer that fires a moment early is set again, and never in a tight loop. */
+const WAKE_FLOOR_MS = 10;
+
+/** What the voice is told of a tool that could not answer: a sentence, never the error itself. */
+const TOOL_FAILED = "bb could not be read just now.";
+const TOOL_TOO_SLOW = "bb took too long to answer.";
+
+export interface LogEntry {
+  at: number;
+  kind: LogKind;
+  title: string;
+  text: string | null;
+}
+
+/** Everything a session reaches outside itself for. The runner calls it; `sessions.ts` is the real one. */
+export interface Shell {
+  /** Sends one event to the voice service. */
+  send(event: Record<string, unknown>): void;
+  /** Ends the session's call for good: one being placed is given up, and one that completes all the same is hung up. */
+  hangup(): void;
+  /** Tells the windows. */
+  signal(signal: Signal): void;
+  log(entry: LogEntry): void;
+  /** Runs one of the voice's tools. A rejection is told to the voice as a plain sentence and kept in the log. */
+  tool(name: string, args: string): Promise<ToolResult>;
+  /** What bb's threads are doing, for the greeting. */
+  greetingFacts(): Promise<string>;
+  /** The session ended. Told once, after the effects of its ending. */
+  ended(reason: EndReason, at: number): void;
+}
+
+/** Something that happened, before it has its time: the runner gives it the time it arrived at. */
+export type Happening = Event extends infer E ? (E extends Event ? Omit<E, "at"> : never) : never;
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export class Runner {
+  private current: State;
+  private readonly queue: Event[] = [];
+  /** Set while events are being stepped: one that arrives meanwhile joins the queue and is stepped in its turn. */
+  private stepping = false;
+  private wake: { at: number; handle: unknown } | null = null;
+  /** The time limits of the tools and the facts that are still out. */
+  private readonly limits = new Set<unknown>();
+  private over = false;
+
+  constructor(
+    state: State,
+    private readonly clock: Clock,
+    private readonly shell: Shell,
+  ) {
+    this.current = state;
+    this.setWake();
+  }
+
+  /** The session as it now is. */
+  get state(): State {
+    return this.current;
+  }
+
+  /** Something happened, now. It is stepped after everything that arrived before it. */
+  push(happening: Happening): void {
+    this.queue.push({ ...happening, at: this.clock.now() } as Event);
+    if (this.stepping) return;
+    this.stepping = true;
+    try {
+      for (let event = this.queue.shift(); event !== undefined; event = this.queue.shift()) this.take(event);
+    } finally {
+      this.stepping = false;
+    }
+    if (!this.over) this.setWake();
+  }
+
+  private take(event: Event): void {
+    let effects: Effect[];
+    try {
+      const out = step(this.current, event);
+      this.current = out.state;
+      effects = out.effects;
+    } catch (error) {
+      // The session stays as it was before the event.
+      this.failed(error, event.at);
+      return;
+    }
+    for (const effect of effects) this.attempt(() => this.run(effect, event.at), event.at);
+    if (this.current.phase.kind !== "ended" || this.over) return;
+    this.over = true;
+    this.stop();
+    const { reason } = this.current.phase;
+    this.attempt(() => this.shell.ended(reason, event.at), event.at);
+  }
+
+  /** One thing failing does not keep the rest from being done: an ending is still logged, shown and told. */
+  private attempt(work: () => void, at: number): void {
+    try {
+      work();
+    } catch (error) {
+      this.failed(error, at);
+    }
+  }
+
+  private failed(error: unknown, at: number): void {
+    this.shell.log({ at, kind: "error", title: "Voice Pilot failed at something it had to do", text: messageOf(error) });
+  }
+
+  private run(effect: Effect, at: number): void {
+    switch (effect.type) {
+      case "service.send":
+        return this.shell.send(effect.event);
+      case "call.hangup":
+        return this.shell.hangup();
+      case "window.signal":
+        return this.shell.signal(effect.signal);
+      case "log":
+        return this.shell.log({ at, kind: effect.kind, title: effect.title, text: effect.text });
+      case "tool.run":
+        return this.runTool(effect);
+      case "greeting.gather":
+        return this.gatherFacts();
+      default: {
+        const unknown: never = effect;
+        throw new Error(`The session core asked for something the runner cannot do: ${JSON.stringify(unknown)}`);
+      }
+    }
+  }
+
+  private runTool(call: Extract<Effect, { type: "tool.run" }>): void {
+    const done = (output: string, control: ToolResult["control"]): void => this.push({ type: "tool.done", callId: call.callId, output, control });
+    const sentence = (said: string): void => done(JSON.stringify({ error: said }), null);
+    this.within(TOOL_TIMEOUT_MS, () => this.shell.tool(call.name, call.args), {
+      answered: (result) => done(result.output, result.control),
+      failed: (error) => {
+        this.note("A lookup failed", messageOf(error));
+        sentence(TOOL_FAILED);
+      },
+      late: () => {
+        this.note("A lookup took too long", `${call.name} had not answered after ${TOOL_TIMEOUT_MS / 1000} seconds.`);
+        sentence(TOOL_TOO_SLOW);
+      },
+    });
+  }
+
+  private gatherFacts(): void {
+    const facts = (told: string | null): void => this.push({ type: "greeting.facts", facts: told });
+    this.within(GREETING_TIMEOUT_MS, () => this.shell.greetingFacts(), {
+      answered: facts,
+      failed: (error) => {
+        this.note("The threads could not be read for the greeting", messageOf(error));
+        facts(null);
+      },
+      late: () => {
+        this.note("The threads could not be read for the greeting", `They had not been read after ${GREETING_TIMEOUT_MS / 1000} seconds.`);
+        facts(null);
+      },
+    });
+  }
+
+  /**
+   * Starts `work` and tells exactly one of its three outcomes: it answered, it failed, or it had done neither
+   * within `limitMs`. Whatever it does after the limit is dropped, and so is everything once the session ended.
+   */
+  private within<T>(limitMs: number, work: () => Promise<T>, outcome: { answered(value: T): void; failed(error: unknown): void; late(): void }): void {
+    let settled = false;
+    const settle = (tell: () => void): void => {
+      if (settled || this.over) return;
+      settled = true;
+      this.clock.clearTimeout(limit);
+      this.limits.delete(limit);
+      tell();
+    };
+    const limit = this.clock.setTimeout(() => settle(outcome.late), limitMs);
+    this.limits.add(limit);
+    // Started inside a promise, so that work which throws before it returns one is a failure like any other.
+    new Promise<T>((resolve) => resolve(work())).then(
+      (value) => settle(() => outcome.answered(value)),
+      (error: unknown) => settle(() => outcome.failed(error)),
+    );
+  }
+
+  /** An entry of the runner's own in the session's log, for what the voice is told only as a plain sentence. */
+  private note(title: string, text: string): void {
+    this.shell.log({ at: this.clock.now(), kind: "error", title, text });
+  }
+
+  /** Keeps the one timer at the session's next deadline, and sets it again only when the deadline moved. */
+  private setWake(): void {
+    const at = nextWake(this.current);
+    if (this.wake !== null && this.wake.at === at) return;
+    if (this.wake !== null) this.clock.clearTimeout(this.wake.handle);
+    if (at === null) {
+      this.wake = null;
+      return;
+    }
+    const handle = this.clock.setTimeout(() => {
+      // Forgotten before the tick, so that the timer is set again whatever the tick finds, at the same deadline too.
+      this.wake = null;
+      this.push({ type: "tick" });
+    }, Math.max(at - this.clock.now(), WAKE_FLOOR_MS));
+    this.wake = { at, handle };
+  }
+
+  /** The session ended: nothing is waited for any more. */
+  private stop(): void {
+    if (this.wake !== null) this.clock.clearTimeout(this.wake.handle);
+    this.wake = null;
+    for (const limit of this.limits) this.clock.clearTimeout(limit);
+    this.limits.clear();
+  }
+}
