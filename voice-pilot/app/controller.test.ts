@@ -319,13 +319,18 @@ describe("the window's side of a session", () => {
       rpc.resolve("session.start", { sessionId: "s1", ticket: "t1" });
       await settled();
       // The loser's answer and the view that says its session was taken over arrive within milliseconds.
+      controller.onSignal(ended("s9", "win_b", "ended by voice"));
+      expect(controller.state()).toEqual({ kind: "starting" });
       controller.onSignal(ended("s1", "win_a", "a new session took over"));
+      // At once: the microphone is not left open, nor the card on Connecting, until the sound's wait is over.
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expectNothingOpen();
+      expect(controller.ended()).toBe("a new session took over");
       taking.resolve();
       await pending;
       expect(controller.state()).toEqual({ kind: "idle" });
       expect(states).toEqual([{ kind: "starting" }, { kind: "idle" }]);
-      expectNothingOpen();
-      expect(controller.ended()).toBe("a new session took over");
+      expect(reasons).toEqual([null, "a new session took over"]);
       // The server ended it: there is nothing to tell it, and no sign of life to show it.
       expect(rpc.calls("session.intent")).toHaveLength(0);
       expect(rpc.calls("session.cancel")).toHaveLength(0);
@@ -736,6 +741,28 @@ describe("the window's side of a session", () => {
       expect(reasons).toEqual([null, "a new session took over"]);
     });
 
+    it("Review Focus 5: is the server's reason when a take-over closed the socket before its view arrived, in place of the sentence for a connection that failed", async () => {
+      const { pending } = await asked();
+      sound().opening = Promise.reject(new Error("The sound connection closed before it came up (code 1008)."));
+      rpc.resolve("session.start", { sessionId: "s1", ticket: "t1" });
+      await pending;
+      warn.mockClear();
+      expect(controller.state()).toEqual({ kind: "failed", message: COULD_NOT_CONNECT });
+      // Another session's ending is not this one's.
+      controller.onSignal(ended("s9", "win_b", "ended by voice"));
+      expect(controller.state()).toEqual({ kind: "failed", message: COULD_NOT_CONNECT });
+      controller.onSignal(ended("s1", "win_a", "a new session took over"));
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expect(controller.ended()).toBe("a new session took over");
+      expect(states).toEqual([{ kind: "starting" }, { kind: "failed", message: COULD_NOT_CONNECT }, { kind: "idle" }]);
+      expect(reasons).toEqual([null, null, "a new session took over"]);
+      // Nothing more is told the server than that the Talk was given up, and the same word again is no news.
+      controller.onSignal(ended("s1", "win_a", "a new session took over"));
+      expect(states).toHaveLength(3);
+      expect(rpc.calls("session.cancel")).toEqual([{ holderId: "win_a", intent: 1, reason: "failed" }]);
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+    });
+
     it("is nothing after a start that failed, whatever the server then says of the Talk it gave up", async () => {
       const { pending } = await asked();
       sound().opening = Promise.reject(new Error("The sound connection closed before it came up (code 1006)."));
@@ -858,7 +885,10 @@ describe("the window's side of a session", () => {
       expect(rpc.calls("session.cancel")).toEqual([{ holderId: "win_a", intent: 1, reason: "failed" }]);
       connecting.reject(new Error("The sound connection was closed before it came up."));
       await pending;
+      // The server's word for the Talk that was given up is no news: the sentence stays.
+      controller.onSignal(ended("s1", "win_a", "the connection was lost"));
       expect(controller.state()).toEqual({ kind: "failed", message: LEFT_THE_SCREEN });
+      expect(controller.ended()).toBeNull();
     });
 
     it("on a phone that is still asking for the microphone: the Talk fails, and the server, which was never asked, is told nothing", async () => {

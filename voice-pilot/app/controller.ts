@@ -59,7 +59,7 @@ interface Talk {
   readonly sound: Sound;
   /** Whether the server was asked for it. Only then is there anything to give up there. */
   asked: boolean;
-  /** The sessions the server said had ended while the Talk was starting, and why. One may be its own. */
+  /** The sessions the server said had ended before the Talk's answer came, and why. One may be its own. */
   readonly endedMeanwhile: Map<string, EndReason>;
 }
 
@@ -94,7 +94,7 @@ export class Controller {
   private signOfLife: ReturnType<typeof setInterval> | null = null;
   /** Stops listening for the page leaving the screen: set on a phone, while a Talk is starting or held. */
   private unhide: (() => void) | null = null;
-  /** The session this window's last Talk became, once it was held: the one whose ending is this window's own. */
+  /** The session the server answered this window's last Talk with: the one whose ending is this window's own. */
   private session: string | null = null;
   /** Why that session ended; null while it has not, or while this window does not know. */
   private endedWhy: EndReason | null = null;
@@ -179,13 +179,15 @@ export class Controller {
     if (signal.kind === "view") {
       const { view } = signal;
       if (view.phase.kind !== "ended") return;
-      if (state.kind === "starting") {
+      if (view.sessionId === this.session) {
+        // The server ended it and says why to every window; there is nothing to tell it. A Talk whose sound is
+        // still connecting ends here at once, and a window that had let the session go already (its own End, a
+        // lost connection, a sound that could not connect) learns what the server made of it. Only "the connection
+        // was lost" after a start that failed is no news: that is the server's word for the Talk this window gave up.
+        if (state.kind !== "failed" || view.phase.reason !== "the connection was lost") this.endedAs(view.phase.reason);
+      } else if (state.kind === "starting") {
         // It may be the session of the Talk now starting, whose id the answer has not brought yet.
         this.talking?.endedMeanwhile.set(view.sessionId, view.phase.reason);
-      } else if (view.sessionId === this.session) {
-        // The server ended it and says why to every window; there is nothing to tell it. A window that had let
-        // the session go already (its own End, a lost connection) learns here what the server made of it.
-        this.endedAs(view.phase.reason);
       }
       return;
     }
@@ -250,40 +252,32 @@ export class Controller {
       this.tell("session.intent", { sessionId: started.sessionId, seq: this.nextIntent(), action: "end" } satisfies IntentInput);
       return;
     }
-    // Ended at the server before its answer arrived here (another window's Talk took over).
-    if (this.endedBeforeHeld(talk, started.sessionId)) return;
+    // Ended at the server before its answer arrived here (another window's Talk took over): the session is not
+    // held, the device lets go, and the server, which ended it, is told nothing.
+    const reason = talk.endedMeanwhile.get(started.sessionId);
+    if (reason !== undefined) {
+      this.endedAs(reason);
+      return;
+    }
+    this.session = started.sessionId;
 
     // The window stays starting until the server said "ready" on the sound connection: until then no sound
-    // flows either way (SE-6). End closes the sound, which ends the wait.
+    // flows either way (SE-6). End closes the sound, which ends the wait, and so does a view that says the
+    // session ended (`onSignal`).
     try {
       await talk.sound.open({ stream, sessionId: started.sessionId, ticket: started.ticket, onLost: (code) => this.lost(talk, code) });
     } catch (error) {
       if (!current()) return;
-      // The server ended the session meanwhile and closed the socket with it: that is an ending, not a failure.
-      if (this.endedBeforeHeld(talk, started.sessionId)) return;
-      // The server made the session for this Talk, so it is told to give the Talk up: nobody ended it.
+      // The server made the session for this Talk, so it is told to give the Talk up: nobody ended it. If the
+      // server had ended it (a take-over closes the socket), its view replaces the sentence (`onSignal`).
       console.warn("[voice-pilot] the sound could not connect from this window", error);
       this.stop({ kind: "failed", message: COULD_NOT_CONNECT }, "failed");
       return;
     }
     if (!current()) return;
-    // Or while the sound was connecting: the answer and the word of the take-over come moments apart.
-    if (this.endedBeforeHeld(talk, started.sessionId)) return;
 
-    this.session = started.sessionId;
     this.set({ kind: "holding", sessionId: started.sessionId, muted: false });
     this.signOfLife = setInterval(() => void this.alive(started.sessionId), ALIVE_EVERY_MS);
-  }
-
-  /**
-   * Whether the server said the Talk's session had ended while the Talk was still starting. If so the session
-   * is not held: the device lets go, and the server, which ended it, is told nothing.
-   */
-  private endedBeforeHeld(talk: Talk, sessionId: string): boolean {
-    const reason = talk.endedMeanwhile.get(sessionId);
-    if (reason === undefined) return false;
-    this.endedAs(reason);
-    return true;
   }
 
   /**
@@ -322,13 +316,13 @@ export class Controller {
 
   /**
    * This window's session ended, for `reason`. Whatever of it is still open on the device is let go, and the
-   * window is told once: of the idle state and the reason together, or of the reason alone when the device had
-   * let go before and the reason is news.
+   * window is told once: of the idle state and the reason together (also in place of the sentence of a start
+   * that failed), or of the reason alone when the device had let go before and the reason is news.
    */
   private endedAs(reason: EndReason): void {
     const news = this.endedWhy !== reason;
     this.endedWhy = reason;
-    if (this.talking !== null) this.letGo({ kind: "idle" });
+    if (this.talking !== null || this.current.kind === "failed") this.letGo({ kind: "idle" });
     else if (news) this.deps.onChange(this.current);
   }
 

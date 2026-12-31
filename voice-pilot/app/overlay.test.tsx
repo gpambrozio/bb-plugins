@@ -482,6 +482,43 @@ describe("the card", () => {
     expect(slot.rpcCalls.filter((call) => call.method === "session.cancel").map((call) => call.input)).toEqual([{ holderId: HOLDER_ID, intent: 1, reason: "failed" }]);
     expect(warn.mock.calls).toEqual([["[voice-pilot] the sound could not connect from this window", noRoute]]);
     warn.mockClear();
+
+    // The server's word for the Talk this window gave up is no news: the sentence that says what to do stays.
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "ended", reason: "the connection was lost" }) });
+    expect(card().title).toBe("The sound could not connect from this window. Check the network and tap Talk again.");
+  });
+
+  it("Review Focus 5: a session taken over while its sound connects reads why at once, whether the view or the closed socket comes first", async () => {
+    mount();
+    for (const viewFirst of [true, false]) {
+      await asked();
+      const sound = device.sounds.at(-1);
+      if (sound === undefined) throw new Error("The window made no sound.");
+      const connecting = deferred<void>();
+      sound.opening = connecting.promise;
+      const sessionId = viewFirst ? "s1" : "s2";
+      await answered(sessionId);
+      expect(card().title).toBe("Voice Pilot · Connecting");
+      const closed = async (): Promise<void> => {
+        await act(async () => {
+          connecting.reject(new Error("The sound connection closed before it came up (code 1008)."));
+          await settled();
+        });
+      };
+      if (!viewFirst) {
+        await closed();
+        expect(card().title).toBe("The sound could not connect from this window. Check the network and tap Talk again.");
+      }
+      await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view(sessionId, { kind: "ended", reason: "a new session took over" }) });
+      expect(card().title).toBe("Voice ended: a new session took over.");
+      expect(buttons()).toEqual(["Talk"]);
+      expect(device.open()).toBe(false);
+      if (viewFirst) await closed();
+      expect(card().title).toBe("Voice ended: a new session took over.");
+    }
+    expect(titles()).not.toContain("Voice Pilot · Listening");
+    expect(warn.mock.calls).toEqual([["[voice-pilot] the sound could not connect from this window", expect.any(Error)]]);
+    warn.mockClear();
   });
 
   describe("a page that leaves the screen", () => {
