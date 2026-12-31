@@ -100,8 +100,11 @@ function joins(sessionId: string, ticket: string, from: Sessions = sessions): { 
   return { window, socket };
 }
 
+/** A session's two connections as a test plays them: the voice service's, and the holding window's sound socket. */
+type Sounding = { voice: FakeVoice; window: FakeWindow; socket: SoundHandlers };
+
 /** Talk is tapped, the service takes the session and the window's sound connection comes: the session is live, and the greeting's facts were read. */
-async function live(holderId = "w1", intent = 1, from: Sessions = sessions): Promise<{ sessionId: string; voice: FakeVoice; window: FakeWindow; socket: SoundHandlers }> {
+async function live(holderId = "w1", intent = 1, from: Sessions = sessions): Promise<Sounding & { sessionId: string }> {
   const started = await from.start(input(holderId, intent));
   const voice = realtime.last;
   const joined = joins(started.sessionId, started.ticket, from);
@@ -109,13 +112,39 @@ async function live(holderId = "w1", intent = 1, from: Sessions = sessions): Pro
   return { sessionId: started.sessionId, voice, ...joined };
 }
 
-/** The service makes the reply it was asked for under `key`, says `words`, and the sound plays to its end. */
-function speaks(voice: FakeVoice, key: string, id: string, words: string): void {
+/** 20 ms of microphone, every byte `fill`. */
+function microphone(fill: number): Uint8Array {
+  return new Uint8Array(960).fill(fill);
+}
+
+/** `ms` of a reply's sound, as the service sends it. */
+function sound(voice: FakeVoice, responseId: string, ms: number): void {
+  voice.emit({ type: "response.output_audio.delta", response_id: responseId, item_id: `item_of_${responseId}`, delta: Buffer.alloc(ms * 48, 1).toString("base64") });
+}
+
+/** The window says how much of a reply it has played, and what it is doing with it. */
+function reports({ window, socket }: Sounding, reply: number, ms: number, state: Played["state"]): void {
+  socket.onMessage(window, JSON.stringify({ t: "played", reply, ms, state } satisfies Played));
+}
+
+/** How long the sound of a reply of `speaks` is: short enough to go to the window at once. */
+const SPOKEN_MS = 120;
+
+/**
+ * The service makes the reply it was asked for under `key` and says `words`. Its sound goes down to the window,
+ * which plays it to its end and says so. Answers the reply's number on the sound connection.
+ */
+function speaks(session: Sounding, key: string, id: string, words: string): number {
+  const { voice, window } = session;
   voice.emit({ type: "response.created", response: { id, metadata: { vp: key } } });
-  voice.emit({ type: "output_audio_buffer.started", response_id: id });
+  sound(voice, id, SPOKEN_MS);
+  const reply = window.frames().at(-1)?.reply ?? 0;
+  reports(session, reply, 40, "playing");
   voice.emit({ type: "response.output_audio_transcript.done", response_id: id, transcript: words });
+  voice.emit({ type: "response.output_audio.done", response_id: id });
   voice.emit({ type: "response.done", response: { id, status: "completed" } });
-  voice.emit({ type: "output_audio_buffer.stopped", response_id: id });
+  reports(session, reply, SPOKEN_MS, "ended");
+  return reply;
 }
 
 /** The user says something and the service writes it down. */
@@ -191,7 +220,8 @@ describe("a session, from Talk to its end", () => {
     expect(shown()).toEqual([]);
 
     // The window opens its sound connection with the ticket: the session is live.
-    const { window } = joins(started.sessionId, started.ticket);
+    const session = { voice, ...joins(started.sessionId, started.ticket) };
+    const { window } = session;
     expect(window.told()).toEqual([{ t: "ready" }]);
     expect(sessions.view()).toMatchObject({ sessionId: "s1", phase: { kind: "live" } });
     expect(shown()).toEqual(["s1: Voice Pilot · Listening"]);
@@ -203,7 +233,7 @@ describe("a session, from Talk to its end", () => {
     expect(greeting.response.tool_choice).toBe("none");
     expect(greeting.response.instructions).toContain('"Fix the login test", in the project "web", is waiting on the user.');
     expect(greeting.response.instructions).toContain("Speak like a ship's bosun.");
-    speaks(voice, "vp_1", "resp_1", "Ahoy. Fix the login test is waiting on you, and Write the docs is under way.");
+    expect(speaks(session, "vp_1", "resp_1", "Ahoy. Fix the login test is waiting on you, and Write the docs is under way.")).toBe(1);
 
     // A question, answered from bb.
     says(voice, "item_1", "What's going on?");
@@ -215,14 +245,18 @@ describe("a session, from Talk to its end", () => {
     expect(briefing.information).toContain("May I run the tests?");
     expect(briefing.information).not.toContain("thr_login");
     expect(asked(voice)).toEqual(["vp_1", "vp_2", "vp_3"]);
-    speaks(voice, "vp_3", "resp_3", "Fix the login test asks whether it may run the tests.");
+    // A reply that only called a tool made no sound: the next one that speaks is the window's second.
+    expect(speaks(session, "vp_3", "resp_3", "Fix the login test asks whether it may run the tests.")).toBe(2);
 
     // Goodbye.
     says(voice, "item_2", "Goodbye.");
     await calls(voice, "vp_4", "resp_4", "call_2", "end_session");
     expect(sessions.view()).toMatchObject({ phase: { kind: "live" } });
-    speaks(voice, "vp_5", "resp_5", "Fair winds.");
+    expect(speaks(session, "vp_5", "resp_5", "Fair winds.")).toBe(3);
 
+    // The window was sent each spoken reply's sound, whole, and told each one's end.
+    expect([1, 2, 3].map((reply) => window.soundMs(reply))).toEqual([SPOKEN_MS, SPOKEN_MS, SPOKEN_MS]);
+    expect(window.told()).toEqual([{ t: "ready" }, { t: "end", reply: 1 }, { t: "end", reply: 2 }, { t: "end", reply: 3 }]);
     // What went to the service, in order: each reply asked for, each tool answered before its reply.
     expect(sent(voice)).toEqual([
       "response.create vp_1",
@@ -274,7 +308,7 @@ describe("a session, from Talk to its end", () => {
 
   it("a failed start writes no log session: five failed Talks after one real session leave that session's log in place", async () => {
     const real = await live("w1");
-    speaks(real.voice, "vp_1", "resp_1", "Hello.");
+    speaks(real, "vp_1", "resp_1", "Hello.");
     sessions.intent({ sessionId: real.sessionId, seq: 2, action: "end" });
     await settle();
     const kept = logged(real.sessionId);
@@ -630,7 +664,7 @@ describe("a session, from Talk to its end", () => {
     reads.thread({ id: "thr_a", title: "Alpha" });
     reads.thread({ id: "thr_b", title: "Beta", updatedAt: 5 });
     const first = await live("w1");
-    speaks(first.voice, "vp_1", "resp_1", "Hello.");
+    speaks(first, "vp_1", "resp_1", "Hello.");
     says(first.voice, "item_1", "Find beta.");
     reads.finds(["thr_b"]);
     first.voice.emit({ type: "response.created", response: { id: "resp_2", metadata: { vp: "vp_2" } } });
@@ -639,7 +673,7 @@ describe("a session, from Talk to its end", () => {
     expect((first.voice.outputs().call_1 as { information: string }).information).toContain("T1: \"Beta\"");
 
     const second = await live("w2");
-    speaks(second.voice, "vp_1", "resp_1", "Hello.");
+    speaks(second, "vp_1", "resp_1", "Hello.");
     says(second.voice, "item_1", "Read T1.");
     second.voice.emit({ type: "response.created", response: { id: "resp_2", metadata: { vp: "vp_2" } } });
     second.voice.emit({ type: "response.function_call_arguments.done", response_id: "resp_2", call_id: "call_1", name: "read_reply", arguments: '{"thread":"T1"}' });
@@ -877,8 +911,9 @@ describe("a Talk waits for the voice service, and not for ever", () => {
 
   it("the bearer goes to the voice service's connection and nowhere else", async () => {
     bearer = async () => "tok-secret";
-    const { sessionId, voice, window } = await live();
-    speaks(voice, "vp_1", "resp_1", "Hello.");
+    const session = await live();
+    const { sessionId, voice, window } = session;
+    speaks(session, "vp_1", "resp_1", "Hello.");
     sessions.intent({ sessionId, seq: 2, action: "end" });
     expect(voice.bearer).toBe("tok-secret");
     const elsewhere = [voice.sent, published, warnings, log.entries(sessionId), log.sessions(), window.told()];
@@ -899,16 +934,6 @@ function watching(): { core: Core; seen: Event[]; next: Effect[] } {
     nextWake,
   };
   return { core, seen, next };
-}
-
-/** 20 ms of microphone, every byte `fill`. */
-function microphone(fill: number): Uint8Array {
-  return new Uint8Array(960).fill(fill);
-}
-
-/** `ms` of a reply's sound, as the service sends it. */
-function sound(voice: FakeVoice, responseId: string, ms: number): void {
-  voice.emit({ type: "response.output_audio.delta", response_id: responseId, item_id: `item_of_${responseId}`, delta: Buffer.alloc(ms * 48, 1).toString("base64") });
 }
 
 function played(reply: number, ms: number, state: Played["state"]): string {
@@ -1100,7 +1125,8 @@ describe("the window's sound connection", () => {
 
 describe("what the holding window is answered when it shows it is there", () => {
   it("B5: says whether the session is live, and whether its microphone is muted as the server has it", async () => {
-    const { sessionId, voice } = await live();
+    const session = await live();
+    const { sessionId, voice } = session;
     expect(sessions.alive(sessionId)).toEqual({ live: true, muted: false });
     sessions.intent({ sessionId, seq: 1, action: "mute" });
     expect(sessions.alive(sessionId)).toEqual({ live: true, muted: true });
@@ -1108,7 +1134,7 @@ describe("what the holding window is answered when it shows it is there", () => 
     expect(sessions.alive(sessionId)).toEqual({ live: true, muted: false });
 
     // Muted by voice: the one broadcast that tells the window may be lost, and this answer says it again.
-    speaks(voice, "vp_1", "resp_1", "Hello.");
+    speaks(session, "vp_1", "resp_1", "Hello.");
     says(voice, "item_1", "Mute the microphone.");
     await calls(voice, "vp_2", "resp_2", "call_1", "mute_microphone");
     expect(published.filter((signal) => signal.kind === "mute")).toHaveLength(1);
