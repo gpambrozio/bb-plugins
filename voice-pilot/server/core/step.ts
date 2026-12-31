@@ -2,18 +2,18 @@
 // as it is and one thing that happened, and returns the session as it now is and what its shell must
 // do about it. It reads no clock: every time comes in with an event. It never changes what it is given.
 //
-// This part covers a session's phases: the call connecting, the window's intents (End, Mute, Unmute),
-// the window's sign of life, and every way a session ends. Hearing, answering, the greeting's words
-// and tools are the next part: their events are accepted here and change nothing yet.
+// This file is the dispatcher, and holds a session's phases: the call connecting, the window's intents
+// (End, Mute, Unmute), the window's sign of life, and every way a session ends. Hearing, answering, the
+// greeting and the tools are in talk.ts; what follows each of their changes is settled here.
 import type { Client, EndReason } from "../../shared/protocol";
 import { noSpeech } from "./speech";
-import type { Effect, Event, State } from "./types";
+import { activityOf, onDeadlines, onGreetingFacts, onService, onToolDone, replyDeadline, startNextReply } from "./talk";
+import type { Effect, Event, Out, State } from "./types";
 import { noUtterances } from "./utterances";
 
 /** How long a session lives without a sign of life from the window that holds it. */
 export const ALIVE_TIMEOUT_MS = 50_000;
 
-type Out = { state: State; effects: Effect[] };
 type EventOf<T extends Event["type"]> = Extract<Event, { type: T }>;
 
 /** A session whose Talk was just tapped: its call is being placed, and its greeting is owed. */
@@ -30,6 +30,7 @@ export function initial(a: { sessionId: string; holderId: string; client: Client
     // The window that tapped Talk was there then, so its deadline runs from the start.
     lastAliveAt: a.at,
     greeting: "owed",
+    greetingInstructions: null,
     utterances: noUtterances,
     speech: noSpeech,
     requestSeq: 0,
@@ -37,6 +38,9 @@ export function initial(a: { sessionId: string; holderId: string; client: Client
     toolCalls: {},
     waitingReplies: [],
     replySeq: 0,
+    replyDone: null,
+    serviceBusy: false,
+    endingByVoice: false,
   };
 }
 
@@ -65,11 +69,11 @@ export function step(state: State, event: Event): Out {
     case "dispose":
       return end(state, "the plugin stopped");
     case "tick":
-      return event.at >= aliveDeadline(state) ? end(state, "the app stopped answering") : unchanged(state);
+      return event.at >= aliveDeadline(state) ? end(state, "the app stopped answering") : onTalk(state, event);
     case "service":
     case "greeting.facts":
     case "tool.done":
-      return unchanged(state);
+      return onTalk(state, event);
     default: {
       const unhandled: never = event;
       throw new Error(`The session core was given an event it does not know: ${JSON.stringify(unhandled)}`);
@@ -77,9 +81,14 @@ export function step(state: State, event: Event): Out {
   }
 }
 
-/** When the session next needs a `tick` whatever else happens: its alive deadline. Null once it ended. */
+/**
+ * When the session next needs a `tick` whatever else happens: its alive deadline, or the deadline of the
+ * reply that is active when that comes first. Null once it ended.
+ */
 export function nextWake(state: State): number | null {
-  return state.phase.kind === "ended" ? null : aliveDeadline(state);
+  if (state.phase.kind === "ended") return null;
+  const reply = replyDeadline(state);
+  return reply === null ? aliveDeadline(state) : Math.min(aliveDeadline(state), reply);
 }
 
 function aliveDeadline(state: State): number {
@@ -101,6 +110,42 @@ function end(state: State, reason: EndReason): Out {
   const ended: State = { ...state, phase: { kind: "ended", reason }, connected: false };
   const logged: Effect = { type: "log", kind: "session", title: "Voice ended", text: reason };
   return { state: ended, effects: [{ type: "call.hangup" }, logged, published(ended)] };
+}
+
+/** Hearing, answering, the greeting and the tools (talk.ts), and a reply's deadline at a tick. */
+function onTalk(state: State, event: EventOf<"service" | "greeting.facts" | "tool.done" | "tick">): Out {
+  // Before the call connected nothing is heard and nothing is said.
+  if (state.phase.kind !== "live") return unchanged(state);
+  switch (event.type) {
+    case "service":
+      return settled(state, onService(state, event.event, event.at), event.at);
+    case "greeting.facts":
+      return settled(state, onGreetingFacts(state, event.facts), event.at);
+    case "tool.done":
+      return settled(state, onToolDone(state, event), event.at);
+    case "tick":
+      return settled(state, onDeadlines(state, event.at), event.at);
+  }
+}
+
+/**
+ * What follows whatever was heard, said or answered: the next reply is asked for when it may be, a goodbye
+ * ends the session once nothing more is to be said (SE-5), and the view is published when what the session
+ * is doing changed (SE-6).
+ */
+function settled(before: State, changed: Out, at: number): Out {
+  const started = startNextReply(changed.state, at);
+  const effects = [...changed.effects, ...started.effects];
+  const { state } = started;
+  if (state.endingByVoice && state.speech.activeKey === null && state.waitingReplies.length === 0) {
+    const ended = end(state, "ended by voice");
+    return { state: ended.state, effects: [...effects, ...ended.effects] };
+  }
+  // Only a live session shows what it is doing.
+  if (state.phase.kind !== "live") return { state, effects };
+  const activity = activityOf(state);
+  const shown: State = activity === state.phase.activity ? state : { ...state, phase: { ...state.phase, activity } };
+  return { state: shown, effects: shown.phase === before.phase ? effects : [...effects, published(shown)] };
 }
 
 function onConnected(state: State): Out {

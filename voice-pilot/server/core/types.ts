@@ -19,8 +19,10 @@ export interface State {
   lastIntent: number;
   /** When the holding window last showed it is there: at the session's start, then at each `alive`. */
   lastAliveAt: number;
-  /** "owed" until the call connects, "asked" once the greeting's facts were asked for, "said" once it was heard. */
+  /** "owed" until the call connects, "asked" once the greeting's facts were asked for, "said" once its sound started. */
   greeting: "owed" | "asked" | "said";
+  /** What the reply that greets is told, kept from when the facts arrived: the greeting may wait its turn, or be asked for twice. */
+  greetingInstructions: string | null;
   utterances: Utterances;
   speech: Speech;
   requestSeq: number;
@@ -31,6 +33,12 @@ export interface State {
   /** Replies to ask the service for once no reply is active, oldest first. */
   waitingReplies: Array<Pick<Reply, "key" | "purpose" | "requestId">>;
   replySeq: number;
+  /** The reply the service last reported done, and when: its sound has a limited time to end from then. */
+  replyDone: { key: string; at: number } | null;
+  /** The service refused a reply because it has one under way. Nothing is asked for until it reports a reply done. */
+  serviceBusy: boolean;
+  /** The user said goodbye: the session ends once nothing is being said and nothing waits to be said. */
+  endingByVoice: boolean;
 }
 
 /** An event from the voice service's control connection, as the service sent it. */
@@ -49,6 +57,12 @@ export type Event =
   | { type: "greeting.facts"; at: number; facts: string | null }
   | { type: "tool.done"; at: number; callId: string; output: string; control: "end" | "mute" | null }
   | { type: "tick"; at: number };
+
+/** What one step gives back: the session as it now is, and what its shell must do about it. */
+export interface Out {
+  state: State;
+  effects: Effect[];
+}
 
 /** What the core asks its shell to do. It does none of it itself. */
 export type Effect =

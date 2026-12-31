@@ -37,6 +37,7 @@ describe("a new session", () => {
       lastIntent: 0,
       lastAliveAt: 0,
       greeting: "owed",
+      greetingInstructions: null,
       utterances: noUtterances,
       speech: noSpeech,
       requestSeq: 0,
@@ -44,6 +45,9 @@ describe("a new session", () => {
       toolCalls: {},
       waitingReplies: [],
       replySeq: 0,
+      replyDone: null,
+      serviceBusy: false,
+      endingByVoice: false,
     } satisfies State);
   });
 });
@@ -250,18 +254,6 @@ describe("the app's sign of life", () => {
     const wake = nextWake(alive);
     if (wake === null) throw new Error("a live session has a deadline");
     expect(step(alive, { type: "tick", at: wake }).state.phase).toEqual({ kind: "ended", reason: "the app stopped answering" });
-  });
-});
-
-describe("events the next part of the core handles", () => {
-  it.each<Event>([
-    { type: "service", at: 2, event: { type: "input_audio_buffer.committed", item_id: "i1" } },
-    { type: "greeting.facts", at: 2, facts: "FACTS" },
-    { type: "tool.done", at: 2, callId: "c1", output: "x", control: null },
-  ])("$type leaves the session as it is and emits nothing", (event) => {
-    const out = step(live, event);
-    expect(out.state).toBe(live);
-    expect(out.effects).toEqual([]);
   });
 });
 

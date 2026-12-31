@@ -1,0 +1,775 @@
+import { describe, expect, it } from "vitest";
+
+import { cardTitle, type Phase } from "../../shared/protocol";
+import { play } from "../testing/play";
+import { heardToItsEnd } from "./speech";
+import { ALIVE_TIMEOUT_MS, initial, nextWake, step } from "./step";
+import { AUDIO_END_TIMEOUT_MS, REPLY_START_TIMEOUT_MS } from "./talk";
+import type { Effect, Event, State } from "./types";
+
+type Played = { state: State; effects: Effect[] };
+
+/** A response.create as the core sends it. */
+interface Create {
+  type: "response.create";
+  event_id: string;
+  response: { metadata: { vp: string }; tool_choice?: string; instructions?: string };
+}
+
+/** An event from the voice service's control connection. */
+function svc(type: string, fields: Record<string, unknown> = {}, at = 10): Event {
+  return { type: "service", at, event: { type, ...fields } };
+}
+
+/** What was sent to the service of one type, oldest first. */
+function sent(out: Played, type: string): Array<Record<string, unknown>> {
+  const events: Array<Record<string, unknown>> = [];
+  for (const effect of out.effects) if (effect.type === "service.send" && effect.event.type === type) events.push(effect.event);
+  return events;
+}
+
+/** The replies asked of the service, oldest first. */
+function creates(out: Played): Create[] {
+  return sent(out, "response.create") as unknown as Create[];
+}
+
+/** The key of the one reply that was asked for. */
+function keyOf(out: Played): string {
+  const asked = creates(out);
+  if (asked.length !== 1) throw new Error(`Expected one reply to be asked for, and there were ${asked.length}.`);
+  return asked[0].response.metadata.vp;
+}
+
+function logged(out: Played, kind: string): Array<Extract<Effect, { type: "log" }>> {
+  return out.effects.filter((effect): effect is Extract<Effect, { type: "log" }> => effect.type === "log" && effect.kind === kind);
+}
+
+/** The phases the published views show, oldest first. */
+function phases(out: Played): Phase[] {
+  const shown: Phase[] = [];
+  for (const effect of out.effects) if (effect.type === "window.signal" && effect.signal.kind === "view") shown.push(effect.signal.view.phase);
+  return shown;
+}
+
+function ran(out: Played): Array<Extract<Effect, { type: "tool.run" }>> {
+  return out.effects.filter((effect): effect is Extract<Effect, { type: "tool.run" }> => effect.type === "tool.run");
+}
+
+/** The user says one stretch of speech and the service writes it down. */
+function said(itemId: string, words: string, at = 10): Event[] {
+  return [
+    svc("input_audio_buffer.speech_started", { item_id: itemId }, at),
+    svc("input_audio_buffer.committed", { item_id: itemId }, at),
+    svc("conversation.item.input_audio_transcription.completed", { item_id: itemId, transcript: words }, at),
+  ];
+}
+
+function created(key: string, id: string, at = 10): Event {
+  return svc("response.created", { response: { id, metadata: { vp: key } } }, at);
+}
+
+function done(id: string, status = "completed", at = 10): Event {
+  return svc("response.done", { response: { id, status } }, at);
+}
+
+/** The service's events for a reply that speaks and is heard to its end, in the order the service sends them. */
+function spoken(key: string, id: string, words = "Words."): Event[] {
+  return [
+    created(key, id),
+    svc("output_audio_buffer.started", { response_id: id }),
+    svc("response.output_audio_transcript.done", { response_id: id, transcript: words }),
+    done(id),
+    svc("output_audio_buffer.stopped", { response_id: id }),
+  ];
+}
+
+/** A session whose Talk was just tapped. */
+const connecting = initial({ sessionId: "s1", holderId: "w1", client: "desktop", at: 0 });
+/** Its call connected: live, the greeting's facts asked for. */
+const live = play(connecting, [{ type: "call.connected", at: 1 }]).state;
+/** The greeting asked of the service. */
+const greeting = play(live, [{ type: "greeting.facts", at: 2, facts: "FACTS" }]);
+/** The greeting said and heard to its end: nothing is active and nothing waits. */
+const greeted = play(greeting.state, spoken(keyOf(greeting), "resp_greeting", "Hello.")).state;
+/** The user asked something and its reply was asked of the service. */
+const asked = play(greeted, said("i1", "What is going on?"));
+const askedKey = keyOf(asked);
+
+describe("the greeting", () => {
+  it("G-2: the greeting is asked for once, with tools off, and never again in the session", () => {
+    const out = play(connecting, [{ type: "call.connected", at: 1 }, { type: "greeting.facts", at: 2, facts: "FACTS" }]);
+    const asked = creates(out);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].response.tool_choice).toBe("none");
+    expect(asked[0].response.instructions).toContain("FACTS");
+    // The key goes out twice: the service gives the metadata back with the reply, and the event id with a refusal.
+    expect(asked[0].event_id).toBe(asked[0].response.metadata.vp);
+
+    const again = play(out.state, [{ type: "greeting.facts", at: 3, facts: "OTHER FACTS" }]);
+    expect(again.state).toBe(out.state);
+    expect(again.effects).toEqual([]);
+    const later = play(greeted, [{ type: "greeting.facts", at: 30, facts: "FACTS" }]);
+    expect(later.state).toBe(greeted);
+    expect(later.effects).toEqual([]);
+  });
+
+  it("G-3: unreadable threads still greet, and the instructions say so", () => {
+    const out = play(live, [{ type: "greeting.facts", at: 2, facts: null }]);
+    const asked = creates(out);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].response.tool_choice).toBe("none");
+    expect(asked[0].response.instructions).toContain("The threads could not be read just now.");
+  });
+
+  it("G-2: the greeting counts as said once its sound started, not before", () => {
+    const key = keyOf(greeting);
+    expect(greeting.state.greeting).toBe("asked");
+    const made = play(greeting.state, [created(key, "r0")]);
+    expect(made.state.greeting).toBe("asked");
+    const sounding = play(made.state, [svc("output_audio_buffer.started", { response_id: "r0" })]);
+    expect(sounding.state.greeting).toBe("said");
+    expect(greeted.greeting).toBe("said");
+  });
+
+  it("G-1: a user who speaks first cancels nothing: the greeting waits its turn and is then said", () => {
+    const first = play(live, said("i1", "What is waiting on me?"));
+    const key = keyOf(first);
+    const facts = play(first.state, [{ type: "greeting.facts", at: 12, facts: "FACTS" }]);
+    expect(creates(facts)).toHaveLength(0);
+    expect(facts.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["greeting"]);
+
+    const after = play(facts.state, spoken(key, "r1"));
+    const asked = creates(after);
+    expect(asked).toHaveLength(1);
+    expect(asked[0].response.tool_choice).toBe("none");
+    expect(asked[0].response.instructions).toContain("FACTS");
+    expect(after.state.waitingReplies).toEqual([]);
+  });
+
+  it("facts that arrive before the call connected, or for a greeting not owed, start nothing", () => {
+    expect(step(connecting, { type: "greeting.facts", at: 1, facts: "FACTS" })).toEqual({ state: connecting, effects: [] });
+    const notOwed = play({ ...connecting, greeting: "said" }, [{ type: "call.connected", at: 1 }]).state;
+    expect(step(notOwed, { type: "greeting.facts", at: 2, facts: "FACTS" })).toEqual({ state: notOwed, effects: [] });
+  });
+});
+
+describe("hearing the user", () => {
+  it("N-1: a cough is deleted from the conversation, logged as Ignored and answered with nothing", () => {
+    const out = play(greeted, [svc("input_audio_buffer.committed", { item_id: "i1" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i1", transcript: "Hm." })]);
+    expect(sent(out, "conversation.item.delete")).toEqual([expect.objectContaining({ item_id: "i1" })]);
+    expect(sent(out, "response.create")).toHaveLength(0);
+    expect(logged(out, "ignored")).toHaveLength(1);
+    expect(logged(out, "heard")).toHaveLength(0);
+    expect(out.state.openRequest).toBeNull();
+  });
+
+  it("N-1: a sentence spoken in two pieces is one request and gets one reply", () => {
+    const out = play(greeted, [
+      svc("input_audio_buffer.speech_started", { item_id: "i1" }),
+      svc("input_audio_buffer.committed", { item_id: "i1" }),
+      // The user goes on before the first piece is written down.
+      svc("input_audio_buffer.speech_started", { item_id: "i2" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i1", transcript: "Tell me about" }),
+      svc("input_audio_buffer.committed", { item_id: "i2" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i2", transcript: "the payments thread." }),
+    ]);
+    expect(creates(out)).toHaveLength(1);
+    expect(out.state.requestSeq).toBe(1);
+    expect(out.state.openRequest).toBeNull();
+    expect(out.state.speech.byKey[keyOf(out)]).toMatchObject({ purpose: "request", requestId: 1 });
+    expect(logged(out, "heard").map((entry) => entry.text)).toEqual(["Tell me about", "the payments thread."]);
+  });
+
+  it("N-1: two pieces committed before either is written down are one request and get one reply", () => {
+    const half = play(greeted, [
+      svc("input_audio_buffer.committed", { item_id: "i1" }),
+      svc("input_audio_buffer.committed", { item_id: "i2" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i2", transcript: "the payments thread." }),
+    ]);
+    // The first piece still awaits its words.
+    expect(creates(half)).toHaveLength(0);
+    const out = play(half.state, [svc("conversation.item.input_audio_transcription.completed", { item_id: "i1", transcript: "Tell me about" })]);
+    expect(creates(out)).toHaveLength(1);
+    expect(out.state.requestSeq).toBe(1);
+  });
+
+  it("the reply waits for the words: nothing is started between commit and transcript", () => {
+    const committed = play(greeted, [svc("input_audio_buffer.speech_started", { item_id: "i1" }), svc("input_audio_buffer.committed", { item_id: "i1" })]);
+    expect(creates(committed)).toHaveLength(0);
+    expect(committed.state.openRequest).toEqual({ id: 1, itemIds: ["i1"] });
+
+    const written = play(committed.state, [svc("conversation.item.input_audio_transcription.completed", { item_id: "i1", transcript: "What is going on?" })]);
+    const asked = creates(written);
+    expect(asked).toHaveLength(1);
+    // A reply to the user keeps the session's own instructions and its tools.
+    expect(asked[0].response).toEqual({ metadata: { vp: asked[0].event_id } });
+  });
+
+  it("the reply waits while the user is talking: it starts when they have stopped and their words are in", () => {
+    const talking = play(greeted, [
+      svc("input_audio_buffer.committed", { item_id: "i1" }),
+      svc("input_audio_buffer.speech_started", { item_id: "i2" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i1", transcript: "Tell me about the payments thread." }),
+    ]);
+    expect(creates(talking)).toHaveLength(0);
+    // What they added was only a sound: the request is the first piece, and it is answered now.
+    const stopped = play(talking.state, [
+      svc("input_audio_buffer.committed", { item_id: "i2" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i2", transcript: "Um." }),
+    ]);
+    expect(sent(stopped, "conversation.item.delete")).toEqual([{ type: "conversation.item.delete", item_id: "i2" }]);
+    expect(creates(stopped)).toHaveLength(1);
+  });
+
+  it("N-1: a sound written down before its commit arrived is still not answered", () => {
+    const out = play(greeted, [
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i1", transcript: "Hm." }),
+      svc("input_audio_buffer.committed", { item_id: "i1" }),
+    ]);
+    expect(creates(out)).toHaveLength(0);
+    expect(logged(out, "ignored")).toHaveLength(1);
+  });
+
+  it("a commit reported twice puts its piece into the request once", () => {
+    const out = play(greeted, [svc("input_audio_buffer.committed", { item_id: "i1" }), svc("input_audio_buffer.committed", { item_id: "i1" })]);
+    expect(out.state.openRequest).toEqual({ id: 1, itemIds: ["i1"] });
+  });
+
+  it("a stretch of speech that began and was never committed holds nothing back once a later one was committed", () => {
+    const out = play(greeted, [svc("input_audio_buffer.speech_started", { item_id: "i1" }), ...said("i2", "What is going on?")]);
+    expect(creates(out)).toHaveLength(1);
+    expect(out.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
+  });
+
+  it("N-3: words that could not be written down still get a reply, and the log says so", () => {
+    const out = play(greeted, [
+      svc("input_audio_buffer.committed", { item_id: "i1" }),
+      svc("conversation.item.input_audio_transcription.failed", { item_id: "i1" }),
+    ]);
+    expect(creates(out)).toHaveLength(1);
+    expect(sent(out, "conversation.item.delete")).toHaveLength(0);
+    expect(logged(out, "heard")).toEqual([{ type: "log", kind: "heard", title: "Heard words that could not be written down", text: null }]);
+  });
+
+  it("D-1: what was heard is logged with its words, and what was ignored with what the service wrote", () => {
+    const out = play(greeted, [...said("i1", "What is going on?"), ...said("i2", "Hm.")]);
+    expect(logged(out, "heard")).toEqual([{ type: "log", kind: "heard", title: "Heard", text: "What is going on?" }]);
+    expect(logged(out, "ignored")).toEqual([{ type: "log", kind: "ignored", title: "Ignored", text: "Hm." }]);
+    const silence = play(greeted, said("i3", ""));
+    expect(logged(silence, "ignored")).toEqual([{ type: "log", kind: "ignored", title: "Ignored", text: null }]);
+  });
+});
+
+describe("one reply at a time", () => {
+  it("a reply asked for while another is speaking waits, and goes when that one is done", () => {
+    // The first reply is speaking when the user's next request is ready.
+    const speaking = play(asked.state, [created(askedKey, "r1"), svc("output_audio_buffer.started", { response_id: "r1" })]);
+    const second = play(speaking.state, [
+      svc("input_audio_buffer.committed", { item_id: "i2" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i2", transcript: "And the tests?" }),
+    ]);
+    expect(creates(second)).toHaveLength(0);
+    expect(second.state.waitingReplies).toEqual([{ key: expect.any(String), purpose: "request", requestId: 2 }]);
+
+    // Reported done, its sound still playing: the next one still waits.
+    const reported = play(second.state, [done("r1")]);
+    expect(creates(reported)).toHaveLength(0);
+    const over = play(reported.state, [svc("output_audio_buffer.stopped", { response_id: "r1" })]);
+    expect(creates(over)).toHaveLength(1);
+    expect(over.state.speech.byKey[keyOf(over)]).toMatchObject({ purpose: "request", requestId: 2 });
+    expect(over.state.waitingReplies).toEqual([]);
+  });
+
+  it("a waiting reply to the user does not start while the user is talking again", () => {
+    const waiting = play(asked.state, [...said("i2", "And the tests?"), svc("input_audio_buffer.speech_started", { item_id: "i3" })]);
+    expect(waiting.state.waitingReplies).toHaveLength(1);
+    // The first reply is over, with no sound: nothing is in the way but the user's own voice.
+    const over = play(waiting.state, [created(askedKey, "r1"), done("r1")]);
+    expect(over.state.speech.activeKey).toBeNull();
+    expect(creates(over)).toHaveLength(0);
+    const stopped = play(over.state, [svc("input_audio_buffer.committed", { item_id: "i3" })]);
+    expect(creates(stopped)).toHaveLength(1);
+    expect(stopped.state.speech.byKey[keyOf(stopped)]).toMatchObject({ requestId: 2 });
+  });
+
+  it("a refused response.create is asked for again and not lost", () => {
+    const refusal = svc("error", { error: { type: "invalid_request_error", code: "conversation_already_has_active_response", event_id: askedKey, message: "Conversation already has an active response." } });
+    const refused = play(asked.state, [refusal]);
+    // Nothing is asked at once: the service has a reply under way, and would refuse again.
+    expect(creates(refused)).toHaveLength(0);
+    expect(refused.effects).toEqual([]);
+    expect(refused.state.speech.activeKey).toBeNull();
+    expect(refused.state.speech.byKey).not.toHaveProperty(askedKey);
+    expect(refused.state.waitingReplies).toEqual([{ key: expect.any(String), purpose: "request", requestId: 1 }]);
+    const freshKey = refused.state.waitingReplies[0].key;
+    expect(freshKey).not.toBe(askedKey);
+
+    // The reply that was in the way is reported done: now it is asked for again, under the fresh key.
+    const again = play(refused.state, [done("resp_not_ours")]);
+    expect(keyOf(again)).toBe(freshKey);
+    expect(again.state.speech.activeKey).toBe(freshKey);
+
+    // A late report that the service created the refused one cannot join the reply asked for since.
+    const late = play(again.state, [created(askedKey, "resp_late")]);
+    expect(late.state.speech.byKey[freshKey].responseId).toBeNull();
+    expect(late.state.speech.byKey).not.toHaveProperty(askedKey);
+  });
+
+  it("while the service has a reply of its own under way, nothing else is asked for either", () => {
+    const refused = play(asked.state, [svc("error", { error: { code: "conversation_already_has_active_response", event_id: askedKey } })]);
+    const more = play(refused.state, [{ type: "tool.done", at: 20, callId: "c0", output: "{}", control: null }, ...said("i2", "And the tests?")]);
+    expect(creates(more)).toHaveLength(0);
+    const free = play(more.state, [done("resp_not_ours")]);
+    expect(free.state.speech.byKey[keyOf(free)]).toMatchObject({ requestId: 1 });
+    expect(free.state.waitingReplies).toEqual([{ key: expect.any(String), purpose: "request", requestId: 2 }]);
+  });
+
+  it("a refused reply goes back to the front, before the replies that were already waiting", () => {
+    const first = play(live, said("i1", "What is waiting on me?"));
+    const key = keyOf(first);
+    const facts = play(first.state, [{ type: "greeting.facts", at: 12, facts: "FACTS" }]);
+    const refused = play(facts.state, [svc("error", { error: { code: "conversation_already_has_active_response", event_id: key } })]);
+    expect(refused.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["request", "greeting"]);
+
+    const again = play(refused.state, [done("resp_not_ours")]);
+    expect(again.state.speech.byKey[keyOf(again)].purpose).toBe("request");
+    expect(again.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["greeting"]);
+  });
+
+  it("a refusal that names another event, or comes when no reply awaits its start, releases nothing and is logged", () => {
+    const other = play(asked.state, [svc("error", { error: { code: "conversation_already_has_active_response", event_id: "vp_other", message: "Busy." } })]);
+    expect(other.state.speech.activeKey).toBe(askedKey);
+    expect(logged(other, "error")).toHaveLength(1);
+
+    const made = play(asked.state, [created(askedKey, "r1")]).state;
+    const late = play(made, [svc("error", { error: { code: "conversation_already_has_active_response", message: "Busy." } })]);
+    expect(late.state.speech.activeKey).toBe(askedKey);
+    expect(late.state.waitingReplies).toEqual([]);
+    expect(logged(late, "error")).toHaveLength(1);
+  });
+
+  it("any other error from the service is logged with its code and message, and changes nothing else", () => {
+    const out = play(asked.state, [svc("error", { error: { code: "item_not_found", message: "No such item." } })]);
+    expect(out.effects).toEqual([{ type: "log", kind: "error", title: "The voice service reported an error", text: "item_not_found: No such item." }]);
+    expect(out.state).toBe(asked.state);
+    expect(step(asked.state, svc("error")).effects).toEqual([{ type: "log", kind: "error", title: "The voice service reported an error", text: null }]);
+  });
+
+  it("a reply the service never starts is dropped after twenty seconds, logged once and not asked for again", () => {
+    expect(REPLY_START_TIMEOUT_MS).toBe(20_000);
+    const waiting = play(greeted, said("i1", "What is going on?", 1_000));
+    const deadline = 1_000 + REPLY_START_TIMEOUT_MS;
+    expect(nextWake(waiting.state)).toBe(deadline);
+
+    const early = step(waiting.state, { type: "tick", at: deadline - 1 });
+    expect(early.state).toBe(waiting.state);
+    expect(early.effects).toEqual([]);
+
+    const dropped = play(waiting.state, [{ type: "tick", at: deadline }]);
+    expect(dropped.state.phase.kind).toBe("live");
+    expect(dropped.state.speech.activeKey).toBeNull();
+    expect(dropped.state.waitingReplies).toEqual([]);
+    expect(creates(dropped)).toHaveLength(0);
+    expect(logged(dropped, "error")).toEqual([{ type: "log", kind: "error", title: "A reply did not start", text: expect.stringContaining("20 seconds") }]);
+    expect(nextWake(dropped.state)).toBe(ALIVE_TIMEOUT_MS);
+
+    // The next request is answered as if the dropped reply had never been.
+    expect(creates(play(dropped.state, said("i2", "Are you there?", deadline + 5)))).toHaveLength(1);
+  });
+
+  it("a reply the service did start has no twenty-second deadline", () => {
+    const made = play(greeted, [...said("i1", "What is going on?", 1_000), created(askedKey, "r1", 1_500)]);
+    expect(nextWake(made.state)).toBe(ALIVE_TIMEOUT_MS);
+    const later = play(made.state, [{ type: "alive", at: 30_000 }, { type: "tick", at: 30_001 }]);
+    expect(later.state.speech.activeKey).toBe(askedKey);
+    expect(later.effects).toEqual([]);
+  });
+
+  it("a reply whose sound never ends is released five minutes after it was done, and logged once", () => {
+    expect(AUDIO_END_TIMEOUT_MS).toBe(5 * 60_000);
+    const stuck = play(asked.state, [
+      created(askedKey, "r1", 1_000),
+      svc("output_audio_buffer.started", { response_id: "r1" }, 1_500),
+      done("r1", "completed", 2_000),
+      // The window shows it is there, so the session's own deadline is later than the reply's.
+      { type: "alive", at: 2_000 + AUDIO_END_TIMEOUT_MS - 10 },
+    ]);
+    const deadline = 2_000 + AUDIO_END_TIMEOUT_MS;
+    expect(nextWake(stuck.state)).toBe(deadline);
+    expect(step(stuck.state, { type: "tick", at: deadline - 1 }).state).toBe(stuck.state);
+
+    const released = play(stuck.state, [{ type: "tick", at: deadline }]);
+    expect(released.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
+    expect(released.state.speech.activeKey).toBeNull();
+    expect(heardToItsEnd(released.state.speech.byKey[askedKey])).toBe(false);
+    expect(logged(released, "error")).toEqual([{ type: "log", kind: "error", title: "A reply's sound did not end", text: expect.stringContaining("5 minutes") }]);
+    expect(nextWake(released.state)).toBe(2_000 + AUDIO_END_TIMEOUT_MS - 10 + ALIVE_TIMEOUT_MS);
+  });
+
+  it("a reply that waited behind a released one is asked for at that tick", () => {
+    const stuck = play(asked.state, [
+      created(askedKey, "r1", 1_000),
+      svc("output_audio_buffer.started", { response_id: "r1" }, 1_500),
+      done("r1", "completed", 2_000),
+      ...said("i2", "And the tests?", 3_000),
+      { type: "alive", at: 2_000 + AUDIO_END_TIMEOUT_MS - 10 },
+    ]);
+    expect(creates(stuck)).toHaveLength(0);
+    const released = play(stuck.state, [{ type: "tick", at: 2_000 + AUDIO_END_TIMEOUT_MS }]);
+    expect(creates(released)).toHaveLength(1);
+    expect(nextWake(released.state)).toBe(2_000 + AUDIO_END_TIMEOUT_MS + REPLY_START_TIMEOUT_MS);
+  });
+
+  it("a reply that failed is logged with the service's reason", () => {
+    const out = play(asked.state, [
+      created(askedKey, "r1"),
+      svc("response.done", { response: { id: "r1", status: "failed", status_details: { type: "failed", error: { code: "rate_limit_exceeded", message: "Too many requests." } } } }),
+    ]);
+    expect(logged(out, "error")).toEqual([{ type: "log", kind: "error", title: "A reply failed", text: "Too many requests." }]);
+    expect(out.state.speech.activeKey).toBeNull();
+  });
+});
+
+describe("tools", () => {
+  const call = svc("response.function_call_arguments.done", { response_id: "r1", call_id: "c1", name: "briefing", arguments: "{}" });
+  /** The reply to the user called a tool and was reported done: the tool is running. */
+  const called = play(asked.state, [created(askedKey, "r1"), call, done("r1")]);
+
+  it("a tool call runs once, its output goes back, and one follow-up reply is asked for", () => {
+    expect(ran(called)).toEqual([{ type: "tool.run", callId: "c1", name: "briefing", args: "{}", requestId: 1 }]);
+    expect(logged(called, "lookup")).toEqual([{ type: "log", kind: "lookup", title: "Looked up", text: "briefing" }]);
+    // Nothing is said while the tool runs.
+    expect(creates(called)).toHaveLength(0);
+    expect(ran(play(called.state, [call]))).toEqual([]);
+
+    const answered = play(called.state, [{ type: "tool.done", at: 20, callId: "c1", output: '{"information":"x"}', control: null }]);
+    expect(answered.effects.map((effect) => (effect.type === "service.send" ? effect.event.type : effect.type))).toEqual(["conversation.item.create", "response.create"]);
+    expect(sent(answered, "conversation.item.create")).toEqual([
+      { type: "conversation.item.create", item: { type: "function_call_output", call_id: "c1", output: '{"information":"x"}' } },
+    ]);
+    // The follow-up keeps the tools: finding a thread and then reading it are two calls.
+    const followUp = creates(answered)[0];
+    expect(followUp.response).toEqual({ metadata: { vp: followUp.event_id } });
+    expect(answered.state.speech.byKey[followUp.event_id]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+    expect(answered.state.toolCalls).toEqual({});
+
+    // The same answer arriving twice gives nothing back a second time.
+    const twice = step(answered.state, { type: "tool.done", at: 21, callId: "c1", output: '{"information":"x"}', control: null });
+    expect(twice.state).toBe(answered.state);
+    expect(twice.effects).toEqual([]);
+  });
+
+  it("a tool called from the follow-up belongs to the same request", () => {
+    const answered = play(called.state, [{ type: "tool.done", at: 20, callId: "c1", output: "{}", control: null }]);
+    const again = play(answered.state, [
+      created(keyOf(answered), "r2"),
+      svc("response.function_call_arguments.done", { response_id: "r2", call_id: "c2", name: "read_reply", arguments: '{"thread":"T1"}' }),
+    ]);
+    expect(ran(again)).toEqual([{ type: "tool.run", callId: "c2", name: "read_reply", args: '{"thread":"T1"}', requestId: 1 }]);
+  });
+
+  it("two tools called in one reply both run, and one follow-up is asked for once both have answered", () => {
+    const both = play(asked.state, [
+      created(askedKey, "r1"),
+      call,
+      svc("response.function_call_arguments.done", { response_id: "r1", call_id: "c2", name: "waiting", arguments: "{}" }),
+      done("r1"),
+    ]);
+    expect(ran(both).map((effect) => effect.callId)).toEqual(["c1", "c2"]);
+    const first = play(both.state, [{ type: "tool.done", at: 20, callId: "c2", output: "{}", control: null }]);
+    expect(sent(first, "conversation.item.create")).toHaveLength(1);
+    expect(creates(first)).toHaveLength(0);
+    const second = play(first.state, [{ type: "tool.done", at: 21, callId: "c1", output: "{}", control: null }]);
+    expect(sent(second, "conversation.item.create")).toHaveLength(1);
+    expect(creates(second)).toHaveLength(1);
+  });
+
+  it("a tool called by a reply nobody asked for is not run, and the log says so", () => {
+    const out = play(greeting.state, [
+      created(keyOf(greeting), "r0"),
+      svc("response.function_call_arguments.done", { response_id: "r0", call_id: "c9", name: "briefing", arguments: "{}" }),
+    ]);
+    expect(ran(out)).toEqual([]);
+    expect(out.state.toolCalls).toEqual({});
+    expect(logged(out, "error")).toEqual([{ type: "log", kind: "error", title: "A tool was called outside a request and was not run", text: "briefing" }]);
+  });
+
+  it("SE-5: goodbye ends the session as ended by voice after the last words played", () => {
+    const bye = play(asked.state, [
+      created(askedKey, "r1"),
+      svc("response.function_call_arguments.done", { response_id: "r1", call_id: "c1", name: "end_session", arguments: "{}" }),
+      done("r1"),
+      { type: "tool.done", at: 20, callId: "c1", output: '{"result":"The session ends after your next words."}', control: "end" },
+    ]);
+    // The answer goes back and the voice is asked for its last words: the session is still live.
+    expect(sent(bye, "conversation.item.create")).toHaveLength(1);
+    const last = keyOf(bye);
+    expect(bye.state.phase.kind).toBe("live");
+
+    const [made, sounding, words, reported, played] = spoken(last, "r2", "Goodbye.");
+    const speaking = play(bye.state, [made, sounding, words, reported]);
+    expect(speaking.state.phase).toEqual({ kind: "live", muted: false, activity: "speaking" });
+    expect(speaking.effects.some((effect) => effect.type === "call.hangup")).toBe(false);
+
+    const ended = play(speaking.state, [played]);
+    expect(ended.state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
+    expect(ended.effects).toEqual([
+      { type: "call.hangup" },
+      { type: "log", kind: "session", title: "Voice ended", text: "ended by voice" },
+      { type: "window.signal", signal: { kind: "view", view: { sessionId: "s1", holderId: "w1", phase: { kind: "ended", reason: "ended by voice" }, startedAt: 0 } } },
+    ]);
+  });
+
+  it("SE-5: a goodbye that has to wait its turn is still said before the session ends", () => {
+    // The tool answers while the reply that called it is still speaking.
+    const speaking = play(asked.state, [
+      created(askedKey, "r1"),
+      svc("output_audio_buffer.started", { response_id: "r1" }),
+      svc("response.function_call_arguments.done", { response_id: "r1", call_id: "c1", name: "end_session", arguments: "{}" }),
+      { type: "tool.done", at: 20, callId: "c1", output: "{}", control: "end" },
+      done("r1"),
+    ]);
+    expect(creates(speaking)).toHaveLength(0);
+    expect(speaking.state.phase.kind).toBe("live");
+    const turn = play(speaking.state, [svc("output_audio_buffer.stopped", { response_id: "r1" })]);
+    expect(turn.state.phase.kind).toBe("live");
+    const ended = play(turn.state, spoken(keyOf(turn), "r2", "Goodbye."));
+    expect(ended.state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
+    expect(logged(ended, "said").map((entry) => entry.text)).toEqual(["Goodbye."]);
+  });
+
+  it("SE-5: a goodbye the service refused is asked for again, and the session ends only after it", () => {
+    const bye = play(called.state, [{ type: "tool.done", at: 20, callId: "c1", output: "{}", control: "end" }]);
+    const refused = play(bye.state, [svc("error", { error: { code: "conversation_already_has_active_response", event_id: keyOf(bye) } })]);
+    expect(refused.state.phase.kind).toBe("live");
+    const again = play(refused.state, [done("resp_not_ours")]);
+    expect(again.state.phase.kind).toBe("live");
+    expect(play(again.state, spoken(keyOf(again), "r2", "Goodbye.")).state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
+  });
+
+  it("SE-5: a goodbye the user talks over, or that the service never starts, still ends the session", () => {
+    const bye = play(called.state, [{ type: "tool.done", at: 20, callId: "c1", output: "{}", control: "end" }]);
+    const last = keyOf(bye);
+    const cut = play(bye.state, [
+      created(last, "r2"),
+      svc("output_audio_buffer.started", { response_id: "r2" }),
+      svc("input_audio_buffer.speech_started", { item_id: "i2" }),
+      svc("output_audio_buffer.cleared", { response_id: "r2" }),
+    ]);
+    expect(cut.state.phase.kind).toBe("live");
+    expect(play(cut.state, [done("r2", "cancelled")]).state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
+
+    const never = play(bye.state, [{ type: "tick", at: 20 + REPLY_START_TIMEOUT_MS }]);
+    expect(never.state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
+    expect(never.effects.filter((effect) => effect.type === "call.hangup")).toHaveLength(1);
+  });
+
+  it("M-1: mute by voice mutes, tells the window, and the session stays live", () => {
+    const muted = play(called.state, [{ type: "tool.done", at: 20, callId: "c1", output: '{"result":"The microphone is muted now."}', control: "mute" }]);
+    expect(muted.state.phase).toEqual({ kind: "live", muted: true, activity: "listening" });
+    expect(muted.state.connected).toBe(true);
+    expect(muted.effects.filter((effect) => effect.type === "window.signal" && effect.signal.kind === "mute")).toEqual([
+      { type: "window.signal", signal: { kind: "mute", sessionId: "s1", muted: true } },
+    ]);
+    expect(phases(muted)).toEqual([{ kind: "live", muted: true, activity: "listening" }]);
+    expect(muted.effects.some((effect) => effect.type === "call.hangup")).toBe(false);
+    // The voice still says that it muted, and the card says Muted while it does (SE-6).
+    const telling = play(muted.state, [created(keyOf(muted), "r2"), svc("output_audio_buffer.started", { response_id: "r2" })]);
+    expect(telling.state.phase).toEqual({ kind: "live", muted: true, activity: "speaking" });
+    const views = telling.effects.flatMap((effect) => (effect.type === "window.signal" && effect.signal.kind === "view" ? [effect.signal.view] : []));
+    expect(views.map(cardTitle)).toEqual(["Voice Pilot · Muted"]);
+  });
+
+  it("M-1: mute by voice in a session already muted tells the window nothing new", () => {
+    const already = play(called.state, [{ type: "intent", at: 15, seq: 1, action: "mute" }]).state;
+    const muted = play(already, [{ type: "tool.done", at: 20, callId: "c1", output: "{}", control: "mute" }]);
+    expect(muted.effects.some((effect) => effect.type === "window.signal")).toBe(false);
+    expect(muted.state.phase).toMatchObject({ kind: "live", muted: true });
+  });
+
+  it("an answer for a tool that is not running changes nothing, and ends nothing", () => {
+    const out = step(greeted, { type: "tool.done", at: 20, callId: "c7", output: "{}", control: "end" });
+    expect(out.state).toBe(greeted);
+    expect(out.effects).toEqual([]);
+  });
+});
+
+describe("talking over the voice", () => {
+  it("N-2: a reply the user talks over is marked cut, and nothing is said again", () => {
+    const out = play(asked.state, [
+      created(askedKey, "r1"),
+      svc("output_audio_buffer.started", { response_id: "r1" }),
+      svc("input_audio_buffer.speech_started", { item_id: "i2" }),
+      svc("output_audio_buffer.cleared", { response_id: "r1" }),
+      svc("response.output_audio_transcript.done", { response_id: "r1", transcript: "Three threads are" }),
+      done("r1", "cancelled"),
+      svc("input_audio_buffer.committed", { item_id: "i2" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i2", transcript: "Hm." }),
+    ]);
+    const reply = out.state.speech.byKey[askedKey];
+    expect(reply.cut).toBe(true);
+    expect(heardToItsEnd(reply)).toBe(false);
+    expect(out.state.speech.activeKey).toBeNull();
+    expect(creates(out)).toHaveLength(0);
+    expect(phases(out).map((phase) => phase.kind === "live" && phase.activity)).toEqual(["speaking", "hearing-you", "listening"]);
+  });
+
+
+  it("N-2: a reply already reported done is cut too when the user talks over its sound, and the next reply may start", () => {
+    const out = play(asked.state, [
+      created(askedKey, "r1"),
+      svc("output_audio_buffer.started", { response_id: "r1" }),
+      done("r1"),
+      svc("input_audio_buffer.speech_started", { item_id: "i2" }),
+      svc("output_audio_buffer.cleared", { response_id: "r1" }),
+    ]);
+    const reply = out.state.speech.byKey[askedKey];
+    expect(reply.cut).toBe(true);
+    expect(heardToItsEnd(reply)).toBe(false);
+    expect(out.state.speech.activeKey).toBeNull();
+  });
+});
+
+describe("what the card says the session is doing", () => {
+  it("SE-6: the view says Listening only while connected, unmuted and silent", () => {
+    const out = play(connecting, [
+      // Before the call connected nothing is heard, and nothing says Listening.
+      svc("input_audio_buffer.speech_started", { item_id: "i0" }),
+      { type: "call.connected", at: 1 },
+      svc("input_audio_buffer.speech_started", { item_id: "i1" }),
+      svc("input_audio_buffer.committed", { item_id: "i1" }),
+      svc("conversation.item.input_audio_transcription.completed", { item_id: "i1", transcript: "What is going on?" }),
+    ]);
+    const whole = play(out.state, [...spoken(keyOf(out), "r1"), { type: "intent", at: 30, seq: 1, action: "mute" }]);
+    const shown = [...out.effects, ...whole.effects].flatMap((effect) => (effect.type === "window.signal" && effect.signal.kind === "view" ? [effect.signal.view] : []));
+    expect(shown.map(cardTitle)).toEqual([
+      "Voice Pilot · Listening",
+      "Voice Pilot · Hearing you",
+      "Voice Pilot · Listening",
+      "Voice Pilot · Speaking",
+      "Voice Pilot · Listening",
+      "Voice Pilot · Muted",
+    ]);
+  });
+
+  it("SE-6: the view is published when what the session is doing changes, and only then", () => {
+    const start = play(greeted, [svc("input_audio_buffer.speech_started", { item_id: "i1" })]);
+    expect(phases(start)).toEqual([{ kind: "live", muted: false, activity: "hearing-you" }]);
+    const commit = play(start.state, [svc("input_audio_buffer.committed", { item_id: "i1" })]);
+    expect(phases(commit)).toEqual([{ kind: "live", muted: false, activity: "listening" }]);
+    // Words arriving, a reply asked for, created, written down and reported done change nothing on the card.
+    const quiet = play(commit.state, [svc("conversation.item.input_audio_transcription.completed", { item_id: "i1", transcript: "What is going on?" })]);
+    expect(phases(quiet)).toEqual([]);
+    const [made, sounding, words, reported, played] = spoken(keyOf(quiet), "r1");
+    expect(phases(play(quiet.state, [made]))).toEqual([]);
+    const speaking = play(quiet.state, [made, sounding]);
+    expect(phases(speaking)).toEqual([{ kind: "live", muted: false, activity: "speaking" }]);
+    // Reported done with its sound still playing: still speaking.
+    const still = play(speaking.state, [words, reported]);
+    expect(phases(still)).toEqual([]);
+    expect(still.state.phase).toEqual({ kind: "live", muted: false, activity: "speaking" });
+    expect(phases(play(still.state, [played]))).toEqual([{ kind: "live", muted: false, activity: "listening" }]);
+  });
+
+  it("SE-6: a reply whose sound was cleared, or has ended, is not Speaking, even before the service reports it done", () => {
+    const speaking = play(asked.state, [created(askedKey, "r1"), svc("output_audio_buffer.started", { response_id: "r1" })]);
+    const cleared = play(speaking.state, [svc("output_audio_buffer.cleared", { response_id: "r1" })]);
+    expect(cleared.state.speech.activeKey).toBe(askedKey);
+    expect(cleared.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
+    const ended = play(speaking.state, [svc("output_audio_buffer.stopped", { response_id: "r1" })]);
+    expect(ended.state.speech.activeKey).toBe(askedKey);
+    expect(ended.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
+  });
+
+  it("SE-6: the user's voice wins over the reply still playing under it", () => {
+    const speaking = play(asked.state, [created(askedKey, "r1"), svc("output_audio_buffer.started", { response_id: "r1" })]);
+    const both = play(speaking.state, [svc("input_audio_buffer.speech_started", { item_id: "i2" })]);
+    expect(both.state.phase).toEqual({ kind: "live", muted: false, activity: "hearing-you" });
+  });
+});
+
+describe("the log", () => {
+  it("D-1: what the voice said is logged with the reply's written words, and kept with the reply", () => {
+    const out = play(asked.state, spoken(askedKey, "r1", "Three threads are working."));
+    expect(logged(out, "said")).toEqual([{ type: "log", kind: "said", title: "Said", text: "Three threads are working." }]);
+    expect(out.state.speech.byKey[askedKey].said).toBe("Three threads are working.");
+    expect(heardToItsEnd(out.state.speech.byKey[askedKey])).toBe(true);
+  });
+
+  it("D-1: words the service does not put to a reply are logged all the same", () => {
+    const out = play(greeted, [svc("response.output_audio_transcript.done", { transcript: "Pausing." })]);
+    expect(logged(out, "said")).toEqual([{ type: "log", kind: "said", title: "Said", text: "Pausing." }]);
+    expect(out.state).toBe(greeted);
+  });
+
+  it("a reply that said nothing is not logged as said", () => {
+    const out = play(asked.state, [created(askedKey, "r1"), svc("response.output_audio_transcript.done", { response_id: "r1", transcript: "" }), done("r1")]);
+    expect(logged(out, "said")).toEqual([]);
+  });
+});
+
+describe("what the service sends that the core cannot use", () => {
+  it("before the call connected nothing is heard, and nothing is said", () => {
+    const out = play(connecting, said("i1", "What is going on?"));
+    expect(out.state).toBe(connecting);
+    expect(out.effects).toEqual([]);
+  });
+
+  it("an event the core does not read leaves the session as it is", () => {
+    for (const type of ["session.updated", "response.output_audio.delta", "input_audio_buffer.speech_stopped", "conversation.item.added"]) {
+      const out = step(asked.state, svc(type, { response_id: "r1", item_id: "i1" }));
+      expect(out.state, type).toBe(asked.state);
+      expect(out.effects, type).toEqual([]);
+    }
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ["input_audio_buffer.speech_started", {}, "item_id"],
+    ["input_audio_buffer.committed", { item_id: 7 }, "item_id"],
+    ["conversation.item.input_audio_transcription.completed", { transcript: "Hello." }, "item_id"],
+    ["conversation.item.input_audio_transcription.completed", { item_id: "i1" }, "transcript"],
+    ["conversation.item.input_audio_transcription.failed", {}, "item_id"],
+    ["response.created", { response: { metadata: { vp: "vp_1" } } }, "response.id"],
+    ["response.done", {}, "response.id"],
+    ["response.output_audio_transcript.done", { response_id: "r1" }, "transcript"],
+    ["response.function_call_arguments.done", { name: "briefing" }, "call_id"],
+    ["response.function_call_arguments.done", { call_id: "c1" }, "name"],
+  ])("%s without what it must carry is logged as an error and changes nothing", (type, fields, missing) => {
+    const out = step(asked.state, svc(type, fields));
+    expect(out.state).toBe(asked.state);
+    expect(out.effects).toEqual([{ type: "log", kind: "error", title: "The voice service sent an event that could not be read", text: `${type} without ${missing}` }]);
+  });
+
+  it("a reply the service made that this session did not ask for joins nothing", () => {
+    const out = step(greeted, svc("response.created", { response: { id: "r9" } }));
+    expect(out.state).toBe(greeted);
+    expect(out.effects).toEqual([]);
+  });
+});
+
+describe("the core's own rules", () => {
+  it("a waiting reply that is to say a script fails loudly: this part of the core has none to give it", () => {
+    const odd: State = { ...greeted, waitingReplies: [{ key: "vp_90", purpose: "script", requestId: null }] };
+    expect(() => step(odd, done("resp_any"))).toThrow('The reply "vp_90" is to say a script');
+  });
+
+  it("a greeting asked for before its facts arrived fails loudly", () => {
+    const odd: State = { ...live, waitingReplies: [{ key: "vp_90", purpose: "greeting", requestId: null }] };
+    expect(() => step(odd, done("resp_any"))).toThrow('The greeting "vp_90" has no instructions');
+  });
+
+  it("never changes the state it was given", () => {
+    const before = structuredClone(live);
+    const out = play(live, [
+      { type: "greeting.facts", at: 2, facts: "FACTS" },
+      ...said("i1", "What is going on?"),
+      svc("error", { error: { code: "conversation_already_has_active_response" } }),
+      done("resp_not_ours"),
+      { type: "tool.done", at: 20, callId: "c1", output: "{}", control: "mute" },
+      { type: "tick", at: 40_000 },
+    ]);
+    expect(out.state).not.toBe(live);
+    expect(live).toEqual(before);
+  });
+});
