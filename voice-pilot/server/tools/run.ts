@@ -44,9 +44,10 @@ export interface ToolAbout {
 
 /**
  * What the session is to do once a tool's answer is given. The tool itself has changed nothing: a proposal is
- * only stored and read back, and it is the user's yes that carries it out.
+ * only stored and read back, and it is the user's yes that carries it out. `ask`: the tool told the voice to
+ * ask the user something first (which thread they mean, T-3), so this request proposes nothing any more.
  */
-export type ToolControl = "end" | "mute" | { propose: Proposal } | { show: string } | null;
+export type ToolControl = "end" | "mute" | { propose: Proposal } | { show: string } | { ask: true } | null;
 
 export interface ToolResult {
   /** What the voice model is given: JSON. */

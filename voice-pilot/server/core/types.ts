@@ -124,8 +124,11 @@ export type Event =
   | { type: "dispose"; at: number }
   | { type: "greeting.facts"; at: number; facts: string | null }
   | { type: "tool.done"; at: number; callId: string; output: string; control: ToolControl }
-  /** bb answered for the action the user said yes to: `sentence` is what the voice says of it (P-7). */
-  | { type: "action.done"; at: number; proposalId: number; ok: boolean; sentence: string }
+  /**
+   * What became of the action the user said yes to: `sentence` is what the voice says of it (P-7). `ok` is
+   * null when bb did not answer in time, so that nobody knows whether it was done.
+   */
+  | { type: "action.done"; at: number; proposalId: number; ok: boolean | null; sentence: string }
   | { type: "tick"; at: number };
 
 /** What one step gives back: the session as it now is, and what its shell must do about it. */
