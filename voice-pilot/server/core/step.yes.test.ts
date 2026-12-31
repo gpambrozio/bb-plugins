@@ -88,7 +88,7 @@ const waitingSend = readBack(storedSend.state, creates(storedSend)[1].response.m
 describe("a proposal is stored, then read back", () => {
   it("CF-2: the tool's answer goes into the conversation as given, the proposal is stored, and the read-back is asked for as a script, in place of the follow-up", () => {
     expect(outputs(stored)).toEqual({ c1: OUTPUT });
-    expect(stored.state.proposal).toEqual({ id: 1, proposal: STOP, requestId: 1, key: STOP_KEY, heardAt: null, again: false });
+    expect(stored.state.proposal).toEqual({ id: 1, proposal: STOP, key: STOP_KEY, heardAt: null, again: false });
     expect(stored.state.proposed).toBe(1);
     expect(logs(stored, "lookup")).toEqual(["Looked up: propose", `Proposed: ${STOP.readBack}`]);
     // The reply to the request, and then the script: no reply tells what the tool answered.
@@ -228,7 +228,8 @@ describe("P-5, AC-ACT-1: a request that read what a thread said can no longer ac
   it("the next request reads nothing, and may propose", () => {
     const heardOut = play(followUp, [wordsOfReply("rq2", "It asks to archive the docs thread.", 2_210), done("rq2", 2_220), sound("started", "rq2", 2_230), sound("ended", "rq2", 4_000)]).state;
     const next = proposing(heardOut, STOP, 6_000, 3);
-    expect(next.state.proposal).toMatchObject({ requestId: 2 });
+    expect(next.state.proposal).not.toBeNull();
+    expect(next.state.proposed).toBe(2);
     expect(next.state.readContent).toBe(1);
   });
 });

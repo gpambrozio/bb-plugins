@@ -78,7 +78,7 @@ export interface State {
    * the read-back's sound ended, null until then; `again` once the voice has asked a second time after words
    * it could not take for a yes or a no. Null when nothing waits.
    */
-  proposal: { id: number; proposal: Proposal; requestId: number; key: string | null; heardAt: number | null; again: boolean } | null;
+  proposal: { id: number; proposal: Proposal; key: string | null; heardAt: number | null; again: boolean } | null;
   proposalSeq: number;
   /** The request whose reply read what a thread said: it may no longer propose or look for an action (P-5). */
   readContent: number | null;
