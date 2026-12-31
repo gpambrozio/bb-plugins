@@ -63,7 +63,9 @@ function refusal(state: State, proposal: Proposal, requestId: number, at: number
   // P-4, CF-6: a request's words are used once, and one action waits at a time.
   // A request older than the last one that proposed is one the session has long answered.
   if (state.proposal !== null || (state.proposed !== null && requestId <= state.proposed)) return ALREADY;
-  // P-1: the request must be the user's own written words.
+  // P-1: the request must be the user's own written words. This refuses only a request with no written words
+  // at all: one of which a piece was written and another could not be (N-3) may propose, on the words there
+  // are. The rule leans on the read-back, which says what was understood, and on the yes.
   if (wordsOf(state, requestId) === "") return NO_WORDS;
   // What the user said since is not lost: it joins the request, and the follow-up answers both (talk.ts).
   const since = state.openRequest?.itemIds.map((itemId) => state.utterances.byId[itemId]) ?? [];
@@ -177,6 +179,9 @@ function decided(state: State, waiting: Waiting, heardAt: number, at: number): O
   // own sound is written down as nothing or as a filler too, and the user would be asked again for it, or lose
   // the proposal, before they said a word. (Written in other letters it is the voice's own: talk.ts, ownSound.)
   const tail = (piece: Utterance): boolean => piece.startedAt !== null && piece.startedAt <= heardAt + ECHO_TAIL_MS && !piece.failed && piece.text !== null && isNoise(piece.text);
+  // "Began after the end" compares when the server heard of each. The service tells of speech some hundred
+  // milliseconds after it began (its own `audio_start_ms` is not used), so a yes begun that much before the
+  // real end can count as after it. The rule leans on YES_AFTER_MS, which is longer than that lag.
   const answered = (piece: Utterance): boolean => piece.startedAt !== null && piece.startedAt >= heardAt && !piece.own && !tail(piece) && (piece.failed || piece.text !== null);
   const first = pieces.findIndex((piece, n) => known[n] === null || answered(piece));
   if (first === -1) return at >= closes ? dropped(state, at, SILENT) : same(state);
