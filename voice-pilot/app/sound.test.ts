@@ -489,15 +489,15 @@ describe("one sound connection", () => {
     type Processor = { port: FakePort; process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean };
 
     /**
-     * The two processors of shared/worklets.ts, run as a browser's sound thread would at 24 kHz, each joined to
-     * the port of the node the window made for it: what one side posts, the other side hears.
+     * The two processors of shared/worklets.ts, run as a browser's sound thread would at the context's rate, each
+     * joined to the port of the node the window made for it: what one side posts, the other side hears.
      */
     function processors(): { capture: Processor; player: Processor } {
       const registered = new Map<string, new (options: unknown) => Processor>();
       class Base {
         readonly port = new FakePort();
       }
-      new Function("AudioWorkletProcessor", "registerProcessor", "sampleRate", WORKLETS)(Base, (name: string, made: new (options: unknown) => Processor) => registered.set(name, made), 24_000);
+      new Function("AudioWorkletProcessor", "registerProcessor", "sampleRate", WORKLETS)(Base, (name: string, made: new (options: unknown) => Processor) => registered.set(name, made), context().sampleRate);
       const run = (name: string): Processor => {
         const node = worklet(name);
         const Made = registered.get(name);
@@ -555,16 +555,69 @@ describe("one sound connection", () => {
       socket().says(down(2, new Array<number>(4800).fill(16384)));
       expect(Math.max(...block())).toBe(0);
     });
+
+    it.each([24_000, 48_000])("a reply held as it plays goes on from the same sample when resumed, and its whole length is reported at its end, in a context at %i Hz", async (rate) => {
+      FakeContext.refusesOptions = rate !== 24_000;
+      await up();
+      expect(context().sampleRate).toBe(rate);
+      const { player } = processors();
+      const said = (): Array<{ t: string; reply: number; ms: number; state: string }> => (socket().sent as string[]).map((text) => JSON.parse(text));
+      /** What the loudspeaker got in as many of the sound thread's blocks as last `ms` at this rate. */
+      const play = (ms: number): number[] => {
+        const heard: number[] = [];
+        for (let i = 0; i < Math.ceil(((ms / 1000) * rate) / 128); i += 1) {
+          const out = new Float32Array(128);
+          player.process([], [[out]]);
+          heard.push(...out);
+        }
+        return heard;
+      };
+
+      // 200 ms of reply 1 that rises all the way: a stretch played twice, or skipped, would show as a step.
+      const STEP = 6;
+      const rising = Array.from({ length: 4800 }, (_, index) => index * STEP);
+      for (let i = 0; i < 5; i += 1) socket().says(down(1, rising.slice(i * 960, (i + 1) * 960)));
+      socket().says(JSON.stringify({ t: "end", reply: 1 }));
+
+      const before = play(60);
+      socket().says(JSON.stringify({ t: "hold", reply: 1 }));
+      const held = said().at(-1);
+      expect(held).toMatchObject({ t: "played", reply: 1, state: "held" });
+      expect(held?.ms).toBeGreaterThan(50);
+      expect(held?.ms).toBeLessThan(70);
+      // Held: silent at once, and nothing more of it is played or reported.
+      expect(play(100).every((sample) => sample === 0)).toBe(true);
+      expect(said().at(-1)).toEqual(held);
+
+      socket().says(JSON.stringify({ t: "resume", reply: 1 }));
+      const after = play(200);
+      expect(said().at(-1)).toEqual({ t: "played", reply: 1, ms: 200, state: "ended" });
+      expect(said().filter((each) => each.state === "ended")).toHaveLength(1);
+
+      // What was heard, up to the reply's last sample: it never falls back and never jumps ahead.
+      const heard = [...before, ...after];
+      const top = Math.max(...heard);
+      expect(top * 0x8000).toBeGreaterThanOrEqual(4798 * STEP);
+      const sounded = heard.slice(0, heard.indexOf(top) + 1);
+      const steps = sounded.slice(1).map((sample, index) => (sample - (sounded[index] ?? 0)) * 0x8000);
+      expect(Math.min(...steps)).toBeGreaterThanOrEqual(0);
+      expect(Math.max(...steps)).toBeLessThanOrEqual(STEP);
+      // And it was played at the wire's speed: 200 ms of it, whatever the context's rate.
+      expect(sounded.length / rate).toBeCloseTo(0.2, 2);
+    });
   });
 
   describe("close", () => {
     it("lets go of the socket, the nodes and the context, and says nothing of them afterwards", async () => {
+      const source = vi.spyOn(FakeContext.prototype, "createMediaStreamSource");
       const { sound } = await up();
       const live = socket();
       sound.close();
       // 1000 is the window letting go itself: the server waits for its word of why before it calls the connection lost.
       expect(live.closedWith).toBe(1000);
       expect(context().state).toBe("closed");
+      // The microphone's own node too: one left joined keeps the microphone's sound running into nothing.
+      expect(source.mock.results.map((made) => (made.value as FakeNode).disconnected)).toEqual([true]);
       expect(FakeWorklet.made.every((node) => node.disconnected)).toBe(true);
       expect(context().gains.every((node) => node.disconnected)).toBe(true);
       // Whatever still arrives is nobody's news.
