@@ -4,7 +4,7 @@ import { play } from "../testing/play";
 import type { Proposal } from "../catalog/types";
 import { WORDS_TIMEOUT_MS } from "./deadlines";
 import { PACE_GAP_MS, PACE_MOST } from "./pace";
-import { YES_WINDOW_MS } from "./proposal";
+import { YES_AFTER_MS, YES_WINDOW_MS } from "./proposal";
 import { NOT_CAUGHT, NOT_CONFIRMED, NOT_RIGHT, NOTHING_DONE } from "./scripts";
 import { heardToItsEnd } from "./speech";
 import { nextWake, step } from "./step";
@@ -387,8 +387,9 @@ describe("AC-CF-1: given the read-back \"Stop Fix the login test in web?\", noth
     expect(scripts(over)).toEqual([]);
   });
 
-  it("when the yes begins in the same millisecond as the end, it counts; one millisecond earlier, it does not", () => {
-    expect(ran(play(waiting, said("a1", "Yes.", HEARD)))).toHaveLength(1);
+  it("when the yes begins half a second after the end, it counts; one that begins a millisecond before the end does not", () => {
+    expect(ran(play(waiting, said("a1", "Yes.", HEARD + YES_AFTER_MS)))).toHaveLength(1);
+    expect(YES_AFTER_MS).toBe(500);
     const early = play(readBack(stored.state, STOP_KEY, "rb1", STOP.readBack, 2_200, HEARD + 1).state, [committed("a1", HEARD + 10), wrote("a1", "Yes.", HEARD + 20)]);
     expect(ran(play(stored.state, [created(STOP_KEY, "rb1", 2_200), sound("started", "rb1", 2_250), wordsOfReply("rb1", STOP.readBack, 2_260), done("rb1", 2_270), began("a1", HEARD - 1), sound("ended", "rb1", HEARD), committed("a1", HEARD + 10), wrote("a1", "Yes.", HEARD + 20)]))).toEqual([]);
     // Words whose beginning the service never told cannot be shown to have begun after the end.
@@ -405,7 +406,7 @@ describe("AC-CF-2: given the voice said \"The message is: Add tests. Send it to 
     expect(ran(yes)[0].proposal.text).toBe("Add tests.");
     expect(yes.state.proposal).toBeNull();
     expect(yes.state.actions).toEqual([7_020]);
-    expect(logs(yes)).toEqual(["Heard: Yes.", "Yes: Yes."]);
+    expect(logs(yes)).toEqual(["Heard: Yes.", "Yes: Yes., 2000 ms after the read-back"]);
     // F-3: the yes is not answered, and nothing is said until bb has answered.
     expect(creates(yes)).toEqual([]);
     expect(yes.state.openRequest).toBeNull();
@@ -571,8 +572,64 @@ describe("the end of a read-back played back as speech is not a yes", () => {
     expect(ran(play(ended.state, said("a1", "Yes.", 7_000)))).toHaveLength(1);
   });
 
-  it("a real yes within that second is a yes: it is no run of the read-back's words", () => {
-    expect(ran(play(waitingSend, said("a1", "Yes.", HEARD + 200)))).toHaveLength(1);
+  it("a real yes later in that second is a yes: it is no run of the read-back's words", () => {
+    expect(ran(play(waitingSend, said("a1", "Yes.", HEARD + YES_AFTER_MS)))).toHaveLength(1);
+  });
+
+  it("the log says how long after the read-back's end the voice's own sound began", () => {
+    expect(logs(play(waitingSend, said("e1", "web", HEARD + 300)))).toEqual(["Paused for the voice's own sound: web, 300 ms after the read-back"]);
+  });
+});
+
+// The end of the voice's own sound can be written down as a short word for yes, and begins about when the
+// server hears of that end. Its spelling does not give it away, so its time does.
+describe("a plain yes that begins less than half a second after the read-back's end is not taken", () => {
+  const AGAIN = `${NOT_CAUGHT} ${SEND.readBack}`;
+
+  it.each([0, 50, YES_AFTER_MS - 1])("begun %i ms after the end: nothing is sent, it is asked for again like an unclear answer, and it is no request", (after) => {
+    const out = play(waitingSend, said("a1", "Yep.", HEARD + after));
+    expect(ran(out)).toEqual([]);
+    expect(scripts(out)).toEqual([AGAIN]);
+    expect(out.state.proposal).toMatchObject({ again: true, heardAt: null });
+    expect(logs(out, "heard")).toEqual(["Heard: Yep.", `A yes too soon to count: Yep., ${after} ms after the read-back`]);
+    expect(sent(out, "conversation.item.delete")).toEqual([{ type: "conversation.item.delete", item_id: "a1" }]);
+    expect(out.state.openRequest).toBeNull();
+    expect(out.state.waitingReplies).toEqual([]);
+  });
+
+  it("after it was read back again a yes in good time sends it, once, and the log says when it began", () => {
+    const first = play(waitingSend, said("a1", "Okay.", HEARD + 100));
+    const again = readBack(first.state, keyOf(first), "rb2", AGAIN, 5_200, 9_000);
+    const yes = play(again.state, said("a2", "Yes.", 9_730));
+    expect(ran(yes)).toEqual([{ type: "action.run", proposalId: 1, proposal: SEND }]);
+    expect(logs(yes, "heard")).toEqual(["Heard: Yes.", "Yes: Yes., 730 ms after the read-back"]);
+  });
+
+  it("a second yes that soon drops it: nothing is sent, and the voice says so", () => {
+    const first = play(waitingSend, said("a1", "Okay.", HEARD + 100));
+    const again = readBack(first.state, keyOf(first), "rb2", AGAIN, 5_200, 9_000);
+    const second = play(again.state, said("a2", "Yeah.", 9_050));
+    expect(ran(second)).toEqual([]);
+    expect(second.state.proposal).toBeNull();
+    expect(scripts(second)).toEqual([NOTHING_DONE]);
+    expect(logs(second, "session")).toEqual(["Not confirmed: The answer was a yes too soon after the read-back, and the second that could not be taken."]);
+  });
+
+  it("said in two stretches, the first too soon: both are the answer, neither is a request, and the second asking is not talked over", () => {
+    const out = play(waitingSend, [began("a1", HEARD + 100), committed("a1", HEARD + 300), began("a2", HEARD + 700), wrote("a1", "Yes.", HEARD + 800), committed("a2", HEARD + 900), wrote("a2", "Send it.", HEARD + 1_000)]);
+    expect(ran(out)).toEqual([]);
+    expect(scripts(out)).toEqual([AGAIN]);
+    expect(out.state.proposal).toMatchObject({ again: true });
+    expect(out.state.openRequest).toBeNull();
+    expect(sent(out, "conversation.item.delete").map((event) => event.item_id)).toEqual(["a1", "a2"]);
+    const again = readBack(out.state, keyOf(out), "rb2", AGAIN, 6_100, 9_000);
+    expect(ran(play(again.state, said("a3", "Yes.", 10_000)))).toHaveLength(1);
+  });
+
+  it("anything else that soon is the user's as before: a no drops it", () => {
+    const out = play(waitingSend, said("a1", "No.", HEARD + 100));
+    expect(out.state.proposal).toBeNull();
+    expect(logs(out, "session")).toEqual(["Not confirmed: The answer was not a plain yes."]);
   });
 });
 
@@ -624,7 +681,7 @@ describe("a yes is complete", () => {
     const first = play(waiting, [began("a1", 7_000), committed("a1", 7_300), began("a2", 7_400), wrote("a1", "Yes.", 7_500)]);
     const twice = play(first.state, [committed("a2", 7_800), wrote("a2", "Yes.", 7_900)]);
     expect(ran(twice)).toEqual([{ type: "action.run", proposalId: 1, proposal: STOP }]);
-    expect(logs(twice, "heard")).toEqual(["Heard: Yes.", "Yes: Yes. Yes."]);
+    expect(logs(twice, "heard")).toEqual(["Heard: Yes.", "Yes: Yes. Yes., 2000 ms after the read-back"]);
     expect(twice.state.openRequest).toBeNull();
     expect(creates(twice)).toEqual([]);
     expect(ran(play(first.state, [committed("a2", 7_800), wrote("a2", "stop it", 7_900)]))).toHaveLength(1);

@@ -316,6 +316,11 @@ export function apart(state: State, itemId: string): State {
   return { ...state, openRequest: null, waitingReplies: state.waitingReplies.filter((reply) => reply.purpose !== "request" || reply.requestId !== open.id) };
 }
 
+/** For the log: how long after the read-back's end, as the server heard of it, a stretch of speech began. */
+export function afterReadBack(began: number, heardAt: number): string {
+  return `, ${began - heardAt} ms after the read-back`;
+}
+
 function onWords(before: State, itemId: string, words: string): Out {
   const own = !isNoise(words) && ownSound(before, itemId, words);
   const state: State = { ...before, utterances: transcribed(before.utterances, itemId, words, own) };
@@ -324,7 +329,12 @@ function onWords(before: State, itemId: string, words: string): Out {
   // D-1: a sound that held the voice is logged as that, when the window was told to hold: the service had named the reply.
   const told = state.held !== null && state.speech.byKey[state.held.key]?.responseId != null;
   const paused = told && heldSpeech(state).some((piece) => piece.itemId === itemId);
-  const ignored = log("ignored", own ? OWN : paused ? PAUSED : "Ignored", words.trim() === "" ? null : words);
+  // The voice's own sound after a read-back's end is logged with how long after: where the line for a yes
+  // belongs (proposal.ts, YES_AFTER_MS) shows in real use.
+  const began = state.utterances.byId[itemId].startedAt;
+  const end = state.proposal?.heardAt ?? null;
+  const when = own && began !== null && end !== null && began >= end ? afterReadBack(began, end) : "";
+  const ignored = log("ignored", own ? OWN : paused ? PAUSED : "Ignored", words.trim() === "" ? null : `${words}${when}`);
   return { state: apart(state, itemId), effects: [send({ type: "conversation.item.delete", item_id: itemId }), ignored] };
 }
 
