@@ -27,20 +27,21 @@ export const FindThreadsArgs = z.object({
 
 export const ReadReplyArgs = z.object({
   thread: z.string().describe('The handle of the thread, as another tool gave it: "T3".'),
-  part: z.number().int().min(1).optional().describe("Which part of a long reply, counted from 1. Leave it out for the first part."),
+  part: z.number().int().min(1).nullish().describe("Which part of a long reply, counted from 1. Leave it out for the first part."),
 });
 
 export const FindActionArgs = z.object({
   query: z.string().max(200).describe('What the user wants done, in a few of their words: "rename", "pin it".'),
 });
 
+/** What may be left out may also be null: a model that writes every argument writes null for one it leaves out. */
 export const ProposeArgs = z.object({
   action: z.string().max(40).describe('"send", "start", "stop", an action find_action gave you, or "undo".'),
-  thread: z.string().optional().describe('The handle of the thread it is about, as another tool gave it: "T3". Not for "start" or "undo".'),
-  project: z.string().max(200).optional().describe('For "start" only: the project\'s name, as the user said it.'),
+  thread: z.string().nullish().describe('The handle of the thread it is about, as another tool gave it: "T3". Not for "start" or "undo".'),
+  project: z.string().max(200).nullish().describe('For "start" only: the project\'s name, as the user said it.'),
   text: z
     .string()
-    .optional()
+    .nullish()
     .describe("The message to send, the request a new thread starts with, or the new title: complete, as the user asked, with nothing added."),
 });
 

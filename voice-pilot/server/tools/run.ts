@@ -247,9 +247,9 @@ function named(projects: Project[]): string {
  * comes before those whose name only holds the words, as whole words: "web" is no part of "cobweb-tools". More
  * than one is never chosen between: the refusal names them.
  */
-async function projectNamed(said: string | undefined, ctx: ToolContext): Promise<Project | string> {
+async function projectNamed(said: string | null | undefined, ctx: ToolContext): Promise<Project | string> {
   const wanted = nameKey(said ?? "");
-  if (said === undefined || wanted === "") return NEEDS_PROJECT;
+  if (said == null || wanted === "") return NEEDS_PROJECT;
   const all = await ctx.reads.projects();
   if (all.length === 0) return "There is no project to start a thread in.";
   const whole = all.filter((project) => nameKey(project.name) === wanted);
@@ -299,7 +299,7 @@ async function propose(args: z.infer<typeof ProposeArgs>, ctx: ToolContext, abou
   let row: ThreadRow | null = null;
   let project: Project;
   if (entry.needs.thread) {
-    if (undo === undefined && args.thread === undefined) return refused(NEEDS_THREAD);
+    if (undo === undefined && args.thread == null) return refused(NEEDS_THREAD);
     const id = undo === undefined ? idNamed(args.thread ?? "", ctx) : undo.threadId;
     const rows = id === null ? [] : (await ctx.reads.threads()).rows;
     const found = rows.find((each) => each.id === id);

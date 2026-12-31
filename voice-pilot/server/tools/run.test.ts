@@ -99,7 +99,8 @@ describe("the list of tools", () => {
       type: "object",
       properties: {
         thread: { type: "string", description: expect.stringContaining("T3") },
-        part: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: expect.any(String) },
+        // M-7: an argument that may be left out may also be null.
+        part: { anyOf: [{ type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER }, { type: "null" }], description: expect.any(String) },
       },
       required: ["thread"],
       additionalProperties: false,
@@ -841,6 +842,21 @@ describe("propose", () => {
       reads.rows = [];
       expect(await refusal({ action: "undo" })).toBe("There is no such thread.");
     });
+  });
+
+  // M-7: a model that writes every argument writes null for one it leaves out. Refused as unreadable, each such
+  // proposal cost a round.
+  it("reads a null for an argument that may be left out as left out", async () => {
+    expect((await proposed({ action: "stop", thread: "T2", project: null, text: null })).proposal?.readBack).toBe("Stop Fix the login test in web?");
+    expect((await proposed({ action: "start", thread: null, project: "web", text: "Go." })).proposal?.readBack).toBe("The request is: Go. Start it as a new thread in web?");
+    expect(await refusal({ action: "stop", thread: null })).toBe("That needs a thread: ask the user which one.");
+    expect(await refusal({ action: "start", project: null, text: "Go." })).toBe("That needs a project: ask the user which one.");
+    expect(await refusal({ action: "send", thread: "T2", text: null })).toBe("That needs the words of the message.");
+    reads.reply("thr_a", "Done.");
+    expect(await answer("read_reply", { thread: "T1", part: null })).toMatchObject({ information: "Done.", part: 1 });
+    // What a tool needs is still needed.
+    expect(await refusal({ action: null, thread: "T2" })).toBe("The arguments for that tool could not be read.");
+    expect(await answer("read_reply", { thread: null })).toEqual({ error: "The arguments for that tool could not be read." });
   });
 
   it("refuses arguments it cannot read, and leaves it to whoever runs it to say that bb could not be read", async () => {
