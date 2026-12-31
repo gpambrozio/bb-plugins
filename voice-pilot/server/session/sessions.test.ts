@@ -77,8 +77,8 @@ function logged(sessionId: string): string[] {
 }
 
 /** Talk is tapped and the call comes up: the control connection is open and the greeting's facts were read. */
-async function live(holderId = "w1"): Promise<{ sessionId: string; sideband: FakeSideband }> {
-  const { sessionId } = await sessions.start(input(holderId));
+async function live(holderId = "w1", intent = 1): Promise<{ sessionId: string; sideband: FakeSideband }> {
+  const { sessionId } = await sessions.start(input(holderId, intent));
   const sideband = realtime.last;
   sideband.open();
   await settle();
@@ -453,7 +453,8 @@ describe("a session, from Talk to its end", () => {
     const release = realtime.holdCalls();
     const starting = sessions.start(input());
     await settle();
-    sessions.intent({ sessionId: "s1", seq: 2, action: "end" });
+    // The window does not know the session's id yet: it names its Talk by the number it gave it.
+    sessions.cancel({ holderId: "w1", intent: 1 });
     expect(realtime.calls).toEqual([]);
     release();
     const gone = await failure(starting);
@@ -475,7 +476,7 @@ describe("a session, from Talk to its end", () => {
     const release = realtime.holdCalls();
     const starting = sessions.start(input());
     await settle();
-    sessions.intent({ sessionId: "s1", seq: 2, action: "end" });
+    sessions.cancel({ holderId: "w1", intent: 1 });
     realtime.failNextHangup(new ConnectionError("The voice service refused the hang-up (500)."));
     release();
     await expect(starting).rejects.toBeInstanceOf(StartEnded);
@@ -489,7 +490,7 @@ describe("a session, from Talk to its end", () => {
     const release = realtime.holdCalls();
     const starting = sessions.start(input());
     await settle();
-    sessions.intent({ sessionId: "s1", seq: 2, action: "end" });
+    sessions.cancel({ holderId: "w1", intent: 1 });
     const gone = await failure(starting);
     release();
     expect(gone).toBeInstanceOf(StartEnded);
@@ -499,6 +500,89 @@ describe("a session, from Talk to its end", () => {
     expect(warnings).toEqual([]);
     expect(published).toEqual([]);
     expect(clock.waiting).toBe(0);
+  });
+
+  it("End while the sign-in is being fetched gives the Talk up at once, and the next Talk starts", async () => {
+    bearer = () => new Promise<string>(() => undefined);
+    const starting = failure(sessions.start(input("w1", 4)));
+    await settle();
+    sessions.cancel({ holderId: "w1", intent: 4 });
+    const gone = await starting;
+    expect(gone).toBeInstanceOf(StartEnded);
+    expect(gone.message).toBe("Voice ended: ended by you.");
+    expect(realtime.calls).toEqual([]);
+    expect(published).toEqual([]);
+    expect(log.sessions()).toEqual([]);
+    expect(warnings).toEqual([]);
+    expect(clock.waiting).toBe(0);
+    bearer = async () => "tok";
+    await expect(sessions.start(input("w1", 6))).resolves.toEqual({ sessionId: "s2", answerSdp: "answer for rtc_1" });
+  });
+
+  it("End of a Talk that waits its turn refuses it when its turn comes, and nothing is read or called for it", async () => {
+    const release = realtime.holdCalls();
+    const first = sessions.start(input("w1"));
+    const second = failure(sessions.start(input("w2", 7)));
+    await settle();
+    sessions.cancel({ holderId: "w2", intent: 7 });
+    release();
+    await expect(first).resolves.toMatchObject({ sessionId: "s1" });
+    const gone = await second;
+    expect(gone).toBeInstanceOf(StartEnded);
+    expect(gone.message).toBe("Voice ended: ended by you.");
+    // The first Talk's session was not taken over for it.
+    expect(sessions.view()).toMatchObject({ sessionId: "s1", holderId: "w1" });
+    expect(endings()).toEqual([]);
+    expect(realtime.calls).toHaveLength(1);
+    expect(configReads).toBe(1);
+  });
+
+  it("End while the earlier session is being taken over makes no call", async () => {
+    await live("w1");
+    realtime.hangup = () => new Promise<void>(() => undefined);
+    const starting = failure(sessions.start(input("w2")));
+    await settle();
+    expect(endings()).toEqual(["a new session took over"]);
+    sessions.cancel({ holderId: "w2", intent: 1 });
+    await clock.advance(HANGUP_WAIT_MS);
+    expect(await starting).toBeInstanceOf(StartEnded);
+    expect(realtime.calls).toHaveLength(1);
+    expect(sessions.view()).toBeNull();
+    expect(shown().at(-1)).toBe("s1: Voice ended: a new session took over.");
+  });
+
+  it("a cancel for a Talk that already answered ends its session as ended by you, whatever its controls' numbers have reached", async () => {
+    const { sessionId, sideband } = await live("w1");
+    sessions.intent({ sessionId, seq: 9, action: "mute" });
+    // The window tapped End before the Talk's answer reached it, so it never learned the session's id.
+    sessions.cancel({ holderId: "w1", intent: 1 });
+    await settle();
+    expect(endings()).toEqual(["ended by you"]);
+    expect(sessions.view()).toBeNull();
+    expect(sessions.alive(sessionId)).toBe(false);
+    expect(sideband.closed).toBe(true);
+    expect(realtime.openCalls()).toEqual([]);
+    expect(logged(sessionId).at(-1)).toBe("session: Voice ended: ended by you");
+  });
+
+  it("a cancel that names no Talk does nothing: another window, another number, or a Talk that is over", async () => {
+    const first = await live("w1");
+    sessions.cancel({ holderId: "w2", intent: 1 });
+    sessions.cancel({ holderId: "w1", intent: 2 });
+    expect(sessions.view()).toMatchObject({ sessionId: first.sessionId, phase: { kind: "live" } });
+    sessions.intent({ sessionId: first.sessionId, seq: 2, action: "end" });
+    await settle();
+    // The same window talks again, with its next number. A late cancel of its first Talk is not this one's.
+    const second = await live("w1", 3);
+    sessions.cancel({ holderId: "w1", intent: 1 });
+    await settle();
+    expect(sessions.view()).toMatchObject({ sessionId: second.sessionId, phase: { kind: "live" } });
+    expect(endings()).toEqual(["ended by you"]);
+    expect(realtime.openCalls()).toEqual(["rtc_2"]);
+    // A Talk that failed is not there to be cancelled either.
+    realtime.failNextCall(new ConnectionError("The voice service refused the call."));
+    await expect(sessions.start(input("w3", 5))).rejects.toThrow("The voice service refused the call.");
+    expect(() => sessions.cancel({ holderId: "w3", intent: 5 })).not.toThrow();
   });
 
   it("P-9: only the newest control of the holding window applies, and one for another session does nothing", async () => {

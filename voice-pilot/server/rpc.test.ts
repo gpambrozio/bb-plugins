@@ -13,6 +13,7 @@ const START = { holderId: "w1", intent: 1, client: "desktop" as const, offerSdp:
 /** An input each method takes. */
 const SAMPLE: { [Method in keyof typeof rpcContract]: unknown } = {
   "session.start": START,
+  "session.cancel": { holderId: "w1", intent: 1 },
   "session.intent": { sessionId: "s1", seq: 2, action: "end" },
   "session.alive": { sessionId: "s1" },
   "session.view": {},
@@ -29,6 +30,7 @@ function setup(start: () => Promise<{ sessionId: string; answerSdp: string }> = 
         asked.push(`start ${a.holderId}`);
         return start();
       },
+      cancel: (a) => void asked.push(`cancel ${a.holderId} ${a.intent}`),
       intent: (a) => void asked.push(`intent ${a.sessionId} ${a.seq} ${a.action}`),
       alive: (sessionId) => {
         asked.push(`alive ${sessionId}`);
@@ -80,12 +82,13 @@ describe("the caller gate (PS-3)", () => {
   it("serves bb's own app and command line", async () => {
     const { asked, call, view } = setup();
     expect(await call("session.start", CLIENT)).toEqual({ sessionId: "s1", answerSdp: "v=0 answer" });
+    expect(await call("session.cancel", CLIENT)).toEqual({ ok: true });
     expect(await call("session.intent", CLIENT)).toEqual({ ok: true });
     expect(await call("session.alive", CLIENT)).toEqual({ live: true });
     expect(await call("session.view", CLIENT)).toEqual(view);
     expect(await call("log.sessions", CLIENT)).toEqual([{ id: "s1", startedAt: 5, endedAt: null, reason: null }]);
     expect(await call("log.entries", CLIENT)).toEqual([{ seq: 1, at: 6, kind: "said", title: "Said", text: "Hello." }]);
-    expect(asked).toEqual(["start w1", "intent s1 2 end", "alive s1", "view", "log sessions", "log entries s1"]);
+    expect(asked).toEqual(["start w1", "cancel w1 1", "intent s1 2 end", "alive s1", "view", "log sessions", "log entries s1"]);
   });
 });
 
@@ -125,8 +128,8 @@ function inputKeys(schema: unknown): string[] {
 }
 
 describe("the contract", () => {
-  it("has the six methods of this slice", () => {
-    expect(Object.keys(rpcContract)).toEqual(["session.start", "session.intent", "session.alive", "session.view", "log.sessions", "log.entries"]);
+  it("has the seven methods of this slice", () => {
+    expect(Object.keys(rpcContract)).toEqual(["session.start", "session.cancel", "session.intent", "session.alive", "session.view", "log.sessions", "log.entries"]);
   });
 
   // bb names its command line a client too, so whatever an RPC could be given, an agent with a shell could give it.
@@ -134,6 +137,7 @@ describe("the contract", () => {
     const keys = Object.entries(rpcContract).map(([method, { input }]) => [method, inputKeys(input)] as const);
     expect(Object.fromEntries(keys)).toEqual({
       "session.start": ["holderId", "intent", "client", "offerSdp", "threadOnScreen", "hostId"],
+      "session.cancel": ["holderId", "intent"],
       "session.intent": ["sessionId", "seq", "action"],
       "session.alive": ["sessionId"],
       "session.view": [],
@@ -157,6 +161,12 @@ describe("the contract", () => {
       { ...START, hostId: undefined },
     ];
     for (const input of broken) expect(start.safeParse(input).success, JSON.stringify(input).slice(0, 80)).toBe(false);
+    // A Talk is given up by the window and the number the window gave it, both as the Talk took them.
+    const cancel = rpcContract["session.cancel"].input;
+    expect(cancel.safeParse({ holderId: "w1", intent: 1 }).success).toBe(true);
+    for (const input of [{ holderId: "", intent: 1 }, { holderId: "w1", intent: 0 }, { holderId: "w1", intent: 1.5 }, { holderId: "w1" }, { intent: 1 }]) {
+      expect(cancel.safeParse(input).success, JSON.stringify(input)).toBe(false);
+    }
     const intent = rpcContract["session.intent"].input;
     expect(intent.safeParse({ sessionId: "s1", seq: 1, action: "mute" }).success).toBe(true);
     expect(intent.safeParse({ sessionId: "s1", seq: 0, action: "mute" }).success).toBe(false);

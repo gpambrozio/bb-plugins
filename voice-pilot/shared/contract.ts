@@ -17,7 +17,10 @@ const Id = z.string().min(1).max(200);
 export const StartInputSchema = z.object({
   /** The window that will hold the session's microphone and sound. */
   holderId: Id,
-  /** The number of this Talk among the window's controls, which it numbers upward from 1 (P-9). */
+  /**
+   * The number of this Talk among the window's controls, which it numbers upward from 1 (P-9). Until the Talk is
+   * answered the window has no session id, and this number is how it names the Talk (`session.cancel`).
+   */
   intent: z.number().int().min(1),
   client: ClientSchema,
   offerSdp: Sdp,
@@ -26,6 +29,13 @@ export const StartInputSchema = z.object({
   hostId: Id.nullable(),
 });
 export type StartInput = z.infer<typeof StartInputSchema>;
+
+export const CancelInputSchema = z.object({
+  /** The window that tapped Talk, and the number it gave that Talk: both as `session.start` took them. */
+  holderId: Id,
+  intent: z.number().int().min(1),
+});
+export type CancelInput = z.infer<typeof CancelInputSchema>;
 
 export const IntentInputSchema = z.object({
   sessionId: Id,
@@ -38,6 +48,12 @@ export type IntentInput = z.infer<typeof IntentInputSchema>;
 export const rpcContract = defineRpcContract({
   /** Talk: the window's offer goes in, the voice service's answer comes back. A start that fails is refused with a sentence to show. */
   "session.start": { input: StartInputSchema, output: z.object({ sessionId: z.string(), answerSdp: z.string() }) },
+  /**
+   * End for a Talk that has not been answered yet, or whose answer the window no longer waits for: the Talk is
+   * given up, its `session.start` is refused as "ended by you", and a session it already became is ended. One
+   * that names no Talk does nothing, and is answered the same.
+   */
+  "session.cancel": { input: CancelInputSchema, output: z.object({ ok: z.literal(true) }) },
   /** End, Mute or Unmute. The window has already acted on its own microphone and sound. */
   "session.intent": { input: IntentInputSchema, output: z.object({ ok: z.literal(true) }) },
   /** The holding window shows it is still there; `live` is false once the session is not. */

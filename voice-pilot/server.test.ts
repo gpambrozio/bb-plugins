@@ -17,6 +17,7 @@ const START = { holderId: "w1", intent: 1, client: "desktop", offerSdp: "v=0 the
 /** An input each method takes. */
 const SAMPLE: Record<string, unknown> = {
   "session.start": START,
+  "session.cancel": { holderId: "w1", intent: 1 },
   "session.intent": { sessionId: "s1", seq: 2, action: "mute" },
   "session.alive": { sessionId: "s1" },
   "session.view": {},
@@ -108,6 +109,24 @@ describe("the server", () => {
     expect(await call("log.sessions")).toEqual([{ id: started.sessionId, startedAt: expect.any(Number), endedAt: expect.any(Number), reason: "ended by you" }]);
     const entries = (await call("log.entries", { sessionId: started.sessionId })) as Array<{ kind: string; title: string; text: string | null }>;
     expect(entries.at(-1)).toMatchObject({ kind: "session", title: "Voice ended", text: "ended by you" });
+  });
+
+  it("End while a Talk is starting reaches the server: the Talk is given up before its call is up", async () => {
+    const { realtime, call, views } = await load();
+    const release = realtime.holdCalls();
+    const starting = call("session.start", START).catch((error: unknown) => error);
+    await settle();
+    // The window has no session id to end: it names its Talk by its own name and the number it gave the Talk.
+    expect(await call("session.cancel", { holderId: START.holderId, intent: START.intent })).toEqual({ ok: true });
+    expect(await starting).toMatchObject({ code: "conflict", message: "Voice ended: ended by you." });
+    release();
+    await settle();
+    expect(realtime.calls).toEqual([]);
+    expect(views()).toEqual([]);
+    expect(await call("session.view")).toBeNull();
+    expect(await call("log.sessions")).toEqual([]);
+    // A cancel that names no Talk is answered the same.
+    expect(await call("session.cancel", { holderId: "w9", intent: 3 })).toEqual({ ok: true });
   });
 
   it("uses the OpenAI API key when one is set, and never asks for the sign-in then", async () => {

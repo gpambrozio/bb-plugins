@@ -9,9 +9,12 @@
 // call, no window was told of anything, and no session log, so that Talks which fail cannot push the logs of real
 // sessions out of the five that are kept (D-2). Why it failed is said in bb's own log of the plugin.
 //
+// A window that taps End before its Talk was answered has no session id to end, so it gives the Talk up by the
+// number it gave it (`cancel`), wherever the Talk has got to.
+//
 // The credential is held here for one call's life (the offer, the control connection, the hang-up) and goes
 // nowhere else: not to a window, not into the log.
-import type { StartInput } from "../../shared/contract";
+import type { CancelInput, StartInput } from "../../shared/contract";
 import { type EndReason, type SessionView, type Signal, endingSentence } from "../../shared/protocol";
 import { initial } from "../core/step";
 import type { State } from "../core/types";
@@ -129,6 +132,15 @@ class Session implements Shell {
 
   push(happening: Happening): void {
     this.runner.push(happening);
+  }
+
+  /**
+   * End from the session's window by a route that carries no number of its own (`session.cancel`, which names
+   * the Talk and not a control). It names this session and no other, so it applies whatever the controls'
+   * numbers have reached.
+   */
+  end(): void {
+    this.push({ type: "intent", seq: this.runner.state.lastIntent + 1, action: "end" });
   }
 
   /** Why a Talk whose session ended meanwhile is not answered. */
@@ -267,7 +279,20 @@ class Session implements Shell {
   }
 }
 
+/** A Talk the server was asked for, from the moment it was asked until it failed or its session ended. */
+interface Talk {
+  holderId: string;
+  /** The number its window gave it, which is how the window names it while it has no session id. */
+  intent: number;
+  /** Its session, from when its turn came and the settings were read. */
+  session: Session | null;
+  /** Its window gave it up. Said here for a Talk that has no session yet to end. */
+  cancelled: boolean;
+}
+
 export class Sessions {
+  /** The Talks a window can still give up by the number it gave them. */
+  private readonly talks = new Set<Talk>();
   /** The session the windows are shown, once its call is up. */
   private current: Session | null = null;
   /** The session of the Talk being taken, until its call is up or it failed. */
@@ -286,9 +311,27 @@ export class Sessions {
    * sentence to show (a ConnectionError), or with StartEnded when the session ended before that.
    */
   start(a: StartInput): Promise<{ sessionId: string; answerSdp: string }> {
-    const started = this.turn.then(() => this.begin(a));
-    this.turn = started.catch(() => undefined);
+    const talk: Talk = { holderId: a.holderId, intent: a.intent, session: null, cancelled: false };
+    this.talks.add(talk);
+    const started = this.turn.then(() => this.begin(a, talk));
+    // A Talk that did not start is not there to be given up any more; one that did is, until its session ends.
+    this.turn = started.catch(() => void this.talks.delete(talk));
     return started;
+  }
+
+  /**
+   * End from a window whose Talk has not answered it yet, so that it has no session id to end (P-9). The Talk
+   * that window made with that number is given up, wherever it has got to: one waiting its turn is refused when
+   * its turn comes; one waiting for the sign-in or for its call stops waiting, and a call that is made all the
+   * same is hung up; one that already answered has its session ended. Each ends as "ended by you". A window
+   * or a number that names no Talk does nothing.
+   */
+  cancel(a: CancelInput): void {
+    for (const talk of this.talks) {
+      if (talk.holderId !== a.holderId || talk.intent !== a.intent) continue;
+      talk.cancelled = true;
+      talk.session?.end();
+    }
   }
 
   /** End, Mute or Unmute from a window. One for a session that is not live does nothing. */
@@ -318,15 +361,16 @@ export class Sessions {
     this.unloaded = true;
   }
 
-  private async begin(a: StartInput): Promise<{ sessionId: string; answerSdp: string }> {
-    if (this.stopped) throw new StartEnded("the plugin stopped");
+  private async begin(a: StartInput, talk: Talk): Promise<{ sessionId: string; answerSdp: string }> {
+    this.unlessOff(talk);
     // ST-1: read here, once. Whatever the settings become, this session keeps these.
     const config = await this.deps.config().catch((error: unknown) => {
       // There is no session yet whose log could keep the error, so it goes on as the cause.
       throw new Error("Voice Pilot's settings could not be read.", { cause: error });
     });
-    if (this.stopped) throw new StartEnded("the plugin stopped");
+    this.unlessOff(talk);
     const session = new Session(this.deps, config, a, this.write, this.report, this.forget);
+    talk.session = session;
     this.starting = session;
     try {
       let bearer: string;
@@ -351,12 +395,19 @@ export class Sessions {
     }
   }
 
+  /** Throws when the Talk is not to be taken any further: the plugin is stopping, or its window gave it up. */
+  private unlessOff(talk: Talk): void {
+    if (this.stopped) throw new StartEnded("the plugin stopped");
+    if (talk.cancelled) throw new StartEnded("ended by you");
+  }
+
   private find(sessionId: string): Session | null {
     return [this.current, this.starting].find((session) => session !== null && session.id === sessionId && !session.over) ?? null;
   }
 
   private readonly forget = (session: Session): void => {
     if (this.current === session) this.current = null;
+    for (const talk of this.talks) if (talk.session === session) this.talks.delete(talk);
   };
 
   private readonly write = (sessionId: string, entry: LogEntry): void => {

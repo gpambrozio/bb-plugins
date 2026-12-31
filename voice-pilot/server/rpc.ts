@@ -31,7 +31,7 @@ function gated(handlers: Handlers): Handlers {
   return behind as Handlers;
 }
 
-export function rpcHandlers(sessions: Pick<Sessions, "start" | "intent" | "alive" | "view">, log: Pick<LogStore, "sessions" | "entries">): Handlers {
+export function rpcHandlers(sessions: Pick<Sessions, "start" | "cancel" | "intent" | "alive" | "view">, log: Pick<LogStore, "sessions" | "entries">): Handlers {
   return gated({
     "session.start": async (input) => {
       try {
@@ -42,6 +42,10 @@ export function rpcHandlers(sessions: Pick<Sessions, "start" | "intent" | "alive
         if (error instanceof ConnectionError || error instanceof StartEnded) throw new Refusal({ code: "conflict", message: error.message });
         throw error;
       }
+    },
+    "session.cancel": (input) => {
+      sessions.cancel(input);
+      return { ok: true as const };
     },
     "session.intent": (input) => {
       sessions.intent(input);
