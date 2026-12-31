@@ -663,6 +663,20 @@ describe("P-3: an answer that is unclear is asked for once more, and never taken
 });
 
 describe("a yes is complete", () => {
+  it("said in two stretches it is still one answer: \"Yes.\" and \"Yes.\", or \"Yes\" and \"stop it\", confirm once, and neither is a request", () => {
+    const first = play(waiting, [began("a1", 7_000), committed("a1", 7_300), began("a2", 7_400), wrote("a1", "Yes.", 7_500)]);
+    const twice = play(first.state, [committed("a2", 7_800), wrote("a2", "Yes.", 7_900)]);
+    expect(ran(twice)).toEqual([{ type: "action.run", proposalId: 1, proposal: STOP }]);
+    expect(logs(twice, "heard")).toEqual(["Heard: Yes.", "Yes: Yes. Yes."]);
+    expect(twice.state.openRequest).toBeNull();
+    expect(creates(twice)).toEqual([]);
+    expect(ran(play(first.state, [committed("a2", 7_800), wrote("a2", "stop it", 7_900)]))).toHaveLength(1);
+    // Words of the second that could not be written down are not a yes (P-3).
+    const unwritten = play(first.state, [committed("a2", 7_800), failed("a2", 7_900)]);
+    expect(ran(unwritten)).toEqual([]);
+    expect(unwritten.state.proposal).toBeNull();
+  });
+
   it("while the user goes on talking the yes is not acted on; more words make it no plain yes, a sound leaves it one", () => {
     const more = play(waiting, [began("a1", 7_000), committed("a1", 7_300), began("a2", 7_400), wrote("a1", "Yes.", 7_500)]);
     expect(ran(more)).toEqual([]);
@@ -670,7 +684,7 @@ describe("a yes is complete", () => {
     const attached = play(more.state, [committed("a2", 8_000), wrote("a2", "And tell it to add tests.", 8_200)]);
     expect(ran(attached)).toEqual([]);
     expect(attached.state.proposal).toBeNull();
-    expect(logs(attached, "session")).toEqual(["Not confirmed: More was said after the yes."]);
+    expect(logs(attached, "session")).toEqual(["Not confirmed: The answer was not a plain yes."]);
     // Both pieces are one new request.
     expect(attached.state.answering).toEqual({ id: 2, itemIds: ["a1", "a2"] });
 

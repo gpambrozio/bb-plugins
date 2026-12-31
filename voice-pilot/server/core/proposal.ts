@@ -142,8 +142,9 @@ function unclear(state: State, waiting: Waiting, answer: Utterance, at: number):
 /**
  * CF-3, CF-4: the window is open, and the first stretch of speech that began in it and was committed decides,
  * once every stretch before it is known for what it was. The voice's own sound and a false start are no answer.
- * A plain yes is acted on only when nothing follows it: while the user goes on talking it waits, and more
- * words make it a yes with more attached. Then exactly what was stored is run, once, and the proposal is spent.
+ * The answer is complete: while the user goes on talking it waits, and what they then said is part of it, so
+ * that "Yes." said twice is a yes and a yes with more attached is none. On a plain yes exactly what was stored
+ * is run, once, and the proposal is spent.
  */
 function decided(state: State, waiting: Waiting, heardAt: number, at: number): Out {
   const pieces = answers(state);
@@ -157,13 +158,17 @@ function decided(state: State, waiting: Waiting, heardAt: number, at: number): O
   if (answer.startedAt === null || answer.startedAt > closes) return dropped(state, at, SILENT);
   const words = answer.failed ? null : answer.text;
   if (words === null || isNoise(words) || !hasEnglishLetter(words)) return unclear(state, waiting, answer, at);
-  if (!isPlainYes(words, waiting.proposal.verb)) return dropped(state, at, "The answer was not a plain yes.");
+  // What the user goes on to say belongs to the answer: nothing is decided while that is not known.
   const after = known.slice(first + 1);
   if (after.includes(null)) return same(state);
-  if (after.includes("user")) return dropped(state, at, "More was said after the yes.");
+  const whole = [answer, ...pieces.slice(first + 1).filter((_, n) => after[n] === "user")];
+  // Words that could not be written down are no part of a yes (P-3): as a question mark they make it none.
+  const said = whole.map((piece) => (piece.failed || piece.text === null ? "?" : piece.text.trim())).join(" ");
+  if (!isPlainYes(said, waiting.proposal.verb)) return dropped(state, at, "The answer was not a plain yes.");
   // The yes is no request: nothing answers it, and bb's answer is what the voice says next (P-7).
-  const spent: State = { ...answeredBy(state, answer.itemId), proposal: null, actions: [...recent(state.actions, at), at], running: [...state.running, waiting.id] };
-  return { state: spent, effects: [log("heard", "Yes", words), { type: "action.run", proposalId: waiting.id, proposal: waiting.proposal }] };
+  const used = whole.reduce((held, piece) => answeredBy(held, piece.itemId), state);
+  const spent: State = { ...used, proposal: null, actions: [...recent(state.actions, at), at], running: [...state.running, waiting.id] };
+  return { state: spent, effects: [log("heard", "Yes", said), { type: "action.run", proposalId: waiting.id, proposal: waiting.proposal }] };
 }
 
 /**

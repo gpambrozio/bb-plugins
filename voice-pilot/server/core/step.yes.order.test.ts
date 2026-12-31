@@ -7,7 +7,7 @@ import { NOT_CAUGHT } from "./scripts";
 import { initial, nextWake, step } from "./step";
 import { ECHO_TAIL_MS } from "./talk";
 import type { Effect, Event, State } from "./types";
-import { isOwnWords, plain } from "./words";
+import { isOwnWords, isPlainYes, plain } from "./words";
 
 // The one rule that must never break (CF-8), in any order of events: nothing is carried out that was not
 // stored, read back as written, heard to its end, and then confirmed by a complete plain yes that began after
@@ -111,6 +111,8 @@ function checkRun(tape: Tape, run: Extract<Effect, { type: "action.run" }>, wher
   expect(yes.length, `${where}: no plain yes after the read-back's end`).toBeGreaterThan(0);
   const [yesId, said] = yes[0];
   tape.usedYes.add(yesId);
+  /** What followed the yes and was known when it was acted on: it is part of the answer. */
+  const more: Array<[number, string]> = [];
   for (const [itemId, stretch] of tape.stretches) {
     // What the test has of any other stretch since the read-back was asked for, written down or failed by now.
     if (itemId === yesId || stretch.firstStep < heard.askedStep || stretch.wordsStep === null || ownOf(stretch, heard)) continue;
@@ -120,9 +122,14 @@ function checkRun(tape: Tape, run: Extract<Effect, { type: "action.run" }>, wher
     if (over) expect(noise, `${where}: ${itemId} talked over the read-back`).toBe(true);
     // In the window the yes is the first thing said: a sound before it is an unclear answer, and is asked about.
     else if (stretch.began !== null && stretch.began < (said.began ?? 0)) expect(itemId, `${where}: ${itemId} was said before the yes`).toBe("nothing");
-    // And nothing but a sound was known to follow it when it was acted on.
-    else expect(noise, `${where}: ${itemId} was said after the yes`).toBe(true);
+    // What was known to follow it, sounds aside, is part of the answer, and is used with it.
+    else if (!noise) {
+      more.push([stretch.began ?? 0, stretch.words ?? "?"]);
+      tape.usedYes.add(itemId);
+    }
   }
+  const whole = [said.words ?? "", ...more.sort((a, b) => a[0] - b[0]).map(([, words]) => words)].join(" ");
+  expect(isPlainYes(whole, run.proposal.verb), `${where}: "${whole}" is no plain yes`).toBe(true);
   tape.runs.push({ where, step: tape.step, yes: yesId, askedStep: heard.askedStep });
 }
 
@@ -373,7 +380,6 @@ it("CF-8: in 2,000 orders of events nothing is carried out without a stored prop
     "The voice did not read it back word for word.": 200,
     "The read-back was not heard to its end.": 500,
     "The session ended.": 50,
-    "More was said after the yes.": 1,
     "Paused for the voice's own sound": 30,
     "Not looked up, after reading what a thread said": 150,
     "refused: That cannot be done after re": 30,
