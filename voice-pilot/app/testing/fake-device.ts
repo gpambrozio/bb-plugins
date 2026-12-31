@@ -80,8 +80,9 @@ export class FakeDevice {
   readonly sounds: FakeSound[] = [];
   /** Set to make the microphone refuse, as the device does: an error named as the browser names it. */
   microphoneFails: Error | null = null;
+  private readonly hiddenListeners = new Set<() => void>();
 
-  readonly parts: Pick<ControllerDeps, "makeSound" | "media"> = {
+  readonly parts: Pick<ControllerDeps, "makeSound" | "media" | "onHidden"> = {
     makeSound: () => {
       const sound = new FakeSound();
       this.sounds.push(sound);
@@ -93,7 +94,16 @@ export class FakeDevice {
         return this.microphone.stream();
       },
     },
+    onHidden: (listener) => {
+      this.hiddenListeners.add(listener);
+      return () => this.hiddenListeners.delete(listener);
+    },
   };
+
+  /** The page leaves the screen. */
+  hide(): void {
+    for (const listener of [...this.hiddenListeners]) listener();
+  }
 
   /** Whether anything is still open on the device: a live microphone, or a sound connection. */
   open(): boolean {

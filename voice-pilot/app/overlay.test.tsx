@@ -11,7 +11,7 @@ import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } fr
 import type { rpcContract } from "../shared/contract";
 import { type Phase, SESSION_CHANNEL, type SessionView } from "../shared/protocol";
 import { ALIVE_EVERY_MS, MESSAGES } from "./controller";
-import { CARD_ID, HOLDER_ID, VoiceOverlay, talk } from "./overlay";
+import { CARD_ID, HOLDER_ID, VoiceOverlay, onHidden, talk } from "./overlay";
 import { FakeDevice, deferred, settled } from "./testing/fake-device";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { dismiss: vi.fn() }) }));
@@ -464,6 +464,77 @@ describe("the card", () => {
     expect(slot.rpcCalls.filter((call) => call.method === "session.cancel").map((call) => call.input)).toEqual([{ holderId: HOLDER_ID, intent: 1, reason: "failed" }]);
     expect(warn.mock.calls).toEqual([["[voice-pilot] the sound could not connect from this window", noRoute]]);
     warn.mockClear();
+  });
+
+  describe("a page that leaves the screen", () => {
+    /** bb's phone app, as `windowClient` knows it. */
+    const asPhone = (): void => {
+      (window as unknown as { bb?: unknown }).bb = { native: {} };
+    };
+
+    afterEach(() => {
+      delete (window as unknown as { bb?: unknown }).bb;
+    });
+
+    it('on a phone that holds a session, the card reads "Voice ended: the app stopped answering." with Talk, and never Listening again', async () => {
+      asPhone();
+      mount();
+      await live();
+      expect(card().title).toBe("Voice Pilot · Listening");
+
+      act(() => device.hide());
+      expect(device.open()).toBe(false);
+      expect(card()).toEqual({
+        title: "Voice ended: the app stopped answering.",
+        options: expect.objectContaining({ id: CARD_ID, dismissible: true }),
+      });
+      expect(buttons()).toEqual(["Talk"]);
+      expect(intents()).toEqual([{ sessionId: "s1", seq: 2, action: "away" }]);
+
+      // The server's own word for it, when it comes, changes nothing.
+      const shown = titles().length;
+      await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "ended", reason: "the app stopped answering" }) });
+      expect(titles()).toHaveLength(shown);
+    });
+
+    it("on a phone that is still starting, the card says what happened, with Talk", async () => {
+      asPhone();
+      mount();
+      await asked();
+      expect(card().title).toBe("Voice Pilot · Connecting");
+
+      act(() => device.hide());
+      expect(device.open()).toBe(false);
+      expect(card().title).toBe("Voice Pilot stopped because the app left the screen. Tap Talk again.");
+      expect(buttons()).toEqual(["Talk"]);
+      expect(slot.rpcCalls.filter((call) => call.method === "session.cancel").map((call) => call.input)).toEqual([{ holderId: HOLDER_ID, intent: 1, reason: "failed" }]);
+    });
+
+    it("in a desktop or browser window, the session goes on", async () => {
+      mount();
+      await live();
+      act(() => device.hide());
+      expect(device.open()).toBe(true);
+      expect(card().title).toBe("Voice Pilot · Listening");
+      expect(intents()).toEqual([]);
+    });
+
+    it("the browser's own word for it is the page's visibility: only hidden counts, and only while it is listened for", () => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      const heard = vi.fn<() => void>();
+      const stop = onHidden(heard);
+
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(heard).not.toHaveBeenCalled();
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(heard).toHaveBeenCalledTimes(1);
+
+      stop();
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(heard).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("a window that holds no session and never did shows no card", async () => {

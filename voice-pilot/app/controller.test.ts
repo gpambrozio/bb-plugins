@@ -1,11 +1,12 @@
 import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { EndReason, Signal } from "../shared/protocol";
+import type { Client, EndReason, Signal } from "../shared/protocol";
 import { ALIVE_EVERY_MS, Controller, type DeviceState, MESSAGES } from "./controller";
 import { FakeMicrophone, FakeRpc, FakeSound, deferred, refusal, settled } from "./testing/fake-device";
 
 const COULD_NOT_START = "Voice Pilot could not start.";
 const COULD_NOT_CONNECT = "The sound could not connect from this window. Check the network and tap Talk again.";
+const LEFT_THE_SCREEN = "Voice Pilot stopped because the app left the screen. Tap Talk again.";
 
 function named(name: string): Error {
   return Object.assign(new Error("x"), { name });
@@ -25,6 +26,8 @@ describe("the window's side of a session", () => {
   /** What `ended()` answered at each change the window was told of, beside `states`. */
   let reasons: Array<EndReason | null>;
   let onScreen: string | null;
+  /** Who waits to hear that the page left the screen. */
+  let hiddenListeners: Set<() => void>;
   let controller: Controller;
   let warn: MockInstance<typeof console.warn>;
 
@@ -34,6 +37,35 @@ describe("the window's side of a session", () => {
     if (made === undefined) throw new Error(`No sound number ${index + 1} was made.`);
     return made;
   };
+
+  /** The page leaves the screen. */
+  const hide = (): void => {
+    for (const listener of [...hiddenListeners]) listener();
+  };
+
+  /** A window's Controller in a client of the given kind. */
+  function build(client: Client): Controller {
+    return new Controller({
+      rpc,
+      makeSound: () => {
+        const made = new FakeSound();
+        sounds.push(made);
+        return made;
+      },
+      media,
+      onHidden: (listener) => {
+        hiddenListeners.add(listener);
+        return () => hiddenListeners.delete(listener);
+      },
+      holderId: "win_a",
+      client,
+      threadOnScreen: () => onScreen,
+      onChange: (state) => {
+        states.push(state);
+        reasons.push(controller.ended());
+      },
+    });
+  }
 
   /** Talk, as far as it goes by itself: the server was asked and has not answered. */
   async function asked(): Promise<{ pending: Promise<void> }> {
@@ -67,22 +99,8 @@ describe("the window's side of a session", () => {
     reasons = [];
     onScreen = null;
     warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    controller = new Controller({
-      rpc,
-      makeSound: () => {
-        const made = new FakeSound();
-        sounds.push(made);
-        return made;
-      },
-      media,
-      holderId: "win_a",
-      client: "desktop",
-      threadOnScreen: () => onScreen,
-      onChange: (state) => {
-        states.push(state);
-        reasons.push(controller.ended());
-      },
-    });
+    hiddenListeners = new Set();
+    controller = build("desktop");
   });
 
   afterEach(() => {
@@ -768,6 +786,114 @@ describe("the window's side of a session", () => {
     it("does nothing where nothing is started or held", () => {
       controller.release();
       expect(states).toEqual([]);
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+      expect(rpc.calls("session.cancel")).toHaveLength(0);
+    });
+  });
+
+  describe("a page that leaves the screen", () => {
+    it("on a phone that holds a session: the microphone and the sound are let go, then the server is told the window is away", async () => {
+      controller = build("phone");
+      await holding();
+      const atTheCall: unknown[] = [];
+      rpc.onCall = () => atTheCall.push({ microphone: tracks()[0]?.readyState, soundClosed: sound().closed, state: controller.state() });
+      hide();
+      expect(atTheCall).toEqual([{ microphone: "ended", soundClosed: true, state: { kind: "idle" } }]);
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "away" }]);
+      expect(rpc.calls("session.cancel")).toHaveLength(0);
+      // Nothing may look as if it listens: the window says the ending at once, as the server will word it.
+      expect(controller.ended()).toBe("the app stopped answering");
+      expect(states.at(-1)).toEqual({ kind: "idle" });
+      expect(reasons.at(-1)).toBe("the app stopped answering");
+      expectNothingOpen();
+      // The server's same word for it is no news, and the page coming and going again does nothing.
+      controller.onSignal(ended("s1", "win_a", "the app stopped answering"));
+      hide();
+      expect(states).toHaveLength(3);
+      expect(rpc.calls("session.intent")).toHaveLength(1);
+    });
+
+    it("on a phone that holds a session: no sign of life goes out afterwards", async () => {
+      vi.useFakeTimers();
+      controller = build("phone");
+      await holding();
+      hide();
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 4);
+      expect(rpc.calls("session.alive")).toHaveLength(0);
+    });
+
+    it("on a phone whose Talk is still starting: the Talk is given up as a start that failed, with a sentence, and nothing is left open", async () => {
+      controller = build("phone");
+      const { pending } = await asked();
+      hide();
+      expect(controller.state()).toEqual({ kind: "failed", message: LEFT_THE_SCREEN });
+      expectNothingOpen();
+      // Nobody ended it: a session the server made for the Talk must not be logged "ended by you".
+      expect(rpc.calls("session.cancel")).toEqual([{ holderId: "win_a", intent: 1, reason: "failed" }]);
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+      expect(controller.ended()).toBeNull();
+      // Its answer, when it comes late, is thrown away like any other, and its session ended by its id.
+      rpc.resolve("session.start", { sessionId: "s1", ticket: "t1" });
+      await pending;
+      expect(controller.state()).toEqual({ kind: "failed", message: LEFT_THE_SCREEN });
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "end" }]);
+      expect(sound().options).toBeNull();
+    });
+
+    it("on a phone whose sound is still connecting: the same, and the session the server made is given up", async () => {
+      controller = build("phone");
+      const connecting = deferred<void>();
+      const { pending } = await asked();
+      sound().opening = connecting.promise;
+      rpc.resolve("session.start", { sessionId: "s1", ticket: "t1" });
+      await settled();
+      hide();
+      expect(controller.state()).toEqual({ kind: "failed", message: LEFT_THE_SCREEN });
+      expectNothingOpen();
+      expect(rpc.calls("session.cancel")).toEqual([{ holderId: "win_a", intent: 1, reason: "failed" }]);
+      connecting.reject(new Error("The sound connection was closed before it came up."));
+      await pending;
+      expect(controller.state()).toEqual({ kind: "failed", message: LEFT_THE_SCREEN });
+    });
+
+    it("on a phone that is still asking for the microphone: the Talk fails, and the server, which was never asked, is told nothing", async () => {
+      controller = build("phone");
+      const prompt = deferred<MediaStream>();
+      media.getUserMedia.mockReturnValue(prompt.promise);
+      const pending = controller.talk();
+      hide();
+      expect(controller.state()).toEqual({ kind: "failed", message: LEFT_THE_SCREEN });
+      prompt.resolve(microphone.stream());
+      await pending;
+      expectNothingOpen();
+      expect(rpc.calls("session.start")).toHaveLength(0);
+      expect(rpc.calls("session.cancel")).toHaveLength(0);
+    });
+
+    it("on a phone that holds nothing: nothing happens, and nobody is left listening for it after a session", async () => {
+      controller = build("phone");
+      hide();
+      expect(states).toEqual([]);
+      await holding();
+      expect(hiddenListeners.size).toBe(1);
+      controller.end();
+      expect(hiddenListeners.size).toBe(0);
+      hide();
+      expect(controller.ended()).toBe("ended by you");
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "end" }]);
+    });
+
+    it.each(["desktop", "browser"] as const)("in a %s window: nothing happens, starting or holding", async (client) => {
+      controller = build(client);
+      const { pending } = await asked();
+      hide();
+      expect(controller.state()).toEqual({ kind: "starting" });
+      rpc.resolve("session.start", { sessionId: "s1", ticket: "t1" });
+      await pending;
+      hide();
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: false });
+      expect(tracks()[0]?.readyState).toBe("live");
+      expect(sound().closed).toBe(false);
       expect(rpc.calls("session.intent")).toHaveLength(0);
       expect(rpc.calls("session.cancel")).toHaveLength(0);
     });

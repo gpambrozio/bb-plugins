@@ -19,7 +19,7 @@ import { makeSound } from "./sound";
 type RpcContract = typeof rpcContract;
 
 /** What a Controller reaches the device through. */
-export type Device = Pick<ControllerDeps, "makeSound" | "media">;
+export type Device = Pick<ControllerDeps, "makeSound" | "media" | "onHidden">;
 
 /** This load's own id. A reload mounts the new copy before the old one unmounts, and neither may pass for the other. */
 const LOAD_ID = `${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 10)}`;
@@ -139,10 +139,20 @@ export function talkOrEnd(): void {
 
 export const controls: CardControls = { talk, end, setMuted };
 
+/** Calls `listener` whenever this page leaves the screen, until the function it returns is called. */
+export function onHidden(listener: () => void): () => void {
+  const changed = (): void => {
+    if (document.visibilityState === "hidden") listener();
+  };
+  document.addEventListener("visibilitychange", changed);
+  return () => document.removeEventListener("visibilitychange", changed);
+}
+
 const BROWSER: Device = {
   makeSound,
   // Read at each Talk: a page that is not served securely has no `mediaDevices`, and that is a Talk's failure.
   media: { getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints) },
+  onHidden,
 };
 
 /** Counts the times the realtime connection has come back. */

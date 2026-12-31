@@ -22,6 +22,8 @@ export interface ControllerDeps {
   /** One sound connection for each Talk. */
   makeSound(): Sound;
   media: Pick<MediaDevices, "getUserMedia">;
+  /** Calls `listener` whenever the page leaves the screen, until the function it returns is called. */
+  onHidden(listener: () => void): () => void;
   /** This window's name for itself: a random id made once for each load of the window. */
   holderId: string;
   client: Client;
@@ -39,6 +41,9 @@ const COULD_NOT_START = "Voice Pilot could not start.";
 
 /** What a start shows when the server made the session and this window's sound connection did not come up. */
 const COULD_NOT_CONNECT = "The sound could not connect from this window. Check the network and tap Talk again.";
+
+/** What a phone shows for a Talk that was still starting when its page left the screen. */
+const LEFT_THE_SCREEN = "Voice Pilot stopped because the app left the screen. Tap Talk again.";
 
 /** How often the holding window shows the server it is still there. The server waits fifty seconds for it. */
 export const ALIVE_EVERY_MS = 15_000;
@@ -87,6 +92,8 @@ export class Controller {
   /** The last number given to something this window asked. */
   private intents = 0;
   private signOfLife: ReturnType<typeof setInterval> | null = null;
+  /** Stops listening for the page leaving the screen: set on a phone, while a Talk is starting or held. */
+  private unhide: (() => void) | null = null;
   /** The session this window's last Talk became, once it was held: the one whose ending is this window's own. */
   private session: string | null = null;
   /** Why that session ended; null while it has not, or while this window does not know. */
@@ -120,6 +127,7 @@ export class Controller {
     sound.prime();
     const talk: Talk = { intent: this.nextIntent(), stream: null, sound, asked: false, endedMeanwhile: new Map() };
     this.talking = talk;
+    if (this.deps.client === "phone") this.unhide = this.deps.onHidden(() => this.hidden(talk));
     // The session before this one is done with: its ending is not this Talk's, and a late word of it changes nothing.
     this.session = null;
     this.endedWhy = null;
@@ -295,6 +303,22 @@ export class Controller {
   }
 
   /**
+   * A phone's page left the screen, where bb's app stops its microphone and its sound. Until pausing is built
+   * the session ends there, so that no window shows Listening for a microphone nobody hears: the device lets go
+   * first, and the server is told the window is away. A Talk still starting is given up as a start that failed.
+   */
+  private hidden(talk: Talk): void {
+    if (this.talking !== talk) return;
+    const state = this.current;
+    if (state.kind !== "holding") {
+      this.stop({ kind: "failed", message: LEFT_THE_SCREEN }, "failed");
+      return;
+    }
+    this.endedAs("the app stopped answering");
+    this.tell("session.intent", { sessionId: state.sessionId, seq: this.nextIntent(), action: "away" } satisfies IntentInput);
+  }
+
+  /**
    * This window's session ended, for `reason`. Whatever of it is still open on the device is let go, and the
    * window is told once: of the idle state and the reason together, or of the reason alone when the device had
    * let go before and the reason is news.
@@ -334,6 +358,8 @@ export class Controller {
     this.talking = null;
     for (const track of talk?.stream?.getTracks() ?? []) track.stop();
     talk?.sound.close();
+    this.unhide?.();
+    this.unhide = null;
     if (this.signOfLife !== null) clearInterval(this.signOfLife);
     this.signOfLife = null;
   }
