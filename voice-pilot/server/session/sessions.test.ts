@@ -303,15 +303,28 @@ describe("a session, from Talk to its end", () => {
     expect(warnings[0]).not.toContain("chatgpt-secret-token");
   });
 
-  it("Review Focus 2: a Talk that cannot get a connection leaves the session another window holds alone", async () => {
+  it("SE-4: a Talk whose sign-in fails leaves the earlier session live, and no window is told that a new session took over", async () => {
     const first = await live("w1");
+    const before = shown();
     bearer = async () => {
       throw new ConnectionError("Voice Pilot's connection is set to the OpenAI API key, and no key is set. Add one in Voice Pilot's settings.");
     };
     await expect(sessions.start(input("w2"))).rejects.toThrow(/no key is set/u);
-    expect(sessions.view()).toMatchObject({ sessionId: first.sessionId, phase: { kind: "live" } });
+    // The same for a sign-in that never answers.
+    bearer = () => new Promise<string>(() => undefined);
+    const silent = failure(sessions.start(input("w2", 2)));
+    await settle();
+    await clock.advance(BEARER_WAIT_MS);
+    expect((await silent).message).toBe("The sign-in did not answer. Try again.");
+
+    // The earlier session is taken over only once the new Talk has its sign-in: it was not touched.
+    expect(sessions.view()).toMatchObject({ sessionId: first.sessionId, holderId: "w1", phase: { kind: "live" } });
+    expect(sessions.alive(first.sessionId)).toBe(true);
+    expect(first.sideband.closed).toBe(false);
     expect(realtime.openCalls()).toEqual(["rtc_1"]);
     expect(endings()).toEqual([]);
+    expect(shown()).toEqual(before);
+    expect(shown().join("\n")).not.toContain("took over");
   });
 
   it("a sign-in that never answers fails the Talk after fifteen seconds, and the Talk behind it starts", async () => {
