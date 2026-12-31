@@ -21,7 +21,7 @@ import type { SessionConfig } from "../settings";
 import { type ToolContext, type ToolResult, runTool } from "../tools/run";
 import { TOOLS, serviceTools } from "../tools/specs";
 import { Relay, type WindowSocket } from "./relay";
-import { type Core, type Happening, type LogEntry, Runner, type Shell } from "./runner";
+import { type Happening, type LogEntry, Runner, type Shell } from "./runner";
 
 /**
  * How long the sign-in for a session is waited for. It is another plugin's to answer, asked through bb, and
@@ -69,8 +69,6 @@ export interface SessionsDeps {
   newId(): string;
   /** A ticket for one session's sound connection: random, and good once. */
   newTicket(): string;
-  /** The session core. bb gets the real one; a test may hand in another. */
-  core?: Core;
 }
 
 /** What the sound socket's route does with one connection (the handlers of a plugin's socket route). */
@@ -162,7 +160,7 @@ class Session implements Shell {
       note: (title, text) => this.log({ at: deps.clock.now(), kind: "error", title, text }),
     });
     const state = initial({ sessionId: this.id, holderId: start.holderId, client: start.client, at: deps.clock.now(), style: config.style });
-    this.runner = new Runner(state, deps.clock, this, deps.core);
+    this.runner = new Runner(state, deps.clock, this);
   }
 
   /** Whether the session has ended, whichever way. */

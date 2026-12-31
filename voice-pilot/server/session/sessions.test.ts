@@ -4,13 +4,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { StartInput } from "../../shared/contract";
 import { cardTitle, type Signal } from "../../shared/protocol";
 import { type Played, soundQuery } from "../../shared/sound";
-import { ALIVE_TIMEOUT_MS, nextWake, step } from "../core/step";
-import type { Effect, Event } from "../core/types";
+import { ALIVE_TIMEOUT_MS } from "../core/step";
 import { MIGRATIONS, logStore, type LogStore } from "../log/store";
 import { ConnectionError, callBearer } from "../service/credentials";
 import { type SessionConfig, sessionConfig } from "../settings";
 import { FakeBbReads, FakeClock, FakeRealtime, type FakeVoice, FakeWindow, settle } from "../testing/fakes";
-import type { Core } from "./runner";
 import { BEARER_WAIT_MS, SERVICE_WAIT_MS, SETTINGS_WAIT_MS, SOUND_WAIT_MS, Sessions, type SessionsDeps, type SoundHandlers, StartEnded, WINDOW_WORD_MS } from "./sessions";
 
 let clock: FakeClock;
@@ -921,25 +919,6 @@ describe("a Talk waits for the voice service, and not for ever", () => {
   });
 });
 
-/** A core that keeps what the relay tells of a reply's sound, and that a phone's page left the screen, and answers each with the effects a test queued; all else is stepped as usual. */
-function watching(): { core: Core; seen: Event[]; next: Effect[] } {
-  const seen: Event[] = [];
-  const next: Effect[] = [];
-  const core: Core = {
-    step: (state, event) => {
-      if (event.type !== "sound" && event.type !== "away") return step(state, event);
-      seen.push(event);
-      return { state, effects: next.splice(0) };
-    },
-    nextWake,
-  };
-  return { core, seen, next };
-}
-
-function played(reply: number, ms: number, state: Played["state"]): string {
-  return JSON.stringify({ t: "played", reply, ms, state } satisfies Played);
-}
-
 describe("the window's sound connection", () => {
   it("the session is connecting until it is there, and ends as the connection was lost when it does not come within ten seconds", async () => {
     expect(SOUND_WAIT_MS).toBe(10_000);
@@ -1032,36 +1011,20 @@ describe("the window's sound connection", () => {
     expect(logged(sessionId)).toEqual([]);
   });
 
-  it("tells the core what the window played, and the window what the core asks of a reply's sound", async () => {
-    const { core, seen, next } = watching();
-    sessions = make({ core });
-    const { voice, window, socket } = await live();
-    sound(voice, "resp_1", 5_000);
-    next.push({ type: "sound.hold", responseId: "resp_1" });
-    socket.onMessage(window, played(1, 120.5, "playing"));
-    expect(seen).toEqual([{ type: "sound", what: "started", responseId: "resp_1", playedMs: 120, itemId: "item_of_resp_1", at: clock.now() }]);
-    expect(window.told().at(-1)).toEqual({ t: "hold", reply: 1 });
-    // A later report that it plays on is nothing new for the core.
-    socket.onMessage(window, played(1, 130, "playing"));
-    expect(seen).toHaveLength(1);
-    next.push({ type: "sound.resume", responseId: "resp_1" }, { type: "sound.cut", responseId: "resp_1" });
-    sessions.intent({ sessionId: "s1", seq: 1, action: "away" });
-    expect(window.told().slice(-2)).toEqual([{ t: "resume", reply: 1 }, { t: "cut", reply: 1 }]);
-    // The window answers the cut: the core learns how far the reply got, in whole milliseconds, and its item.
-    socket.onMessage(window, played(1, 140.9, "cut"));
-    expect(seen.at(-1)).toEqual({ type: "sound", what: "cut", responseId: "resp_1", playedMs: 140, itemId: "item_of_resp_1", at: clock.now() });
-  });
-
-  it("hands on a phone's word that its page left the screen as what happened, whatever its controls' numbers have reached", async () => {
-    const { core, seen } = watching();
-    sessions = make({ core });
-    const { sessionId } = await live();
+  it("a phone's word that its page left the screen ends the session, whatever its controls' numbers have reached", async () => {
+    const { sessionId, voice, window } = await live();
     sessions.intent({ sessionId, seq: 9, action: "mute" });
+    // No control, so no number decides it: it is what happened to the phone's page.
     sessions.intent({ sessionId, seq: 2, action: "away" });
-    expect(seen).toEqual([{ type: "away", at: clock.now() }]);
+    expect(endings()).toEqual(["the app stopped answering"]);
+    expect(sessions.view()).toBeNull();
+    expect(voice.closed).toBe(true);
+    expect(window.closedWith).toBe(1000);
+    expect(logged(sessionId).at(-2)).toMatch(/^session: .*left the screen/u);
+    expect(logged(sessionId).at(-1)).toBe("session: Voice ended: the app stopped answering");
     // One for a session that is not there does nothing.
-    sessions.intent({ sessionId: "s0", seq: 3, action: "away" });
-    expect(seen).toHaveLength(1);
+    expect(() => sessions.intent({ sessionId: "s0", seq: 3, action: "away" })).not.toThrow();
+    expect(endings()).toHaveLength(1);
   });
 
   describe("when it closes", () => {
@@ -1120,6 +1083,112 @@ describe("the window's sound connection", () => {
       expect(logged(sessionId).slice(-2)).toEqual(["error: The voice service closed the session's connection: Code 1011.", "session: Voice ended: the connection was lost"]);
       expect(clock.waiting).toBe(0);
     });
+  });
+});
+
+describe("talking over the voice (N-2), from the service's word to the window and back", () => {
+  /**
+   * A session that greeted and was asked something. Its answer (vp_2, resp_2, the window's second reply) is being
+   * made: `ms` of its sound arrived, and the window plays the first of it.
+   */
+  async function answering(ms: number): Promise<Sounding & { sessionId: string }> {
+    const session = await live();
+    speaks(session, "vp_1", "resp_1", "Hello.");
+    says(session.voice, "item_1", "What's going on?");
+    session.voice.emit({ type: "response.created", response: { id: "resp_2", metadata: { vp: "vp_2" } } });
+    sound(session.voice, "resp_2", ms);
+    reports(session, 2, 100, "playing");
+    expect(shown().at(-1)).toBe("s1: Voice Pilot · Speaking");
+    return session;
+  }
+
+  /** The service hears a stretch of speech to its end and writes it down as `words`. */
+  function writtenDown(voice: FakeVoice, itemId: string, words: string): void {
+    voice.emit({ type: "input_audio_buffer.speech_stopped", item_id: itemId });
+    voice.emit({ type: "input_audio_buffer.committed", item_id: itemId });
+    voice.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: itemId, transcript: words });
+  }
+
+  /** The window plays on and says so, until all `ms` of the reply were sent to it. */
+  function playsOn(session: Sounding, reply: number, ms: number): void {
+    for (let turn = 0; turn < 100 && session.window.soundMs(reply) < ms; turn += 1) reports(session, reply, session.window.soundMs(reply), "playing");
+  }
+
+  it("speech over a sounding reply holds it in the window, and a noise lets it go on to its end", async () => {
+    const session = await answering(1_000);
+    const { sessionId, voice, window } = session;
+    const before = shown().length;
+    // The service hears speech begin, and says no more than that: the window is told to hold, at once.
+    voice.emit({ type: "input_audio_buffer.speech_started", item_id: "item_2" });
+    expect(window.told().at(-1)).toEqual({ t: "hold", reply: 2 });
+    expect(shown().at(-1)).toBe("s1: Voice Pilot · Hearing you");
+    reports(session, 2, 180, "held");
+    // While it is held no more of it goes down, whatever arrives and however long it lasts.
+    const sentWhenHeld = window.soundMs(2);
+    sound(voice, "resp_2", 500);
+    await clock.advance(1_000);
+    expect(window.soundMs(2)).toBe(sentWhenHeld);
+
+    // It was a cough: the service wrote down nothing. The reply goes on where it was held.
+    writtenDown(voice, "item_2", "");
+    expect(window.told().at(-1)).toEqual({ t: "resume", reply: 2 });
+    expect(shown().slice(before, -1)).not.toContain("s1: Voice Pilot · Speaking");
+    expect(shown().at(-1)).toBe("s1: Voice Pilot · Speaking");
+    expect(voice.ofType("conversation.item.delete")).toEqual([{ type: "conversation.item.delete", item_id: "item_2" }]);
+    expect(logged(sessionId).at(-1)).toBe("ignored: Paused for a sound that was not speech");
+
+    // The service finishes the reply, the rest of its sound goes down, and the window plays it out: it was heard.
+    voice.emit({ type: "response.output_audio_transcript.done", response_id: "resp_2", transcript: "Two threads are working." });
+    voice.emit({ type: "response.output_audio.done", response_id: "resp_2" });
+    voice.emit({ type: "response.done", response: { id: "resp_2", status: "completed" } });
+    playsOn(session, 2, 1_500);
+    expect(window.soundMs(2)).toBe(1_500);
+    expect(window.told().at(-1)).toEqual({ t: "end", reply: 2 });
+    reports(session, 2, 1_500, "ended");
+    expect(shown().at(-1)).toBe("s1: Voice Pilot · Listening");
+    // Nothing of it was stopped at the service, or cut back there.
+    expect(voice.ofType("response.cancel")).toEqual([]);
+    expect(voice.ofType("conversation.item.truncate")).toEqual([]);
+    expect(window.told().filter((word) => word.t === "cut")).toEqual([]);
+    // And the next thing the user says is answered.
+    says(voice, "item_3", "And the other one?");
+    expect(asked(voice)).toEqual(["vp_1", "vp_2", "vp_3"]);
+  });
+
+  it("real words over a sounding reply cut it: the window drops the rest, and the service is told how far it was played", async () => {
+    const session = await answering(5_000);
+    const { sessionId, voice, window } = session;
+    voice.emit({ type: "input_audio_buffer.speech_started", item_id: "item_2" });
+    expect(window.told().at(-1)).toEqual({ t: "hold", reply: 2 });
+    // The words are in before the window has said anything of the hold.
+    writtenDown(voice, "item_2", "Stop.");
+    expect(window.told().slice(-2)).toEqual([
+      { t: "hold", reply: 2 },
+      { t: "cut", reply: 2 },
+    ]);
+    // The service was still making the reply: it is told to stop. How far the window got is the window's to say.
+    expect(voice.ofType("response.cancel")).toEqual([{ type: "response.cancel", response_id: "resp_2" }]);
+    expect(voice.ofType("conversation.item.truncate")).toEqual([]);
+    const sentWhenCut = window.soundMs(2);
+
+    // The window answers the cut: the reply is cut back at the service to what was played, in whole milliseconds.
+    reports(session, 2, 248.6, "cut");
+    expect(voice.ofType("conversation.item.truncate")).toEqual([{ type: "conversation.item.truncate", item_id: "item_of_resp_2", content_index: 0, audio_end_ms: 248 }]);
+    // What the service still sends of the reply reaches nobody.
+    sound(voice, "resp_2", 400);
+    voice.emit({ type: "response.output_audio.done", response_id: "resp_2" });
+    voice.emit({ type: "response.done", response: { id: "resp_2", status: "cancelled" } });
+    expect(window.soundMs(2)).toBe(sentWhenCut);
+    expect(window.told().filter((word) => word.t === "end" && word.reply === 2)).toEqual([]);
+
+    // The user's words get their reply, after the service knew what was not heard, and its sound is the window's next.
+    expect(sent(voice).slice(-3)).toEqual(["response.cancel", "conversation.item.truncate", "response.create vp_3"]);
+    expect(logged(sessionId)).toContain("heard: Heard: Stop.");
+    expect(speaks(session, "vp_3", "resp_3", "Stopped.")).toBe(3);
+    expect(shown().at(-1)).toBe("s1: Voice Pilot · Listening");
+    // Nothing waits to go down any more: the pacing's timer is not set again, and only the session's own deadline is left.
+    await clock.advance(20);
+    expect(clock.waiting).toBe(1);
   });
 });
 
