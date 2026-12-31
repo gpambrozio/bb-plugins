@@ -53,10 +53,11 @@ later slice. Keep the table, and this file, in step with each slice.
 | `app/testing/fake-leg.ts` | Stand-ins for what the controller reaches outside through: the leg, the microphone, the audio element, the server's RPCs, and a whole device made of them. |
 | `app/testing/bb-icon-names.ts` | bb 0.52.1's icon names, which `app.test.ts` checks the names used here against: bb draws a generic bolt for a name it does not know, and says nothing. |
 | `components/ui/`, `lib/` | bb's own button and its helpers, from the `@bb` registry, unchanged. |
+| `scripts/live.ts`, `scripts/fake-microphone.ts` | The live run without a microphone (`npm run live`), by hand: a throwaway bb, headless Chromium, clips from `say` into a Web Audio stream that stands in for the microphone, and a recording with sound. Not part of the plugin: not packaged, not built, not in `npm test`. See *The live run*. |
 
 Each of these has its tests beside it. `server.test.ts` loads the whole server in the SDK's fake host with a fake
 voice service, and `app.test.ts` loads the app's registrations in the SDK's app harness: no test reaches the voice
-service, a microphone or a bb.
+service, a microphone or a bb. Only the live run does, and it is run by hand.
 
 ## The design in short
 
@@ -134,8 +135,44 @@ describe them as stronger than that.
 
 ### Calls this plugin never makes
 
-No file in this folder calls `threads.archive`, `threads.delete`, `archiveAll`,
+No file of the plugin (everything in this folder but `scripts/`) calls `threads.archive`, `threads.delete`, `archiveAll`,
 `interactions.resolve` with an allow decision, the pull request plugin's `merge`, `bb.sdk.terminals`,
 `files.write`, `files.mkdir`, automations, or `plugins.updateSettings` of another plugin, and none
 starts a `bb` process. A capability missing from the direct actions is reached by asking an agent in
 a message, which the user confirms like any other change, never by adding one of these.
+
+`scripts/` is outside that rule and outside the plugin: the live run drives a throwaway bb of its own through
+`tools/shots`, its command line included, and sets codex-realtime's list there. Nothing in the plugin imports it.
+
+## The live run
+
+`npm run live -- --out <folder>` (`scripts/live.ts`; its header says what it needs) is the only thing here that
+reaches the voice service. It spends voice time on the ChatGPT sign-in of whoever runs it, so:
+
+- **It runs in a throwaway bb**, started and removed by `tools/shots/lib/devbb.mjs`, and refuses to install
+  anything unless that bb's `status` names its own data folder. Never point it at a bb somebody uses.
+- **The sign-in file is linked, never copied or read**, into the throwaway's home, and only once every agent
+  provider but the scripted one is off: an agent's own command line would find the same file, and one that
+  refreshed the sign-in would write through the link. The run ends by saying whether the file is as it was.
+- **What costs nothing comes first**: Talk from its three places while the sign-in is refused, and a rehearsal
+  of the recording with clips and no call (`--no-call` stops there). Then a short call for the card's buttons,
+  which must work before the long, recorded one is placed. A call that ends by itself is not waited on, every
+  call is ended in a `finally`, and the calls' times are added to `voice-time.json`.
+- **The microphone needs a hiss between clips, and the tape needs silence fed to it.** With digital silence the
+  service's turn detection held back or joined short words; and a `MediaRecorder` on a Web Audio stream does
+  not start until the stream carries sound frames.
+
+### What it saw on 2026-12-30 (bb 0.52.1, a ChatGPT subscription)
+
+- **The voice service accepts the session as built**: the call is made, and the session it reports back has the
+  six tools, `reasoning`, transcription in `en`, `tool_choice: "auto"` and the turn detection as sent.
+- **The control connection could not be opened.** Six calls in a row: `wss://…/v1/realtime?call_id=…` closed
+  with 1006 before it opened; the same request made by hand was answered `404 call_id_not_found` ("No session
+  found for the provided call_id"), seven times over eighteen seconds, while the window's own connection to that
+  call was up; the hang-up for the same id was answered 404 as well. The call's session made no difference (the
+  earlier plugin's, without tools, got the same). The earlier plugin's live runs opened it on the subscription in
+  November 2026. So on that day a session on the subscription ended a second after Talk as "the connection was
+  lost", and nothing past the call's start has been seen live: no greeting, no reply, no tool, no goodbye.
+- **A refused Talk shows the server's sentence** on the Voice page and on the card, from the page, a thread's
+  header and the command palette (⌘⇧P), and each starts the sound inside the tap. bb's toast cuts a long
+  sentence after four lines, with "Show more".

@@ -1,0 +1,782 @@
+// A live run of Voice Pilot without a microphone, by hand: never part of `npm test`.
+//
+//   npm run live -- --out <folder>                     # the whole run: two calls, about a minute and a half of voice time
+//   npm run live -- --out <folder> --no-call           # only what places no call
+//   npm run live -- --out <folder> --short-call-only   # and the short call, a few seconds of voice time
+//
+// It needs macOS (`say`), bb.app in /Applications, ffmpeg on the PATH (or VP_LIVE_FFMPEG), and the headless
+// Chromium that playwright-core expects (`npx playwright-core install chromium-headless-shell`, or VP_LIVE_CHROMIUM).
+//
+// It starts a throwaway bb of its own (tools/shots/lib/devbb.mjs: its own data folder, ports and home; never the
+// bb of whoever runs it), seeds two scripted threads, installs codex-realtime and voice-pilot from this
+// repository, and drives the Voice page in headless Chromium with a microphone that is a Web Audio stream
+// (fake-microphone.ts). Clips come from macOS `say`.
+//
+// In order:
+// 1. With voice-pilot not yet on codex-realtime's list, Talk on the Voice page, in a thread's header and from the
+//    command palette: each must reach the server, be refused, and show the server's sentence on the card. Then the
+//    recording is rehearsed, with clips and no call. None of this costs anything.
+// 2. A short call for the card's own buttons: Mute, Unmute, End. When it fails, the long call is not placed.
+// 3. The call that is recorded: Talk, the greeting, "What's going on?", a cough, "What did the first one say?",
+//    "Goodbye.". The page's video has no sound, so both sides are taped in the page and joined to it with ffmpeg.
+// 4. The session logs, read through the throwaway bb's command line.
+//
+// **It spends voice time on the ChatGPT sign-in of whoever runs it.** codex-realtime reads the Codex sign-in
+// file. The throwaway bb has a home of its own, so that file is linked into it (never copied, never read here,
+// never printed) once every agent provider but the scripted one is off, and the link is removed when the run
+// ends. Every call is ended in a `finally`, a call is ended by the script when it lasts longer than
+// --max-call-seconds, and the calls' times are added to voice-time.json in --out.
+//
+// Whatever happens, the throwaway bb is stopped and its folder removed, and the run says whether the sign-in
+// file is as it was (its size and the time it was last written; never what is in it).
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
+
+import { type Browser, type Locator, type Page, chromium } from "playwright-core";
+
+import { type AudioPlay, type DataChannelEvent, type LivePage, fakeMicrophone } from "./fake-microphone.ts";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PLUGIN = resolve(HERE, "..");
+const REPO = resolve(PLUGIN, "..");
+const SHOTS = join(REPO, "tools", "shots", "lib");
+
+const { values } = parseArgs({
+  options: {
+    /** The throwaway bb's folder. Short: it holds sockets. */
+    root: { type: "string", default: process.env.VP_LIVE_ROOT ?? join(tmpdir(), "vpl1") },
+    "server-port": { type: "string", default: process.env.VP_LIVE_SERVER_PORT ?? "47246" },
+    "daemon-port": { type: "string", default: process.env.VP_LIVE_DAEMON_PORT ?? "47247" },
+    /** Where the recording, the log, the screenshots and the tally go. */
+    out: { type: "string", default: process.env.VP_LIVE_OUT ?? join(tmpdir(), "vp-live") },
+    /** Stop before any call is placed. */
+    "no-call": { type: "boolean", default: false },
+    /** Stop after the short call, before the long one. */
+    "short-call-only": { type: "boolean", default: false },
+    /** The longest a call may last before the script ends it. */
+    "max-call-seconds": { type: "string", default: "150" },
+  },
+});
+const OUT = resolve(values.out);
+const MAX_CALL_MS = Number(values["max-call-seconds"]) * 1000;
+if (!Number.isFinite(MAX_CALL_MS) || MAX_CALL_MS <= 0) throw new Error("--max-call-seconds must be a number of seconds above zero.");
+const FFMPEG = process.env.VP_LIVE_FFMPEG ?? "ffmpeg";
+
+// --- tools/shots, which is plain JavaScript: what this script uses of it, typed here -------------------------
+
+interface DevBbConfig {
+  root: string;
+  data: string;
+  home: string;
+  url: string;
+}
+interface DevBb {
+  cfg: DevBbConfig;
+  start(options?: { log?: (line: string) => void }): Promise<string>;
+  stop(options?: { log?: (line: string) => void }): Promise<void>;
+  cli(args: string[]): string;
+  cliJson(args: string[]): unknown;
+}
+interface Seeder {
+  renameMachine(): string;
+  scriptedProvider(turns: unknown[]): Promise<void>;
+  project(name: string, files: Record<string, string>): { id: string; path: string };
+  installPlugin(dir: string): void;
+  thread(a: { projectId: string; title: string; prompt: string; until?: string; permissionMode?: string }): Promise<{ id: string }>;
+  rpc(pluginId: string, method: string, input?: unknown): unknown;
+}
+interface ShotsLib {
+  devbb: { DevBb: new (cfg: DevBbConfig) => DevBb; devBbConfig(env: Record<string, string | undefined>): DevBbConfig };
+  seed: { Seeder: new (bb: DevBb, options: { log: (line: string) => void }) => Seeder; THREAD_EVENTS: { interaction: string }; KEPT_PROVIDERS: string[] };
+  browser: { SEND_ROUTES: RegExp };
+  privacy: { denyList(): string[]; assertPagePrivate(page: Page, terms: string[], what: string): Promise<void> };
+}
+
+async function shotsLib(): Promise<ShotsLib> {
+  const load = (name: string): Promise<unknown> => import(pathToFileURL(join(SHOTS, name)).href);
+  const [devbb, seed, browser, privacy] = await Promise.all([load("devbb.mjs"), load("seed.mjs"), load("browser.mjs"), load("privacy.mjs")]);
+  return { devbb, seed, browser, privacy } as ShotsLib;
+}
+
+// --- What the scripted threads say ------------------------------------------------------------------------
+
+const PULL_REQUESTS = [
+  "I went through the open pull requests.",
+  "",
+  "```ui",
+  'Table(["Pull request", "State"], [["[Fix the cart total](https://example.com/acme/web/pull/21)", "ready to merge"], ["[Update the changelog](https://example.com/acme/web/pull/22)", "needs your review"]])',
+  "```",
+  "",
+  "Two are open: one is ready, and one needs you.",
+].join("\n");
+
+const TURNS = [
+  { match: "pull requests", reply: PULL_REQUESTS },
+  { match: "deploy", reply: "The site is built. I need to run the deploy script before I can go on.", permission: { title: "Run deploy.sh --prod", kind: "execute", command: "./deploy.sh --prod" } },
+];
+
+const SAID = { first: "What's going on?", second: "What did the first one say?", bye: "Goodbye." };
+
+// --- Small things -----------------------------------------------------------------------------------------
+
+const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+const say = (line: string): void => console.log(line);
+
+async function until<T>(what: string, ms: number, check: () => T | null | undefined | false | Promise<T | null | undefined | false>): Promise<T> {
+  const started = Date.now();
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() - started > ms) throw new Error(`Timed out after ${ms / 1000} s waiting for ${what}.`);
+    await sleep(250);
+  }
+}
+
+/** What a plugin's RPC answered, whichever way bb's command line wraps it. */
+function answerOf(raw: unknown): unknown {
+  return typeof raw === "object" && raw !== null && "result" in raw ? (raw as { result: unknown }).result : raw;
+}
+
+/** The size of a file and when it was last written: enough to tell that nothing wrote to it. Its content is never read. */
+function stampOf(path: string): { size: number; mtimeMs: number } | null {
+  if (!existsSync(path)) return null;
+  const { size, mtimeMs } = statSync(path);
+  return { size, mtimeMs };
+}
+
+/** Where the Codex sign-in of whoever runs this is kept: the place codex-realtime itself reads on their own bb. */
+function signInFile(): string {
+  const codexHome = process.env.CODEX_HOME?.trim();
+  return join(codexHome ? codexHome : join(homedir(), ".codex"), "auth.json");
+}
+
+/** A text with anything shaped like a credential taken out, for what is kept of another program's log. */
+function withoutCredentials(text: string): string {
+  return text.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/giu, "$1 [redacted]").replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/gu, "[jwt]");
+}
+
+// --- Clips ------------------------------------------------------------------------------------------------
+
+const CLIP_RATE = 24_000;
+
+/** A sentence spoken by macOS, as a WAV in base64. */
+function spoken(text: string, dir: string): string {
+  const path = join(dir, "clip.wav");
+  execFileSync("say", ["-o", path, `--data-format=LEI16@${CLIP_RATE}`, text]);
+  return readFileSync(path).toString("base64");
+}
+
+/**
+ * A cough: two short bursts of dull noise, each loud at once and gone in a tenth of a second. It is no word, and
+ * what the voice service makes of it is what the run is there to see. The same samples every time.
+ */
+function cough(): string {
+  const bursts = [
+    { at: 0.02, level: 0.7, decay: 0.045 },
+    { at: 0.27, level: 0.5, decay: 0.035 },
+  ];
+  const length = Math.round(CLIP_RATE * 0.5);
+  const pcm = Buffer.alloc(length * 2);
+  let seed = 0x2f6e2b1;
+  const random = (): number => {
+    seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+    return seed / 0x8000_0000 - 1;
+  };
+  let dull = 0;
+  for (let i = 0; i < length; i += 1) {
+    const t = i / CLIP_RATE;
+    // One-pole low-pass: a cough is mostly below a few kilohertz.
+    dull += 0.25 * (random() - dull);
+    let envelope = 0;
+    for (const burst of bursts) if (t >= burst.at) envelope += burst.level * Math.exp(-(t - burst.at) / burst.decay);
+    pcm.writeInt16LE(Math.round(Math.max(-1, Math.min(1, dull * 2 * envelope)) * 32_767), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0, "ascii");
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write("WAVEfmt ", 8, "ascii");
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(CLIP_RATE, 24);
+  header.writeUInt32LE(CLIP_RATE * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36, "ascii");
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]).toString("base64");
+}
+
+interface Clips {
+  first: string;
+  second: string;
+  bye: string;
+  cough: string;
+}
+
+// --- The page ---------------------------------------------------------------------------------------------
+
+const inPage = <T>(page: Page, read: (live: LivePage) => T | Promise<T>): Promise<T> =>
+  page.evaluate(`(${read.toString()})(window.__live)`) as Promise<T>;
+
+const events = (page: Page): Promise<DataChannelEvent[]> => inPage(page, (live) => live.events);
+const plays = (page: Page): Promise<AudioPlay[]> => inPage(page, (live) => live.plays);
+
+/** Plays a clip into the microphone and waits until it has been played. Resolves with when it began. */
+async function play(page: Page, base64Wav: string, label: string): Promise<number> {
+  const at = Date.now();
+  const seconds = await page.evaluate((clip) => (window as unknown as { __live: LivePage }).__live.speak(clip), base64Wav);
+  await sleep(seconds * 1000 + 300);
+  say(`  into the microphone: ${label}`);
+  return at;
+}
+
+async function voiceSaid(page: Page, since: number): Promise<string[]> {
+  return (await events(page)).filter((event) => event.t > since && event.type === "response.output_audio_transcript.done").map((event) => event.transcript ?? "");
+}
+
+/** Waits until the voice has had nothing under way for two seconds: no reply being made, no sound playing. */
+async function quiet(page: Page, ms = 60_000): Promise<void> {
+  await until("the voice to finish", ms, async () => {
+    const last = (await events(page)).reverse().find((event) => event.type.startsWith("output_audio_buffer.") || event.type === "response.created");
+    return last === undefined || ((last.type === "output_audio_buffer.stopped" || last.type === "output_audio_buffer.cleared") && Date.now() - last.t > 2_000);
+  });
+}
+
+const voicePage = (url: string): string => new URL("/plugins/voice-pilot/voice", url).href;
+/** The Voice page's own part for the session: its state line and its controls. */
+const sessionPart = (page: Page): Locator => page.getByRole("region", { name: "Voice session" });
+const stateLine = (page: Page): Locator => sessionPart(page).getByTestId("state");
+/** The card in bb's own stack of toasts, by what it says. */
+const card = (page: Page, title: string | RegExp): Locator => page.locator("[data-sonner-toast]").filter({ hasText: title });
+
+/** The Talks that reached the server from a page, and what each was answered: counted from the page's own requests. */
+function watchTalks(page: Page): { asked(): number; answers: string[] } {
+  let asked = 0;
+  const answers: string[] = [];
+  const isStart = (url: string, body: string | null): boolean => url.includes("session.start") || (body !== null && body.includes("session.start"));
+  page.on("request", (request) => {
+    if (request.method() === "POST" && isStart(request.url(), request.postData())) asked += 1;
+  });
+  page.on("response", (response) => {
+    const request = response.request();
+    if (request.method() !== "POST" || !isStart(request.url(), request.postData())) return;
+    void response.text().then(
+      (text) => answers.push(`${response.status()} ${text.includes("answerSdp") ? "(an answer to the offer)" : text.slice(0, 400)}`),
+      () => answers.push(`${response.status()}`),
+    );
+  });
+  return { asked: () => asked, answers };
+}
+
+// --- Calls ------------------------------------------------------------------------------------------------
+
+interface CallTime {
+  what: string;
+  startedAt: string;
+  endedAt: string;
+  seconds: number;
+}
+
+/**
+ * One call, from the tap on Talk until the page no longer holds it. `conversation` is given up when the call
+ * lasts too long, and at once when the page shows an ending other than `ending`, or a Talk that failed: a
+ * session that is over must not be waited on. Whatever happens, the call is ended before this returns.
+ */
+async function call(page: Page, what: string, ending: string, times: CallTime[], conversation: (startedAt: number) => Promise<void>): Promise<void> {
+  const startedAt = Date.now();
+  let tooLong: ReturnType<typeof setTimeout> | undefined;
+  let watching = true;
+  /** Rejects once the page's state line says something a call under way never says. */
+  const overByItself = async (): Promise<void> => {
+    while (watching) {
+      await sleep(250);
+      const state = await stateLine(page).innerText().catch(() => "");
+      if (watching && state !== "" && !state.startsWith("Voice Pilot · ") && state.trim() !== `Voice ended: ${ending}.`) throw new Error(`The call "${what}" was over by itself: the page says "${state.trim()}".`);
+    }
+  };
+  try {
+    await sessionPart(page).getByRole("button", { name: "Talk", exact: true }).click();
+    const talked = conversation(startedAt);
+    // Given up below when something else ends the wait: what it throws afterwards is nobody's to catch.
+    talked.catch(() => undefined);
+    await Promise.race([
+      talked,
+      overByItself(),
+      new Promise<never>((_resolve, reject) => {
+        tooLong = setTimeout(() => reject(new Error(`The call "${what}" lasted longer than ${MAX_CALL_MS / 1000} s and was ended.`)), MAX_CALL_MS);
+      }),
+    ]);
+  } finally {
+    watching = false;
+    clearTimeout(tooLong);
+    // Never leave a call running: End, if the page still offers it, and then wait until it holds nothing.
+    const end = sessionPart(page).getByRole("button", { name: "End", exact: true });
+    if (await end.isVisible().catch(() => false)) await end.click({ timeout: 3_000 }).catch(() => undefined);
+    await until("the page to hold no session", 15_000, async () => !(await end.isVisible().catch(() => false))).catch((error: unknown) => say(`  ${String(error)}`));
+    const endedAt = Date.now();
+    times.push({ what, startedAt: new Date(startedAt).toISOString(), endedAt: new Date(endedAt).toISOString(), seconds: Math.round((endedAt - startedAt) / 100) / 10 });
+  }
+}
+
+/** Adds this run's calls to the tally in --out, which counts every run's. */
+function tally(times: CallTime[]): { calls: CallTime[]; totalSeconds: number } {
+  const path = join(OUT, "voice-time.json");
+  const before = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as { calls?: CallTime[] }).calls ?? [] : [];
+  const calls = [...before, ...times];
+  const all = { calls, totalSeconds: Math.round(calls.reduce((sum, each) => sum + each.seconds, 0) * 10) / 10 };
+  writeFileSync(path, `${JSON.stringify(all, null, 2)}\n`);
+  return all;
+}
+
+// --- The recording ----------------------------------------------------------------------------------------
+
+function ffmpeg(args: string[]): string {
+  return execFileSync(FFMPEG, ["-hide_banner", "-y", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+/**
+ * Joins the page's video and the tape of the call's sound into one MP4 (H.264, AAC), from `from` to `to`
+ * (epoch milliseconds). Throws unless the file has both and its sound is not silence.
+ */
+function mux(a: { video: string; videoStartedAt: number; audio: string; audioStartedAt: number; from: number; to: number; into: string }): string {
+  const seconds = (ms: number): string => (Math.max(0, ms) / 1000).toFixed(3);
+  ffmpeg([
+    "-loglevel", "error",
+    "-ss", seconds(a.from - a.videoStartedAt), "-i", a.video,
+    "-ss", seconds(a.from - a.audioStartedAt), "-i", a.audio,
+    "-t", seconds(a.to - a.from),
+    "-map", "0:v:0", "-map", "1:a:0",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+    "-c:a", "aac", "-b:a", "128k",
+    "-movflags", "+faststart",
+    a.into,
+  ]);
+  // ffmpeg says what it read, and how loud it was, on stderr.
+  const told = spawnText(FFMPEG, ["-hide_banner", "-i", a.into, "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"]);
+  const hasVideo = /Stream #0:\d+.*Video: h264/u.test(told);
+  const hasAudio = /Stream #0:\d+.*Audio: aac/u.test(told);
+  const loudest = Number(/max_volume: (-?[\d.]+) dB/u.exec(told)?.[1] ?? Number.NaN);
+  const mean = Number(/mean_volume: (-?[\d.]+) dB/u.exec(told)?.[1] ?? Number.NaN);
+  if (!hasVideo || !hasAudio) throw new Error(`The recording lacks a stream: video ${hasVideo}, sound ${hasAudio}.`);
+  if (!(loudest > -30)) throw new Error(`The recording's sound is silent: its loudest moment is ${loudest} dB.`);
+  return `H.264 video and AAC sound; loudest ${loudest} dB, mean ${mean} dB`;
+}
+
+/** A command's stdout and stderr together. */
+function spawnText(file: string, args: string[]): string {
+  try {
+    return execFileSync("/bin/sh", ["-c", '"$0" "$@" 2>&1', file, ...args], { encoding: "utf8" });
+  } catch (error) {
+    return String((error as { stdout?: unknown }).stdout ?? "");
+  }
+}
+
+// --- The run ----------------------------------------------------------------------------------------------
+
+interface Check {
+  what: string;
+  ok: boolean;
+  seen: string;
+}
+
+const report: Record<string, unknown> = { startedAt: new Date().toISOString() };
+const checks: Check[] = [];
+report.checks = checks;
+const check = (...made: Check[]): void => {
+  for (const each of made) {
+    checks.push(each);
+    say(`  ${each.ok ? "ok  " : "FAIL"} ${each.what}: ${each.seen}`);
+  }
+};
+const times: CallTime[] = [];
+const VIEWPORT = { width: 1280, height: 800 };
+const oneLine = (text: string): string => text.replace(/\s+/gu, " ").trim();
+const talkButton = (page: Page): Locator => sessionPart(page).getByRole("button", { name: "Talk", exact: true });
+
+/** What the steps below share: the browser, the throwaway bb's address and folder, and tools/shots' guards for a page. */
+interface Stage {
+  browser: Browser;
+  url: string;
+  root: string;
+  lib: ShotsLib;
+}
+
+/** A page of the throwaway bb with the fake microphone, on the Voice page. */
+async function openPage(stage: Stage, options: Parameters<Browser["newContext"]>[0] = {}): Promise<Page> {
+  const context = await stage.browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 2, ...options });
+  // As tools/shots does: nothing in the browser may send a message or start a thread.
+  await context.route(stage.lib.browser.SEND_ROUTES, (route) => (route.request().method() === "GET" ? route.continue() : route.abort("blockedbyclient")));
+  await context.addInitScript(fakeMicrophone);
+  const page = await context.newPage();
+  page.on("console", (message) => {
+    if (message.text().includes("[voice-pilot]")) say(`  page console: ${message.text()}`);
+  });
+  await page.goto(voicePage(stage.url), { waitUntil: "networkidle" });
+  await talkButton(page).waitFor({ timeout: 30_000 });
+  return page;
+}
+
+/**
+ * Talk from one of its three places while the sign-in is refused: it must reach the server, start the sound
+ * inside the tap, and show the server's sentence. No call is placed.
+ */
+async function refusedTalk(page: Page, where: string, tap: () => Promise<void>): Promise<void> {
+  const talks = watchTalks(page);
+  const before = (await plays(page)).length;
+  await tap();
+  const reached = await until(`${where}: the Talk to be answered`, 20_000, () => talks.answers.length > 0).then(
+    () => true,
+    () => false,
+  );
+  check({ what: `${where}: Talk reaches the server`, ok: reached, seen: `${talks.asked()} asked; answered: ${talks.answers.join(" | ") || "nothing"}` });
+  const sound = (await plays(page)).slice(before);
+  check({
+    what: `${where}: the sound is started inside the tap`,
+    ok: sound.length > 0 && sound[0].inTap && sound.every((entry) => entry.refused === null),
+    seen: JSON.stringify(sound.map(({ inTap, refused }) => ({ inTap, refused }))),
+  });
+  const refused = card(page, /does not let Voice Pilot use the ChatGPT sign-in/u).first();
+  const shown = await refused.waitFor({ timeout: 10_000 }).then(
+    () => true,
+    () => false,
+  );
+  const text = shown ? oneLine(await refused.innerText()) : "no card with the server's sentence";
+  check({ what: `${where}: the card shows the server's sentence, with Talk`, ok: shown && (await refused.getByRole("button", { name: "Talk", exact: true }).isVisible()), seen: text });
+}
+
+/** 1. voice-pilot is not on codex-realtime's list yet, so no Talk becomes a call. */
+async function refusedTalks(stage: Stage, threadId: string): Promise<void> {
+  say("Talk while the sign-in is refused (no call is placed):");
+  const page = await openPage(stage);
+  try {
+    check({ what: "the Voice page loads with Talk", ok: true, seen: oneLine(await stateLine(page).innerText()) });
+    await refusedTalk(page, "Voice page", () => talkButton(page).click());
+    await shoot(stage, page, "refused.png");
+
+    const thread = new URL(`/threads/${threadId}`, stage.url).href;
+    await page.goto(thread, { waitUntil: "networkidle" });
+    const header = page.getByRole("button", { name: "Talk", exact: true }).first();
+    const drawn = await header.waitFor({ timeout: 15_000 }).then(
+      () => true,
+      () => false,
+    );
+    check({ what: "a thread's header has Talk", ok: drawn, seen: drawn ? "a Talk button" : "no button named Talk" });
+    if (drawn) await refusedTalk(page, "thread header", () => header.click());
+    await shoot(stage, page, "header.png");
+
+    // A fresh load, so that the card is this Talk's own.
+    await page.goto(thread, { waitUntil: "networkidle" });
+    await page.keyboard.press("Meta+Shift+p");
+    await page.keyboard.type("Voice Pilot", { delay: 30 });
+    const listed = await page
+      .getByText("Voice Pilot: talk or end")
+      .first()
+      .waitFor({ timeout: 10_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+    check({ what: "the command palette lists the command", ok: listed, seen: listed ? "Voice Pilot: talk or end" : "not listed" });
+    if (listed) await refusedTalk(page, "command palette", () => page.keyboard.press("Enter"));
+    await shoot(stage, page, "palette.png");
+  } finally {
+    await page.context().close();
+  }
+}
+
+/**
+ * 2. The card's own buttons, in a short call. It comes first: when the voice service refuses the session, or the
+ * card never goes live, this throws and the long call is not placed.
+ */
+async function shortCall(stage: Stage): Promise<void> {
+  say("The card's buttons, in a short call:");
+  const page = await openPage(stage);
+  const seen: Record<string, unknown> = {};
+  report.shortCall = seen;
+  const any = card(page, /Voice Pilot · /u).first();
+  const button = (name: string): Locator => any.getByRole("button", { name, exact: true });
+  try {
+    await call(page, "the card's buttons", "ended by you", times, async (t0) => {
+      const live = card(page, /Voice Pilot · (Listening|Speaking|Hearing you)/u).first();
+      await live.waitFor({ timeout: 30_000 });
+      seen.liveAfterMs = Date.now() - t0;
+      // The greeting comes by itself; its first sound is waited for, so that the call says something of it.
+      await until("the greeting's sound", 20_000, async () => (await events(page)).some((event) => event.type === "output_audio_buffer.started"));
+      seen.greetingSoundAfterMs = Date.now() - t0;
+      check({ what: "the live card is a toast with Mute and End", ok: (await button("Mute").isVisible()) && (await button("End").isVisible()), seen: oneLine(await any.innerText()) });
+      await button("Mute").click();
+      const muted = card(page, "Voice Pilot · Muted").first();
+      await muted.waitFor({ timeout: 10_000 });
+      check({ what: "Mute on the card: it says Muted and offers Unmute", ok: await button("Unmute").isVisible(), seen: oneLine(await muted.innerText()) });
+      await button("Unmute").click();
+      await live.waitFor({ timeout: 10_000 });
+      await button("End").click();
+      const ended = card(page, "Voice ended: ended by you.").first();
+      const inPlace = await ended.waitFor({ timeout: 10_000 }).then(
+        () => true,
+        () => false,
+      );
+      check({
+        what: "End on the card: the ended card appears in its place, with Talk",
+        ok: inPlace && (await ended.getByRole("button", { name: "Talk", exact: true }).isVisible()),
+        seen: inPlace ? oneLine(await ended.innerText()) : "no ended card",
+      });
+    });
+  } finally {
+    seen.state = await stateLine(page).innerText().catch(() => null);
+    seen.events = await events(page).catch(() => []);
+    // However the call went: what the page and the card said at its end, once the page has read the log again.
+    await sleep(1_500);
+    await shoot(stage, page, "short-call.png").catch((error: unknown) => say(`  short-call.png was not taken: ${String(error)}`));
+    await page.context().close();
+  }
+}
+
+/**
+ * A take: a page whose video is recorded while both sides of its sound are taped. When `act` is through, the
+ * two are joined into `name` in --out, unless the page showed something private while it was recorded.
+ */
+async function take(stage: Stage, name: string, act: (page: Page) => Promise<void>): Promise<void> {
+  const deny = stage.lib.privacy.denyList();
+  const videoStartedAt = Date.now();
+  const page = await openPage(stage, { deviceScaleFactor: 1, recordVideo: { dir: join(stage.root, "video"), size: VIEWPORT } });
+  const audioStartedAt = await page.evaluate(() => (window as unknown as { __live: LivePage }).__live.tape.start());
+  const leaks: unknown[] = [];
+  const gate = setInterval(() => void stage.lib.privacy.assertPagePrivate(page, deny, name).catch((error: unknown) => leaks.push(error)), 1_000);
+  const from = Date.now() - 1_500;
+  try {
+    await act(page);
+  } finally {
+    const to = Date.now();
+    clearInterval(gate);
+    const tape = await page.evaluate(() => (window as unknown as { __live: LivePage }).__live.tape.stop()).catch(() => null);
+    const video = page.video();
+    await page.context().close();
+    if (leaks.length > 0) {
+      check({ what: `${name}: nothing private on the recorded page (it is not kept otherwise)`, ok: false, seen: String(leaks[0]) });
+    } else if (tape === null || video === null) {
+      check({ what: `${name}: the page's video and the tape of its sound`, ok: false, seen: `video ${video !== null}, tape ${tape !== null}` });
+    } else {
+      const webm = join(stage.root, `${name}.page.webm`);
+      const sound = join(stage.root, `${name}.sound.webm`);
+      await video.saveAs(webm);
+      writeFileSync(sound, Buffer.from(tape.base64, "base64"));
+      const joined = await Promise.resolve()
+        .then(() => mux({ video: webm, videoStartedAt, audio: sound, audioStartedAt, from, to, into: join(OUT, name) }))
+        .then(
+          (told) => ({ ok: true, seen: told }),
+          (error: unknown) => ({ ok: false, seen: String(error) }),
+        );
+      check({ what: `${name}: picture and sound in one file`, ...joined });
+    }
+  }
+}
+
+/** A screenshot into --out, of the page or of one part of it, unless it would show something private. */
+async function shoot(stage: Stage, page: Page, name: string, part?: Locator): Promise<void> {
+  await stage.lib.privacy.assertPagePrivate(page, stage.lib.privacy.denyList(), name);
+  await (part ?? page).screenshot({ path: join(OUT, name) });
+}
+
+/**
+ * The recording itself, rehearsed where it costs nothing: a take of the Voice page with two clips played into
+ * the microphone and no call. A run that cannot record is found out here, before any voice time is spent.
+ */
+async function rehearsal(stage: Stage, clips: Clips): Promise<void> {
+  say("The recording, rehearsed without a call:");
+  await take(stage, "rehearsal.mp4", async (page) => {
+    await play(page, clips.first, SAID.first);
+    await play(page, clips.cough, "a cough");
+    await sleep(1_000);
+  });
+}
+
+/**
+ * 3. The call that is recorded: the greeting, two questions with a cough between them, and a goodbye, as
+ * recording.mp4.
+ */
+async function recordedCall(stage: Stage, clips: Clips): Promise<void> {
+  say("The recorded call:");
+  const seen: Record<string, unknown> = {};
+  report.recordedCall = seen;
+  await take(stage, "recording.mp4", async (page) => {
+    try {
+      await call(page, "the recorded call", "ended by voice", times, async (t0) => {
+        await card(page, /Voice Pilot · (Listening|Speaking|Hearing you)/u).first().waitFor({ timeout: 30_000 });
+        seen.liveAfterMs = Date.now() - t0;
+        // The greeting comes by itself: nothing has been played into the microphone yet.
+        await until("the greeting", 30_000, async () => (await voiceSaid(page, t0))[0]);
+        await quiet(page);
+        seen.greeting = await voiceSaid(page, t0);
+        say(`  the voice: ${JSON.stringify(seen.greeting)}`);
+        await shoot(stage, page, "card.png", card(page, /Voice Pilot · /u).first());
+
+        const firstAt = await play(page, clips.first, SAID.first);
+        await until("an answer to the first question", 45_000, async () => (await voiceSaid(page, firstAt))[0]);
+        await quiet(page);
+        seen.first = await voiceSaid(page, firstAt);
+        say(`  the voice: ${JSON.stringify(seen.first)}`);
+
+        const coughAt = await play(page, clips.cough, "a cough");
+        await sleep(5_000);
+        seen.afterCough = await voiceSaid(page, coughAt);
+
+        const secondAt = await play(page, clips.second, SAID.second);
+        await until("an answer to the second question", 45_000, async () => (await voiceSaid(page, secondAt))[0]);
+        await quiet(page);
+        seen.second = await voiceSaid(page, secondAt);
+        say(`  the voice: ${JSON.stringify(seen.second)}`);
+
+        const byeAt = await play(page, clips.bye, SAID.bye);
+        await stateLine(page).filter({ hasText: "Voice ended: ended by voice." }).waitFor({ timeout: 40_000 });
+        seen.goodbye = await voiceSaid(page, byeAt);
+        say(`  the voice: ${JSON.stringify(seen.goodbye)}`);
+      });
+      const ended = card(page, "Voice ended: ended by voice.").first();
+      check({ what: "after the goodbye the card says why the session ended, in place", ok: await ended.isVisible(), seen: oneLine(await ended.innerText().catch(() => "no such card")) });
+      // Long enough for the page to have read the finished log.
+      await sleep(3_000);
+      await shoot(stage, page, "page.png");
+    } finally {
+      seen.state = await stateLine(page).innerText().catch(() => null);
+      seen.events = await events(page).catch(() => []);
+      seen.plays = await plays(page).catch(() => []);
+    }
+  });
+}
+
+mkdirSync(OUT, { recursive: true });
+const signIn = signInFile();
+const signInBefore = stampOf(signIn);
+const lib = await shotsLib();
+const cfg = lib.devbb.devBbConfig({ ...process.env, SHOTS_ROOT: values.root, SHOTS_SERVER_PORT: values["server-port"], SHOTS_DAEMON_PORT: values["daemon-port"] });
+const bb = new lib.devbb.DevBb(cfg);
+const signInLink = join(cfg.home, ".codex", "auth.json");
+let browser: Browser | null = null;
+let failed: unknown = null;
+let stopping: Promise<void> | null = null;
+
+/**
+ * The end of every run, however it ends: the browser, the tally, the plugins' log, the link to the sign-in, the
+ * throwaway bb and its folder, and whether the sign-in file is as it was. Done once.
+ */
+function teardown(): Promise<void> {
+  stopping ??= (async () => {
+    await browser?.close().catch(() => undefined);
+    try {
+      if (times.length > 0) {
+        const all = tally(times);
+        const each = times.map((time) => time.what + " " + time.seconds + " s").join(", ");
+        say(`voice time: ${each}; ${all.totalSeconds} s over every run counted in ${join(OUT, "voice-time.json")}`);
+      }
+      // What the plugins said in the throwaway bb's own log, which goes with its folder.
+      const said = ["voice-pilot", "codex-realtime"].map((id) => {
+        try {
+          return `== ${id} ==\n${bb.cli(["plugin", "logs", id])}`;
+        } catch (error) {
+          return `== ${id} ==\n(not read: ${String(error).split("\n")[0]})`;
+        }
+      });
+      writeFileSync(join(OUT, "plugin-logs.txt"), `${withoutCredentials(said.join("\n"))}\n`);
+    } catch (error) {
+      // Nothing here may keep the bb from being stopped.
+      failed ??= error;
+      say(`What the run leaves could not all be written: ${String(error)}`);
+    }
+    // The link first, by itself: then nothing of the sign-in is in the folder that is removed.
+    rmSync(signInLink, { force: true });
+    await bb.stop({ log: say }).catch((error: unknown) => {
+      failed ??= error;
+      say(`The throwaway bb could not be stopped: ${String(error)}`);
+    });
+    const untouched = JSON.stringify(stampOf(signIn)) === JSON.stringify(signInBefore);
+    report.signIn = { linked: !values["no-call"], untouched };
+    say(`the sign-in file: ${signInBefore === null ? "there was none" : untouched ? "as it was (same size, same time of last writing)" : "CHANGED during the run"}`);
+    if (!untouched) failed ??= new Error("The sign-in file changed during the run.");
+    report.failed = failed === null ? null : failed instanceof Error ? failed.message : String(failed);
+    report.endedAt = new Date().toISOString();
+    writeFileSync(join(OUT, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
+  })();
+  return stopping;
+}
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  process.once(signal, () => {
+    failed ??= new Error(`Stopped by ${signal}.`);
+    void teardown().finally(() => process.exit(130));
+  });
+}
+
+try {
+  report.bb = await bb.start({ log: say });
+  // Before anything is installed: the command line this script uses must be talking to the bb it started.
+  const status = bb.cli(["status"]);
+  if (!status.includes(cfg.data)) throw new Error(`The throwaway bb's command line does not name its data folder ${cfg.data}; nothing was installed. It said:\n${status}`);
+
+  const seed = new lib.seed.Seeder(bb, { log: say });
+  seed.renameMachine();
+  await seed.scriptedProvider(TURNS);
+  const project = seed.project("Acme Web", { "README.md": "# Acme Web\n" });
+  const finished = await seed.thread({ projectId: project.id, title: "Review the pull requests", prompt: "Review the open pull requests." });
+  await seed.thread({ projectId: project.id, title: "Deploy the site", prompt: "Deploy the site.", until: lib.seed.THREAD_EVENTS.interaction, permissionMode: "accept-edits" });
+
+  // The sign-in is linked only into a bb where no agent provider could use it: an agent's own command line
+  // would find the same file, and one that refreshed the sign-in would write through the link.
+  const providers = (bb.cliJson(["provider", "list", "--json"]) as { id: string }[]).map((provider) => provider.id);
+  const loose = providers.filter((id) => !lib.seed.KEPT_PROVIDERS.includes(id));
+  if (loose.length > 0) throw new Error(`The throwaway bb still has agent providers on: ${loose.join(", ")}. The sign-in was not linked.`);
+  if (!values["no-call"]) {
+    if (signInBefore === null) throw new Error("There is no Codex sign-in to link, so no call can be placed. Run `codex login`, or pass --no-call.");
+    mkdirSync(dirname(signInLink), { recursive: true });
+    symlinkSync(signIn, signInLink);
+    if (!lstatSync(signInLink).isSymbolicLink()) throw new Error("The sign-in was not linked as a link.");
+  }
+
+  seed.installPlugin(join(REPO, "codex-realtime"));
+  seed.installPlugin(PLUGIN);
+
+  browser = await chromium.launch({
+    ...(process.env.VP_LIVE_CHROMIUM ? { executablePath: process.env.VP_LIVE_CHROMIUM } : {}),
+    args: ["--autoplay-policy=no-user-gesture-required"],
+    // The signals are this script's to answer: it has a bb to stop.
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
+  });
+  const stage: Stage = { browser, url: cfg.url, root: cfg.root, lib };
+
+  const clipDir = join(cfg.root, "clips");
+  mkdirSync(clipDir, { recursive: true });
+  const clips: Clips = { first: spoken(SAID.first, clipDir), second: spoken(SAID.second, clipDir), bye: spoken(SAID.bye, clipDir), cough: cough() };
+
+  await refusedTalks(stage, finished.id);
+  await rehearsal(stage, clips);
+  if (values["no-call"]) {
+    say("--no-call: stopping before the first call.");
+  } else {
+    bb.cli(["plugin", "config", "codex-realtime", "set", "allowedPlugins", "voice-mode, voice-pilot"]);
+    try {
+      await shortCall(stage);
+      if (values["short-call-only"]) say("--short-call-only: stopping before the recorded call.");
+      else await recordedCall(stage, clips);
+    } finally {
+      // 4. The logs of whatever sessions there were, as the command line reads them.
+      const sessions = answerOf(seed.rpc("voice-pilot", "log.sessions", {})) as { id: string }[];
+      const logs = sessions.map((session) => ({ ...session, entries: answerOf(seed.rpc("voice-pilot", "log.entries", { sessionId: session.id })) }));
+      writeFileSync(join(OUT, "live-log.json"), `${JSON.stringify(logs, null, 2)}\n`);
+      say(JSON.stringify(logs, null, 2));
+    }
+  }
+} catch (error) {
+  failed = error;
+  say(`FAILED: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
+} finally {
+  await teardown();
+}
+const failedChecks = checks.filter((each) => !each.ok);
+if (failedChecks.length > 0) say(`${failedChecks.length} of ${checks.length} checks failed.`);
+process.exit(failed === null && failedChecks.length === 0 ? 0 : 1);
