@@ -233,6 +233,48 @@ describe("P-5, AC-ACT-1: a request that read what a thread said can no longer ac
   });
 });
 
+describe("T-3: a request whose tool told the voice to ask the user which thread they mean proposes nothing any more", () => {
+  const ASK_FIRST = "Ask the user which thread they mean first.";
+  const asked = play(greeted, said("q1", "Stop the selected thread.", 2_000));
+  const both = '{"threads":["Fix the login test","Write the docs"],"ask":"The screen moved. Ask which one they mean."}';
+  const told1 = play(asked.state, [created(keyOf(asked), "rq1", 2_100), toolCall("rq1", "c1", "selected_thread", 2_110), done("rq1", 2_120), answer("c1", 2_130, { ask: true }, both)]);
+
+  it("the tool's answer goes into the conversation as given and is followed up as usual", () => {
+    expect(outputs(told1)).toEqual({ c1: both });
+    expect(told1.state.asking).toBe(1);
+    expect(told1.state.speech.byKey[keyOf(told1)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+  });
+
+  it("propose, called later in the same request, is not run: it is answered with the sentence and followed up", () => {
+    const followUp = play(told1.state, [created(keyOf(told1), "rq2", 2_200)]).state;
+    const out = play(followUp, [toolCall("rq2", "c2", "propose", 2_210), done("rq2", 2_220)]);
+    expect(out.effects.filter((effect) => effect.type === "tool.run")).toEqual([]);
+    expect(outputs(out)).toEqual({ c2: JSON.stringify({ error: ASK_FIRST }) });
+    expect(out.state.toolCalls).toEqual({});
+    expect(out.state.proposal).toBeNull();
+    expect(out.state.speech.byKey[keyOf(out)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+    expect(logs(out, "lookup")).toEqual(["Not looked up, the user is asked first: propose"]);
+    // Looking something up is still allowed.
+    const finds = play(followUp, [toolCall("rq2", "c2", "find_threads", 2_210)]);
+    expect(finds.effects.filter((effect) => effect.type === "tool.run")).toHaveLength(1);
+  });
+
+  it("a proposal called in the same reply as that tool, and answered after it, is refused all the same", () => {
+    const same = play(asked.state, [created(keyOf(asked), "rq1", 2_100), toolCall("rq1", "c1", "propose", 2_110), toolCall("rq1", "c2", "selected_thread", 2_111), done("rq1", 2_120), answer("c2", 2_130, { ask: true }, both), proposes("c1", STOP, 2_140)]);
+    expect(outputs(same).c1).toBe(JSON.stringify({ error: ASK_FIRST }));
+    expect(same.state.proposal).toBeNull();
+    expect(scripts(same)).toEqual([]);
+    expect(logs(same, "lookup")).toContain(`Not proposed: ${ASK_FIRST}`);
+  });
+
+  it("the user's answer is the next request, and may propose", () => {
+    const heardOut = play(told1.state, [created(keyOf(told1), "rq2", 2_200), wordsOfReply("rq2", "Fix the login test, or Write the docs?", 2_210), done("rq2", 2_220), sound("started", "rq2", 2_230), sound("ended", "rq2", 4_000)]).state;
+    const next = proposing(heardOut, STOP, 6_000, 3);
+    expect(next.state.proposal).not.toBeNull();
+    expect(scripts(next)).toEqual([STOP.readBack]);
+  });
+});
+
 describe("a tool is told of its request", () => {
   it("S-2, T-1: tool.run carries the request's written words, every piece joined with a space, and when its first words began", () => {
     const asked = play(greeted, [began("q1", 2_000), committed("q1", 2_300), began("q2", 2_400), wrote("q1", "Tell the login test thread", 2_450), committed("q2", 2_500), wrote("q2", " to add tests. ", 2_550)]);

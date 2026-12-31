@@ -61,6 +61,7 @@ describe("a new session", () => {
       running: [],
       paceUntil: null,
       saidElse: false,
+      asking: null,
     } satisfies State);
   });
 });

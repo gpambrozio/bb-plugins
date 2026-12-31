@@ -84,6 +84,8 @@ export interface State {
   readContent: number | null;
   /** The request that has proposed already: its words are used (P-4). */
   proposed: number | null;
+  /** The request a tool told the voice to ask the user about first (which thread they mean, T-3): it proposes nothing any more. */
+  asking: number | null;
   /** When actions were carried out, the newest last, for the pace (CF-7). */
   actions: number[];
   /**

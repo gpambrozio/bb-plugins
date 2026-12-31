@@ -51,6 +51,7 @@ export function initial(a: { sessionId: string; holderId: string; at: number; st
     proposalSeq: 0,
     readContent: null,
     proposed: null,
+    asking: null,
     actions: [],
     answersFrom: 0,
     running: [],

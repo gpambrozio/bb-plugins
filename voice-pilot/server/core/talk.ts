@@ -28,6 +28,8 @@ export const ECHO_TAIL_MS = 1_000;
 /** The tools that lead to an action: a request that read what a thread said may use neither any more (P-5). */
 const ACTING = ["propose", "find_action"];
 export const AFTER_READING = "That cannot be done after reading what a thread said. Ask the user what they want.";
+/** T-3: what a proposal is answered once a tool of its request told the voice to ask the user which thread they mean. */
+export const ASK_FIRST = "Ask the user which thread they mean first.";
 
 type WaitingReply = State["waitingReplies"][number];
 
@@ -256,6 +258,8 @@ export function onToolDone(state: State, done: Extract<Event, { type: "tool.done
     const mute: Effect = { type: "window.signal", signal: { kind: "mute", sessionId: next.sessionId, muted: true } };
     return { state: { ...next, phase: { ...next.phase, muted: true } }, effects: [output, mute] };
   }
+  // T-3: the tool told the voice to ask the user first. Whatever this request goes on to propose would be a guess.
+  if (typeof done.control === "object" && done.control !== null && "ask" in done.control) return { state: { ...next, asking: call.requestId }, effects: [output] };
   // T-5: showing a thread is the holding window's to do, and changes nothing.
   if (typeof done.control === "object" && done.control !== null && "show" in done.control) {
     const show: Effect = { type: "window.signal", signal: { kind: "show", sessionId: next.sessionId, threadId: done.control.show } };
@@ -393,6 +397,11 @@ function onToolCall(state: State, event: ServiceEvent, at: number): Out {
   if (ACTING.includes(name) && state.readContent === requestId) {
     const refused = toolOutput(callId, JSON.stringify({ error: AFTER_READING }));
     return { state: followedUp(state, requestId), effects: [log("lookup", "Not looked up, after reading what a thread said", name), refused] };
+  }
+  // T-3: a move during a request is asked about, never guessed: the user's answer is the next request.
+  if (name === "propose" && state.asking === requestId) {
+    const refused = toolOutput(callId, JSON.stringify({ error: ASK_FIRST }));
+    return { state: followedUp(state, requestId), effects: [log("lookup", "Not looked up, the user is asked first", name), refused] };
   }
   const reads = TOOLS.some((tool) => tool.name === name && tool.readsContent);
   // T-1: when the request's first words began, or were committed when the service never told their beginning.

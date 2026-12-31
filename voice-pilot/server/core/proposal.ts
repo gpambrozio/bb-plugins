@@ -6,7 +6,7 @@ import type { Proposal } from "../catalog/types";
 import { gapEnd, recent, tooSoon } from "./pace";
 import { NOT_CAUGHT, NOT_CONFIRMED, NOT_RIGHT, NOTHING_DONE, told } from "./scripts";
 import { type Reply, audioCut, heardToItsEnd } from "./speech";
-import { AFTER_READING, ECHO_TAIL_MS, activeReply, afterReadBack, apart, log, onToolDone, queued, same, silenced, verdict, wordsOf } from "./talk";
+import { AFTER_READING, ASK_FIRST, ECHO_TAIL_MS, activeReply, afterReadBack, apart, log, onToolDone, queued, same, silenced, verdict, wordsOf } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
 import { type Utterance, usedAsAnswer } from "./utterances";
 import { endsInYes, hasEnglishLetter, isNoise, isPlainYes, plain } from "./words";
@@ -60,6 +60,8 @@ function answeredBy(state: State, itemId: string): State {
 function refusal(state: State, proposal: Proposal, requestId: number, at: number): string | null {
   // P-5: also when the proposal was called for before the reading and is answered after it.
   if (state.readContent === requestId) return AFTER_READING;
+  // T-3: the same for a proposal called for before a tool told the voice to ask the user first.
+  if (state.asking === requestId) return ASK_FIRST;
   // P-4, CF-6: a request's words are used once, and one action waits at a time.
   // A request older than the last one that proposed is one the session has long answered.
   if (state.proposal !== null || (state.proposed !== null && requestId <= state.proposed)) return ALREADY;
