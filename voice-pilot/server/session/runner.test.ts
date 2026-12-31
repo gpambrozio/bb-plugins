@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { ALIVE_TIMEOUT_MS, initial, nextWake, step } from "../core/step";
-import type { ServiceEvent } from "../core/types";
+import type { ActionOutcome, Proposal } from "../catalog/types";
+import type { Effect, Event, ServiceEvent } from "../core/types";
 import { FakeClock, settle } from "../testing/fakes";
-import type { ToolResult } from "../tools/run";
+import type { ToolAbout, ToolResult } from "../tools/run";
 import type { EndReason, LogKind, Signal } from "../../shared/protocol";
-import { type Core, GREETING_TIMEOUT_MS, type Happening, Runner, type Shell, TOOL_TIMEOUT_MS } from "./runner";
+import { ACTION_TIMEOUT_MS, type Core, GREETING_TIMEOUT_MS, type Happening, Runner, type Shell, TOOL_TIMEOUT_MS } from "./runner";
 
 /** A promise a test settles by hand. */
 function deferred<T>() {
@@ -25,7 +26,8 @@ class RecordingShell implements Shell {
   readonly sent: Array<Record<string, unknown>> = [];
   readonly signals: Signal[] = [];
   readonly logged: Array<{ at: number; kind: LogKind; title: string; text: string | null }> = [];
-  readonly tools: Array<{ name: string; args: string; answer: ReturnType<typeof deferred<ToolResult>> }> = [];
+  readonly tools: Array<{ name: string; args: string; about: ToolAbout; answer: ReturnType<typeof deferred<ToolResult>> }> = [];
+  readonly acts: Array<{ proposal: Proposal; answer: ReturnType<typeof deferred<ActionOutcome>> }> = [];
   readonly endings: Array<{ reason: EndReason; at: number }> = [];
   facts = deferred<string>();
   /** Called with each event sent to the service, for a test that answers from inside an effect. */
@@ -46,16 +48,22 @@ class RecordingShell implements Shell {
   };
   signal(signal: Signal): void {
     this.signals.push(signal);
-    this.asked.push(signal.kind === "view" ? `view ${signal.view.phase.kind}` : `mute ${signal.muted}`);
+    this.asked.push(signal.kind === "view" ? `view ${signal.view.phase.kind}` : signal.kind === "mute" ? `mute ${signal.muted}` : `show ${signal.threadId}`);
   }
   log(entry: { at: number; kind: LogKind; title: string; text: string | null }): void {
     this.logged.push(entry);
     this.asked.push(`log ${entry.kind}: ${entry.title}`);
   }
-  tool(name: string, args: string): Promise<ToolResult> {
+  tool(name: string, args: string, about: ToolAbout): Promise<ToolResult> {
     const answer = deferred<ToolResult>();
-    this.tools.push({ name, args, answer });
+    this.tools.push({ name, args, about, answer });
     this.asked.push(`tool ${name}`);
+    return answer.promise;
+  }
+  act(proposal: Proposal): Promise<ActionOutcome> {
+    const answer = deferred<ActionOutcome>();
+    this.acts.push({ proposal, answer });
+    this.asked.push(`act ${proposal.action}`);
     return answer.promise;
   }
   greetingFacts(): Promise<string> {
@@ -470,5 +478,175 @@ describe("a core that throws", () => {
     expect(failing.state.phase).toEqual({ kind: "ended", reason: "the plugin stopped" });
     expect(broken.endings).toHaveLength(1);
     expect(own.waiting).toBe(0);
+  });
+});
+
+/** What the user said yes to: a rename, as it was read back. */
+const RENAME: Proposal = {
+  action: "rename",
+  threadId: "thr_a",
+  threadTitle: "Fix the login test",
+  projectId: "proj_web",
+  projectName: "web",
+  text: "Login error path",
+  words: "Rename the login thread to Login error path.",
+  readBack: "Rename Fix the login test in web to Login error path?",
+  verb: "rename",
+};
+
+/**
+ * The slice's core is another builder's, so the runner's part is played with a core that asks for `effects` when
+ * the window shows it is there, asks for nothing otherwise, and keeps every event it was stepped with.
+ */
+function asking(effects: Effect[]): { core: Core; stepped: Event[] } {
+  const stepped: Event[] = [];
+  const core: Core = {
+    step: (state, event) => {
+      stepped.push(event);
+      return { state, effects: event.type === "alive" ? effects : [] };
+    },
+    nextWake: () => null,
+  };
+  return { core, stepped };
+}
+
+describe("what the user said yes to (CF-4, P-7)", () => {
+  const RUN: Effect = { type: "action.run", proposalId: 7, proposal: RENAME };
+  let own: FakeClock;
+  let acting: RecordingShell;
+  let stepped: Event[];
+  let ran: Runner;
+
+  /** A session whose core asks for `effects` at the next sign of life. */
+  function session(effects: Effect[]): void {
+    own = new FakeClock();
+    acting = new RecordingShell();
+    const scripted = asking(effects);
+    stepped = scripted.stepped;
+    ran = new Runner(initial({ sessionId: "s7", holderId: "w1", at: own.now(), style: "Plainly." }), own, acting, scripted.core);
+  }
+
+  /** What the core was told of actions, oldest first. */
+  const done = (): Event[] => stepped.filter((event) => event.type === "action.done");
+
+  it("is carried out through the shell, exactly as it was stored, and the core is told what bb answered", async () => {
+    session([RUN]);
+    ran.push({ type: "alive" });
+    expect(acting.acts.map((act) => act.proposal)).toEqual([RENAME]);
+    expect(acting.acts[0].proposal).toBe(RENAME);
+    // Started and not waited for: nothing is told before bb answered (P-7).
+    expect(done()).toEqual([]);
+    await own.advance(900);
+    const outcome: ActionOutcome = { ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: null };
+    acting.acts[0].answer.resolve(outcome);
+    await settle();
+    expect(done()).toEqual([{ type: "action.done", at: own.now(), proposalId: 7, ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path." }]);
+    expect(acting.logged).toEqual([]);
+    // Its time limit is let go.
+    expect(own.waiting).toBe(0);
+  });
+
+  it("an outcome that says it was not done is told as bb gave it (F-3)", async () => {
+    session([RUN]);
+    ran.push({ type: "alive" });
+    acting.acts[0].answer.resolve({ ok: false, sentence: "Not done: that thread is gone.", undo: null });
+    await settle();
+    expect(done()).toEqual([expect.objectContaining({ proposalId: 7, ok: false, sentence: "Not done: that thread is gone." })]);
+  });
+
+  it("one that throws is not done, said in a plain sentence, with the error in the log and never in the sentence", async () => {
+    session([RUN]);
+    ran.push({ type: "alive" });
+    acting.acts[0].answer.reject(new Error("HTTP 500 for thr_a"));
+    await settle();
+    expect(done()).toEqual([expect.objectContaining({ proposalId: 7, ok: false, sentence: "Not done: it could not be carried out." })]);
+    expect(acting.logged).toEqual([{ at: own.now(), kind: "error", title: "An action could not be carried out", text: "HTTP 500 for thr_a" }]);
+    expect(own.waiting).toBe(0);
+  });
+
+  it("one that throws before it returns anything is not done either", async () => {
+    session([RUN]);
+    acting.act = () => {
+      throw new Error("no port");
+    };
+    ran.push({ type: "alive" });
+    await settle();
+    expect(done()).toEqual([expect.objectContaining({ ok: false, sentence: "Not done: it could not be carried out." })]);
+    expect(acting.logged.map((entry) => entry.text)).toEqual(["no port"]);
+  });
+
+  it("one that has not answered after twenty seconds is not done, and what it answers later is dropped", async () => {
+    session([RUN]);
+    ran.push({ type: "alive" });
+    expect(ACTION_TIMEOUT_MS).toBe(20_000);
+    expect(ACTION_TIMEOUT_MS).toBe(TOOL_TIMEOUT_MS);
+    await own.advance(ACTION_TIMEOUT_MS - 1);
+    expect(done()).toEqual([]);
+    await own.advance(1);
+    expect(done()).toEqual([{ type: "action.done", at: own.now(), proposalId: 7, ok: false, sentence: "Not done: bb did not answer in time." }]);
+    expect(acting.logged).toEqual([{ at: own.now(), kind: "error", title: "An action took too long", text: "rename had not been answered after 20 seconds." }]);
+    // bb answers after all: the core has had its one answer, and gets no second.
+    acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: null });
+    await settle();
+    expect(done()).toHaveLength(1);
+  });
+
+  it("each action has its own answer, by the proposal's number", async () => {
+    const pin: Proposal = { ...RENAME, action: "pin", text: null, readBack: "Pin Fix the login test in web?", verb: "pin" };
+    session([RUN, { type: "action.run", proposalId: 8, proposal: pin }]);
+    ran.push({ type: "alive" });
+    acting.acts[1].answer.resolve({ ok: true, sentence: "Pinned Fix the login test in web.", undo: null });
+    await settle();
+    acting.acts[0].answer.reject(new Error("gone"));
+    await settle();
+    expect(done().map((event) => (event.type === "action.done" ? [event.proposalId, event.ok] : []))).toEqual([[8, true], [7, false]]);
+  });
+
+  it("nothing is told of an action whose session ended meanwhile, and its time limit goes with the session", async () => {
+    own = new FakeClock();
+    acting = new RecordingShell();
+    stepped = [];
+    // The real core but for the one event that asks for the action: it ends the session as it would.
+    const core: Core = {
+      step: (state, event) => {
+        stepped.push(event);
+        return event.type === "alive" ? { state, effects: [RUN] } : step(state, event);
+      },
+      nextWake,
+    };
+    ran = new Runner(initial({ sessionId: "s8", holderId: "w1", at: own.now(), style: "Plainly." }), own, acting, core);
+    ran.push({ type: "alive" });
+    ran.push({ type: "intent", seq: 1, action: "end" });
+    expect(ran.state.phase).toEqual({ kind: "ended", reason: "ended by you" });
+    expect(own.waiting).toBe(0);
+    acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed.", undo: null });
+    await settle();
+    await own.advance(ACTION_TIMEOUT_MS * 2);
+    expect(done()).toEqual([]);
+  });
+});
+
+describe("what a tool is handed, and what it hands back", () => {
+  it("a tool gets the words of the request it answers, and when they began (S-2, T-1)", async () => {
+    const own = new FakeClock();
+    const told = new RecordingShell();
+    const run: Effect = { type: "tool.run", callId: "call_9", name: "propose", args: '{"action":"stop"}', requestId: 3, words: "Stop the selected thread.", beganAt: 41_000 };
+    const { core } = asking([run]);
+    new Runner(initial({ sessionId: "s9", holderId: "w1", at: own.now(), style: "Plainly." }), own, told, core).push({ type: "alive" });
+    expect(told.tools.map(({ name, args, about }) => ({ name, args, about }))).toEqual([{ name: "propose", args: '{"action":"stop"}', about: { words: "Stop the selected thread.", beganAt: 41_000 } }]);
+  });
+
+  it("whatever a tool asks of the session goes to the core as it is: a proposal, a thread to show", async () => {
+    const own = new FakeClock();
+    const told = new RecordingShell();
+    const run = (callId: string): Effect => ({ type: "tool.run", callId, name: "x", args: "{}", requestId: 3, words: "", beganAt: 0 });
+    const { core, stepped } = asking([run("call_1"), run("call_2")]);
+    new Runner(initial({ sessionId: "s9", holderId: "w1", at: own.now(), style: "Plainly." }), own, told, core).push({ type: "alive" });
+    told.tools[0].answer.resolve({ output: "{}", control: { propose: RENAME } });
+    told.tools[1].answer.resolve({ output: "{}", control: { show: "thr_a" } });
+    await settle();
+    expect(stepped.flatMap((event) => (event.type === "tool.done" ? [event.control] : []))).toEqual([{ propose: RENAME }, { show: "thr_a" }]);
+    // The runner shows nothing itself: the signal is the core's to ask for.
+    expect(told.signals).toEqual([]);
   });
 });

@@ -1,18 +1,21 @@
 // The shell around one session's core, which is pure (core/step.ts): the runner is where it meets time. It gives
 // each thing that happens the time it arrived at, steps them one at a time in that order, does what each step
-// asks through its Shell, and keeps one timer at the session's next deadline. A tool and the greeting's facts are
-// started and not waited for, and the core gets exactly one answer for each, whatever they do. `push` never
+// asks through its Shell, and keeps one timer at the session's next deadline. A tool, an action and the greeting's
+// facts are started and not waited for, and the core gets exactly one answer for each, whatever they do. `push` never
 // throws: it is called from sockets, timers and promises, where a throw would be the bb server's.
 // AGENTS.md's Orientation table says the rest.
 import type { EndReason, LogKind, Signal } from "../../shared/protocol";
+import type { ActionOutcome, Proposal } from "../catalog/types";
 import { end, nextWake, step } from "../core/step";
 import type { Effect, Event, Out, State } from "../core/types";
 import type { Clock } from "../service/ports";
-import type { ToolResult } from "../tools/run";
+import type { ToolAbout, ToolResult } from "../tools/run";
 import type { Relay } from "./relay";
 
 /** How long a tool has to answer. After that the voice is told it took too long, and a late answer is dropped. */
 export const TOOL_TIMEOUT_MS = 20_000;
+/** How long bb has to answer for an action. After that the voice says it was not done, and a late answer is dropped. */
+export const ACTION_TIMEOUT_MS = 20_000;
 /** How long the greeting's facts have to arrive. After that the greeting is said without them (G-3). */
 export const GREETING_TIMEOUT_MS = 10_000;
 /** The least a deadline is waited for: a timer that fires a moment early is set again, and never in a tight loop. */
@@ -21,6 +24,9 @@ const WAKE_FLOOR_MS = 10;
 /** What the voice is told of a tool that could not answer: a sentence, never the error itself. */
 const TOOL_FAILED = "bb could not be read just now.";
 const TOOL_TOO_SLOW = "bb took too long to answer.";
+/** What the voice says of an action that has no outcome of bb's to tell (F-3): a sentence, never the error itself. */
+const ACTION_FAILED = "Not done: it could not be carried out.";
+const ACTION_TOO_SLOW = "Not done: bb did not answer in time.";
 
 export interface LogEntry {
   at: number;
@@ -40,8 +46,10 @@ export interface Shell {
   /** Tells the windows. */
   signal(signal: Signal): void;
   log(entry: LogEntry): void;
-  /** Runs one of the voice's tools. A rejection is told to the voice as a plain sentence and kept in the log. */
-  tool(name: string, args: string): Promise<ToolResult>;
+  /** Runs one of the voice's tools for the request `about` says. A rejection is told to the voice as a plain sentence and kept in the log. */
+  tool(name: string, args: string, about: ToolAbout): Promise<ToolResult>;
+  /** Carries out what the user said yes to, and answers what became of it. A rejection is said as not done and kept in the log. */
+  act(proposal: Proposal): Promise<ActionOutcome>;
   /** What bb's threads are doing, for the greeting. */
   greetingFacts(): Promise<string>;
   /** The session ended. Told once, after the effects of its ending. */
@@ -173,6 +181,8 @@ export class Runner {
         return this.shell.log({ at, kind: effect.kind, title: effect.title, text: effect.text });
       case "tool.run":
         return this.runTool(effect);
+      case "action.run":
+        return this.runAction(effect);
       case "greeting.gather":
         return this.gatherFacts();
       default: {
@@ -185,7 +195,7 @@ export class Runner {
   private runTool(call: Extract<Effect, { type: "tool.run" }>): void {
     const done = (output: string, control: ToolResult["control"]): void => this.push({ type: "tool.done", callId: call.callId, output, control });
     const sentence = (said: string): void => done(JSON.stringify({ error: said }), null);
-    this.within(TOOL_TIMEOUT_MS, () => this.shell.tool(call.name, call.args), {
+    this.within(TOOL_TIMEOUT_MS, () => this.shell.tool(call.name, call.args, { words: call.words, beganAt: call.beganAt }), {
       answered: (result) => done(result.output, result.control),
       failed: (error) => {
         this.note("A lookup failed", messageOf(error));
@@ -194,6 +204,25 @@ export class Runner {
       late: () => {
         this.note("A lookup took too long", `${call.name} had not answered after ${TOOL_TIMEOUT_MS / 1000} seconds.`);
         sentence(TOOL_TOO_SLOW);
+      },
+    });
+  }
+
+  /**
+   * The core asked for it after a plain yes, and is told exactly once what became of it. Only an outcome bb gave
+   * is said as done (P-7): an action that failed here, or has not answered in time, is said as not done.
+   */
+  private runAction(run: Extract<Effect, { type: "action.run" }>): void {
+    const done = (ok: boolean, sentence: string): void => this.push({ type: "action.done", proposalId: run.proposalId, ok, sentence });
+    this.within(ACTION_TIMEOUT_MS, () => this.shell.act(run.proposal), {
+      answered: (outcome) => done(outcome.ok, outcome.sentence),
+      failed: (error) => {
+        this.note("An action could not be carried out", messageOf(error));
+        done(false, ACTION_FAILED);
+      },
+      late: () => {
+        this.note("An action took too long", `${run.proposal.action} had not been answered after ${ACTION_TIMEOUT_MS / 1000} seconds.`);
+        done(false, ACTION_TOO_SLOW);
       },
     });
   }
