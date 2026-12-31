@@ -52,6 +52,8 @@ class FakeContext {
   /** Set to make loading the processors wait on a test, or fail. */
   static loading: Promise<void> = Promise.resolve();
   state = "suspended";
+  /** The browser's delay from the context to the loudspeaker, in seconds. Not every browser tells one. */
+  outputLatency?: number;
   readonly sampleRate: number;
   readonly destination = new FakeNode("destination");
   readonly modules: string[] = [];
@@ -454,6 +456,63 @@ describe("one sound connection", () => {
         { t: "played", reply: 1, ms: 4448, state: "cut" },
         { t: "played", reply: 2, ms: 2000, state: "ended" },
       ]);
+    });
+
+    describe("the browser's output delay, which lies between what the player counts and the loudspeaker", () => {
+      const said = (): unknown[] => (socket().sent as string[]).map((text) => JSON.parse(text));
+
+      it("is taken off what a hold and a cut say was played, never below nothing, and not off a report that it plays", async () => {
+        await up();
+        context().outputLatency = 0.05;
+        const player = worklet("vp-player");
+        player.port.says({ reply: 1, played: 2400, state: "playing" });
+        player.port.says({ reply: 1, played: 3000, state: "held" });
+        player.port.says({ reply: 1, played: 106_752, state: "cut" });
+        // Less was counted than the delay: nothing of it reached the loudspeaker.
+        player.port.says({ reply: 2, played: 480, state: "cut" });
+        expect(said()).toEqual([
+          { t: "played", reply: 1, ms: 100, state: "playing" },
+          { t: "played", reply: 1, ms: 75, state: "held" },
+          { t: "played", reply: 1, ms: 4398, state: "cut" },
+          { t: "played", reply: 2, ms: 0, state: "cut" },
+        ]);
+      });
+
+      it("holds the word that a reply played out back for as long, at its whole figure: a session that ends on it must not lose its last sound", async () => {
+        await up();
+        vi.useFakeTimers();
+        context().outputLatency = 0.2;
+        worklet("vp-player").port.says({ reply: 2, played: 48_000, state: "ended" });
+        vi.advanceTimersByTime(199);
+        expect(said()).toEqual([]);
+        vi.advanceTimersByTime(1);
+        expect(said()).toEqual([{ t: "played", reply: 2, ms: 2000, state: "ended" }]);
+      });
+
+      it("says nothing late on a connection that was closed meanwhile", async () => {
+        const { sound } = await up();
+        vi.useFakeTimers();
+        context().outputLatency = 0.2;
+        const live = socket();
+        worklet("vp-player").port.says({ reply: 2, played: 48_000, state: "ended" });
+        sound.close();
+        vi.advanceTimersByTime(1_000);
+        expect(live.sent).toEqual([]);
+      });
+
+      it.each<[number | undefined, number]>([
+        [undefined, 0],
+        [Number.NaN, 0],
+        [Number.POSITIVE_INFINITY, 0],
+        [-0.1, 0],
+        [0.5, 500],
+        [3, 500],
+      ])("a delay the browser gives as %s counts as %i ms: none where it tells none, and half a second at most", async (given, counted) => {
+        await up();
+        context().outputLatency = given;
+        worklet("vp-player").port.says({ reply: 1, played: 24_000, state: "held" });
+        expect(said()).toEqual([{ t: "played", reply: 1, ms: 1000 - counted, state: "held" }]);
+      });
     });
 
     it('stays up when the server says "ready" again', async () => {

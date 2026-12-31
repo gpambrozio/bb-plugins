@@ -138,7 +138,15 @@ export function makeSound(): Sound {
       if (up) ws.send(upFrame(data));
     };
     player.port.onmessage = ({ data }: MessageEvent<{ reply: number; played: number; state: Played["state"] }>) => {
-      if (up) ws.send(JSON.stringify({ t: "played", reply: data.reply, ms: data.played / (SOUND_RATE / 1000), state: data.state } satisfies Played));
+      // The player counts what it hands the browser, which is at the loudspeaker `late` ms after (half a second at
+      // most, none where the browser tells none): a hold and a cut say that much less, and a reply's end that much later.
+      const late = Number.isFinite(ctx.outputLatency) ? Math.min(Math.max(ctx.outputLatency, 0), 0.5) * 1000 : 0;
+      const counted = data.played / (SOUND_RATE / 1000);
+      const say = (ms: number): void => {
+        if (up) ws.send(JSON.stringify({ t: "played", reply: data.reply, ms, state: data.state } satisfies Played));
+      };
+      if (data.state === "ended" && late > 0) setTimeout(() => say(counted), late);
+      else say(data.state === "playing" || data.state === "ended" ? counted : Math.max(0, counted - late));
     };
   }
 
