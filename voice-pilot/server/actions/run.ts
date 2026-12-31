@@ -8,7 +8,7 @@ import { spokenTitle } from "../reading/briefing";
 import { cut, plain, scrub } from "../reading/spoken";
 import type { ActionsPort } from "./port";
 
-/** A failure whose message is this plugin's own words: said after "Not done:" as it is. Any other error's is bb's. */
+/** A failure whose message is this plugin's own words: said after "Not done:" as it is. */
 export class NotDone extends Error {}
 
 /** The most of bb's own reason that is said. */
