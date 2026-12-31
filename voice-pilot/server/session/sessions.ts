@@ -232,9 +232,7 @@ class Session implements Shell {
    * yet said anywhere.
    */
   bearer(): Promise<string> {
-    // Asked inside a promise, so that a sign-in which throws before it returns one is a failure like any other.
-    const asked = new Promise<string>((resolve) => resolve(this.deps.bearer(this.config)));
-    return this.first(BEARER_WAIT_MS, () => new ConnectionError(SIGN_IN_SILENT), asked);
+    return this.first(BEARER_WAIT_MS, () => new ConnectionError(SIGN_IN_SILENT), () => this.deps.bearer(this.config));
   }
 
   /**
@@ -259,11 +257,14 @@ class Session implements Shell {
       bearer,
       onOpen: opened.resolve,
       onEvent: (event) => {
-        if (!this.accepted) {
-          if (event.type === "session.updated") settled.resolve();
-          else if (event.type === "error") settled.reject(refusedSession(event, bearer));
-          // A reply's sound is the relay's, and megabytes of it: the core is told what was played of it instead.
-        } else if (!this.relay.fromService(event)) this.push({ type: "service", event });
+        // A reply's sound is the relay's, and megabytes of it: the core is told what was played of it instead.
+        if (this.accepted) {
+          if (!this.relay.fromService(event)) this.push({ type: "service", event });
+          return;
+        }
+        // Until the service has accepted the settings, only its answer to them is read.
+        if (event.type === "session.updated") settled.resolve();
+        else if (event.type === "error") settled.reject(refusedSession(event, bearer));
       },
       onClose: (code) => {
         if (this.accepted) return this.lost("The voice service closed the session's connection", `Code ${code}.`);
@@ -273,9 +274,9 @@ class Session implements Shell {
       },
     });
     this.service = service;
-    await this.first(SERVICE_WAIT_MS, () => silent(`Its connection had not opened after ${SERVICE_WAIT_MS / 1000} seconds.`), opened.promise);
+    await this.first(SERVICE_WAIT_MS, () => silent(`Its connection had not opened after ${SERVICE_WAIT_MS / 1000} seconds.`), () => opened.promise);
     service.send(sessionUpdate(this.config, standingInstructions(this.config.style), serviceTools(TOOLS)));
-    await this.first(SETTINGS_WAIT_MS, () => silent(`It had not accepted the session's settings after ${SETTINGS_WAIT_MS / 1000} seconds.`), settled.promise);
+    await this.first(SETTINGS_WAIT_MS, () => silent(`It had not accepted the session's settings after ${SETTINGS_WAIT_MS / 1000} seconds.`), () => settled.promise);
     // The Talk became a session: from here on it has a log, the windows are shown it, and its ticket is good.
     this.deps.log.open({ id: this.id, startedAt: this.runner.state.startedAt });
     this.accepted = true;
@@ -286,7 +287,7 @@ class Session implements Shell {
    * Waits for `work`, no longer than `ms` and no longer than the session lasts. The first of the outcomes is the
    * one told: what `work` answered, what it failed with, `late()`, or why the session ended.
    */
-  private first<T>(ms: number, late: () => Error, work: Promise<T>): Promise<T> {
+  private first<T>(ms: number, late: () => Error, work: () => Promise<T>): Promise<T> {
     const { clock } = this.deps;
     const ending = this.starting.signal;
     if (ending.aborted) return Promise.reject(this.gone());
@@ -299,7 +300,8 @@ class Session implements Shell {
       const ended = (): void => outcome(() => reject(this.gone()));
       const limit = clock.setTimeout(() => outcome(() => reject(late())), ms);
       ending.addEventListener("abort", ended, { once: true });
-      work.then(
+      // Started inside a promise, so that work which throws before it returns one is a failure like any other.
+      new Promise<T>((started) => started(work())).then(
         (value) => outcome(() => resolve(value)),
         (error: unknown) => outcome(() => reject(error)),
       );
