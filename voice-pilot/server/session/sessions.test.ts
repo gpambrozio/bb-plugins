@@ -874,8 +874,14 @@ describe("a Talk waits for the voice service, and not for ever", () => {
     voice.emit({ type: "input_audio_buffer.speech_started", item_id: "item_1" });
     sound(voice, "resp_1", 40, 2);
     voice.emit({ type: "response.output_audio.done", response_id: "resp_1" });
+    voice.emit({ type: "response.done", response: { id: "resp_1", status: "completed" } });
     // The core was handed every event that is its own, in the order they came.
-    expect(pushed.mock.calls.map(([happening]) => (happening.type === "service" ? happening.event.type : happening.type))).toEqual(["rate_limits.updated", "input_audio_buffer.speech_started"]);
+    expect(pushed.mock.calls.map(([happening]) => (happening.type === "service" ? happening.event.type : happening.type))).toEqual([
+      "rate_limits.updated",
+      "input_audio_buffer.speech_started",
+      "response.output_audio.done",
+      "response.done",
+    ]);
     // The sound is the relay's, which keeps it for the window: it goes down, in order, once the window is there.
     const started = await outcome;
     const { window } = joins(started.sessionId, started.ticket);
@@ -1104,10 +1110,12 @@ describe("the window's sound connection", () => {
     expect(frames).toEqual([[3], [0], [5]]);
   });
 
-  it("carries a reply's sound down to the window, and keeps the service's sound events from the core", async () => {
+  it("carries a reply's sound down to the window, and keeps the service's sound from the core", async () => {
     const { sessionId, voice, window } = await live();
     sound(voice, "resp_1", 80);
     voice.emit({ type: "response.output_audio.done", response_id: "resp_1" });
+    expect(window.told()).toEqual([{ t: "ready" }]);
+    voice.emit({ type: "response.done", response: { id: "resp_1", status: "completed" } });
     expect(window.frames().map((frame) => [frame.reply, frame.ms])).toEqual([
       [1, 40],
       [1, 40],

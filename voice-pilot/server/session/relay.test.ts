@@ -42,8 +42,9 @@ function delta(responseId: string, ms: number, fill = 1, itemId = `item_of_${res
   return relay.fromService({ type: "response.output_audio.delta", response_id: responseId, item_id: itemId, delta: sound });
 }
 
-function done(responseId: string): boolean {
-  return relay.fromService({ type: "response.output_audio.done", response_id: responseId });
+/** The service reports the reply done, which is its only word that no more of the reply's sound comes. */
+function done(responseId: string, status = "completed"): boolean {
+  return relay.fromService({ type: "response.done", response: { id: responseId, status } });
 }
 
 /** The window says how much of a reply it has played. */
@@ -181,12 +182,30 @@ describe("the microphone, upward", () => {
 });
 
 describe("a reply's sound, downward", () => {
-  it("takes the service's two sound events, and no other", () => {
+  it("takes the service's sound, and no other event", () => {
     relay.attach(window);
     expect(delta("resp_1", 40)).toBe(true);
-    expect(done("resp_1")).toBe(true);
+    expect(relay.fromService({ type: "response.output_audio.done", response_id: "resp_1" })).toBe(false);
     expect(relay.fromService({ type: "response.output_audio_transcript.delta", response_id: "resp_1", delta: "Hel" })).toBe(false);
-    expect(relay.fromService({ type: "response.done", response: { id: "resp_1" } })).toBe(false);
+    // The reply's end is read on its way to the core, which reads it too.
+    expect(done("resp_1")).toBe(false);
+  });
+
+  it("only the reply's own end ends its sound: the end of one audio part of it does not", async () => {
+    relay.attach(window);
+    delta("resp_1", 200);
+    // The service says this for each audio part of a reply, and a reply may have more than one.
+    relay.fromService({ type: "response.output_audio.done", response_id: "resp_1" });
+    expect(window.told()).toEqual([{ t: "ready" }]);
+    played(1, 200, "ended");
+    expect(told.filter((line) => line.startsWith("ended"))).toEqual([]);
+    delta("resp_1", 400);
+    done("resp_1");
+    await plays(1, 700);
+    expect(window.soundMs(1)).toBe(600);
+    expect(window.told().at(-1)).toEqual({ t: "end", reply: 1 });
+    played(1, 600, "ended");
+    expect(told.at(-1)).toBe("ended resp_1 at 600 ms, item item_of_resp_1");
   });
 
   it("goes to the window in frames of 40 ms, each behind its reply's number, the bytes as the service sent them", () => {
@@ -205,7 +224,7 @@ describe("a reply's sound, downward", () => {
     expect([...(window.sent[1] as Uint8Array).subarray(0, 4)]).toEqual([1, 0, 0, 0]);
   });
 
-  it("keeps a last piece that is not a whole frame until the service says the sound is finished, and then tells the window the reply's end, once", () => {
+  it("keeps a last piece that is not a whole frame until the service says the reply is done, and then tells the window the reply's end, once", () => {
     relay.attach(window);
     delta("resp_1", 100);
     expect(window.soundMs(1)).toBe(80);
@@ -240,7 +259,7 @@ describe("a reply's sound, downward", () => {
     relay.attach(window);
     // Speech began while the reply was being made, and the reply turned out to call a tool and say nothing.
     relay.hold("resp_1");
-    expect(relay.fromService({ type: "response.done", response: { id: "resp_1", status: "completed" } })).toBe(false);
+    expect(done("resp_1")).toBe(false);
     relay.resume("resp_1");
     delta("resp_2", 80);
     done("resp_2");
@@ -249,12 +268,12 @@ describe("a reply's sound, downward", () => {
     expect(clock.waiting).toBe(0);
   });
 
-  it("a reply the service ended without saying that its sound was finished goes out to its last piece, and the next one follows", () => {
+  it("a reply the service failed goes out to its last piece all the same, and the next one follows", () => {
     relay.attach(window);
     delta("resp_1", 100);
     expect(window.soundMs(1)).toBe(80);
-    // It failed half-way: no word that its sound is finished comes, only that the reply is over. The core reads that too.
-    expect(relay.fromService({ type: "response.done", response: { id: "resp_1", status: "failed" } })).toBe(false);
+    // Whether the window drops it is the core's to say, which reads the reply's end too.
+    expect(done("resp_1", "failed")).toBe(false);
     expect(window.soundMs(1)).toBe(100);
     expect(window.told().at(-1)).toEqual({ t: "end", reply: 1 });
     played(1, 100, "ended");
@@ -334,7 +353,7 @@ describe("a reply's sound, downward", () => {
   it("drops a sound event that names no reply", () => {
     relay.attach(window);
     expect(relay.fromService({ type: "response.output_audio.delta", delta: Buffer.alloc(1_920).toString("base64") })).toBe(true);
-    expect(done("resp_never")).toBe(true);
+    expect(done("resp_never")).toBe(false);
     expect(window.frames()).toEqual([]);
   });
 });

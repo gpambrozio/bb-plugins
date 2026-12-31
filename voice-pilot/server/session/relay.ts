@@ -61,7 +61,7 @@ interface Reply {
   kept: Buffer[];
   keptBytes: number;
   sentBytes: number;
-  /** The service finished the reply's sound. */
+  /** The service reported the reply done: no more of its sound comes. */
   done: boolean;
   /** The window was told that all of it was sent, and since when it has been free to play it out. */
   endTold: boolean;
@@ -125,24 +125,19 @@ export class Relay {
   }
 
   /**
-   * Takes the service's two sound events; false for any other event, which is the core's. The service's word that
-   * a reply is over is read on its way there: no more of that reply's sound comes, whether the service said so or
-   * not (a reply that failed, or one held here that only called a tool), and it must not keep the next one back.
+   * Takes a reply's sound; false for any other event, which is the core's. The service's word that a reply is done
+   * is read on its way there, and it alone ends the reply's sound, however the reply ended: "the sound is done" is
+   * said for each audio part of a reply, and a reply may have more than one.
    */
   fromService(event: ServiceEvent): boolean {
     if (event.type === "response.done") this.finished((event.response as { id?: unknown } | null | undefined)?.id);
-    if (event.type !== "response.output_audio.delta" && event.type !== "response.output_audio.done") return false;
-    const responseId = event.response_id;
-    if (this.closed || typeof responseId !== "string") return true;
-    if (event.type === "response.output_audio.done") this.finished(responseId);
-    else {
-      this.keep(this.reply(responseId), event);
-      this.drain();
-    }
+    if (event.type !== "response.output_audio.delta") return false;
+    if (!this.closed && typeof event.response_id === "string") this.keep(this.reply(event.response_id), event);
+    this.drain();
     return true;
   }
 
-  /** The service has no more of the reply's sound to send: what is kept of it goes out to its last piece. */
+  /** The service has no more of the reply's sound to send: what is kept of it goes out to its last piece, and it no longer keeps the next one back. */
   private finished(responseId: unknown): void {
     for (const reply of this.replies) if (reply.responseId === responseId) reply.done = true;
     this.drain();
