@@ -211,7 +211,7 @@ describe("CF-1: a proposal that is refused is answered with its reason, followed
     const asked = play(greeted, said("q1", STOP.words, 2_000));
     const twice = play(asked.state, [created(keyOf(asked), "rq1", 2_100), toolCall("rq1", "c1", "propose", 2_110), toolCall("rq1", "c2", "propose", 2_111), done("rq1", 2_120), proposes("c1", STOP, 2_130), proposes("c2", SEND, 2_140)]);
     expect(outputs(twice)).toEqual({ c1: OUTPUT, c2: JSON.stringify({ error: "This request has proposed an action already. Ask the user for the next one." }) });
-    expect(twice.state.proposal?.proposal).toBe(STOP);
+    expect(twice.state.proposal?.proposal).toEqual(STOP);
     expect(scripts(twice)).toEqual([STOP.readBack]);
     // Its answer was the read-back: no reply tells what the second call was answered.
     expect(twice.state.waitingReplies).toEqual([]);
@@ -470,7 +470,6 @@ describe("AC-CF-2: given the voice said \"The message is: Add tests. Send it to 
 
   it("CF-4: when the user says \"yes\", exactly what was stored is carried out, once, and the proposal is spent", () => {
     expect(ran(yes)).toEqual([{ type: "action.run", proposalId: 1, proposal: SEND }]);
-    expect(ran(yes)[0].proposal).toBe(SEND);
     expect(ran(yes)[0].proposal.text).toBe("Add tests.");
     expect(yes.state.proposal).toBeNull();
     expect(yes.state.actions).toEqual([7_020]);
@@ -853,6 +852,15 @@ describe("CF-7: the pace", () => {
 });
 
 describe("the core's own rules, with a proposal", () => {
+  it("CF-8: what is stored is a copy: changing what the tool handed over afterwards changes nothing of what is read back or run", () => {
+    const handed: Proposal = { ...SEND };
+    const kept = proposing(greeted, handed, 2_000);
+    handed.text = "Delete everything.";
+    handed.threadId = "thr_other";
+    const heardOut = readBack(kept.state, creates(kept)[1].response.metadata.vp, "rb1", SEND.readBack, 2_200, HEARD);
+    expect(ran(play(heardOut.state, said("a1", "Yes.", 7_000)))).toEqual([{ type: "action.run", proposalId: 1, proposal: SEND }]);
+  });
+
   it("never changes the state it was given", () => {
     const before = structuredClone(waiting);
     play(waiting, [...said("a1", "Yes.", 7_000), { type: "action.done", at: 7_300, proposalId: 1, ok: true, sentence: "Stopped." }]);

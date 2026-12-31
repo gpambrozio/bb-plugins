@@ -82,7 +82,8 @@ export function onProposed(state: State, done: Extract<Event, { type: "tool.done
   const stored: State = {
     ...scripted,
     proposalSeq: id,
-    proposal: { id, proposal, requestId, key, heardAt: null, again: false },
+    // CF-8: a copy, so that nothing done later to what the tool handed over changes what is read back and run.
+    proposal: { id, proposal: { ...proposal }, requestId, key, heardAt: null, again: false },
     answersFrom: unknown === -1 ? order.length : unknown,
     paceUntil: gapEnd(state.actions, done.at),
   };

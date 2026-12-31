@@ -66,11 +66,11 @@ interface Tape {
   ids: Map<string, string>;
   /** The reply that was asked for and that the service has not named yet. */
   unnamed: string | null;
-  /** The tool calls that are running, and the proposals their tools answered with. */
+  /** The tool calls that are running, and the proposals their tools answered with: each has a read-back of its own. */
   calls: Map<string, string>;
-  offered: Set<Proposal>;
+  offered: Map<string, Proposal>;
   ranIds: Set<number>;
-  ran: Set<Proposal>;
+  ran: Set<string>;
   usedYes: Set<string>;
   lastCreateStep: number;
   step: number;
@@ -89,10 +89,10 @@ function ownOf(stretch: Stretch, reply: Told): boolean {
 function checkRun(tape: Tape, run: Extract<Effect, { type: "action.run" }>, where: string): void {
   // Once, and exactly what a tool proposed.
   expect(tape.ranIds.has(run.proposalId), where).toBe(false);
-  expect(tape.ran.has(run.proposal), where).toBe(false);
-  expect(tape.offered.has(run.proposal), where).toBe(true);
+  expect(tape.ran.has(run.proposal.readBack), where).toBe(false);
+  expect(run.proposal, where).toEqual(tape.offered.get(run.proposal.readBack));
   tape.ranIds.add(run.proposalId);
-  tape.ran.add(run.proposal);
+  tape.ran.add(run.proposal.readBack);
   // Read back as written and heard to its end: the last such read-back of this proposal.
   const { readBack } = run.proposal;
   const heard = [...tape.replies.values()]
@@ -241,7 +241,7 @@ function anyEvent(state: State, at: number, random: () => number, fresh: () => n
 /** Writes down what an event tells, before the core sees it. */
 function record(tape: Tape, event: Event): void {
   if (event.type === "tool.done") {
-    if (tape.calls.delete(event.callId) && typeof event.control === "object" && event.control !== null && "propose" in event.control) tape.offered.add(event.control.propose);
+    if (tape.calls.delete(event.callId) && typeof event.control === "object" && event.control !== null && "propose" in event.control) tape.offered.set(event.control.propose.readBack, { ...event.control.propose });
     return;
   }
   if (event.type === "sound") {
@@ -282,7 +282,7 @@ function playOrder(seed: number, length: number, seen: Record<string, number>): 
   const random = seeded(seed);
   let count = 0;
   const fresh = (): number => (count += 1);
-  const tape: Tape = { stretches: new Map(), replies: new Map(), ids: new Map(), unnamed: null, calls: new Map(), offered: new Set(), ranIds: new Set(), ran: new Set(), usedYes: new Set(), lastCreateStep: 0, step: 0, runs: [] };
+  const tape: Tape = { stretches: new Map(), replies: new Map(), ids: new Map(), unnamed: null, calls: new Map(), offered: new Map(), ranIds: new Set(), ran: new Set(), usedYes: new Set(), lastCreateStep: 0, step: 0, runs: [] };
   let state = step(initial({ sessionId: "s1", holderId: "w1", at: 0, style: "" }), { type: "sound.connected", at: 1 }).state;
   const note = (what: string): void => void (seen[what] = (seen[what] ?? 0) + 1);
 
