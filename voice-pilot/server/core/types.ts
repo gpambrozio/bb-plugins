@@ -12,7 +12,7 @@ export interface State {
   holderId: string;
   client: Client;
   startedAt: number;
-  /** The user's own text about how the voice speaks, as it was when the session started. The greeting is told it too. */
+  /** The user's own text about how the voice speaks, as it was at the session's start. The greeting is told it too. */
   style: string;
   phase: Phase;
   /** The call to the voice service is up. */
@@ -33,7 +33,10 @@ export interface State {
   utterances: Utterances;
   speech: Speech;
   requestSeq: number;
-  /** The user's request being put together from the audio items committed so far. */
+  /**
+   * The user's request, put together from the audio items committed so far. It stays open until its reply is
+   * asked for, so that what the user adds before then is the same request (N-1).
+   */
   openRequest: { id: number; itemIds: string[] } | null;
   /** The tool calls that are running, by the service's call id. */
   toolCalls: Record<string, { name: string; requestId: number }>;

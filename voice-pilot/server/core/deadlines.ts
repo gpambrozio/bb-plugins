@@ -61,7 +61,7 @@ function wordsOverdue(state: State, at: number): Out {
   return { state: { ...state, utterances }, effects: entries };
 }
 
-/** Releases what holds the replies back once its deadline has passed: the active reply, or a service that stays busy. */
+/** Releases what holds the replies back once its deadline has passed: the active reply, or a busy service. */
 function replyOverdue(state: State, at: number): Out {
   const deadline = replyDeadline(state);
   if (deadline === null || at < deadline) return same(state);
