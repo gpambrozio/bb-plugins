@@ -41,9 +41,9 @@ export const SOUND_WAIT_MS = 10_000;
 /**
  * How long a window whose sound connection closed has to say why. It acts on its device first, so at End, at a
  * Talk given up and when a phone's page leaves the screen, its socket's close usually reaches the server before
- * its own word does.
+ * its own word does. Less than a cut's answer is waited for (core/deadlines.ts): no reply is asked for meanwhile.
  */
-export const WINDOW_WORD_MS = 2_000;
+export const WINDOW_WORD_MS = 1_000;
 
 /**
  * How often, at most, the microphone's frames count as the window showing it is there. A page that is out of
@@ -158,7 +158,7 @@ class Session implements Shell {
       connected: () => this.push({ type: "sound.connected" }),
       sound: (sound) => this.push({ type: "sound", ...sound }),
       lost: (code) =>
-        this.awaitWindow(WINDOW_WORD_MS, "The window's sound connection closed", `Code ${code}, and the window said nothing of it for ${WINDOW_WORD_MS / 1000} seconds.`),
+        this.awaitWindow(WINDOW_WORD_MS, "The window's sound connection closed", `Code ${code}, and the window said nothing of it within ${WINDOW_WORD_MS} ms.`),
       note: (title, text) => this.log({ at: deps.clock.now(), kind: "error", title, text }),
     });
     const state = initial({ sessionId: this.id, holderId: start.holderId, client: start.client, at: deps.clock.now(), style: config.style });

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StartInput } from "../../shared/contract";
 import { cardTitle, type Signal } from "../../shared/protocol";
 import { type Played, soundQuery } from "../../shared/sound";
+import { CUT_ANSWER_MS } from "../core/deadlines";
 import { ALIVE_TIMEOUT_MS } from "../core/step";
 import type { ServiceEvent } from "../core/types";
 import { MIGRATIONS, logStore, type LogStore } from "../log/store";
@@ -1142,8 +1143,8 @@ describe("the window's sound connection", () => {
   });
 
   describe("when it closes", () => {
-    it("waits two seconds for the window's own word, and ends as the connection was lost when none comes", async () => {
-      expect(WINDOW_WORD_MS).toBe(2_000);
+    it("waits a second for the window's own word, and ends as the connection was lost when none comes", async () => {
+      expect(WINDOW_WORD_MS).toBe(1_000);
       const { sessionId, voice, window, socket } = await live();
       sound(voice, "resp_1", 5_000);
       const before = window.sent.length;
@@ -1157,9 +1158,28 @@ describe("the window's sound connection", () => {
       expect(endings()).toEqual(["the connection was lost"]);
       expect(voice.closed).toBe(true);
       expect(logged(sessionId).slice(-2)).toEqual([
-        "error: The window's sound connection closed: Code 1006, and the window said nothing of it for 2 seconds.",
+        "error: The window's sound connection closed: Code 1006, and the window said nothing of it within 1000 ms.",
         "session: Voice ended: the connection was lost",
       ]);
+      expect(clock.waiting).toBe(0);
+    });
+
+    it("the wait is over before a cut that the gone window can never answer is given up: no reply is asked for a window that is not there", async () => {
+      expect(WINDOW_WORD_MS).toBeLessThan(CUT_ANSWER_MS);
+      const session = await live();
+      const { sessionId, voice, window, socket } = session;
+      speaks(session, "vp_1", "resp_1", "Hello.");
+      says(voice, "item_1", "What's going on?");
+      voice.emit({ type: "response.created", response: { id: "resp_2", metadata: { vp: "vp_2" } } });
+      sound(voice, "resp_2", 5_000);
+      reports(session, 2, 100, "playing");
+      // The socket closes while the reply plays, and the user's words cut the reply: nobody answers that cut.
+      socket.onClose(window, { code: 1006 });
+      says(voice, "item_2", "Stop.");
+      await clock.advance(CUT_ANSWER_MS);
+      expect(endings()).toEqual(["the connection was lost"]);
+      expect(asked(voice)).toEqual(["vp_1", "vp_2"]);
+      expect(logged(sessionId).filter((line) => line.includes("did not say how much"))).toEqual([]);
       expect(clock.waiting).toBe(0);
     });
 
