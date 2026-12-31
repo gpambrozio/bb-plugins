@@ -1,16 +1,9 @@
-// The shell around one session's core. The core (core/step.ts) is pure: it is handed what happened and answers
-// what the session now is and what must be done about it. The runner is where that meets time: it gives each
-// thing that happens the time it arrived at, steps them one at a time in the order they arrived, does what each
-// step asks through its Shell, and keeps one timer at the session's next deadline.
-//
-// A tool and the greeting's facts are started and not waited for: each comes back as one more event. Whatever
-// they do, the core gets exactly one answer for each: a tool that fails or takes too long is answered with a
-// plain sentence, and facts that cannot be read, or come too late, are no facts.
-//
-// `push` never throws: it is called from sockets, timers and promises, where a throw would be the bb server's.
-// A shell that fails at one thing is noted in the log and the rest is still done; a core that throws, at a step
-// or when asked for the next deadline, ends the session, once, since nothing says it would not throw again at
-// every tick.
+// The shell around one session's core, which is pure (core/step.ts): the runner is where it meets time. It gives
+// each thing that happens the time it arrived at, steps them one at a time in that order, does what each step
+// asks through its Shell, and keeps one timer at the session's next deadline. A tool and the greeting's facts are
+// started and not waited for, and the core gets exactly one answer for each, whatever they do. `push` never
+// throws: it is called from sockets, timers and promises, where a throw would be the bb server's.
+// AGENTS.md's Orientation table says the rest.
 import type { EndReason, LogKind, Signal } from "../../shared/protocol";
 import { end, nextWake, step } from "../core/step";
 import type { Effect, Event, Out, State } from "../core/types";

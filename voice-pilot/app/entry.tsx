@@ -1,10 +1,8 @@
 // Talk where bb offers a place for it besides the Voice page (SE-1): a button in every thread's header and a
 // command in the palette. Each talks in a window that holds nothing and ends in one that is starting or holding a
 // session, and each calls the Controller inside its own handler, with nothing awaited before it: the tap is what
-// lets the sound start.
-//
-// bb draws every plugin's header actions as one split button, so in a bb with several the button may be a row of
-// another plugin's menu. At a narrow width bb folds them into the thread's own menu.
+// lets the sound start. bb draws every plugin's header actions as one split button, so in a bb with several the
+// button may be a row of another plugin's menu, and at a narrow width bb folds them into the thread's own menu.
 import type { PluginAppBuilder } from "@get-bb/plugin-sdk/app";
 
 import { talkOrEnd, useVoice } from "./overlay";

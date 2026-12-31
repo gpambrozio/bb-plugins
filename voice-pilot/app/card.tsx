@@ -1,16 +1,9 @@
-// The card: what a window shows of its own session, in a title and a row of controls. bb's toast stack shows it
-// on every page of the window (`overlay.tsx`), and the Voice page shows the same (`page.tsx`).
-//
-// What it says comes from two places, and the device's has the last word on anything about the microphone:
-// - what this window's device does (`DeviceState`, from its Controller), and why its last session ended;
-// - what the server says of the session (`SessionView`), which counts only once the device holds that session.
-//
-// So the card says Listening only when the device holds the session, the server calls it live, and the device's
-// microphone is not muted (SE-6). Whether it is muted is the device's to say, for the title and the button alike:
-// a mute by voice reaches the device as a signal, and an Unmute shows before the server has heard of it. Until the
-// session is live the card says Connecting, and there is no Mute before there is a microphone that is being heard.
-// A session the device let go of is over, whether or not anything says why yet: the card then says "Voice ended."
-// and never what the session was doing last (SE-6, P-7).
+// The card: what a window shows of its own session, in a title and a row of controls, in bb's toast stack
+// (`overlay.tsx`) and on the Voice page (`page.tsx`). What it says comes from what this window's device does
+// (`DeviceState`) and from what the server says of the session (`SessionView`), which counts only once the device
+// holds that session. The device has the last word on the microphone: Listening needs the device holding, the
+// server calling the session live, and a microphone that is not muted (SE-6). A session the device let go of is
+// over: the card never says what it was doing last (SE-6, P-7). AGENTS.md's Orientation table says the rest.
 import { Button } from "@/components/ui/button";
 
 import { type EndReason, type SessionView, cardTitle, endingSentence } from "../shared/protocol";

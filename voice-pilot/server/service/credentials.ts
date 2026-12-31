@@ -1,13 +1,9 @@
-// Where a session's bearer comes from, by the Connection setting:
-//
-// - "api-key": the OpenAI API key setting, a bb secret (a 0600 file on the server, never sent to the app).
-// - "chatgpt": the ChatGPT subscription, from this repository's codex-realtime plugin (its
-//   `realtimeConnection` call), which must list voice-pilot among the plugins that may use the sign-in.
-//   bb's build refuses a server import from outside the plugin folder, so the credential comes over RPC.
-// - "auto": the API key when one is set, else the ChatGPT subscription.
-//
-// The bearer is held in server memory for one session's life at most. It goes into the header of the session's
-// one connection to the voice service (wire.ts) and nowhere else: it is never logged or sent to the app.
+// Where a session's bearer comes from, by the Connection setting: "api-key" is the OpenAI API key setting, a bb
+// secret; "chatgpt" is the ChatGPT subscription, from this repository's codex-realtime plugin over RPC
+// (`realtimeConnection`), since bb's build refuses a server import from outside the plugin folder; "auto" is the
+// key when one is set, else the subscription. The bearer is held in server memory for one session's life at most,
+// and goes into the header of the session's one connection to the voice service (wire.ts) and nowhere else: it
+// is never logged or sent to the app.
 import { z } from "zod";
 
 export const CONNECTIONS = ["auto", "api-key", "chatgpt"] as const;
