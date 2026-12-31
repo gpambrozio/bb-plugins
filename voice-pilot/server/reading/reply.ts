@@ -13,6 +13,7 @@ export const PART_MAX = 3500;
  * for what it puts around the part.
  */
 export const PART_JSON_MAX = 3800;
+
 function jsonLength(text: string): number {
   return JSON.stringify(text).length - 2;
 }

@@ -61,8 +61,8 @@ const MEASURING: Handles = { thread: () => HANDLE_ROOM, threadId: () => null, li
  * is written. So it is written first with handles that keep nothing, at a budget that shrinks until the answer
  * fits, and then once more with the session's: a thread that did not fit gets no handle. The next budget is the
  * text's own length, less by as much as the answer was too long, in proportion. Counted from the budget instead,
- * a text far shorter than its budget (one that grows several times over as JSON) was written a hundred times
- * before anything gave way.
+ * a text far shorter than its budget (one that grows several times over as JSON) was written dozens of times,
+ * or hundreds, before anything gave way.
  */
 function fitted(handles: Handles, tell: (handles: Handles, budget: number) => string, wrap: (text: string) => Record<string, unknown>): ToolResult {
   let budget = OUTPUT_MAX - JSON.stringify(wrap("")).length;
