@@ -1417,11 +1417,6 @@ describe("talking over the voice: held first, decided after", () => {
     expect(gone.state.held).toBeNull();
     expect(told(play(gone.state, [committed("i2"), wrote("i2", "Um.", 300)]))).toEqual([]);
 
-    // Reported cut by the relay, which the session never asked for: the same, and the hold does not stand on.
-    const stray = play(sounding, [began("i2"), sound("cut", "r1", 150, 600, "item_1")]);
-    expect(told(stray)).toEqual(["sound.hold r1", "sound.cut r1"]);
-    expect(stray.state.held).toBeNull();
-
     // It only called a tool, and made no sound: the window is let go.
     const silent = play(asked.state, [created(askedKey, "r1"), began("i2"), toolCall("r1", "c1", "briefing"), done("r1", "completed", 150)]);
     expect(told(silent)).toEqual(["sound.hold r1", "sound.resume r1"]);
@@ -1493,12 +1488,6 @@ describe("talking over the voice: held first, decided after", () => {
       expect(told(ended)).toEqual(["sound.hold r1", "sound.cut r1"]);
       expect(creates(ended)).toHaveLength(0);
       expect(order(play(ended.state, [sound("cut", "r1", 310, 900, "item_1")]))).toEqual(["conversation.item.truncate", "response.create"]);
-    });
-
-    it("a cut the relay reports unasked is its answer already: nothing waits for another", () => {
-      const stray = play(sounding, [done("r1", "completed", 50), began("i2"), sound("cut", "r1", 150, 600, "item_1"), committed("i2"), wrote("i2", "Stop.", 300)]);
-      expect(told(stray)).toEqual(["sound.hold r1", "sound.cut r1"]);
-      expect(creates(stray)).toHaveLength(1);
     });
   });
 });

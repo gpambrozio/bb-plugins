@@ -471,16 +471,13 @@ export function onSound(state: State, sound: Extract<Event, { type: "sound" }>):
     case "ended":
       return same(spoke(state, audioEnded(state.speech, sound.responseId, sound.at)));
     case "cut": {
-      // Dropped by the window unasked while it was held: the hold is over, and this is the relay's answer already.
-      const unasked = state.held?.key === reply.key;
-      const drop: Effect[] = unasked ? [{ type: "sound.cut", responseId: sound.responseId }] : [];
       const cutAsked = state.cutAsked?.responseId === sound.responseId ? null : state.cutAsked;
-      const cut: State = { ...state, speech: audioCut(state.speech, sound.responseId), held: unasked ? null : state.held, cutAsked };
+      const cut: State = { ...state, speech: audioCut(state.speech, sound.responseId), cutAsked };
       // No sound of it ever arrived: the service holds nothing of it to cut back.
-      if (sound.itemId === null) return { state: cut, effects: drop };
+      if (sound.itemId === null) return same(cut);
       // The service refuses a fraction of a millisecond.
       const played = { type: "conversation.item.truncate", item_id: sound.itemId, content_index: 0, audio_end_ms: Math.floor(sound.playedMs) };
-      return { state: cut, effects: [...drop, send(played)] };
+      return { state: cut, effects: [send(played)] };
     }
   }
 }

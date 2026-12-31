@@ -126,9 +126,8 @@ function playOrder(seed: number, length: number, told: Record<string, number>): 
       if (effect.type === "sound.resume") expect(heldInWindow.delete(effect.responseId), where).toBe(true);
       if (effect.type === "sound.cut") {
         heldInWindow.delete(effect.responseId);
-        // A cut the relay reported unasked is its answer already: none is awaited for the order that follows it.
-        const unasked = event.type === "sound" && event.what === "cut" && event.responseId === effect.responseId;
-        if (!unasked) cutTold = { responseId: effect.responseId, at: event.at };
+        // The relay says "cut" only in answer to this, and once: every cut the core asks for awaits its answer.
+        cutTold = { responseId: effect.responseId, at: event.at };
       }
     }
     if (state.phase.kind === "ended") {

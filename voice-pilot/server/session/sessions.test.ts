@@ -998,8 +998,23 @@ describe("a Talk waits for the voice service, and not for ever", () => {
     expect(realtime.live()).toEqual([realtime.sessions[1]]);
   });
 
-  it("whatever fails on the way fails the Talk and leaves no session behind", async () => {
-    // The log cannot be opened: the session cannot begin.
+  it("a session whose log cannot be opened begins all the same, without a log, and bb's own log says so once", async () => {
+    // The real store never throws: it says once that the session's log could not be written, and keeps nothing of it.
+    const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
+    // No table was made in this database.
+    const unwritable = logStore(bb.storage.database(), (message) => warnings.push(message));
+    const own = make({ log: unwritable });
+    const { sessionId, voice, window } = await live("w1", 1, own);
+    expect(own.view()).toMatchObject({ sessionId, phase: { kind: "live" } });
+    own.intent({ sessionId, seq: 1, action: "end" });
+    expect(endings()).toEqual(["ended by you"]);
+    expect(voice.closed).toBe(true);
+    expect(window.closedWith).toBe(1000);
+    expect(warnings).toEqual([expect.stringMatching(/^The session log could not be written: /u)]);
+  });
+
+  it("whatever throws on the way fails the Talk and leaves no session behind", async () => {
+    // A log store that throws, against its word (the real one does not: the test before this), where the Talk becomes a session.
     const open = log.open.bind(log);
     log.open = () => {
       throw new Error("database is locked");
