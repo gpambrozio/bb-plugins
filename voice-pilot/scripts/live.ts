@@ -1,11 +1,14 @@
 // A live run of Voice Pilot without a microphone, by hand: never part of `npm test`.
 //
-//   npm run live -- --out <folder>                     # the whole run: two calls, about a minute and a half of voice time
-//   npm run live -- --out <folder> --no-call           # only what places no call
-//   npm run live -- --out <folder> --short-call-only   # and the short call, a few seconds of voice time
+//   npm run live -- --out <folder>                            # only what places no call (--no-call says the same)
+//   npm run live -- --out <folder> --call --short-call-only   # and the short call, a few seconds of voice time
+//   npm run live -- --out <folder> --call                     # the whole run: two calls, about a minute and a half of voice time
 //
-// It needs macOS (`say`), bb.app in /Applications, ffmpeg on the PATH (or VP_LIVE_FFMPEG), and the headless
-// Chromium that playwright-core expects (`npx playwright-core install chromium-headless-shell`, or VP_LIVE_CHROMIUM).
+// A run places no call unless it is given --call: voice time is spent only when it is asked for.
+//
+// It needs a Node that runs TypeScript as it is (22.18 or later), macOS (`say`), bb.app in /Applications, ffmpeg
+// on the PATH (or VP_LIVE_FFMPEG), and the headless Chromium that playwright-core expects
+// (`npx playwright-core install chromium-headless-shell`, or VP_LIVE_CHROMIUM).
 //
 // It starts a throwaway bb of its own (tools/shots/lib/devbb.mjs: its own data folder, ports and home; never the
 // bb of whoever runs it), seeds two scripted threads, installs codex-realtime and voice-pilot from this
@@ -24,8 +27,9 @@
 //
 // **It spends voice time on the ChatGPT sign-in of whoever runs it.** codex-realtime reads the Codex sign-in
 // file. The throwaway bb has a home of its own, so that file is linked into it (never copied, never read here,
-// never printed) right before the first call and not earlier, once every agent provider but the scripted one is
-// off, and the link is removed when the run ends. Every call is ended in a `finally`, a call is ended by the
+// never printed) right before the first call and not earlier, once every agent provider is off but the two
+// tools/shots keeps (the scripted one, and Claude Code, whose `claude` there is a stub), and the link is removed
+// when the run ends. Every call is ended in a `finally`, a call is ended by the
 // script when it lasts longer than --max-call-seconds, and the calls' times are added to voice-time.json in
 // --out, a call the run was stopped in included.
 //
@@ -40,6 +44,7 @@ import { parseArgs } from "node:util";
 
 import { type Browser, type Locator, type Page, chromium } from "playwright-core";
 
+import { callsAsked } from "./calls.ts";
 import { type AudioPlay, type DataChannelEvent, type LivePage, fakeMicrophone } from "./fake-microphone.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -55,14 +60,18 @@ const { values } = parseArgs({
     "daemon-port": { type: "string", default: process.env.VP_LIVE_DAEMON_PORT ?? "47247" },
     /** Where the recording, the log, the screenshots and the tally go. */
     out: { type: "string", default: process.env.VP_LIVE_OUT ?? join(tmpdir(), "vp-live") },
-    /** Stop before any call is placed. */
+    /** Place the calls. Without it the run stops before the first one. */
+    call: { type: "boolean", default: false },
+    /** Stop before any call is placed: what a run does anyway, said out loud. */
     "no-call": { type: "boolean", default: false },
-    /** Stop after the short call, before the long one. */
+    /** With --call: stop after the short call, before the long one. */
     "short-call-only": { type: "boolean", default: false },
     /** The longest a call may last before the script ends it. */
     "max-call-seconds": { type: "string", default: "150" },
   },
 });
+/** Which calls this run places. Asked here, before anything is started. */
+const CALLS = callsAsked(values);
 const OUT = resolve(values.out);
 const MAX_CALL_MS = Number(values["max-call-seconds"]) * 1000;
 if (!Number.isFinite(MAX_CALL_MS) || MAX_CALL_MS <= 0) throw new Error("--max-call-seconds must be a number of seconds above zero.");
@@ -914,7 +923,7 @@ try {
   // sign-in itself is linked only then (linkSignIn).
   const loose = looseProviders();
   if (loose.length > 0) throw new Error(`The throwaway bb still has agent providers on: ${loose.join(", ")}. The sign-in could not be linked.`);
-  if (!values["no-call"] && signInBefore === null) throw new Error("There is no Codex sign-in to link, so no call can be placed. Run `codex login`, or pass --no-call.");
+  if (CALLS !== "none" && signInBefore === null) throw new Error("There is no Codex sign-in to link, so no call can be placed. Run `codex login`, or leave --call out.");
 
   seed.installPlugin(join(REPO, "codex-realtime"));
   seed.installPlugin(PLUGIN);
@@ -937,15 +946,15 @@ try {
   allowOnly(REFUSING);
   await refusedTalks(stage, finished.id);
   await rehearsal(stage, clips);
-  if (values["no-call"]) {
-    say("--no-call: stopping before the first call.");
+  if (CALLS === "none") {
+    say("No --call: stopping before the first call.");
   } else {
     // From here on a Talk is a call: the sign-in and voice-pilot's place on the list come only now.
     linkSignIn();
     allowOnly([...REFUSING, "voice-pilot"]);
     try {
       await shortCall(stage);
-      if (values["short-call-only"]) say("--short-call-only: stopping before the recorded call.");
+      if (CALLS === "short") say("--short-call-only: stopping before the recorded call.");
       else await recordedCall(stage, clips);
     } finally {
       // 4. The logs of whatever sessions there were, as the command line reads them.
@@ -956,7 +965,8 @@ try {
     }
   }
 } catch (error) {
-  failed = error;
+  // A signal's reason, or an earlier failure, is the one the report keeps.
+  failed ??= error;
   say(`FAILED: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
 } finally {
   await teardown();
