@@ -1,10 +1,8 @@
-// The session core's second part: hearing the user, answering, the greeting and the tools. Like the first
-// part it is pure: the session as it is and one thing that happened go in, the session as it now is and what
-// its shell must do come out. step.ts dispatches to it, and decides what follows each change (settled there).
-//
-// The service never answers by itself. Every reply is asked for here, under a key of this session's own, one
-// at a time: a reply is active from the moment it is asked for until the service reported it done and its
-// sound is over, and until then every other reply waits its turn.
+// The session core's second part: hearing the user, answering, the greeting and the tools. Like step.ts, which
+// dispatches to it and settles what follows each change, it is pure. The service never answers by itself, and
+// never stops a reply by itself: every reply is asked for here, under a key of this session's own, one at a
+// time, and held or cut here when the user talks over it. A reply is active from when it is asked for until
+// the service reported it done and its sound is over; until then every other reply waits its turn.
 import type { Activity } from "../../shared/protocol";
 import { greetingInstructions } from "../instructions";
 import { type Reply, type ReplyPurpose, type Speech, asked, audioCut, audioEnded, audioStarted, created, finished, refused, replyOf, saidWords } from "./speech";

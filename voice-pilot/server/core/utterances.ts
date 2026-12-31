@@ -45,14 +45,14 @@ export function transcriptFailed(u: Utterances, itemId: string): Utterances {
   return change(u, itemId, { failed: true });
 }
 
-type Committed = Utterance & { committedAt: number };
+export type Committed = Utterance & { committedAt: number };
 
 function committedOnes(u: Utterances): Committed[] {
   return u.order.map((itemId) => u.byId[itemId]).filter((utterance): utterance is Committed => utterance.committedAt !== null);
 }
 
 /** Committed items whose written form has neither arrived nor failed. */
-export function awaitingWords(u: Utterances): Utterance[] {
+export function awaitingWords(u: Utterances): Committed[] {
   return committedOnes(u).filter((utterance) => utterance.text === null && !utterance.failed);
 }
 

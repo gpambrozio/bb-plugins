@@ -1,15 +1,13 @@
-// The session core: one voice session as a state machine with no I/O in it. `step` takes the session
-// as it is and one thing that happened, and returns the session as it now is and what its shell must
-// do about it. It reads no clock: every time comes in with an event. It never changes what it is given.
-//
-// This file is the dispatcher, and holds a session's phases: the call connecting, the window's intents
-// (End, Mute, Unmute), the window's sign of life, and every way a session ends. Hearing, answering, the
-// greeting and the tools are in talk.ts, and their deadlines in deadlines.ts; what follows each of their
-// changes is settled here.
+// The session core: one voice session as a state machine with no I/O in it. `step` takes the session as it
+// is and one thing that happened, and returns the session as it now is and what its shell must do about it.
+// It reads no clock: every time comes in with an event. It never changes what it is given. This file is the
+// dispatcher, and holds a session's phases: the sound connecting, the window's intents and sign of life, and
+// every way a session ends. Hearing and answering are in talk.ts and their deadlines in deadlines.ts; what
+// follows each of their changes is settled here.
 import type { Client, EndReason } from "../../shared/protocol";
 import { onDeadlines, talkDeadline } from "./deadlines";
 import { noSpeech } from "./speech";
-import { activityOf, log, onGreetingFacts, onService, onSound, onToolDone, settleHold, startNextReply } from "./talk";
+import { activityOf, log, onGreetingFacts, onService, onSound, onToolDone, same, settleHold, startNextReply } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
 import { noUtterances } from "./utterances";
 
@@ -19,7 +17,7 @@ const AWAY = "A session held by a phone ends when its page leaves the screen. Pa
 
 type EventOf<T extends Event["type"]> = Extract<Event, { type: T }>;
 
-/** A session whose Talk was just tapped: its call is being placed, and its greeting is owed. */
+/** A session whose Talk was just tapped: its window's sound is still to connect, and its greeting is owed. */
 export function initial(a: { sessionId: string; holderId: string; client: Client; at: number; style: string }): State {
   return {
     sessionId: a.sessionId,
@@ -53,9 +51,9 @@ export function initial(a: { sessionId: string; holderId: string; client: Client
 }
 
 export function step(state: State, event: Event): Out {
-  // An ended session is over for good: a call that connects late or an intent still on its way changes
+  // An ended session is over for good: sound that connects late or an intent still on its way changes
   // nothing and starts nothing (AC-SE-1).
-  if (state.phase.kind === "ended") return unchanged(state);
+  if (state.phase.kind === "ended") return same(state);
   switch (event.type) {
     case "sound.connected":
       return onConnected(state);
@@ -104,10 +102,6 @@ function aliveDeadline(state: State): number {
   return state.lastAliveAt + ALIVE_TIMEOUT_MS;
 }
 
-function unchanged(state: State): Out {
-  return { state, effects: [] };
-}
-
 /** Tells every window what the session now is. */
 function published(state: State): Effect {
   const { sessionId, holderId, phase, startedAt } = state;
@@ -128,7 +122,7 @@ export function end(state: State, reason: EndReason, why?: Effect): Out {
 /** Hearing, answering, the greeting and the tools (talk.ts), and a reply's deadline at a tick. */
 function onTalk(state: State, event: EventOf<"service" | "sound" | "greeting.facts" | "tool.done" | "tick">): Out {
   // Before the sound connection is there nothing is heard and nothing is said.
-  if (state.phase.kind !== "live") return unchanged(state);
+  if (state.phase.kind !== "live") return same(state);
   switch (event.type) {
     case "service":
       return settled(state, onService(state, event.event, event.at), event.at);
@@ -165,8 +159,8 @@ function settled(before: State, changed: Out, at: number): Out {
 }
 
 function onConnected(state: State): Out {
-  // Only a call being placed can connect. A second report of the same connection greets nothing.
-  if (state.phase.kind !== "connecting") return unchanged(state);
+  // Only a session still connecting can connect. A second report of the same connection greets nothing.
+  if (state.phase.kind !== "connecting") return same(state);
   const owed = state.greeting === "owed";
   const live: State = {
     ...state,
@@ -179,7 +173,7 @@ function onConnected(state: State): Out {
 
 function onIntent(state: State, intent: EventOf<"intent">): Out {
   // The latest intent wins (P-9): one that arrives after a newer one, or a second time, is dropped.
-  if (intent.seq <= state.lastIntent) return unchanged(state);
+  if (intent.seq <= state.lastIntent) return same(state);
   const newest: State = { ...state, lastIntent: intent.seq };
   if (intent.action === "end") return end(newest, "ended by you");
   // Only a live session has a microphone to mute. The window muted itself before it told the server, so

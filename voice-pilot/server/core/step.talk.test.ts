@@ -678,7 +678,7 @@ describe("one reply at a time", () => {
     expect(released.state.phase).toEqual({ kind: "live", muted: false, activity: "listening" });
     expect(released.state.speech.activeKey).toBeNull();
     expect(heardToItsEnd(released.state.speech.byKey[askedKey])).toBe(false);
-    expect(logged(released, "error")).toEqual([{ type: "log", kind: "error", title: "A reply's sound did not end", text: expect.stringContaining("5 minutes") }]);
+    expect(logged(released, "error")).toEqual([{ type: "log", kind: "error", title: "A reply's sound did not end", text: expect.stringMatching(/^The window did not report .* within 5 minutes/) }]);
     expect(nextWake(released.state)).toBe(2_000 + AUDIO_END_TIMEOUT_MS - 10 + ALIVE_TIMEOUT_MS);
   });
 
@@ -1539,7 +1539,7 @@ describe("a reply reported done before its sound", () => {
     expect(step(stuck.state, { type: "tick", at: deadline - 1 }).state).toBe(stuck.state);
     const released = play(stuck.state, [{ type: "tick", at: deadline }]);
     expect(released.state.speech.activeKey).toBeNull();
-    expect(logged(released, "error")).toEqual([{ type: "log", kind: "error", title: "A reply's sound did not end", text: expect.stringContaining("5 minutes") }]);
+    expect(logged(released, "error")).toEqual([{ type: "log", kind: "error", title: "A reply's sound did not end", text: expect.stringMatching(/^The window did not report .* within 5 minutes/) }]);
   });
 
   it("a reply that completed without a written word made no sound, and is over when it is reported done", () => {

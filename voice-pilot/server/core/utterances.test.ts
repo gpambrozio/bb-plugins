@@ -60,6 +60,12 @@ describe("awaitingWords", () => {
     expect(awaitingWords(transcribed(committed(noUtterances, "i1", 20), "i1", ""))).toEqual([]);
   });
 
+  it("gives each with the time it was committed, which its deadline runs from", () => {
+    const waiting = awaitingWords(committed(noUtterances, "i1", 20));
+    const at: number[] = waiting.map((utterance) => utterance.committedAt);
+    expect(at).toEqual([20]);
+  });
+
   it("lists every item still waiting, in the order they were said", () => {
     let u = committed(noUtterances, "i1", 20);
     u = committed(u, "i2", 30);
