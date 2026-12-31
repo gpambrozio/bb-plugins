@@ -10,7 +10,7 @@ import { redact } from "../service/wire";
 /**
  * How much of a name is read on either side of the word that marks it. Names are short; without a limit, a
  * long run of letters and hyphens is read again from each of its characters, and a few thousand characters of
- * it take the server seconds.
+ * it take the server seconds. A name with more than this around its marking word is not read as a secret's.
  */
 const NAME_ROOM = 40;
 const NAME_REST = String.raw`[A-Za-z0-9_-]{0,${NAME_ROOM}}`;

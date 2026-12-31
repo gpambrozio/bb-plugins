@@ -131,7 +131,8 @@ export function logStore(db: Database.Database, warn: (message: string) => void)
       write(session.id, () => {
         db.transaction(() => {
           db.prepare("INSERT OR REPLACE INTO log_sessions (id, started_at) VALUES (?, ?)").run(session.id, session.startedAt);
-          db.prepare("DELETE FROM log_sessions WHERE id IN (SELECT id FROM log_sessions ORDER BY started_at DESC, rowid DESC LIMIT -1 OFFSET ?)").run(KEEP_SESSIONS);
+          const older = "SELECT id FROM log_sessions ORDER BY started_at DESC, rowid DESC LIMIT -1 OFFSET ?";
+          db.prepare(`DELETE FROM log_sessions WHERE id IN (${older})`).run(KEEP_SESSIONS);
           db.prepare("DELETE FROM log_entries WHERE session_id NOT IN (SELECT id FROM log_sessions)").run();
         })();
         // bb makes the file with incremental auto-vacuum: this hands back the pages the dropped sessions held.
@@ -150,7 +151,8 @@ export function logStore(db: Database.Database, warn: (message: string) => void)
              SELECT ?, COALESCE((SELECT MAX(seq) FROM log_entries WHERE session_id = ?), 0) + 1, ?, ?, ?, ?
              WHERE EXISTS (SELECT 1 FROM log_sessions WHERE id = ?)`,
           ).run(sessionId, sessionId, e.at, e.kind, e.title, text, sessionId);
-          db.prepare("DELETE FROM log_entries WHERE session_id = ? AND seq <= (SELECT MAX(seq) FROM log_entries WHERE session_id = ?) - ?").run(sessionId, sessionId, ENTRIES_MAX);
+          const newest = "SELECT MAX(seq) FROM log_entries WHERE session_id = ?";
+          db.prepare(`DELETE FROM log_entries WHERE session_id = ? AND seq <= (${newest}) - ?`).run(sessionId, sessionId, ENTRIES_MAX);
         })();
       });
     },
@@ -164,12 +166,15 @@ export function logStore(db: Database.Database, warn: (message: string) => void)
     sessions() {
       const rows = db.prepare("SELECT id, started_at, ended_at, reason FROM log_sessions ORDER BY started_at DESC, rowid DESC").all() as SessionRow[];
       // A reason this version does not know (a later version's) is not one it could show.
-      return rows.map((row) => ({ id: row.id, startedAt: row.started_at, endedAt: row.ended_at, reason: END_REASONS.find((reason) => reason === row.reason) ?? null }));
+      const known = (told: string | null): EndReason | null => END_REASONS.find((reason) => reason === told) ?? null;
+      return rows.map((row) => ({ id: row.id, startedAt: row.started_at, endedAt: row.ended_at, reason: known(row.reason) }));
     },
 
     entries(sessionId) {
       const rows = db.prepare("SELECT seq, at, kind, title, text FROM log_entries WHERE session_id = ? ORDER BY seq").all(sessionId) as EntryRow[];
-      return rows.map((row) => ({ seq: row.seq, at: row.at, kind: LOG_KINDS.find((kind) => kind === row.kind) ?? "session", title: row.title, text: row.text }));
+      // A kind this version does not know is shown as a plain entry of the session's.
+      const known = (told: string): LogKind => LOG_KINDS.find((kind) => kind === told) ?? "session";
+      return rows.map((row) => ({ seq: row.seq, at: row.at, kind: known(row.kind), title: row.title, text: row.text }));
     },
   };
 }

@@ -25,7 +25,12 @@ const SAMPLE: Record<string, unknown> = {
 };
 
 /** What codex-realtime's `realtimeConnection` answers. */
-const SIGN_IN = { protocol: "openai-realtime", url: "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1", headers: { authorization: "Bearer chatgpt-token" }, model: "gpt-realtime-2.1" };
+const SIGN_IN = {
+  protocol: "openai-realtime",
+  url: "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1",
+  headers: { authorization: "Bearer chatgpt-token" },
+  model: "gpt-realtime-2.1",
+};
 
 /** bb with no threads, and a codex-realtime that hands the sign-in over. */
 function sdk(subscription: () => Promise<unknown> = async () => SIGN_IN) {
@@ -82,7 +87,8 @@ describe("the server", () => {
     expect(started.sessionId).toMatch(/^vp_[0-9a-f-]{36}$/u);
     expect(started.answerSdp).toBe("answer for rtc_1");
     // The subscription's bearer, asked of codex-realtime by its RPC, and the settings as the call's session.
-    expect(harness.sdk.callsTo("plugins.callRpc")).toEqual([[expect.objectContaining({ pluginId: "codex-realtime", method: "realtimeConnection", input: {} })]]);
+    const asked = harness.sdk.callsTo("plugins.callRpc");
+    expect(asked).toEqual([[expect.objectContaining({ pluginId: "codex-realtime", method: "realtimeConnection", input: {} })]]);
     expect(realtime.calls[0]).toMatchObject({ offerSdp: START.offerSdp, bearer: "chatgpt-token", session: { audio: { output: { voice: "cedar" } } } });
     expect((realtime.calls[0].session as { instructions: string }).instructions).toContain("Speak like a ship's bosun.");
     expect(await call("session.view")).toMatchObject({ sessionId: started.sessionId, holderId: "w1", phase: { kind: "connecting" } });
@@ -94,7 +100,8 @@ describe("the server", () => {
     expect(await call("session.intent", { sessionId: started.sessionId, seq: 3, action: "end" })).toEqual({ ok: true });
     await settle();
 
-    expect(views().map((view) => (view.phase.kind === "live" ? `live${view.phase.muted ? ", muted" : ""}` : view.phase.kind))).toEqual(["connecting", "live", "live, muted", "ended"]);
+    const phases = views().map((view) => (view.phase.kind === "live" ? `live${view.phase.muted ? ", muted" : ""}` : view.phase.kind));
+    expect(phases).toEqual(["connecting", "live", "live, muted", "ended"]);
     expect(views().at(-1)?.phase).toEqual({ kind: "ended", reason: "ended by you" });
     expect(realtime.openCalls()).toEqual([]);
     expect(await call("session.view")).toBeNull();
@@ -120,7 +127,13 @@ describe("the server", () => {
       },
     });
     const refused = (await call("session.start", START).catch((error: unknown) => error)) as Error & { code?: string };
-    expect(refused.message).toBe("No OpenAI API key is set, so Voice Pilot tried the ChatGPT subscription. The ChatGPT subscription is reached through the codex-realtime plugin, and it is not installed. Install codex-realtime in bb. Or add an OpenAI API key in Voice Pilot's settings.");
+    expect(refused.message).toBe(
+      [
+        "No OpenAI API key is set, so Voice Pilot tried the ChatGPT subscription.",
+        "The ChatGPT subscription is reached through the codex-realtime plugin, and it is not installed. Install codex-realtime in bb.",
+        "Or add an OpenAI API key in Voice Pilot's settings.",
+      ].join(" "),
+    );
     // An expected refusal, not a crash of the plugin.
     expect(refused.code).toBe("conflict");
     expect(realtime.calls).toEqual([]);

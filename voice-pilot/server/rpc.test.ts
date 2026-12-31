@@ -147,9 +147,16 @@ describe("the contract", () => {
     const start = rpcContract["session.start"].input;
     expect(start.safeParse(START).success).toBe(true);
     expect(start.safeParse({ ...START, threadOnScreen: "thr_a", hostId: "host_a" }).success).toBe(true);
-    for (const broken of [{ ...START, holderId: "" }, { ...START, intent: 0 }, { ...START, intent: 1.5 }, { ...START, client: "watch" }, { ...START, offerSdp: "v=0" }, { ...START, offerSdp: "x".repeat(20_001) }, { ...START, hostId: undefined }]) {
-      expect(start.safeParse(broken).success, JSON.stringify(broken).slice(0, 80)).toBe(false);
-    }
+    const broken = [
+      { ...START, holderId: "" },
+      { ...START, intent: 0 },
+      { ...START, intent: 1.5 },
+      { ...START, client: "watch" },
+      { ...START, offerSdp: "v=0" },
+      { ...START, offerSdp: "x".repeat(20_001) },
+      { ...START, hostId: undefined },
+    ];
+    for (const input of broken) expect(start.safeParse(input).success, JSON.stringify(input).slice(0, 80)).toBe(false);
     const intent = rpcContract["session.intent"].input;
     expect(intent.safeParse({ sessionId: "s1", seq: 1, action: "mute" }).success).toBe(true);
     expect(intent.safeParse({ sessionId: "s1", seq: 0, action: "mute" }).success).toBe(false);

@@ -281,9 +281,7 @@ describe("a session, from Talk to its end", () => {
   it("Review Focus 5: two Talks at once leave exactly one session and no open call besides its own", async () => {
     const [a, b] = await Promise.allSettled([sessions.start(input("w1")), sessions.start(input("w2"))]);
     expect(realtime.openCalls()).toHaveLength(1);
-    expect(published.filter((s) => s.kind === "view" && s.view.phase.kind === "ended").map((s) => (s.kind === "view" && s.view.phase.kind === "ended" ? s.view.phase.reason : null))).toEqual([
-      "a new session took over",
-    ]);
+    expect(endings()).toEqual(["a new session took over"]);
     // The later Talk has the session; the earlier window was given its answer, and then told that it was over.
     expect(a).toEqual({ status: "fulfilled", value: { sessionId: "s1", answerSdp: "answer for rtc_1" } });
     expect(b).toEqual({ status: "fulfilled", value: { sessionId: "s2", answerSdp: "answer for rtc_2" } });
