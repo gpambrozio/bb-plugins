@@ -428,8 +428,14 @@ describe("AC-CF-2: given the voice said \"The message is: Add tests. Send it to 
     expect(unclear.state.openRequest).toBeNull();
   });
 
-  it.each(["yes", "Yeah.", "Okay.", "Go ahead.", "Yes, send it.", "Go ahead and send it."])("%j is a plain yes to it", (words) => {
+  it.each(["yes", "Yeah.", "Okay.", "Go ahead.", "Yes, send it.", "Go ahead and send it.", "Yes, please.", "Um, yes.", "Sure.", "Go ahead and do it."])("%j is a plain yes to it", (words) => {
     expect(ran(play(waitingSend, said("a1", words, 7_000)))).toHaveLength(1);
+  });
+
+  it("a yes written with the full-width question mark is a question: nothing is sent", () => {
+    const out = play(waitingSend, said("a1", "Yes？", 7_000));
+    expect(ran(out)).toEqual([]);
+    expect(out.state.proposal).toBeNull();
   });
 
   it("a yes with the verb of another action is not a plain yes to this one", () => {

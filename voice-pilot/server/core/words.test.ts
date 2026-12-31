@@ -20,6 +20,11 @@ it.each(["yes", "Yes.", "Yeah", "yep", "Okay.", "OK", "Go ahead.", "Do it!", "ye
   "%j is a plain yes to an action whose verb is send",
   (t) => expect(isPlainYes(t, "send")).toBe(true),
 );
+// Ordinary English yeses that were lost: after the drop the user heard the read-back again and said the same.
+it.each(["Yes, please.", "yes please", "Please do it.", "Please, yes.", "Yes, send it please.", "Yes, please send it.", "Sure.", "Yup.", "Um, yes.", "Uh, okay.", "Mm-hmm, yes.", "Go ahead and do it.", "Okay, and do it."])(
+  "%j is a plain yes too: \"please\" adds nothing, and a filler sound before the yes is a breath",
+  (t) => expect(isPlainYes(t, "send")).toBe(true),
+);
 it("a plain yes may carry the verb of its own action, and of no other", () => {
   expect(isPlainYes("Okay, stop it.", "stop")).toBe(true);
   expect(isPlainYes("Okay, stop it.", "send")).toBe(false);
@@ -36,13 +41,23 @@ it.each([
   "yes and",
   "yes send",
   "send it",
-  "yes please",
+  "please",
+  "please send it",
+  "um",
+  "um, please",
+  "yes, um",
+  "sure thing",
+  "Yes, that's right.",
+  "go ahead and",
+  "go ahead and stop it",
   "not yes",
   "yes no",
   "Okay, but the other one.",
 ])("%j is not a plain yes", (t) => expect(isPlainYes(t, "send")).toBe(false));
 // Seen live for short English words: the service wrote them in another language or script. None is a yes.
-it.each(["ja", "sí", "oui", "はい", "да", "예", "jo", "yess", "yea", "k"])("%j is another spelling, and is not a yes", (t) => expect(isPlainYes(t, "send")).toBe(false));
+it.each(["ja", "sí", "si", "oui", "da", "hai", "はい", "да", "예", "jo", "yess", "yea", "k"])("%j is another spelling, and is not a yes", (t) => expect(isPlainYes(t, "send")).toBe(false));
+// A question is no yes, in whatever script the service wrote its mark.
+it.each(["yes?", "Yes？", "yes؟", "¿Yes", "okay ?"])("%j is a question, and is not a yes", (t) => expect(isPlainYes(t, "send")).toBe(false));
 
 it.each<[string, boolean]>([
   ["Rename Fix the login test in web to Okay?", true],

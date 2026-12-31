@@ -33,16 +33,24 @@ export function plain(text: string): string {
 }
 
 /** CF-3: the words that are a yes, in English only. A spelling from another language or script is never added. */
-const YES = [["yes"], ["yeah"], ["yep"], ["okay"], ["ok"], ["go", "ahead"], ["do", "it"]];
+const YES = [["yes"], ["yeah"], ["yep"], ["yup"], ["okay"], ["ok"], ["sure"], ["go", "ahead"], ["do", "it"]];
+/** The question mark as the service may write it, in any script. Listed: `\p{Po}` holds the full stop and the comma too. */
+const QUESTION = /[?？؟¿]/u;
 
 /**
  * CF-3: whether the words are a plain yes and nothing else: one of the words for yes, or several of them,
- * alone or followed by the action's own verb with "it" ("yes, send it", "go ahead and send it"). A question
- * is not a yes, and neither is a yes with anything more attached.
+ * alone or followed by the action's own verb with "it", or by "do it" ("yes, send it", "go ahead and send
+ * it", "go ahead and do it"). "Please" adds nothing wherever it stands, and a filler sound before the yes is a
+ * breath ("um, yes"). A question is not a yes, and neither is a yes with anything more attached.
  */
 export function isPlainYes(text: string, verb: string): boolean {
-  if (text.includes("?")) return false;
-  let rest = wordsIn(text);
+  return !QUESTION.test(text) && yesWords(wordsIn(text), verb);
+}
+
+/** The same, over words: no mark is left in them to make a question. */
+function yesWords(words: string[], verb: string): boolean {
+  let rest = words.filter((word) => word !== "please");
+  while (rest.length > 0 && FILLER.test(rest[0])) rest = rest.slice(1);
   const leading = (): string[] | undefined => YES.find((phrase) => phrase.every((word, at) => rest[at] === word));
   let said = 0;
   for (let phrase = leading(); phrase !== undefined; phrase = leading()) {
@@ -51,8 +59,8 @@ export function isPlainYes(text: string, verb: string): boolean {
   }
   if (said === 0) return false;
   if (rest.length === 0) return true;
-  const tail = rest[0] === "and" ? rest.slice(1) : rest;
-  return tail.join(" ") === [...wordsIn(verb), "it"].join(" ");
+  const tail = (rest[0] === "and" ? rest.slice(1) : rest).join(" ");
+  return tail === "do it" || tail === [...wordsIn(verb), "it"].join(" ");
 }
 
 /** Whether a read-back's last one, two or three words are themselves a plain yes: its echo could then pass for one. */
