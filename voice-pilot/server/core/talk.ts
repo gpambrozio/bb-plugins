@@ -338,9 +338,11 @@ function onReplyDone(state: State, event: ServiceEvent, at: number): Out {
   const closed: State = { ...state, speech: finished(state.speech, id, status), serviceBusySince: null, replyDone };
   const failed = status === "failed" ? [log("error", "A reply failed", reason)] : [];
   // A reply this session cut itself was seen to then (cutShort): the service's report of it asks for nothing more.
-  if (reply === null || reply.done || reply.cut || status === "completed" || reply.audioStartedAt !== null) return { state: closed, effects: failed };
-  const again = unheard(closed, reply, "service");
-  return { state: again.state, effects: [...failed, ...again.effects] };
+  if (reply === null || reply.done || reply.cut || status === "completed") return { state: closed, effects: failed };
+  // The service ended it half-way: the window drops what it has of it, as at a deadline, and nothing is cancelled.
+  const quiet = silenced(closed, { ...reply, done: true }, id, at);
+  const again = reply.audioStartedAt === null ? unheard(quiet.state, reply, "service") : same(quiet.state);
+  return { state: again.state, effects: [...failed, ...quiet.effects, ...again.effects] };
 }
 
 function onError(state: State, event: ServiceEvent, at: number): Out {

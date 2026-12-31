@@ -802,6 +802,39 @@ describe("one reply at a time", () => {
     expect(logged(out, "error")).toEqual([{ type: "log", kind: "error", title: "A reply failed", text: "Too many requests." }]);
     expect(out.state.speech.activeKey).toBeNull();
   });
+
+  it.each(["failed", "incomplete", "cancelled"])("a reply the service ended as %s while it sounded is dropped in the window, and nothing is cancelled: the service has none under way", (status) => {
+    const out = play(asked.state, [created(askedKey, "r1"), sound("started", "r1"), done("r1", status, 150)]);
+    // Otherwise the window plays on what it was sent, the card says Listening over it, and no "Stop" reaches it.
+    expect(out.effects.filter((effect) => effect.type === "sound.cut")).toEqual([{ type: "sound.cut", responseId: "r1" }]);
+    expect(sent(out, "response.cancel")).toEqual([]);
+    expect(out.state.cutAsked).toEqual({ responseId: "r1", at: 150 });
+    // What the user says next is answered once the relay said how much was played, which the service is told first.
+    const next = play(out.state, said("i2", "And the tests?", 200));
+    expect(creates(next)).toHaveLength(0);
+    const answered = play(next.state, [sound("cut", "r1", 210, 300, "item_1")]);
+    expect(answered.effects.flatMap((effect) => (effect.type === "service.send" ? [effect.event.type] : []))).toEqual(["conversation.item.truncate", "response.create"]);
+    // Its sound had begun, so it is not asked for again by itself.
+    expect(creates(answered)[0].response.metadata.vp).not.toBe(askedKey);
+    expect(answered.state.waitingReplies).toEqual([]);
+  });
+
+  it("a reply the service failed before the window said its sound began is dropped there too, and asked for again once the relay answered", () => {
+    const out = play(asked.state, [created(askedKey, "r1"), done("r1", "failed", 150)]);
+    expect(out.effects.filter((effect) => effect.type === "sound.cut")).toEqual([{ type: "sound.cut", responseId: "r1" }]);
+    expect(sent(out, "response.cancel")).toEqual([]);
+    // Some of its sound may be in the window already: the same reply over it would be heard to begin twice.
+    expect(creates(out)).toHaveLength(0);
+    const answered = play(out.state, [sound("cut", "r1", 160, 0, null)]);
+    expect(answered.state.speech.byKey[keyOf(answered)]).toMatchObject({ purpose: "request", requestId: 1, retries: 1 });
+  });
+
+  it("a reply the user's words cut is not dropped a second time when the service reports it cancelled", () => {
+    const cut = play(asked.state, [created(askedKey, "r1"), sound("started", "r1"), svc("input_audio_buffer.speech_started", { item_id: "i2" }, 100), ...heard("i2", "Stop.", 120)]);
+    expect(cut.effects.filter((effect) => effect.type === "sound.cut")).toHaveLength(1);
+    const reported = play(cut.state, [done("r1", "cancelled", 130)]);
+    expect(reported.effects.filter((effect) => effect.type === "sound.cut")).toEqual([]);
+  });
 });
 
 describe("tools", () => {
@@ -1340,8 +1373,8 @@ describe("talking over the voice: held first, decided after", () => {
   });
 
   it("a reply cut before its sound counts toward the same limit as one the service ended before its sound", () => {
-    const once = play(asked.state, [created(askedKey, "r1"), done("r1", "cancelled")]);
-    const twice = play(once.state, [created(keyOf(once), "r2"), done("r2", "cancelled")]);
+    const once = play(asked.state, [created(askedKey, "r1"), done("r1", "cancelled"), sound("cut", "r1")]);
+    const twice = play(once.state, [created(keyOf(once), "r2"), done("r2", "cancelled"), sound("cut", "r2")]);
     const third = play(twice.state, [created(keyOf(twice), "r3")]).state;
     const out = play(third, [began("i2"), committed("i2"), wrote("i2", "Never mind.", 300), sound("cut", "r3", 310), done("r3", "cancelled", 320)]);
     expect(logged(out, "error")).toEqual([{ type: "log", kind: "error", title: "A reply was dropped", text: expect.stringContaining("3 times") }]);
@@ -1632,7 +1665,7 @@ describe("words said before an answer was heard", () => {
     });
 
     it("the service ending a follow-up by itself is another matter: that one is asked for again", () => {
-      const again = play(followUp.state, [created(keyOf(followUp), "r2"), done("r2", "cancelled")]);
+      const again = play(followUp.state, [created(keyOf(followUp), "r2"), done("r2", "cancelled"), sound("cut", "r2")]);
       expect(again.state.speech.byKey[keyOf(again)]).toMatchObject({ purpose: "after-tool", requestId: 1, retries: 1 });
     });
   });
@@ -1800,6 +1833,8 @@ describe("what the card says the session is doing", () => {
 
 describe("a reply the service ended before it made a sound", () => {
   const cancelled = (id: string): Event => done(id, "cancelled");
+  /** The service ended the reply by itself, and the relay, told to drop it, answered that the window had played none of it. */
+  const ended = (id: string): Event[] => [cancelled(id), sound("cut", id)];
   const drops = (out: Played) => logged(out, "error").filter((entry) => entry.title === "A reply was dropped");
 
   it("a request's reply the service ended while a sound held it is asked for again once the sound proved to be noise, under a fresh key", () => {
@@ -1834,7 +1869,7 @@ describe("a reply the service ended before it made a sound", () => {
     const call = svc("response.function_call_arguments.done", { response_id: "r1", call_id: "c1", name: "briefing", arguments: "{}" });
     const told = play(asked.state, [created(askedKey, "r1"), call, done("r1"), { type: "tool.done", at: 20, callId: "c1", output: "{}", control: null }]);
     const first = keyOf(told);
-    const again = play(told.state, [created(first, "r2"), cancelled("r2")]);
+    const again = play(told.state, [created(first, "r2"), ...ended("r2")]);
     expect(keyOf(again)).not.toBe(first);
     expect(again.state.speech.byKey[keyOf(again)]).toMatchObject({ purpose: "after-tool", requestId: 1, retries: 1 });
   });
@@ -1855,12 +1890,12 @@ describe("a reply the service ended before it made a sound", () => {
 
   it("is asked for again twice at most: the third time it is dropped, with one entry in the log", () => {
     expect(UNHEARD_RETRIES).toBe(2);
-    const once = play(asked.state, [created(askedKey, "r1"), cancelled("r1")]);
-    const twice = play(once.state, [created(keyOf(once), "r2"), cancelled("r2")]);
+    const once = play(asked.state, [created(askedKey, "r1"), ...ended("r1")]);
+    const twice = play(once.state, [created(keyOf(once), "r2"), ...ended("r2")]);
     expect(twice.state.speech.byKey[keyOf(twice)]).toMatchObject({ purpose: "request", requestId: 1, retries: 2 });
     expect([...drops(once), ...drops(twice)]).toEqual([]);
 
-    const dropped = play(twice.state, [created(keyOf(twice), "r3"), cancelled("r3")]);
+    const dropped = play(twice.state, [created(keyOf(twice), "r3"), ...ended("r3")]);
     expect(creates(dropped)).toHaveLength(0);
     expect(dropped.state.speech.activeKey).toBeNull();
     expect(dropped.state.waitingReplies).toEqual([]);
@@ -1872,7 +1907,7 @@ describe("a reply the service ended before it made a sound", () => {
   it("the limit holds for a follow-up and for the greeting, and a goodbye that is dropped still ends the session", () => {
     const thrice = (from: Played): Played[] => {
       const outs: Played[] = [from];
-      for (let n = 1; n <= 3; n += 1) outs.push(play(outs[n - 1].state, [created(keyOf(outs[n - 1]), `x${n}`), cancelled(`x${n}`)]));
+      for (let n = 1; n <= 3; n += 1) outs.push(play(outs[n - 1].state, [created(keyOf(outs[n - 1]), `x${n}`), ...ended(`x${n}`)]));
       return outs.slice(1);
     };
     const greetings = thrice(greeting);
@@ -1888,7 +1923,7 @@ describe("a reply the service ended before it made a sound", () => {
 
   it("a failed reply that made no sound is asked for again too, and each failure is logged", () => {
     const failed = svc("response.done", { response: { id: "r1", status: "failed", status_details: { error: { message: "Too many requests." } } } });
-    const out = play(asked.state, [created(askedKey, "r1"), failed]);
+    const out = play(asked.state, [created(askedKey, "r1"), failed, sound("cut", "r1")]);
     expect(logged(out, "error")).toEqual([{ type: "log", kind: "error", title: "A reply failed", text: "Too many requests." }]);
     expect(out.state.speech.byKey[keyOf(out)]).toMatchObject({ purpose: "request", requestId: 1, retries: 1 });
   });
@@ -1905,15 +1940,15 @@ describe("a reply the service ended before it made a sound", () => {
     const running = play(asked.state, [created(askedKey, "r1"), call, cancelled("r1")]);
     expect(creates(running)).toHaveLength(0);
     expect(running.state.waitingReplies).toEqual([]);
-    const answered = play(running.state, [{ type: "tool.done", at: 20, callId: "c1", output: "{}", control: null }]);
+    const answered = play(running.state, [sound("cut", "r1"), { type: "tool.done", at: 20, callId: "c1", output: "{}", control: null }]);
     expect(answered.state.speech.byKey[keyOf(answered)]).toMatchObject({ purpose: "after-tool", requestId: 1, retries: 0 });
     // A second report of the same ending asks for nothing more.
-    const once = play(asked.state, [created(askedKey, "r1"), cancelled("r1")]);
+    const once = play(asked.state, [created(askedKey, "r1"), ...ended("r1")]);
     expect(creates(play(once.state, [cancelled("r1")]))).toHaveLength(0);
   });
 
   it("a reply refused as busy keeps the count of the times it was cancelled", () => {
-    const once = play(asked.state, [created(askedKey, "r1"), cancelled("r1")]);
+    const once = play(asked.state, [created(askedKey, "r1"), ...ended("r1")]);
     const refused = play(once.state, [svc("error", { error: { code: "conversation_already_has_active_response", event_id: keyOf(once) } })]);
     expect(refused.state.waitingReplies).toEqual([{ key: expect.any(String), purpose: "request", requestId: 1, retries: 1 }]);
   });

@@ -1297,6 +1297,27 @@ describe("talking over the voice (N-2), from the service's word to the window an
     expect(clock.waiting).toBe(1);
   });
 
+  it("a reply the service fails while it sounds does not play on: the window drops the rest, and the service is told how far it was played", async () => {
+    const session = await answering(5_000);
+    const { sessionId, voice, window } = session;
+    voice.emit({ type: "response.done", response: { id: "resp_2", status: "failed", status_details: { error: { message: "Too many requests." } } } });
+    expect(window.told().at(-1)).toEqual({ t: "cut", reply: 2 });
+    expect(window.told().filter((word) => word.t === "end" && word.reply === 2)).toEqual([]);
+    expect(shown().at(-1)).toBe("s1: Voice Pilot · Listening");
+    // The service has no reply under way: there is nothing to cancel.
+    expect(voice.ofType("response.cancel")).toEqual([]);
+    const sentWhenFailed = window.soundMs(2);
+    await clock.advance(1_000);
+    expect(window.soundMs(2)).toBe(sentWhenFailed);
+    reports(session, 2, 300, "cut");
+    expect(voice.ofType("conversation.item.truncate")).toEqual([{ type: "conversation.item.truncate", item_id: "item_of_resp_2", content_index: 0, audio_end_ms: 300 }]);
+    expect(logged(sessionId)).toContain("error: A reply failed: Too many requests.");
+    // What the user says next is answered, and its sound is the window's next.
+    says(voice, "item_2", "What happened?");
+    expect(asked(voice)).toEqual(["vp_1", "vp_2", "vp_3"]);
+    expect(speaks(session, "vp_3", "resp_3", "Something went wrong.")).toBe(3);
+  });
+
   it("a noise while a reply only calls a tool keeps nothing back: the reply that tells what was found is heard", async () => {
     const session = await live();
     const { voice, window } = session;
