@@ -1660,6 +1660,16 @@ describe("words said before an answer was heard", () => {
       expect(said.state.waitingReplies).toEqual([]);
     });
 
+    it("one the service ended before its sound waits the same way while the user's words await their answer", () => {
+      const ended = play(greeting.state, [created(first, "rg"), began("i1"), done("rg", "cancelled", 150), sound("cut", "rg", 160), committed("i1")]);
+      // Asked for again first, as any reply the service ended; but not before the words that are on their way.
+      expect(ended.state.waitingReplies).toEqual([{ key: expect.any(String), purpose: "greeting", requestId: null, retries: 1 }]);
+      expect(creates(ended)).toHaveLength(0);
+      const words = play(ended.state, [wrote("i1", "What is waiting on me?", 300)]);
+      expect(words.state.speech.byKey[keyOf(words)]).toMatchObject({ purpose: "request", requestId: 1 });
+      expect(play(ended.state, [wrote("i1", "Hm.", 300)]).state.speech.activeKey).toBe(ended.state.waitingReplies[0].key);
+    });
+
     it("it is never said before an answer the user waits for, also when that answer is cut in its sound", () => {
       const stopped = play(cut.state, [created(keyOf(cut), "r1", 400), sound("started", "r1", 410, 20, "item_1"), ...said("i2", "Stop.", 500), ...cutAnswered("r1", 510, 300, "item_1")]);
       expect(stopped.state.speech.byKey[keyOf(stopped)]).toMatchObject({ purpose: "request", requestId: 2 });

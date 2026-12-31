@@ -7,7 +7,7 @@ import type { Activity } from "../../shared/protocol";
 import { greetingInstructions } from "../instructions";
 import { type Reply, type ReplyPurpose, type Speech, asked, audioCut, audioEnded, audioStarted, created, finished, refused, replyOf, saidWords } from "./speech";
 import type { Effect, Event, LogKind, Out, ServiceEvent, State } from "./types";
-import { type Utterance, committed, speechStarted, transcribed, transcriptFailed } from "./utterances";
+import { type Utterance, awaitingWords, committed, speechStarted, transcribed, transcriptFailed } from "./utterances";
 import { isNoise } from "./words";
 
 /** The service's code for a response.create it refused because a reply is under way. */
@@ -109,15 +109,9 @@ function queued(state: State, purpose: ReplyPurpose, requestId: number | null, p
  * one has words that are not noise, or words the service could not write down (N-3), and the user is not talking.
  */
 function requestReady(state: State): boolean {
-  if (state.openRequest === null || talking(state) || !wordsIn(state)) return false;
+  if (state.openRequest === null || talking(state)) return false;
   const pieces = state.openRequest.itemIds.map((itemId) => state.utterances.byId[itemId]);
-  return pieces.some((piece) => piece.failed || (piece.text !== null && !isNoise(piece.text)));
-}
-
-/** No piece of the request being put together awaits its words; so too when none is open. */
-function wordsIn(state: State): boolean {
-  const pieces = (state.openRequest?.itemIds ?? []).map((itemId) => state.utterances.byId[itemId]);
-  return pieces.every((piece) => piece.failed || piece.text !== null);
+  return pieces.every((piece) => piece.failed || piece.text !== null) && pieces.some((piece) => piece.failed || (piece.text !== null && !isNoise(piece.text)));
 }
 
 /**
@@ -149,9 +143,10 @@ function mayStart(state: State, reply: WaitingReply): boolean {
   // N-1: a request still open when its turn comes may have got another piece, whose words are not in yet.
   if (reply.purpose === "request" && state.openRequest?.id === reply.requestId) return requestReady(state) && !toolsPending(state);
   // One reply tells what all the tools of a request answered, so it waits for the last of them; and it answers
-  // what the user said meanwhile, so it waits for those words.
+  // what the user said meanwhile, so it waits until every committed stretch has its words.
   const running = Object.values(state.toolCalls);
-  if (reply.purpose === "after-tool") return !running.some((call) => call.requestId === reply.requestId) && (reply.requestId === null || wordsIn(state));
+  const awaited = reply.requestId !== null && awaitingWords(state.utterances).length > 0;
+  if (reply.purpose === "after-tool") return !running.some((call) => call.requestId === reply.requestId) && !awaited;
   // A greeting asked for a second time is said only once nothing the user said awaits its answer.
   if (reply.purpose === "greeting" && reply.retries > 0) return state.openRequest === null && !state.waitingReplies.some((held) => held.purpose === "request");
   return true;
@@ -160,9 +155,10 @@ function mayStart(state: State, reply: WaitingReply): boolean {
 /**
  * Asks the service for the reply that waited longest among those that may start, when one may be asked for:
  * no reply is active, the service did not just refuse one, the user is not talking, whatever the reply is
- * for, and no cut awaits the relay's answer. A request that can be answered gets its reply among those waiting first, and stays open until that
- * reply is asked for: what the user adds before then is the same request (N-1). The key goes out twice: the
- * service gives the metadata back with the reply it creates, and the event id with a refusal.
+ * for, and no cut awaits the relay's answer. A request that can be answered gets its reply among those waiting
+ * first, and stays open until that reply is asked for: what the user adds before then is the same request
+ * (N-1). The key goes out twice: the service gives the metadata back with the reply it creates, and the event
+ * id with a refusal.
  */
 export function startNextReply(state: State, at: number): Out {
   const open = state.openRequest;
