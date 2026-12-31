@@ -5,7 +5,7 @@ import type { ServiceEvent } from "../core/types";
 import { FakeClock, settle } from "../testing/fakes";
 import type { ToolResult } from "../tools/run";
 import type { EndReason, LogKind, Signal } from "../../shared/protocol";
-import { type Core, GREETING_TIMEOUT_MS, Runner, type Shell, TOOL_TIMEOUT_MS } from "./runner";
+import { type Core, GREETING_TIMEOUT_MS, type Happening, Runner, type Shell, TOOL_TIMEOUT_MS } from "./runner";
 
 /** A promise a test settles by hand. */
 function deferred<T>() {
@@ -89,13 +89,18 @@ function svc(type: string, fields: Record<string, unknown> = {}): { type: "servi
   return { type: "service", event: { type, ...fields } };
 }
 
-/** The service's events for a reply that speaks and is heard to its end. */
+/** What the relay tells of a reply's sound in the window. */
+function sound(what: "started" | "ended", id: string, playedMs: number): Happening {
+  return { type: "sound", what, responseId: id, playedMs, itemId: `item_of_${id}` };
+}
+
+/** A reply that speaks and is heard to its end: the service's events for it, and the relay's word of its sound. */
 function spoken(key: string, id: string, words: string): void {
   runner.push(svc("response.created", { response: { id, metadata: { vp: key } } }));
-  runner.push(svc("output_audio_buffer.started", { response_id: id }));
+  runner.push(sound("started", id, 40));
   runner.push(svc("response.output_audio_transcript.done", { response_id: id, transcript: words }));
   runner.push(svc("response.done", { response: { id, status: "completed" } }));
-  runner.push(svc("output_audio_buffer.stopped", { response_id: id }));
+  runner.push(sound("ended", id, 1_200));
 }
 
 /** The user says one stretch of speech and the service writes it down. */
