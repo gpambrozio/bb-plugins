@@ -90,23 +90,26 @@ export function onProposed(state: State, done: Extract<Event, { type: "tool.done
 }
 
 /**
- * CF-5: the proposal is dropped, the log says why, and the conversation is told in one line. Its read-back is
- * silenced if it is still being made or said; one the service has not named yet is held for the words that
- * talked over it, and cut when it has a name (talk.ts, settleHold). `say` is what the voice then says of it.
+ * The read-back `key` of a proposal that was dropped is silenced, if it is still being made or said. One the
+ * service has not named yet can be neither cut nor cancelled: the stretch `over` that talked over it holds it
+ * until it has a name, and it is cut then (talk.ts, settleHold).
+ */
+function silent(state: State, key: string | null, at: number, over?: string): Out {
+  const reply = activeReply(state);
+  if (reply === null || reply.key !== key || reply.cut) return same(state);
+  if (reply.responseId !== null) return silenced({ ...state, speech: audioCut(state.speech, reply.responseId) }, reply, reply.responseId, at);
+  return same(over === undefined || state.held !== null ? state : { ...state, held: { itemId: over, key: reply.key } });
+}
+
+/**
+ * CF-5: the proposal is dropped: the log says why, the conversation is told in one line, and its read-back is
+ * neither said on nor asked for any more. `say` is what the voice then says of it, if anything.
  */
 function dropped(state: State, at: number, why: string, a: { over?: string; say?: string } = {}): Out {
   const waiting = state.proposal;
   if (waiting === null) return same(state);
   const waitingReplies = state.waitingReplies.filter((reply) => reply.key !== waiting.key);
-  const free: State = { ...state, proposal: null, paceUntil: null, waitingReplies };
-  const reply = activeReply(free);
-  const sounding = reply !== null && reply.key === waiting.key && !reply.cut ? reply : null;
-  const quiet =
-    sounding === null
-      ? same(free)
-      : sounding.responseId !== null
-        ? silenced({ ...free, speech: audioCut(free.speech, sounding.responseId) }, sounding, sounding.responseId, at)
-        : same(a.over === undefined || free.held !== null ? free : { ...free, held: { itemId: a.over, key: sounding.key } });
+  const quiet = silent({ ...state, proposal: null, paceUntil: null, waitingReplies }, waiting.key, at, a.over);
   const next = a.say === undefined ? quiet.state : queued(quiet.state, "script", null, "front", 0, a.say);
   return { state: next, effects: [log("session", "Not confirmed", why), told(NOT_CONFIRMED), ...quiet.effects] };
 }
