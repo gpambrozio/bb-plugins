@@ -46,6 +46,7 @@ export function initial(a: { sessionId: string; holderId: string; client: Client
     replyDone: null,
     serviceBusySince: null,
     held: null,
+    cutAsked: null,
     endingByVoice: false,
   };
 }
@@ -144,7 +145,7 @@ function onTalk(state: State, event: EventOf<"service" | "sound" | "greeting.fac
  * request of theirs is open, there is more to be said: they are answered first.
  */
 function settled(before: State, changed: Out, at: number): Out {
-  const decided = settleHold(changed.state);
+  const decided = settleHold(changed.state, at);
   const started = startNextReply(decided.state, at);
   const effects = [...changed.effects, ...decided.effects, ...started.effects];
   const { state } = started;

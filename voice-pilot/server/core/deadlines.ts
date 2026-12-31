@@ -20,6 +20,8 @@ export const REPLY_START_TIMEOUT_MS = 20_000;
 export const REPLY_DONE_TIMEOUT_MS = 5 * 60_000;
 /** How long the window has to report a reply's sound ended, or cut, once the service reported the reply done. */
 export const AUDIO_END_TIMEOUT_MS = 5 * 60_000;
+/** How long the relay has to say how much of a reply was played, once the window was told to drop the rest. */
+export const CUT_ANSWER_MS = 1_500;
 
 /** When the active reply, or the service's own reply in its way, must have moved on; null when neither is held. */
 function replyDeadline(state: State): number | null {
@@ -42,7 +44,8 @@ function speechDeadline(state: State): number | null {
 /** The earliest deadline that runs; null when none does. */
 export function talkDeadline(state: State): number | null {
   const words = awaitingWords(state.utterances).map((piece) => piece.committedAt + WORDS_TIMEOUT_MS);
-  const single = [speechDeadline(state), replyDeadline(state)].filter((deadline) => deadline !== null);
+  const cut = state.cutAsked === null ? null : state.cutAsked.at + CUT_ANSWER_MS;
+  const single = [speechDeadline(state), replyDeadline(state), cut].filter((deadline) => deadline !== null);
   const running = [...words, ...single];
   return running.length === 0 ? null : Math.min(...running);
 }
@@ -121,10 +124,24 @@ function replyOverdue(state: State, at: number): Out {
   return { state: { ...state, speech }, effects: [log("error", "A reply's sound did not end", unheard)] };
 }
 
+/**
+ * The relay did not say in time how much of a cut reply was played. The next reply no longer waits for it, and
+ * is made without the service knowing what the user did not hear.
+ */
+function cutOverdue(state: State, at: number): Out {
+  if (state.cutAsked === null || at < state.cutAsked.at + CUT_ANSWER_MS) return same(state);
+  const unanswered = [
+    `It was told to drop the rest of a reply and did not answer within ${CUT_ANSWER_MS / 1000} seconds.`,
+    "The next reply is made without the voice service knowing what was not heard.",
+  ].join(" ");
+  return { state: { ...state, cutAsked: null }, effects: [log("error", "The window did not say how much of a reply it played", unanswered)] };
+}
+
 /** What a tick finds overdue: words and speech first, so that a request they held can be answered at the same tick. */
 export function onDeadlines(state: State, at: number): Out {
   const heard = wordsOverdue(state, at);
   const silent = speechOverdue(heard.state, at);
   const released = replyOverdue(silent.state, at);
-  return { state: released.state, effects: [...heard.effects, ...silent.effects, ...released.effects] };
+  const told = cutOverdue(released.state, at);
+  return { state: told.state, effects: [...heard.effects, ...silent.effects, ...released.effects, ...told.effects] };
 }

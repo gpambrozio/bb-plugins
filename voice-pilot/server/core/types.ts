@@ -64,6 +64,12 @@ export interface State {
    * nothing is held.
    */
   held: { itemId: string; key: string } | null;
+  /**
+   * The reply the window was last told to drop the rest of, and when. No reply is asked for until the relay has
+   * said how much of it was played, so that the service knows what the user did not hear before it answers; or
+   * until that took too long (deadlines.ts). Null when no such answer is awaited.
+   */
+  cutAsked: { responseId: string; at: number } | null;
   /** The user said goodbye: the session ends once nothing is being said and nothing waits to be said. */
   endingByVoice: boolean;
 }

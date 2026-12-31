@@ -6,6 +6,7 @@ import { heardToItsEnd } from "./speech";
 import {
   AUDIO_END_TIMEOUT_MS,
   COMMIT_GRACE_MS,
+  CUT_ANSWER_MS,
   REPLY_DONE_TIMEOUT_MS,
   REPLY_START_TIMEOUT_MS,
   SPEECH_END_TIMEOUT_MS,
@@ -519,6 +520,7 @@ describe("one reply at a time", () => {
       // The user talks over the reply: it is cut, and what they said is the next request.
       ...said("i2", "And the tests,"),
       svc("input_audio_buffer.committed", { item_id: "i3" }),
+      sound("cut", "r1"),
       done("r1", "cancelled"),
     ]);
     expect(waiting.state.speech.activeKey).toBeNull();
@@ -698,6 +700,7 @@ describe("one reply at a time", () => {
       created(askedKey, "r1", 1_000),
       sound("started", "r1", 1_500),
       ...said("i2", "And the tests?", 3_000),
+      sound("cut", "r1", 3_010),
       // The window shows it is there, so the session's own deadline is later than the reply's.
       { type: "alive", at: 1_000 + 5 * 60_000 - 10 },
     ]);
@@ -741,7 +744,7 @@ describe("one reply at a time", () => {
   });
 
   it("releasing a reply that was never reported done also counts the service as free again", () => {
-    const made = play(asked.state, [created(askedKey, "r1", 1_000), sound("started", "r1", 1_500), ...said("i2", "And the tests?", 3_000)]).state;
+    const made = play(asked.state, [created(askedKey, "r1", 1_000), sound("started", "r1", 1_500), ...said("i2", "And the tests?", 3_000), sound("cut", "r1", 3_010)]).state;
     // Not a state the events lead to today: a busy service beside a reply it created.
     const odd: State = { ...made, serviceBusySince: 500, lastAliveAt: 1_000 + 5 * 60_000 - 10 };
     const released = play(odd, [{ type: "tick", at: 1_000 + 5 * 60_000 }]);
@@ -1175,7 +1178,7 @@ describe("talking over the voice: held first, decided after", () => {
 
   it("N-2: a reply the service already reported done is cut without a cancel", () => {
     const reported = play(sounding, [done("r1")]).state;
-    const out = play(reported, [began("i2"), committed("i2"), wrote("i2", "Stop.", 300)]);
+    const out = play(reported, [began("i2"), committed("i2"), wrote("i2", "Stop.", 300), sound("cut", "r1", 310, 900, "item_1")]);
     expect(told(out)).toEqual(["sound.hold r1", "sound.cut r1"]);
     expect(sent(out, "response.cancel")).toEqual([]);
     expect(heardToItsEnd(out.state.speech.byKey[askedKey])).toBe(false);
@@ -1275,7 +1278,7 @@ describe("talking over the voice: held first, decided after", () => {
     const out = play(waiting.state, [created(askedKey, "r1", 310)]);
     expect(told(out)).toEqual(["sound.hold r1", "sound.cut r1"]);
     expect(sent(out, "response.cancel")).toEqual([{ type: "response.cancel", response_id: "r1" }]);
-    const again = play(out.state, [done("r1", "cancelled", 320)]);
+    const again = play(out.state, [sound("cut", "r1", 315), done("r1", "cancelled", 320)]);
     expect(again.state.speech.byKey[keyOf(again)]).toMatchObject({ purpose: "request", requestId: 1, retries: 1 });
     expect(again.state.waitingReplies).toEqual([]);
   });
@@ -1284,7 +1287,7 @@ describe("talking over the voice: held first, decided after", () => {
     const once = play(asked.state, [created(askedKey, "r1"), done("r1", "cancelled")]);
     const twice = play(once.state, [created(keyOf(once), "r2"), done("r2", "cancelled")]);
     const third = play(twice.state, [created(keyOf(twice), "r3")]).state;
-    const out = play(third, [began("i2"), committed("i2"), wrote("i2", "Never mind.", 300), done("r3", "cancelled", 320)]);
+    const out = play(third, [began("i2"), committed("i2"), wrote("i2", "Never mind.", 300), sound("cut", "r3", 310), done("r3", "cancelled", 320)]);
     expect(logged(out, "error")).toEqual([{ type: "log", kind: "error", title: "A reply was dropped", text: expect.stringContaining("3 times") }]);
     // What the user said is answered all the same.
     expect(out.state.speech.byKey[keyOf(out)]).toMatchObject({ purpose: "request", requestId: 2, retries: 0 });
@@ -1358,6 +1361,56 @@ describe("talking over the voice: held first, decided after", () => {
     const more = play(held.state, [began("i3", 120)]);
     expect(told(more)).toEqual([]);
     expect(more.state.held).toEqual(held.state.held);
+  });
+  describe("the cut is told to the service before the next reply", () => {
+    /** The reply was reported done while it sounded; then the user's words cut it, so it is over at once. */
+    const cut = play(sounding, [done("r1", "completed", 50), began("i2"), committed("i2"), wrote("i2", "Stop.", 300)]);
+    const order = (out: Played): string[] => out.effects.flatMap((effect) => (effect.type === "service.send" ? [String(effect.event.type)] : []));
+
+    it("no reply is asked for until the relay has said how much was played: then the cut goes out first, in the same step", () => {
+      expect(told(cut)).toEqual(["sound.hold r1", "sound.cut r1"]);
+      expect(cut.state.speech.activeKey).toBeNull();
+      expect(creates(cut)).toHaveLength(0);
+      const answered = play(cut.state, [sound("cut", "r1", 310, 4_448.7, "item_1")]);
+      expect(order(answered)).toEqual(["conversation.item.truncate", "response.create"]);
+      // Never a fraction of a millisecond: the service refuses it.
+      expect(sent(answered, "conversation.item.truncate")).toEqual([{ type: "conversation.item.truncate", item_id: "item_1", content_index: 0, audio_end_ms: 4_448 }]);
+      expect(answered.state.speech.byKey[keyOf(answered)]).toMatchObject({ purpose: "request", requestId: 2 });
+    });
+
+    it("a reply the service is still to report done waits for both, in either order", () => {
+      const making = play(sounding, [began("i2"), committed("i2"), wrote("i2", "Stop.", 300)]);
+      const relayFirst = play(making.state, [sound("cut", "r1", 310, 900, "item_1")]);
+      expect(order(relayFirst)).toEqual(["conversation.item.truncate"]);
+      expect(creates(play(relayFirst.state, [done("r1", "cancelled", 320)]))).toHaveLength(1);
+      const serviceFirst = play(making.state, [done("r1", "cancelled", 310)]);
+      expect(creates(serviceFirst)).toHaveLength(0);
+      expect(order(play(serviceFirst.state, [sound("cut", "r1", 320, 900, "item_1")]))).toEqual(["conversation.item.truncate", "response.create"]);
+    });
+
+    it("a relay that does not answer holds the next reply for a second and a half: then it is asked for without the cut, logged once", () => {
+      expect(CUT_ANSWER_MS).toBe(1_500);
+      expect(nextWake(cut.state)).toBe(300 + CUT_ANSWER_MS);
+      expect(step(cut.state, { type: "tick", at: 300 + CUT_ANSWER_MS - 1 }).state).toBe(cut.state);
+      const late = play(cut.state, [{ type: "tick", at: 300 + CUT_ANSWER_MS }]);
+      expect(order(late)).toEqual(["response.create"]);
+      expect(logged(late, "error")).toEqual([{ type: "log", kind: "error", title: "The window did not say how much of a reply it played", text: expect.stringContaining("1.5 seconds") }]);
+      expect(nextWake(late.state)).not.toBe(300 + CUT_ANSWER_MS);
+      expect(logged(play(late.state, [{ type: "tick", at: 300 + 2 * CUT_ANSWER_MS }]), "error")).toEqual([]);
+    });
+
+    it("a held reply the service ended is dropped in the window too, and the next reply waits for that answer as well", () => {
+      const ended = play(sounding, [began("i2"), done("r1", "cancelled", 150), committed("i2"), wrote("i2", "Stop.", 300)]);
+      expect(told(ended)).toEqual(["sound.hold r1", "sound.cut r1"]);
+      expect(creates(ended)).toHaveLength(0);
+      expect(order(play(ended.state, [sound("cut", "r1", 310, 900, "item_1")]))).toEqual(["conversation.item.truncate", "response.create"]);
+    });
+
+    it("a cut the relay reports unasked is its answer already: nothing waits for another", () => {
+      const stray = play(sounding, [done("r1", "completed", 50), began("i2"), sound("cut", "r1", 150, 600, "item_1"), committed("i2"), wrote("i2", "Stop.", 300)]);
+      expect(told(stray)).toEqual(["sound.hold r1", "sound.cut r1"]);
+      expect(creates(stray)).toHaveLength(1);
+    });
   });
 });
 
@@ -1692,7 +1745,8 @@ describe("a reply the service ended before it made a sound", () => {
     // The request is open again, so that what interrupted it joins it.
     expect(cut.state.openRequest).toEqual({ id: 1, itemIds: ["i1"] });
 
-    const noise = play(cut.state, [svc("input_audio_buffer.committed", { item_id: "i2" }), wrote("i2", "Hm.")]);
+    // The window held it, so it is told to drop it, and the relay answers that nothing was played.
+    const noise = play(cut.state, [sound("cut", "r1"), svc("input_audio_buffer.committed", { item_id: "i2" }), wrote("i2", "Hm.")]);
     expect(logged(noise, "ignored")).toHaveLength(1);
     expect(keyOf(noise)).toBe(cut.state.waitingReplies[0].key);
     expect(noise.state.speech.byKey[keyOf(noise)]).toMatchObject({ purpose: "request", requestId: 1, retries: 1 });
@@ -1703,7 +1757,7 @@ describe("a reply the service ended before it made a sound", () => {
 
   it("N-1: words said while the service ended the answer join its request, and one reply answers both", () => {
     const cut = play(asked.state, [created(askedKey, "r1"), svc("input_audio_buffer.speech_started", { item_id: "i2" }), cancelled("r1")]);
-    const joined = play(cut.state, [svc("input_audio_buffer.committed", { item_id: "i2" }), wrote("i2", "And the tests?")]);
+    const joined = play(cut.state, [sound("cut", "r1"), svc("input_audio_buffer.committed", { item_id: "i2" }), wrote("i2", "And the tests?")]);
     expect(creates(joined)).toHaveLength(1);
     expect(joined.state.speech.byKey[keyOf(joined)]).toMatchObject({ purpose: "request", requestId: 1 });
     expect(joined.state.waitingReplies).toEqual([]);
