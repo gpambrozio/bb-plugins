@@ -192,6 +192,8 @@ function talk(holderId = "w1", intent = 1) {
 }
 
 const SERVICE_SILENT = "The voice service did not answer. Try again.";
+/** The first entry of a session's log, when the service answered the settings as they were asked for. */
+const TOOK = "session: The voice service took the session: Model gpt-realtime-2.1. Words are written down in en.";
 const NO_KEY = "Voice Pilot's connection is set to the OpenAI API key, and no key is set. Add one in Voice Pilot's settings.";
 
 describe("a session, from Talk to its end", () => {
@@ -267,6 +269,7 @@ describe("a session, from Talk to its end", () => {
     ]);
     // D-1: the log, in order.
     expect(logged("s1")).toEqual([
+      TOOK,
       "said: Said: Ahoy. Fix the login test is waiting on you, and Write the docs is under way.",
       "heard: Heard: What's going on?",
       "lookup: Looked up: briefing",
@@ -310,7 +313,7 @@ describe("a session, from Talk to its end", () => {
     sessions.intent({ sessionId: real.sessionId, seq: 2, action: "end" });
     await settle();
     const kept = logged(real.sessionId);
-    expect(kept).toEqual(["said: Said: Hello.", "session: Voice ended: ended by you"]);
+    expect(kept).toEqual([TOOK, "said: Said: Hello.", "session: Voice ended: ended by you"]);
 
     // Five Talks that fail, each in another way a Talk can fail.
     bearer = async () => {
@@ -823,6 +826,26 @@ describe("a Talk waits for the voice service, and not for ever", () => {
     expect(clock.waiting).toBe(2);
   });
 
+  it("D-1: a session's log begins with what the service took: the model, and the language its own answer names for the written words", async () => {
+    await sessions.start(input());
+    expect(logged("s1")).toEqual([TOOK]);
+
+    // The language is the service's own word, which is how the hint is seen to be accepted, or not.
+    settings = { ...settings, model: "gpt-realtime-2.1-mini" };
+    realtime.takes = "open";
+    const second = talk("w1", 2);
+    await settle();
+    realtime.last.emit({ type: "session.updated", session: { audio: { input: { transcription: { model: "gpt-4o-mini-transcribe", language: "de" } } } } });
+    await second.outcome;
+    expect(logged("s2")).toEqual(["session: The voice service took the session: Model gpt-realtime-2.1-mini. Words are written down in de."]);
+
+    const third = talk("w1", 3);
+    await settle();
+    realtime.last.emit({ type: "session.updated", session: { audio: { input: { transcription: null } } } });
+    await third.outcome;
+    expect(logged("s3")).toEqual(["session: The voice service took the session: Model gpt-realtime-2.1-mini. Words are written down in a language it did not name."]);
+  });
+
   it("an answer that comes in the same moment as the connection opens is not missed", async () => {
     realtime.takes = "nothing";
     const { outcome } = talk();
@@ -962,6 +985,7 @@ describe("the window's sound connection", () => {
     expect(voice.closed).toBe(true);
     // The log says which connection it was.
     expect(logged("s1")).toEqual([
+      TOOK,
       "error: The window's sound connection did not open: It had not opened 10 seconds after the Talk was answered.",
       "session: Voice ended: the connection was lost",
     ]);
@@ -1035,7 +1059,7 @@ describe("the window's sound connection", () => {
     ]);
     expect(window.told()).toEqual([{ t: "ready" }, { t: "end", reply: 1 }]);
     // Megabytes of sound are no events for the core to read, or to log as unreadable.
-    expect(logged(sessionId)).toEqual([]);
+    expect(logged(sessionId)).toEqual([TOOK]);
   });
 
   it("a phone's word that its page left the screen ends the session, whatever its controls' numbers have reached", async () => {
@@ -1084,11 +1108,11 @@ describe("the window's sound connection", () => {
       sessions.intent({ sessionId, seq: 1, action: "end" });
       expect(endings()).toEqual(["ended by you"]);
       expect(voice.closed).toBe(true);
-      expect(logged(sessionId)).toEqual(["session: Voice ended: ended by you"]);
+      expect(logged(sessionId)).toEqual([TOOK, "session: Voice ended: ended by you"]);
       // The wait went with the session: nothing ends it a second time, and nothing is added to its log.
       expect(clock.waiting).toBe(0);
       await clock.advance(WINDOW_WORD_MS);
-      expect(logged(sessionId)).toEqual(["session: Voice ended: ended by you"]);
+      expect(logged(sessionId)).toEqual([TOOK, "session: Voice ended: ended by you"]);
       expect(endings()).toEqual(["ended by you"]);
     });
 
@@ -1097,7 +1121,7 @@ describe("the window's sound connection", () => {
       socket.onClose(window, { code: 1000 });
       sessions.cancel({ holderId: "w1", intent: 1 });
       expect(endings()).toEqual(["ended by you"]);
-      expect(logged(sessionId)).toEqual(["session: Voice ended: ended by you"]);
+      expect(logged(sessionId)).toEqual([TOOK, "session: Voice ended: ended by you"]);
       expect(clock.waiting).toBe(0);
     });
 
@@ -1264,7 +1288,7 @@ describe("a start the window gave up because it failed", () => {
     sessions.cancel({ holderId: "w1", intent: 1, reason: "failed" });
     await settle();
     expect(endings()).toEqual(["the connection was lost"]);
-    expect(logged(started.sessionId)).toEqual(["error: The window could not open its sound connection, and gave the session up", "session: Voice ended: the connection was lost"]);
+    expect(logged(started.sessionId)).toEqual([TOOK, "error: The window could not open its sound connection, and gave the session up", "session: Voice ended: the connection was lost"]);
     expect(voice.closed).toBe(true);
     expect(clock.waiting).toBe(0);
   });

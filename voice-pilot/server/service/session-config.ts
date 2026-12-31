@@ -1,5 +1,6 @@
 // The settings a session of the voice service is opened with: the one event sent once its socket is open.
 import { SOUND_RATE } from "../../shared/sound";
+import type { ServiceEvent } from "../core/types";
 import type { SessionConfig } from "../settings";
 
 /** Sound on the wire to and from the service: the same samples the window sends and plays (shared/sound.ts). */
@@ -34,4 +35,14 @@ export function sessionUpdate(config: SessionConfig, instructions: string, tools
       tool_choice: "auto",
     },
   };
+}
+
+/**
+ * The language the user's words are written down in, as the service's answer to the settings (`session.updated`)
+ * names it; null when it names none. It is the service's own word, and no echo of what was asked for.
+ */
+export function writtenLanguage(answer: ServiceEvent): string | null {
+  const session = answer.session as { audio?: { input?: { transcription?: { language?: unknown } | null } | null } | null } | null | undefined;
+  const language = session?.audio?.input?.transcription?.language;
+  return typeof language === "string" && language !== "" ? language : null;
 }

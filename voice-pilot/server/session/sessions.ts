@@ -7,7 +7,7 @@
 import type { CancelInput, IntentInput, StartInput } from "../../shared/contract";
 import { type EndReason, type SessionView, type Signal, endingSentence } from "../../shared/protocol";
 import { initial } from "../core/step";
-import type { State } from "../core/types";
+import type { ServiceEvent, State } from "../core/types";
 import { standingInstructions } from "../instructions";
 import { type LogStore, kept } from "../log/store";
 import type { BbReads } from "../reading/bb-reads";
@@ -15,7 +15,7 @@ import { greetingFacts } from "../reading/briefing";
 import { newHandles } from "../reading/handles";
 import { ConnectionError } from "../service/credentials";
 import type { Clock, RealtimePort, VoiceSocket } from "../service/ports";
-import { sessionUpdate } from "../service/session-config";
+import { sessionUpdate, writtenLanguage } from "../service/session-config";
 import { refusedSession } from "../service/wire";
 import type { SessionConfig } from "../settings";
 import { type ToolContext, type ToolResult, runTool } from "../tools/run";
@@ -257,6 +257,7 @@ class Session implements Shell {
   private async connect(bearer: string): Promise<void> {
     const opened = deferred();
     const settled = deferred();
+    let answer: ServiceEvent | null = null;
     const service = this.deps.realtime.open({
       model: this.config.model,
       bearer,
@@ -268,8 +269,10 @@ class Session implements Shell {
           return;
         }
         // Until the service has accepted the settings, only its answer to them is read.
-        if (event.type === "session.updated") settled.resolve();
-        else if (event.type === "error") settled.reject(refusedSession(event, bearer));
+        if (event.type === "session.updated") {
+          answer ??= event;
+          settled.resolve();
+        } else if (event.type === "error") settled.reject(refusedSession(event, bearer));
       },
       onClose: (code) => {
         if (this.accepted) return this.lost("The voice service closed the session's connection", `Code ${code}.`);
@@ -285,6 +288,9 @@ class Session implements Shell {
     // The Talk became a session: from here on it has a log, the windows are shown it, and its ticket is good.
     this.deps.log.open({ id: this.id, startedAt: this.runner.state.startedAt });
     this.accepted = true;
+    // D-1: what the service says it took, in its own words: the written words' language shows that the hint was accepted.
+    const language = (answer === null ? null : writtenLanguage(answer)) ?? "a language it did not name";
+    this.log({ at: this.deps.clock.now(), kind: "session", title: "The voice service took the session", text: `Model ${this.config.model}. Words are written down in ${language}.` });
     this.awaitWindow(SOUND_WAIT_MS, "The window's sound connection did not open", `It had not opened ${SOUND_WAIT_MS / 1000} seconds after the Talk was answered.`);
   }
 

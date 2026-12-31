@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { sessionConfig } from "../settings";
-import { sessionUpdate } from "./session-config";
+import { sessionUpdate, writtenLanguage } from "./session-config";
 
 const config = sessionConfig({});
 
@@ -61,5 +61,24 @@ describe("the settings a session is opened with", () => {
     expect(sent).not.toContain("sk-test-key");
     expect(Object.keys(session(update)).sort()).toEqual(["audio", "instructions", "output_modalities", "reasoning", "tool_choice", "tools", "type"]);
     expect(sent).not.toContain("STYLE");
+  });
+});
+
+describe("the service's answer to the settings", () => {
+  /** The service answers with the session as it now has it. */
+  function answer(session: unknown) {
+    return { type: "session.updated", session };
+  }
+
+  it("names the language the user's words are written down in, as the service itself has it", () => {
+    expect(writtenLanguage(answer(sessionUpdate(config, "RULES").session))).toBe("en");
+    // Its own word, and no echo of what was asked for.
+    expect(writtenLanguage(answer({ audio: { input: { transcription: { model: "gpt-4o-mini-transcribe", language: "de" } } } }))).toBe("de");
+  });
+
+  it("names none when the answer holds none, whatever else it holds", () => {
+    const transcriptions = [undefined, null, "en", {}, { model: "gpt-4o-mini-transcribe" }, { language: null }, { language: "" }, { language: 7 }];
+    const sessions = [undefined, null, "realtime", {}, { audio: null }, { audio: { input: null } }, ...transcriptions.map((transcription) => ({ audio: { input: { transcription } } }))];
+    for (const session of sessions) expect(writtenLanguage(answer(session)), JSON.stringify(session)).toBeNull();
   });
 });
