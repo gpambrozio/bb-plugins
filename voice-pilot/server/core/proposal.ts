@@ -249,8 +249,8 @@ export function weigh(before: State, at: number): Out {
  * The sentence is said when its turn comes, whatever was confirmed meanwhile. While the next action waits for
  * its yes nothing but its read-back is said (CF-6), so an answer that arrives then is said right after that
  * yes: "Stopped Fix the login test in web." after the yes to a pin. It is true and names its thread, and it
- * can be taken for the outcome of the action just confirmed. The rule leans on bb answering within the three
- * seconds that the next read-back waits for anyway (CF-7).
+ * can be taken for the outcome of the action just confirmed. The rule leans on bb answering before the next
+ * action is proposed: bb takes well under a second, and asking for the next one takes the user longer.
  */
 export function onActionDone(state: State, done: Extract<Event, { type: "action.done" }>): Out {
   if (!state.running.includes(done.proposalId)) return same(state);
