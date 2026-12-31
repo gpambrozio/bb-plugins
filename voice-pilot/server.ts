@@ -7,12 +7,10 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-import type { ActionsPort } from "./server/actions/port";
 import { carryOut } from "./server/actions/run";
 import { sdkActions } from "./server/actions/sdk-port";
-import type { ActionOutcome, Proposal } from "./server/catalog/types";
 import { MIGRATIONS, logStore } from "./server/log/store";
-import { type BbReads, sdkReads } from "./server/reading/bb-reads";
+import { sdkReads } from "./server/reading/bb-reads";
 import { rpcHandlers } from "./server/rpc";
 import { callBearer } from "./server/service/credentials";
 import { type Clock, type RealtimePort, systemClock } from "./server/service/ports";
