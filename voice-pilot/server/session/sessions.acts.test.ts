@@ -220,7 +220,7 @@ describe("what the user said yes to", () => {
     expect(done().at(-1)).toMatchObject({ type: "action.done", proposalId: 2, ok: false, sentence: "Not done: that thread is gone." });
   });
 
-  it("one that fails against its word is said as not done, and what was last done stays what it was", async () => {
+  it("one that fails against its word is said as not done, and leaves nothing to undo", async () => {
     const sessionId = await live();
     const tools = await toolsOf(sessionId);
     await asks(sessionId, run(1));
@@ -229,7 +229,18 @@ describe("what the user said yes to", () => {
     };
     await asks(sessionId, run(2));
     expect(done().at(-1)).toMatchObject({ type: "action.done", proposalId: 2, ok: false, sentence: "Not done: it could not be carried out." });
+    // What became of it in bb is not known, so "that" is no longer the rename before it.
+    expect(tools.lastDone.undo).toBeNull();
+  });
+
+  it('while an action is unanswered "undo that" means nothing: not the action before it', async () => {
+    const sessionId = await live();
+    const tools = await toolsOf(sessionId);
+    await asks(sessionId, run(1));
     expect(tools.lastDone.undo).toEqual(BACK);
+    outcome = () => new Promise<ActionOutcome>(() => undefined);
+    await asks(sessionId, run(2, { ...RENAME, action: "mark_unread", text: null, readBack: "Mark Login error path in web as unread?", verb: "mark" }));
+    expect(tools.lastDone.undo).toBeNull();
   });
 
   it("one bb answers only after the time limit: nobody knew, the log keeps what bb did after all, and it can be undone once it is there", async () => {

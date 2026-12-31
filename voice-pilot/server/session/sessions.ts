@@ -401,9 +401,11 @@ class Session implements Shell {
   /**
    * Carries the action out through the port. What would put it back is kept for "undo that" (ACT-6), from
    * whichever outcome bb gave last: none after an action that cannot be put back or was not done, and kept also
-   * when the answer came too late for the voice to say it.
+   * when the answer came too late for the voice to say it. There is none from the moment an action begins:
+   * until bb has answered, "that" is the action under way, and never the one before it.
    */
   async act(proposal: Proposal): Promise<ActionOutcome> {
+    this.tools.lastDone.undo = null;
     const outcome = await this.deps.act(proposal);
     this.tools.lastDone.undo = outcome.undo;
     return outcome;

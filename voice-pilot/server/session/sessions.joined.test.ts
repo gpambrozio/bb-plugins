@@ -219,4 +219,38 @@ describe("the parts of slice 2, joined", () => {
     expect(actions.calls).toEqual([["pin", "thr_a"]]);
     expect(logged(sessionId).slice(-3)).toEqual(["heard: Yes: Yes.", "session: Voice ended: ended by you", "session: An action bb answered late: Pinned Fix the login test in web."]);
   });
+
+  it('ACT-6: "undo that", said of an action bb has not answered, is not read back as undoing the action before it', async () => {
+    const session = await greeted();
+    const { voice, sessionId } = session;
+    await proposes(session, "Pin the selected thread.", { action: "pin", thread: "T1" });
+    await clock.advance(500);
+    says(voice, "Yes.");
+    await settle();
+    speaks(session, lastKey(voice), script(voice));
+    await settle();
+    await clock.advance(5_000);
+    expect(await proposes(session, "Mark the selected thread as unread.", { action: "mark_unread", thread: "T1" })).toBe("Mark Fix the login test in web as unread?");
+    actions.hangs.add("markUnread");
+    await clock.advance(500);
+    says(voice, "Yes.");
+    await settle();
+    for (let waited = 0; waited < ACTION_TIMEOUT_MS; waited += 10_000) {
+      await clock.advance(10_000);
+      sessions.alive(sessionId);
+    }
+    speaks(session, lastKey(voice), script(voice));
+    await settle();
+    await clock.advance(1_000);
+    const asked = voice.ofType("response.create").length;
+    says(voice, "Undo that.");
+    await settle();
+    await calls(voice, "propose", { action: "undo" });
+    expect(Object.values(voice.outputs()).at(-1)).toEqual({ error: "There is nothing to undo." });
+    // No read-back was asked for: the pin before it stays pinned, whatever is then said.
+    const repliesSince = voice.ofType("response.create").slice(asked).map((reply) => JSON.stringify(reply));
+    expect(repliesSince.length).toBeGreaterThan(0);
+    expect(repliesSince).not.toContainEqual(expect.stringContaining("Unpin"));
+    expect(actions.calls).toEqual([["pin", "thr_a"], ["markUnread", "thr_a"]]);
+  });
 });
