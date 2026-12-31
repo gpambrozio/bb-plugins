@@ -451,6 +451,8 @@ describe("AC-CF-1: given the read-back \"Stop Fix the login test in web?\", noth
   it("when the yes begins half a second after the end, it counts; one that begins a millisecond before the end does not", () => {
     expect(ran(play(waiting, said("a1", "Yes.", HEARD + YES_AFTER_MS)))).toHaveLength(1);
     expect(YES_AFTER_MS).toBe(500);
+    // The echo's tail is a second, whatever the tests' names call it.
+    expect(ECHO_TAIL_MS).toBe(1_000);
     const early = play(readBack(stored.state, STOP_KEY, "rb1", STOP.readBack, 2_200, HEARD + 1).state, [committed("a1", HEARD + 10), wrote("a1", "Yes.", HEARD + 20)]);
     expect(ran(play(stored.state, [created(STOP_KEY, "rb1", 2_200), sound("started", "rb1", 2_250), wordsOfReply("rb1", STOP.readBack, 2_260), done("rb1", 2_270), began("a1", HEARD - 1), sound("ended", "rb1", HEARD), committed("a1", HEARD + 10), wrote("a1", "Yes.", HEARD + 20)]))).toEqual([]);
     // Words whose beginning the service never told cannot be shown to have begun after the end.
@@ -614,6 +616,14 @@ describe("CF-3: nothing is said by the voice between the read-back and the yes",
     const before = play(stored.state, [created(STOP_KEY, "rb1", 2_200), sound("started", "rq1", 2_210), sound("started", "rb1", 2_250)]);
     expect(before.state.proposal).not.toBeNull();
     expect(before.state.saidElse).toBe(false);
+  });
+
+  it("the same when the read-back's end was told before the service called it done, and the other sound started in between", () => {
+    const ended = play(stored.state, [created(STOP_KEY, "rb1", 2_200), sound("started", "rb1", 2_250), wordsOfReply("rb1", STOP.readBack, 2_260), sound("ended", "rb1", HEARD)]);
+    expect(ended.state.proposal).toMatchObject({ heardAt: null });
+    const out = play(ended.state, [sound("started", "rq1", 5_100), done("rb1", 5_200), ...said("a1", "Yes.", 7_000)]);
+    expect(ran(out)).toEqual([]);
+    expect(logs(out, "session")).toEqual(["Not confirmed: The voice said something else."]);
   });
 
   it("what the service tells again of the read-back itself is nothing else said", () => {

@@ -595,8 +595,10 @@ export function onSound(state: State, sound: Extract<Event, { type: "sound" }>):
     case "started": {
       const started = spoke(state, audioStarted(state.speech, sound.responseId, sound.at));
       // CF-3: another reply's sound that starts between a read-back's end and the yes is something else said.
-      const waiting = state.proposal;
-      const sounding = waiting !== null && waiting.heardAt !== null && waiting.key !== reply.key ? { ...started, saidElse: true } : started;
+      // The end is the relay's word for it, whether or not the service has called the read-back done yet.
+      const key = state.proposal?.key ?? null;
+      const readBack = key !== null && Object.hasOwn(state.speech.byKey, key) ? state.speech.byKey[key] : null;
+      const sounding = readBack !== null && readBack.heardAt !== null && readBack.key !== reply.key ? { ...started, saidElse: true } : started;
       // G-2: the greeting is said once its sound started.
       return same(reply.purpose === "greeting" ? { ...sounding, greeting: "said" } : sounding);
     }
