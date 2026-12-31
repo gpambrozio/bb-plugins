@@ -1,9 +1,17 @@
 // The window's holder: its one Controller, what the window knows of the session, and the card in bb's toast stack.
 //
 // bb mounts the overlay once in every window, whatever page is open. It makes the Controller when it mounts and
-// ends its session when it goes (the plugin was reloaded, disabled or removed), since the microphone and the
-// sound are this copy's. What the window knows is kept at module level, one for each load of the plugin, so that
-// the Voice page, the header's button and the palette's command act on the same Controller.
+// lets its session go when it goes (the plugin was reloaded, disabled or removed), since the microphone and the
+// sound are this copy's: the server is told the call was lost, which is no End of the user's. What the window
+// knows is kept at module level, one for each load of the plugin, so that the Voice page, the header's button and
+// the palette's command act on the same Controller.
+//
+// Of what the server says, only what is about this window's own session is kept: another window's session, or a
+// late word of a session this window held before, changes nothing here.
+//
+// The card is never put away between two things it says: bb's stack drops a card that is shown again while it is
+// being dismissed. So an ending is shown in place, and a session the server no longer has, with no word of why,
+// keeps its words until the session log gives the reason.
 //
 // The card is a toast in bb's own stack (the `sonner` bb hands its plugins): it does not time out, and while the
 // window is starting or holding a session it cannot be put away (SE-2). Its row of buttons is drawn by bb, outside
@@ -17,9 +25,9 @@ import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-
 import { usePortalScopeProps } from "@/lib/portal-scope";
 
 import type { rpcContract } from "../shared/contract";
-import { SESSION_CHANNEL, SessionViewSchema, type Signal, SignalSchema } from "../shared/protocol";
-import { type Card, type CardControls, CardRow, type VoiceState, cardOf } from "./card";
-import { Controller, type ControllerDeps } from "./controller";
+import { type EndReason, EndReasonSchema, SESSION_CHANNEL, type SessionView, SessionViewSchema, type Signal, SignalSchema } from "../shared/protocol";
+import { CONNECTING, type Card, type CardControls, CardRow, type VoiceState, cardOf } from "./card";
+import { Controller, type ControllerDeps, type DeviceState } from "./controller";
 import { windowClient } from "./platform";
 import { makeLeg } from "./webrtc";
 
@@ -37,26 +45,71 @@ export const HOLDER_ID = `window-${LOAD_ID}`;
 /** The card's id in bb's toast stack: showing it again with the same id changes it in place. */
 export const CARD_ID = `voice-pilot-card-${LOAD_ID}`;
 
-const NOTHING: VoiceState = { device: { kind: "idle" }, ended: null, view: null };
+const NOTHING: VoiceState = { device: { kind: "idle" }, ended: null, view: null, gone: null };
 
 /** The window's Controller, while the overlay is mounted. */
 let controller: Controller | null = null;
 let state: VoiceState = NOTHING;
+/** The session this window's device holds or last held. */
+let ownSession: string | null = null;
 const listeners = new Set<() => void>();
 
-/** Reads the Controller again and tells whoever draws the state, when anything of it changed. */
-function sync(view = state.view): void {
-  const device = controller?.state() ?? NOTHING.device;
-  const ended = controller?.ended() ?? null;
-  if (device === state.device && ended === state.ended && view === state.view) return;
-  state = { device, ended, view };
+/** Shows `next` to whoever draws the state, when anything of it changed. */
+function show(next: VoiceState): void {
+  if (next.device === state.device && next.ended === state.ended && next.view === state.view && next.gone === state.gone) return;
+  state = next;
   for (const listener of listeners) listener();
 }
 
-/** What the server told the windows. The Controller acts on what is about its own session. */
+/**
+ * What the window knows once its device does `device` and its Controller gives `word` as the reason its last
+ * session ended. The Controller has no reason for a session the server turned out not to have any more (its sign
+ * of life was answered "not live"): that session is `gone`, with the card's last words, until the log is read.
+ */
+function known(before: VoiceState, device: DeviceState, word: EndReason | null, view: SessionView | null): VoiceState {
+  if (device.kind !== "idle") return { device, ended: null, view, gone: null };
+  if (word !== null) return { device, ended: word, view, gone: null };
+  if (before.device.kind === "holding") {
+    return { device, ended: null, view, gone: { sessionId: before.device.sessionId, words: cardOf(before)?.title ?? CONNECTING } };
+  }
+  // The device did nothing new: what the log said of a session that was gone, or that it is still asked, stands.
+  return { device, ended: before.ended, view, gone: before.gone };
+}
+
+/** Reads the Controller again. */
+function sync(view = state.view): void {
+  const device = controller?.state() ?? NOTHING.device;
+  if (device.kind === "holding") ownSession = device.sessionId;
+  show(known(state, device, controller?.ended() ?? null, view));
+}
+
+/**
+ * Whether a view is about this window's own session. While the device holds a session, that one alone; otherwise
+ * a session this window is named the holder of (a Talk that is starting has no id here yet), or the one it held last.
+ */
+function own(view: SessionView): boolean {
+  const { device } = state;
+  if (device.kind === "holding") return view.sessionId === device.sessionId;
+  return view.holderId === HOLDER_ID || view.sessionId === ownSession;
+}
+
+/** What the server told the windows. The Controller acts on what is about its own session, and only that is kept. */
 function heard(signal: Signal): void {
   controller?.onSignal(signal);
-  sync(signal.kind === "view" ? signal.view : state.view);
+  sync(signal.kind === "view" && own(signal.view) ? signal.view : state.view);
+}
+
+/** The log's reason for a session that was gone, if the window still has no other word of it. */
+function logged(sessionId: string, reason: EndReason): void {
+  if (state.gone?.sessionId === sessionId) show({ ...state, ended: reason, gone: null });
+}
+
+/** Why the session log says `sessionId` ended, as far as its answer can be read; null when it gives no reason. */
+function loggedReason(sessions: unknown, sessionId: string): EndReason | null {
+  if (!Array.isArray(sessions)) return null;
+  const row: unknown = sessions.find((session: unknown) => (session as { id?: unknown } | null)?.id === sessionId);
+  const reason = EndReasonSchema.safeParse((row as { reason?: unknown } | null | undefined)?.reason);
+  return reason.success ? reason.data : null;
 }
 
 function subscribe(listener: () => void): () => void {
@@ -71,7 +124,7 @@ export function useVoice(): VoiceState {
 
 /** This window's card, kept current; null when it has none. */
 export function useCard(): Card | null {
-  return cardOf(useVoice(), HOLDER_ID);
+  return cardOf(useVoice());
 }
 
 function held(): Controller {
@@ -159,10 +212,13 @@ export function VoiceOverlay({ device = BROWSER }: { device?: Device }) {
     controller = made;
     sync();
     return () => {
-      // The microphone and the sound are this copy's, so its session ends with it.
-      made.end();
-      if (controller === made) controller = null;
-      sync(null);
+      // The microphone and the sound are this copy's, so its session goes with it: as a call that was lost, since
+      // the user tapped no End.
+      made.release();
+      if (controller !== made) return;
+      controller = null;
+      ownSession = null;
+      show(NOTHING);
     };
   }, [device]);
 
@@ -198,6 +254,24 @@ export function VoiceOverlay({ device = BROWSER }: { device?: Device }) {
       current = false;
     };
   }, [rpc, reconnects]);
+
+  // A session the server no longer has, with no word of why: the log is asked, now and whenever the connection
+  // comes back, until it gives the reason.
+  const gone = useVoice().gone?.sessionId ?? null;
+  useEffect(() => {
+    if (gone === null) return;
+    let current = true;
+    rpc
+      .call("log.sessions", {})
+      .then((sessions) => {
+        const reason = current ? loggedReason(sessions, gone) : null;
+        if (reason !== null) logged(gone, reason);
+      })
+      .catch((error: unknown) => console.warn("[voice-pilot] the session log could not be read", error));
+    return () => {
+      current = false;
+    };
+  }, [rpc, reconnects, gone]);
 
   const card = useCard();
   const title = card?.title ?? null;

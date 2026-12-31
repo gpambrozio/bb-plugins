@@ -16,8 +16,9 @@
 // server's own when the server refused, or a plain one. Whatever else is known goes to the console.
 //
 // A session that was held and is over is no failure: the window is idle again, and `ended()` says why it ended.
-// That is the server's reason for it, or "the connection was lost" when this window lost the call itself,
-// which it tells the server as that and not as the user's End.
+// The window knows its own endings before the server says anything: "ended by you" at the user's End, and "the
+// connection was lost" when this window lost the call itself or is going (`release`), which it tells the server
+// as that and not as the user's End. The server's reason for that session, when it comes, has the last word.
 import type { CancelInput, IntentInput, StartInput } from "../shared/contract";
 import type { Client, EndReason, Signal } from "../shared/protocol";
 import { type Leg, play } from "./webrtc";
@@ -112,10 +113,10 @@ export class Controller {
   }
 
   /**
-   * Why this window's last session ended: the server's reason for it, or "the connection was lost" when the
-   * window lost the call itself. Null before any session, while one is starting or held, after a start that
-   * failed, and until the server's word arrives for a session it ended without this window hearing why.
-   * `onChange` is called when it changes.
+   * Why this window's last session ended: "ended by you" from the moment of the user's End, "the connection was
+   * lost" when the window lost the call itself, and the server's reason for that session once it says one. Null
+   * before any session, while one is starting or held, after a start that failed, and until the server's word
+   * arrives for a session it ended without this window hearing why. `onChange` is called when it changes.
    */
   ended(): EndReason | null {
     return this.endedWhy;
@@ -136,9 +137,27 @@ export class Controller {
     return this.start(talk, audio);
   }
 
-  /** Stops the microphone and the sound first, then tells the server. */
+  /**
+   * Stops the microphone and the sound first, then tells the server. The window knows this ending without the
+   * server's word, so `ended()` says "ended by you" from here on; what the server made of it may still correct it.
+   */
   end(): void {
-    if (this.current.kind === "starting" || this.current.kind === "holding") this.stop({ kind: "idle" });
+    if (this.current.kind !== "starting" && this.current.kind !== "holding") return;
+    this.endedWhy = "ended by you";
+    this.stop({ kind: "idle" });
+  }
+
+  /**
+   * The window's copy of the plugin is going (it was reloaded, disabled or removed), and the microphone and the
+   * sound go with it. That is no End of the user's: a held session is let go and the server told the call was
+   * lost, as when its connection fails. A Talk that is still starting has no session to call lost, and is given
+   * up by its number like any other.
+   */
+  release(): void {
+    const talk = this.talking;
+    if (talk === null) return;
+    if (this.current.kind === "holding") this.lost(talk);
+    else this.stop({ kind: "idle" });
   }
 
   /** Mutes or unmutes the microphone first, then tells the server. There is no mute before a session is held. */
@@ -319,12 +338,12 @@ export class Controller {
 
   /** Lets go of everything on the device and shows `next`. The server is told nothing: see `stop`. */
   private letGo(next: DeviceState): void {
-    this.release();
+    this.closeDevice();
     this.set(next);
   }
 
   /** The microphone first, then the sound, the leg and the sign of life. */
-  private release(): void {
+  private closeDevice(): void {
     const talk = this.talking;
     this.talking = null;
     for (const track of talk?.stream?.getTracks() ?? []) track.stop();

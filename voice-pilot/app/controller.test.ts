@@ -596,15 +596,49 @@ describe("the window's side of a session", () => {
       expect(reasons).toEqual([null, null, "the connection was lost", "a new session took over"]);
     });
 
-    it("is the server's reason for a session this window ended itself, once the server says it", async () => {
+    it('is "ended by you" at once when the user ends a held session, and the server\'s same word for it is no news', async () => {
       await holding();
       controller.end();
-      expect(controller.ended()).toBeNull();
+      // The window knows its own ending: it does not wait for the server to say so.
+      expect(controller.ended()).toBe("ended by you");
+      expect(states.slice(2)).toEqual([{ kind: "idle" }]);
+      expect(reasons.slice(2)).toEqual(["ended by you"]);
       controller.onSignal(ended("s1", "win_a", "ended by you"));
       expect(controller.ended()).toBe("ended by you");
-      expect(states.slice(2)).toEqual([{ kind: "idle" }, { kind: "idle" }]);
-      expect(reasons.slice(2)).toEqual([null, "ended by you"]);
+      expect(reasons).toHaveLength(3);
       expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "end" }]);
+    });
+
+    it("is the server's reason when the server made something else of a session the user ended", async () => {
+      await holding();
+      controller.end();
+      // Another window's Talk took the session over as End was on its way.
+      controller.onSignal(ended("s1", "win_a", "a new session took over"));
+      expect(controller.ended()).toBe("a new session took over");
+      expect(states.slice(2)).toEqual([{ kind: "idle" }, { kind: "idle" }]);
+      expect(reasons.slice(2)).toEqual(["ended by you", "a new session took over"]);
+    });
+
+    it('is "ended by you" at once when the user ends a Talk that is still starting, whatever answer comes late', async () => {
+      const { pending } = await asked();
+      controller.end();
+      expect(controller.ended()).toBe("ended by you");
+      expect(states).toEqual([{ kind: "starting" }, { kind: "idle" }]);
+      expect(reasons).toEqual([null, "ended by you"]);
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await pending;
+      expect(controller.ended()).toBe("ended by you");
+      expect(states).toHaveLength(2);
+    });
+
+    it("is nothing after an End where nothing was started or held", async () => {
+      controller.end();
+      expect(controller.ended()).toBeNull();
+      media.getUserMedia.mockRejectedValueOnce(named("NotAllowedError"));
+      await controller.talk();
+      controller.end();
+      expect(controller.ended()).toBeNull();
+      expect(controller.state()).toEqual({ kind: "failed", message: MESSAGES.denied });
     });
 
     it("is cleared when the next Talk begins, and a late word about the session before it does not bring it back", async () => {
@@ -655,6 +689,50 @@ describe("the window's side of a session", () => {
       expect(controller.state()).toEqual({ kind: "failed", message: COULD_NOT_START });
       expect(controller.ended()).toBeNull();
       expect(states).toEqual([{ kind: "starting" }, { kind: "failed", message: COULD_NOT_START }]);
+    });
+  });
+
+  describe("the window going", () => {
+    it("stops the microphone and the sound, then tells the server the call was lost, not ended by the user", async () => {
+      await holding();
+      const atTheCall: unknown[] = [];
+      rpc.onCall = () => atTheCall.push({ microphone: tracks()[0]?.readyState, soundPaused: audio.paused, legClosed: leg().closed, state: controller.state() });
+      controller.release();
+      expect(atTheCall).toEqual([{ microphone: "ended", soundPaused: true, legClosed: true, state: { kind: "idle" } }]);
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "lost" }]);
+      expect(rpc.calls("session.cancel")).toHaveLength(0);
+      expect(controller.ended()).toBe("the connection was lost");
+      expectNothingOpen();
+    });
+
+    it("sends no sign of life afterwards", async () => {
+      vi.useFakeTimers();
+      await holding();
+      controller.release();
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 4);
+      expect(rpc.calls("session.alive")).toHaveLength(0);
+    });
+
+    it("gives up a Talk that is still starting, which has no session yet to call lost, and claims no End of the user's", async () => {
+      const { pending } = await asked();
+      controller.release();
+      expectNothingOpen();
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expect(controller.ended()).toBeNull();
+      expect(rpc.calls("session.cancel")).toEqual([{ holderId: "win_a", intent: 1 }]);
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+      // Its answer, when it comes late, is thrown away like any other, and its session ended by its id.
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await pending;
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expect(leg().answers).toEqual([]);
+    });
+
+    it("does nothing where nothing is started or held", () => {
+      controller.release();
+      expect(states).toEqual([]);
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+      expect(rpc.calls("session.cancel")).toHaveLength(0);
     });
   });
 

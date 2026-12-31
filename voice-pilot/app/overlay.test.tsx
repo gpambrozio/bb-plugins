@@ -10,7 +10,7 @@ import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } fr
 
 import type { rpcContract } from "../shared/contract";
 import { type Phase, SESSION_CHANNEL, type SessionView } from "../shared/protocol";
-import { MESSAGES } from "./controller";
+import { ALIVE_EVERY_MS, MESSAGES } from "./controller";
 import { CARD_ID, HOLDER_ID, VoiceOverlay, talk } from "./overlay";
 import { FakeDevice, deferred, settled } from "./testing/fake-leg";
 
@@ -33,6 +33,10 @@ describe("the card", () => {
   let current: SessionView | null;
   /** Set to make `session.view` wait for the test, and then answer with what the test gives it. */
   let slowView: ReturnType<typeof deferred<SessionView | null>> | null;
+  /** What `session.alive` answers: whether the server still has the session. */
+  let alive: boolean;
+  /** What `log.sessions` answers, each time it is asked. */
+  let sessionLog: () => unknown;
   let slot: ReturnType<typeof renderSlot>;
   let warn: MockInstance<typeof console.warn>;
 
@@ -47,9 +51,9 @@ describe("the card", () => {
         },
         "session.cancel": () => ({ ok: true }),
         "session.intent": () => ({ ok: true }),
-        "session.alive": () => ({ live: true }),
+        "session.alive": () => ({ live: alive }),
         "session.view": () => slowView?.promise ?? current,
-        "log.sessions": () => [],
+        "log.sessions": () => sessionLog() as never,
         "log.entries": () => [],
       },
     });
@@ -106,12 +110,25 @@ describe("the card", () => {
   }
 
   const intents = (): unknown[] => slot.rpcCalls.filter((call) => call.method === "session.intent").map((call) => call.input);
+  const logReads = (): number => slot.rpcCalls.filter((call) => call.method === "log.sessions").length;
+
+  /** The server no longer has the session this window holds, which the window learns at its next sign of life. */
+  async function goneAtTheServer(): Promise<void> {
+    alive = false;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS);
+      await settled();
+    });
+    expect(device.open()).toBe(false);
+  }
 
   beforeEach(() => {
     device = new FakeDevice();
     starts = [];
     current = null;
     slowView = null;
+    alive = true;
+    sessionLog = () => [];
     warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.mocked(toast).mockClear();
     vi.mocked(toast.dismiss).mockClear();
@@ -121,6 +138,7 @@ describe("the card", () => {
     cleanup();
     // A test that expects something said in the console checks it and clears it: anything left was not expected.
     expect(warn.mock.calls).toEqual([]);
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -152,6 +170,163 @@ describe("the card", () => {
       { sessionId: "s1", seq: 3, action: "unmute" },
       { sessionId: "s1", seq: 4, action: "end" },
     ]);
+  });
+
+  it("Unmute reads Listening with Mute at once, though the server still says muted", async () => {
+    mount();
+    await live();
+    tap("Mute");
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "live", muted: true, activity: "listening" }) });
+    expect(card().title).toBe("Voice Pilot · Muted");
+    expect(buttons()).toEqual(["Unmute", "End"]);
+
+    // The device is the truth for this window's microphone: it is heard again before the server has said so.
+    tap("Unmute");
+    expect(device.microphone.tracks[0]?.enabled).toBe(true);
+    expect(card().title).toBe("Voice Pilot · Listening");
+    expect(buttons()).toEqual(["Mute", "End"]);
+  });
+
+  it('End changes the card in place to "Voice ended: ended by you." with Talk, before the server says anything', async () => {
+    mount();
+    await live();
+    vi.mocked(toast.dismiss).mockClear();
+
+    tap("End");
+    expect(card()).toEqual({
+      title: "Voice ended: ended by you.",
+      options: expect.objectContaining({ id: CARD_ID, duration: Infinity, dismissible: true }),
+    });
+    expect(buttons()).toEqual(["Talk"]);
+    // bb's stack drops a card that is shown again while it is being put away, so it is never put away in between.
+    expect(toast.dismiss).not.toHaveBeenCalled();
+
+    // The server's same word for it changes nothing, and neither does its having no session any more.
+    const shown = titles().length;
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "ended", reason: "ended by you" }) });
+    await slot.setRealtimeConnectionState("reconnecting");
+    await slot.setRealtimeConnectionState("connected");
+    await act(settled);
+    expect(titles()).toHaveLength(shown);
+    expect(toast.dismiss).not.toHaveBeenCalled();
+  });
+
+  it("the server's reason corrects the card when it made something else of the user's End", async () => {
+    mount();
+    await live();
+    vi.mocked(toast.dismiss).mockClear();
+    tap("End");
+    expect(card().title).toBe("Voice ended: ended by you.");
+
+    // Another window's Talk took the session over as End was on its way.
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "ended", reason: "a new session took over" }) });
+    expect(card().title).toBe("Voice ended: a new session took over.");
+    expect(buttons()).toEqual(["Talk"]);
+    expect(toast.dismiss).not.toHaveBeenCalled();
+  });
+
+  it("a session the server no longer has keeps the card's words until the log says why it ended", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const read = deferred<unknown>();
+    sessionLog = () => read.promise;
+    mount();
+    await live();
+    vi.mocked(toast.dismiss).mockClear();
+    expect(logReads()).toBe(0);
+
+    await goneAtTheServer();
+    // Nothing says why yet. The card does not vanish: it keeps its words, and its control is Talk.
+    expect(logReads()).toBe(1);
+    expect(card()).toEqual({ title: "Voice Pilot · Listening", options: expect.objectContaining({ id: CARD_ID, dismissible: true }) });
+    expect(buttons()).toEqual(["Talk"]);
+    expect(toast.dismiss).not.toHaveBeenCalled();
+
+    // The log's rows are read as far as they can be, and only this window's session counts.
+    await act(async () => {
+      read.resolve([{ id: "s2", startedAt: 9, endedAt: null, reason: null }, null, { id: "s1", startedAt: 1, endedAt: 5, reason: "the plugin stopped" }]);
+      await settled();
+    });
+    expect(card().title).toBe("Voice ended: the plugin stopped.");
+    expect(buttons()).toEqual(["Talk"]);
+    expect(toast.dismiss).not.toHaveBeenCalled();
+    // No intent went out: the server ended it.
+    expect(intents()).toEqual([]);
+  });
+
+  it("keeps the card's words while the log has no reason for the session, and asks again when the connection comes back", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    // The log knows the session and no reason for it, or a reason this version does not know.
+    sessionLog = () => [{ id: "s1", startedAt: 1, endedAt: null, reason: null }];
+    mount();
+    await live();
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "live", muted: false, activity: "speaking" }) });
+    vi.mocked(toast.dismiss).mockClear();
+
+    await goneAtTheServer();
+    expect(logReads()).toBe(1);
+    expect(card().title).toBe("Voice Pilot · Speaking");
+    expect(buttons()).toEqual(["Talk"]);
+
+    // A read that fails is said in the console, and the card stays.
+    sessionLog = () => Promise.reject(new TypeError("Failed to fetch"));
+    await slot.setRealtimeConnectionState("reconnecting");
+    await slot.setRealtimeConnectionState("connected");
+    await act(settled);
+    expect(logReads()).toBe(2);
+    expect(warn.mock.calls).toEqual([["[voice-pilot] the session log could not be read", expect.any(Error)]]);
+    warn.mockClear();
+    expect(card().title).toBe("Voice Pilot · Speaking");
+
+    sessionLog = () => [{ id: "s1", startedAt: 1, endedAt: 5, reason: "the app stopped answering" }];
+    await slot.setRealtimeConnectionState("reconnecting");
+    await slot.setRealtimeConnectionState("connected");
+    await act(settled);
+    expect(logReads()).toBe(3);
+    expect(card().title).toBe("Voice ended: the app stopped answering.");
+    expect(toast.dismiss).not.toHaveBeenCalled();
+
+    // Talk on the kept card is a Talk like any other, and the log is not asked about the session before it.
+    tap("Talk");
+    await act(settled);
+    expect(card().title).toBe("Voice Pilot · Connecting");
+    expect(logReads()).toBe(3);
+  });
+
+  it("a view of another session changes nothing on a live card", async () => {
+    mount();
+    await live();
+    tap("End");
+    await asked();
+    await answered("s2");
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s2", LIVE) });
+    const shown = titles().length;
+    expect(card().title).toBe("Voice Pilot · Listening");
+
+    // Another window's session, and a late word of the session this window held before.
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s9", { kind: "connecting" }, "another-window") });
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s9", LIVE, "another-window") });
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "ended", reason: "ended by you" }) });
+
+    expect(titles()).toHaveLength(shown);
+    expect(buttons()).toEqual(["Mute", "End"]);
+    expect(device.open()).toBe(true);
+  });
+
+  it("a view of another window's session does not put an ended card away", async () => {
+    mount();
+    await asked();
+    tap("End");
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "ended", reason: "ended by you" }) });
+    expect(card().title).toBe("Voice ended: ended by you.");
+    vi.mocked(toast.dismiss).mockClear();
+    const shown = titles().length;
+
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s9", LIVE, "another-window") });
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s9", { kind: "ended", reason: "ended by voice" }, "another-window") });
+
+    expect(toast.dismiss).not.toHaveBeenCalled();
+    expect(titles()).toHaveLength(shown);
+    expect(card().title).toBe("Voice ended: ended by you.");
   });
 
   it('the card reads "Voice ended: a new session took over." with Talk after a takeover', async () => {
@@ -269,17 +444,20 @@ describe("the card", () => {
     expect(screen.queryAllByRole("button")).toEqual([]);
   });
 
-  it("End while Connecting shows why the session ended once the server says", async () => {
+  it("End while Connecting says so at once, with Talk, and the card is not put away in between", async () => {
     mount();
     await asked();
+    vi.mocked(toast.dismiss).mockClear();
     tap("End");
     expect(device.open()).toBe(false);
     expect(slot.rpcCalls.filter((call) => call.method === "session.cancel")).toHaveLength(1);
+    expect(card().title).toBe("Voice ended: ended by you.");
+    expect(buttons()).toEqual(["Talk"]);
 
     // The server had made the session, and ends it for this window's Talk.
     await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "ended", reason: "ended by you" }) });
     expect(card().title).toBe("Voice ended: ended by you.");
-    expect(buttons()).toEqual(["Talk"]);
+    expect(toast.dismiss).not.toHaveBeenCalled();
   });
 
   it("reads the session again when the connection comes back, and learns there that it ended", async () => {
@@ -328,13 +506,15 @@ describe("the card", () => {
     warn.mockClear();
   });
 
-  it("goes with the overlay, and so does the session", async () => {
+  it("goes with the overlay, and its session ends as a lost connection, not as the user's End", async () => {
     mount();
     await live();
     slot.unmount();
 
     expect(toast.dismiss).toHaveBeenLastCalledWith(CARD_ID);
     expect(device.open()).toBe(false);
+    // A reload, or the plugin turned off, is no End the user tapped: the log must not say "ended by you".
+    expect(intents()).toEqual([{ sessionId: "s1", seq: 2, action: "lost" }]);
     // A row bb still holds draws nothing, so that no control of it acts on a window that is gone.
     expect(buttons()).toEqual([]);
   });
