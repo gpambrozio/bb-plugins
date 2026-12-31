@@ -33,7 +33,8 @@ export interface WindowSocket {
 /** What the relay reaches outside itself for: the session it belongs to. */
 export interface RelayPorts {
   clock: Clock;
-  toService(event: Record<string, unknown>): void;
+  /** Sends the service one frame of the microphone, or silence in its place. The relay sends it nothing else. */
+  toService(frame: Record<string, unknown>): void;
   /** Whether the session's microphone is muted. */
   muted(): boolean;
   /** The window's sound connection is there. */

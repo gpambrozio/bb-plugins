@@ -45,6 +45,12 @@ export const SOUND_WAIT_MS = 10_000;
  */
 export const WINDOW_WORD_MS = 2_000;
 
+/**
+ * How often, at most, the microphone's frames count as the window showing it is there. A page that is out of
+ * sight may run its timers only once a minute, so its `session.alive` calls stop while its sound keeps flowing.
+ */
+export const MICROPHONE_ALIVE_MS = 10_000;
+
 /** Close code for a sound connection that is not the session's: no such session, a wrong ticket, or a ticket used before. */
 const NOT_THE_SESSIONS = 1008;
 
@@ -151,7 +157,7 @@ class Session implements Shell {
     this.tools = { reads: deps.reads, handles: newHandles(), replies: new Map() };
     this.relay = new Relay({
       clock: deps.clock,
-      toService: (event) => this.send(event),
+      toService: (frame) => this.microphone(frame),
       muted: () => this.muted,
       connected: () => this.push({ type: "sound.connected" }),
       sound: (sound) => this.push({ type: "sound", ...sound }),
@@ -197,6 +203,12 @@ class Session implements Shell {
     const { phase } = this.runner.state;
     if (phase.kind !== "ended") throw new Error(`The session ${this.id} was taken as ended while it is ${phase.kind}.`);
     return new StartEnded(phase.reason);
+  }
+
+  /** A frame of the window's microphone, on its way up. It shows that the window is there (MICROPHONE_ALIVE_MS). */
+  private microphone(frame: Record<string, unknown>): void {
+    this.send(frame);
+    if (this.deps.clock.now() - this.runner.state.lastAliveAt >= MICROPHONE_ALIVE_MS) this.push({ type: "alive" });
   }
 
   /** A connection was lost, the service's or the window's, and the session ends for it. The log says which it was. */

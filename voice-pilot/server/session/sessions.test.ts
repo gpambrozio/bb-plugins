@@ -1,5 +1,5 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { StartInput } from "../../shared/contract";
 import { cardTitle, type Signal } from "../../shared/protocol";
@@ -9,7 +9,7 @@ import { MIGRATIONS, logStore, type LogStore } from "../log/store";
 import { ConnectionError, callBearer } from "../service/credentials";
 import { type SessionConfig, sessionConfig } from "../settings";
 import { FakeBbReads, FakeClock, FakeRealtime, type FakeVoice, FakeWindow, settle } from "../testing/fakes";
-import { BEARER_WAIT_MS, SERVICE_WAIT_MS, SETTINGS_WAIT_MS, SOUND_WAIT_MS, Sessions, type SessionsDeps, type SoundHandlers, StartEnded, WINDOW_WORD_MS } from "./sessions";
+import { BEARER_WAIT_MS, MICROPHONE_ALIVE_MS, SERVICE_WAIT_MS, SETTINGS_WAIT_MS, SOUND_WAIT_MS, Sessions, type SessionsDeps, type SoundHandlers, StartEnded, WINDOW_WORD_MS } from "./sessions";
 
 let clock: FakeClock;
 let realtime: FakeRealtime;
@@ -595,6 +595,33 @@ describe("a session, from Talk to its end", () => {
     expect(endings()).toEqual(["the app stopped answering"]);
     expect(sessions.alive(sessionId).live).toBe(false);
     expect(voice.closed).toBe(true);
+  });
+
+  it("takes the microphone's frames as the window showing it is there, at most once in ten seconds", async () => {
+    expect(MICROPHONE_ALIVE_MS).toBe(10_000);
+    const session = await live();
+    const { sessionId, window, socket } = session;
+    speaks(session, "vp_1", "resp_1", "Hello.");
+    const timers = vi.spyOn(clock, "setTimeout");
+    // A page that is out of sight may run its timers only once a minute, so nothing says `session.alive`; its
+    // sound keeps flowing.
+    for (let passed = 0; passed < 3 * ALIVE_TIMEOUT_MS; passed += 500) {
+      await clock.advance(500);
+      socket.onMessage(window, microphone(1));
+    }
+    expect(endings()).toEqual([]);
+    expect(sessions.view()).toMatchObject({ sessionId, phase: { kind: "live" } });
+    // The session's deadline moved once for each sign of life, and not for each frame.
+    expect(timers.mock.calls.length).toBeGreaterThan(0);
+    expect(timers.mock.calls.length).toBeLessThanOrEqual((3 * ALIVE_TIMEOUT_MS) / MICROPHONE_ALIVE_MS);
+
+    // The frames stop. What another connection sends is nobody's microphone, and no sign of life either.
+    const stranger = joins(sessionId, "a-guess");
+    for (let passed = 0; passed < ALIVE_TIMEOUT_MS; passed += 500) {
+      await clock.advance(500);
+      stranger.socket.onMessage(stranger.window, microphone(1));
+    }
+    expect(endings()).toEqual(["the app stopped answering"]);
   });
 
   it("ends as the connection was lost when its window says it lost its sound, whatever its controls' numbers have reached", async () => {
