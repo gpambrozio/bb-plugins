@@ -814,8 +814,11 @@ describe("tools", () => {
     expect(creates(talking)).toHaveLength(0);
     const stopped = play(talking.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i2" }, 30)]);
     expect(creates(stopped)).toHaveLength(0);
+    // Committed, the stretch awaits its words: were they the user's, the follow-up would answer them too.
     const committed = play(stopped.state, [svc("input_audio_buffer.committed", { item_id: "i2" }, 40)]);
-    expect(committed.state.speech.byKey[keyOf(committed)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+    expect(creates(committed)).toHaveLength(0);
+    const noise = play(committed.state, [wrote("i2", "Hm.", 50)]);
+    expect(noise.state.speech.byKey[keyOf(noise)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
   });
 
   it("a tool called from the follow-up belongs to the same request", () => {
@@ -862,17 +865,6 @@ describe("tools", () => {
     ]);
     expect(both.state.speech.byKey[keyOf(both)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
     expect(both.state.waitingReplies).toEqual([]);
-  });
-
-  it("a follow-up held by a tool still running does not hold back the reply to the user's next request", () => {
-    const first = play(called.state, [
-      toolCall("r1", "c2", "waiting"),
-      { type: "tool.done", at: 20, callId: "c1", output: "{}", control: null },
-    ]);
-    expect(first.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["after-tool"]);
-    const next = play(first.state, said("i2", "And the tests?"));
-    expect(next.state.speech.byKey[keyOf(next)]).toMatchObject({ purpose: "request", requestId: 2 });
-    expect(next.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["after-tool"]);
   });
 
   it("a tool called by a reply nobody asked for is not run: it is answered with a sentence, and logged", () => {
@@ -1029,16 +1021,8 @@ describe("tools", () => {
     expect(play(again.state, spoken(keyOf(again), "r2", "Goodbye.")).state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
   });
 
-  it("SE-5: a goodbye the user talks over, or that the service never starts, still ends the session", () => {
+  it("SE-5: a goodbye that the service never starts still ends the session", () => {
     const bye = play(called.state, [{ type: "tool.done", at: 20, callId: "c1", output: "{}", control: "end" }]);
-    const last = keyOf(bye);
-    const cut = play(bye.state, [created(last, "r2"), sound("started", "r2"), ...said("i2", "Wait.")]);
-    expect(cut.state.phase.kind).toBe("live");
-    // The words that cut it are answered first, and then the session ends.
-    const answering = play(cut.state, [done("r2", "cancelled")]);
-    expect(answering.state.phase.kind).toBe("live");
-    expect(play(answering.state, spoken(keyOf(answering), "r3", "All right. Goodbye.")).state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
-
     const never = play(bye.state, [{ type: "tick", at: 20 + REPLY_START_TIMEOUT_MS }]);
     expect(never.state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
     expect(never.effects.filter((effect) => effect.type === "service.close")).toHaveLength(1);
@@ -1064,7 +1048,8 @@ describe("tools", () => {
     const both = play(awaited.state, [wrote("i3", "One more thing.", 170)]);
     expect(both.state.speech.byKey[keyOf(both)]).toMatchObject({ purpose: "request", requestId: 2 });
     expect(both.state.answering).toEqual({ id: 2, itemIds: ["i2", "i3"] });
-    expect(both.state.phase.kind).toBe("live");
+    // The goodbye was cut by the user's words, so the session stays when they are answered.
+    expect(play(both.state, spoken(keyOf(both), "r3", "Go ahead.")).state.phase.kind).toBe("live");
 
     // Words that never come: the request is answered at the words' deadline, and the session lives until then.
     expect(nextWake(awaited.state)).toBe(160 + WORDS_TIMEOUT_MS);
@@ -1373,6 +1358,266 @@ describe("talking over the voice: held first, decided after", () => {
     const more = play(held.state, [began("i3", 120)]);
     expect(told(more)).toEqual([]);
     expect(more.state.held).toEqual(held.state.held);
+  });
+});
+
+describe("words said before an answer was heard", () => {
+  const began = (itemId: string, at = 100): Event => svc("input_audio_buffer.speech_started", { item_id: itemId }, at);
+  const committed = (itemId: string, at = 210): Event => svc("input_audio_buffer.committed", { item_id: itemId }, at);
+  const answer = (callId: string, at = 250, control: "end" | null = null): Event => ({ type: "tool.done", at, callId, output: '{"information":"x"}', control });
+  /** The relay's and the service's answers to a cut: how much was played, and the reply's end. */
+  const cutAnswered = (id: string, at = 310, playedMs = 0, itemId: string | null = null): Event[] => [sound("cut", id, at, playedMs, itemId), done(id, "cancelled", at + 10)];
+  const told = (out: Played): string[] => {
+    return out.effects.flatMap((effect) => (effect.type === "sound.hold" || effect.type === "sound.resume" || effect.type === "sound.cut" ? [`${effect.type} ${effect.responseId}`] : []));
+  };
+  /** The reply to the user's question called a tool and was reported done: the tool is running. */
+  const called = play(asked.state, [created(askedKey, "r1"), toolCall("r1", "c1", "briefing"), done("r1")]).state;
+  /** The tool answered and its follow-up was asked for. */
+  const followUp = play(called, [answer("c1", 20)]);
+  /** The tool was end_session: the follow-up is the goodbye. */
+  const bye = play(asked.state, [created(askedKey, "r1"), toolCall("r1", "c1", "end_session"), done("r1"), answer("c1", 20, "end")]);
+  const closes = (out: Played): boolean => out.effects.some((effect) => effect.type === "service.close");
+
+  describe("while a request's tools run, or their follow-up has not been asked for", () => {
+    /** Speech began while the reply was being made, which then proved to be a tool call; the tool answered while the user still spoke. */
+    const spoke = play(asked.state, [created(askedKey, "r1"), began("i2"), toolCall("r1", "c1", "briefing"), done("r1", "completed", 150), answer("c1", 160)]);
+
+    it("the follow-up is not asked for while the user is talking, or while a committed stretch awaits its words", () => {
+      // The reply made no sound, so the window is let go; the tool's answer goes into the conversation at once.
+      expect(told(spoke)).toEqual(["sound.hold r1", "sound.resume r1"]);
+      expect(sent(spoke, "conversation.item.create")).toHaveLength(1);
+      expect(creates(spoke)).toHaveLength(0);
+      const awaited = play(spoke.state, [committed("i2")]);
+      expect(creates(awaited)).toHaveLength(0);
+      expect(awaited.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["after-tool"]);
+      // The words' deadline bounds the wait: the stretch then counts as the user's, and joins the request.
+      expect(nextWake(awaited.state)).toBe(210 + WORDS_TIMEOUT_MS);
+      const late = play(awaited.state, [{ type: "alive", at: 210 + WORDS_TIMEOUT_MS - 1 }, { type: "tick", at: 210 + WORDS_TIMEOUT_MS }]);
+      expect(late.state.speech.byKey[keyOf(late)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+      expect(late.state.answering).toEqual({ id: 1, itemIds: ["i1", "i2"] });
+    });
+
+    it("the user's words join the request, and one reply is asked for: the follow-up, with the tools", () => {
+      const joined = play(spoke.state, [committed("i2"), wrote("i2", "Never mind, stop.", 300)]);
+      const asking = creates(joined);
+      expect(asking).toHaveLength(1);
+      // The follow-up answers the user's request, so it may use a tool again.
+      expect(asking[0].response).toEqual({ metadata: { vp: asking[0].event_id } });
+      expect(joined.state.speech.byKey[asking[0].event_id]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+      expect(joined.state.answering).toEqual({ id: 1, itemIds: ["i1", "i2"] });
+      expect(joined.state.openRequest).toBeNull();
+      expect(joined.state.waitingReplies).toEqual([]);
+      // No second reply for the newer words: once the follow-up was heard nothing more is asked for.
+      const heardOut = play(joined.state, spoken(asking[0].event_id, "r2", "All right."));
+      expect(creates(heardOut)).toHaveLength(0);
+      expect(heardOut.state.waitingReplies).toEqual([]);
+      // What is said after that is the next request.
+      expect(play(heardOut.state, [committed("i3", 900)]).state.openRequest).toEqual({ id: 3, itemIds: ["i3"] });
+    });
+
+    it("words that are noise change nothing: the follow-up answers the request as usual", () => {
+      const noise = play(spoke.state, [committed("i2"), wrote("i2", "Um.", 300)]);
+      expect(sent(noise, "conversation.item.delete")).toEqual([{ type: "conversation.item.delete", item_id: "i2" }]);
+      expect(noise.state.speech.byKey[keyOf(noise)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+      expect(noise.state.answering).toEqual({ id: 1, itemIds: ["i1"] });
+      // A false start is no words either.
+      const start = play(spoke.state, [svc("input_audio_buffer.speech_stopped", { item_id: "i2" }, 200), { type: "tick", at: 200 + COMMIT_GRACE_MS }]);
+      expect(start.state.speech.byKey[keyOf(start)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+    });
+
+    it("words that arrive while the reply that called the tool is still being made cut it, and the follow-up answers both", () => {
+      const cut = play(asked.state, [created(askedKey, "r1"), began("i2"), toolCall("r1", "c1", "briefing"), committed("i2"), wrote("i2", "And the tests?", 300)]);
+      expect(told(cut)).toEqual(["sound.hold r1", "sound.cut r1"]);
+      expect(sent(cut, "response.cancel")).toEqual([{ type: "response.cancel", response_id: "r1" }]);
+      // The tool it called is running and will be followed up: the reply is not asked for again.
+      const over = play(cut.state, cutAnswered("r1"));
+      expect(creates(over)).toHaveLength(0);
+      expect(over.state.waitingReplies).toEqual([]);
+      const answered = play(over.state, [answer("c1", 400)]);
+      expect(answered.state.speech.byKey[keyOf(answered)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+      expect(answered.state.answering).toEqual({ id: 1, itemIds: ["i1", "i2"] });
+      expect(creates(play(answered.state, spoken(keyOf(answered), "r2")))).toHaveLength(0);
+    });
+
+    it("the same when the speech begins during the tool's run, where nothing is held", () => {
+      const during = play(called, [began("i2"), committed("i2"), wrote("i2", "And the tests?", 220)]);
+      expect(told(during)).toEqual([]);
+      // The words wait for the tool: they get no reply of their own.
+      expect(creates(during)).toHaveLength(0);
+      expect(during.state.waitingReplies).toEqual([]);
+      const answered = play(during.state, [answer("c1")]);
+      expect(answered.state.speech.byKey[keyOf(answered)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+      expect(answered.state.answering).toEqual({ id: 1, itemIds: ["i1", "i2"] });
+      expect(creates(play(answered.state, spoken(keyOf(answered), "r2")))).toHaveLength(0);
+
+      // The tool answers first, the words after: the follow-up waits for them.
+      const first = play(called, [began("i2"), answer("c1", 150), committed("i2")]);
+      expect(creates(first)).toHaveLength(0);
+      const then = play(first.state, [wrote("i2", "And the tests?", 300)]);
+      expect(then.state.speech.byKey[keyOf(then)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+      expect(then.state.answering).toEqual({ id: 1, itemIds: ["i1", "i2"] });
+    });
+
+    it("the same when several tools ran: one follow-up, once the last has answered", () => {
+      const both = play(asked.state, [created(askedKey, "r1"), toolCall("r1", "c1", "briefing"), toolCall("r1", "c2", "waiting"), done("r1")]);
+      const one = play(both.state, [answer("c2", 20), ...said("i2", "And the tests?", 30)]);
+      expect(creates(one)).toHaveLength(0);
+      const last = play(one.state, [answer("c1", 40)]);
+      expect(last.state.speech.byKey[keyOf(last)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+      expect(last.state.answering).toEqual({ id: 1, itemIds: ["i1", "i2"] });
+      expect(creates(play(last.state, spoken(keyOf(last), "r2")))).toHaveLength(0);
+    });
+
+    it("a reply that already waited for the newer words alone goes when the follow-up takes them", () => {
+      // The reply is sounding and the words come with no start told, so nothing holds it: their reply waits its turn.
+      const waiting = play(asked.state, [created(askedKey, "r1"), sound("started", "r1"), ...heard("i2", "And the tests?"), toolCall("r1", "c1", "briefing")]);
+      expect(waiting.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["request"]);
+      const over = play(waiting.state, [done("r1"), sound("ended", "r1")]);
+      expect(creates(over)).toHaveLength(0);
+      const answered = play(over.state, [answer("c1")]);
+      expect(answered.state.speech.byKey[keyOf(answered)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+      expect(answered.state.waitingReplies).toEqual([]);
+      expect(answered.state.openRequest).toBeNull();
+    });
+  });
+
+  describe("a reply the user's words cut before any of its sound", () => {
+    it("a follow-up is not asked for again by itself: its request is open again with the newer words, and one reply answers all", () => {
+      const first = keyOf(followUp);
+      const cut = play(followUp.state, [created(first, "r2"), began("i2"), committed("i2"), wrote("i2", "And the tests?", 300)]);
+      expect(told(cut)).toEqual(["sound.hold r2", "sound.cut r2"]);
+      expect(sent(cut, "response.cancel")).toEqual([{ type: "response.cancel", response_id: "r2" }]);
+      expect(cut.state.openRequest).toEqual({ id: 1, itemIds: ["i1", "i2"] });
+      expect(cut.state.waitingReplies).toEqual([{ key: expect.any(String), purpose: "request", requestId: 1, retries: 1 }]);
+
+      const again = play(cut.state, cutAnswered("r2"));
+      const asking = creates(again);
+      expect(asking).toHaveLength(1);
+      // It answers the request, the tool's result and the newer words together, and may use a tool again.
+      expect(asking[0].response).toEqual({ metadata: { vp: asking[0].event_id } });
+      expect(again.state.speech.byKey[asking[0].event_id]).toMatchObject({ purpose: "request", requestId: 1 });
+      expect(again.state.answering).toEqual({ id: 1, itemIds: ["i1", "i2"] });
+      expect(again.state.waitingReplies).toEqual([]);
+      expect(creates(play(again.state, spoken(asking[0].event_id, "r3")))).toHaveLength(0);
+    });
+
+    it("a follow-up that took the user's words with it gives them back to the request when it is cut", () => {
+      const joined = play(called, [...said("i2", "And the tests?", 30), answer("c1", 40)]);
+      const cut = play(joined.state, [created(keyOf(joined), "r2", 50), began("i3"), committed("i3"), wrote("i3", "Only the failing ones.", 300)]);
+      expect(cut.state.openRequest).toEqual({ id: 1, itemIds: ["i1", "i2", "i3"] });
+      expect(play(cut.state, cutAnswered("r2")).state.answering).toEqual({ id: 1, itemIds: ["i1", "i2", "i3"] });
+    });
+
+    it("a request's own reply the same: one reply answers the request and the newer words", () => {
+      const cut = play(asked.state, [created(askedKey, "r1"), began("i2"), committed("i2"), wrote("i2", "And the tests?", 300), ...cutAnswered("r1")]);
+      expect(creates(cut)).toHaveLength(1);
+      expect(cut.state.answering).toEqual({ id: 1, itemIds: ["i1", "i2"] });
+      expect(cut.state.waitingReplies).toEqual([]);
+    });
+
+    it("a reply to a tool nobody asked for is let go, and the user's words are answered", () => {
+      const outside = play(greeting.state, [created(keyOf(greeting), "rg"), sound("started", "rg"), toolCall("rg", "c0", "briefing"), done("rg"), sound("ended", "rg")]);
+      const cut = play(outside.state, [created(keyOf(outside), "r0"), ...said("i1", "What is waiting on me?", 300), ...cutAnswered("r0")]);
+      expect(cut.state.speech.byKey[keyOf(cut)]).toMatchObject({ purpose: "request", requestId: 1 });
+      expect(cut.state.waitingReplies).toEqual([]);
+    });
+
+    it("the service ending a follow-up by itself is another matter: that one is asked for again", () => {
+      const again = play(followUp.state, [created(keyOf(followUp), "r2"), done("r2", "cancelled")]);
+      expect(again.state.speech.byKey[keyOf(again)]).toMatchObject({ purpose: "after-tool", requestId: 1, retries: 1 });
+    });
+  });
+
+  describe("the greeting", () => {
+    const first = keyOf(greeting);
+    /** The user spoke as the greeting was being made: it was cut before its sound, and the service reported it cancelled. */
+    const cut = play(greeting.state, [created(first, "rg"), began("i1"), committed("i1"), wrote("i1", "What is waiting on me?", 300), ...cutAnswered("rg")]);
+
+    it("cut before its sound by the user's words, it goes behind the reply to those words and is said once", () => {
+      expect(told(cut)).toEqual(["sound.hold rg", "sound.cut rg"]);
+      // The words are answered first.
+      expect(cut.state.speech.byKey[keyOf(cut)]).toMatchObject({ purpose: "request", requestId: 1 });
+      expect(cut.state.waitingReplies).toEqual([{ key: expect.any(String), purpose: "greeting", requestId: null, retries: 1 }]);
+      expect(cut.state.greeting).toBe("asked");
+
+      const after = play(cut.state, spoken(keyOf(cut), "r1", "Two threads wait."));
+      const greeted = creates(after);
+      expect(greeted).toHaveLength(1);
+      expect(greeted[0].event_id).not.toBe(first);
+      expect(greeted[0].response).toMatchObject({ tool_choice: "none", instructions: expect.stringContaining("FACTS") });
+      const said = play(after.state, spoken(greeted[0].event_id, "rg2", "Hello."));
+      expect(said.state.greeting).toBe("said");
+      expect(creates(said)).toHaveLength(0);
+      expect(said.state.waitingReplies).toEqual([]);
+    });
+
+    it("it is never said before an answer the user waits for, also when that answer is cut in its sound", () => {
+      const stopped = play(cut.state, [created(keyOf(cut), "r1", 400), sound("started", "r1", 410, 20, "item_1"), ...said("i2", "Stop.", 500), ...cutAnswered("r1", 510, 300, "item_1")]);
+      expect(stopped.state.speech.byKey[keyOf(stopped)]).toMatchObject({ purpose: "request", requestId: 2 });
+      expect(stopped.state.waitingReplies.map((reply) => reply.purpose)).toEqual(["greeting"]);
+    });
+
+    it("cut again the same way it keeps its limit: the third time it is dropped, with one entry in the log", () => {
+      let out = cut;
+      const greetings: string[] = [];
+      const errors: Array<string | null> = [];
+      for (let n = 1; n <= 3; n += 1) {
+        // The reply to the user's words is heard, and the next thing asked for is the greeting, if it still is.
+        const next = play(out.state, spoken(keyOf(out), `a${n}`));
+        if (creates(next).length === 0) break;
+        expect(next.state.speech.byKey[keyOf(next)].purpose).toBe("greeting");
+        greetings.push(keyOf(next));
+        out = play(next.state, [created(keyOf(next), `g${n}`), ...said(`j${n}`, "And the tests?"), ...cutAnswered(`g${n}`)]);
+        errors.push(...logged(out, "error").map((entry) => entry.title));
+        expect(out.state.speech.byKey[keyOf(out)].purpose).toBe("request");
+      }
+      expect(UNHEARD_RETRIES).toBe(2);
+      expect(greetings).toHaveLength(2);
+      expect(errors).toEqual(["A reply was dropped"]);
+      expect(out.state.waitingReplies).toEqual([]);
+    });
+  });
+
+  describe("a goodbye", () => {
+    it("cut before its sound by the user's words no longer ends the session: the words are answered", () => {
+      const cut = play(bye.state, [created(keyOf(bye), "r2"), began("i2"), committed("i2"), wrote("i2", "Wait, one more thing.", 300)]);
+      expect(sent(cut, "response.cancel")).toEqual([{ type: "response.cancel", response_id: "r2" }]);
+      expect(cut.state.endingByVoice).toBe(false);
+      const answering = play(cut.state, cutAnswered("r2"));
+      expect(answering.state.phase.kind).toBe("live");
+      expect(answering.state.speech.byKey[keyOf(answering)]).toMatchObject({ purpose: "request", requestId: 1 });
+      const heardOut = play(answering.state, spoken(keyOf(answering), "r3", "Go ahead."));
+      expect(heardOut.state.phase.kind).toBe("live");
+      expect(closes(heardOut)).toBe(false);
+    });
+
+    it("cut during its sound the same: the session stays until the user says goodbye again", () => {
+      const cut = play(bye.state, [created(keyOf(bye), "r2"), sound("started", "r2", 30, 20, "item_2"), ...said("i2", "Wait.", 300)]);
+      expect(cut.state.endingByVoice).toBe(false);
+      const answering = play(cut.state, cutAnswered("r2", 310, 300, "item_2"));
+      expect(answering.state.speech.byKey[keyOf(answering)]).toMatchObject({ purpose: "request", requestId: 2 });
+      const heardOut = play(answering.state, spoken(keyOf(answering), "r3", "Yes?"));
+      expect(heardOut.state.phase.kind).toBe("live");
+      expect(closes(heardOut)).toBe(false);
+
+      // Goodbye again: the session ends after the last words, as the first time.
+      const again = play(heardOut.state, said("i3", "Goodbye.", 900));
+      const second = play(again.state, [created(keyOf(again), "r4"), toolCall("r4", "c2", "end_session"), done("r4"), answer("c2", 950, "end")]);
+      expect(play(second.state, spoken(keyOf(second), "r5", "Goodbye.")).state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
+    });
+
+    it("that the user's words joined before it was asked for is no goodbye any longer; noise leaves it one", () => {
+      const talking = play(asked.state, [created(askedKey, "r1"), toolCall("r1", "c1", "end_session"), done("r1"), began("i2"), answer("c1", 150, "end"), committed("i2")]);
+      expect(creates(talking)).toHaveLength(0);
+      const joined = play(talking.state, [wrote("i2", "Wait, one more thing.", 300)]);
+      expect(joined.state.speech.byKey[keyOf(joined)]).toMatchObject({ purpose: "after-tool", requestId: 1 });
+      expect(joined.state.endingByVoice).toBe(false);
+      expect(play(joined.state, spoken(keyOf(joined), "r2", "Go ahead.")).state.phase.kind).toBe("live");
+
+      const noise = play(talking.state, [wrote("i2", "Hm.", 300)]);
+      expect(noise.state.endingByVoice).toBe(true);
+      expect(play(noise.state, spoken(keyOf(noise), "r2", "Goodbye.")).state.phase).toEqual({ kind: "ended", reason: "ended by voice" });
+    });
   });
 });
 

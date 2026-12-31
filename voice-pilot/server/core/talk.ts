@@ -109,9 +109,23 @@ function queued(state: State, purpose: ReplyPurpose, requestId: number | null, p
  * one has words that are not noise, or words the service could not write down (N-3), and the user is not talking.
  */
 function requestReady(state: State): boolean {
-  if (state.openRequest === null || talking(state)) return false;
+  if (state.openRequest === null || talking(state) || !wordsIn(state)) return false;
   const pieces = state.openRequest.itemIds.map((itemId) => state.utterances.byId[itemId]);
-  return pieces.every((piece) => piece.failed || piece.text !== null) && pieces.some((piece) => piece.failed || (piece.text !== null && !isNoise(piece.text)));
+  return pieces.some((piece) => piece.failed || (piece.text !== null && !isNoise(piece.text)));
+}
+
+/** No piece of the request being put together awaits its words; so too when none is open. */
+function wordsIn(state: State): boolean {
+  const pieces = (state.openRequest?.itemIds ?? []).map((itemId) => state.utterances.byId[itemId]);
+  return pieces.every((piece) => piece.failed || piece.text !== null);
+}
+
+/**
+ * A request's tools are running, or the reply that tells what they answered has not been asked for yet. What
+ * the user says meanwhile joins that request: it gets no reply of its own, and that reply answers it too.
+ */
+function toolsPending(state: State): boolean {
+  return Object.keys(state.toolCalls).length > 0 || state.waitingReplies.some((reply) => reply.purpose === "after-tool" && reply.requestId !== null);
 }
 
 /** What the service is asked for with a reply. A reply to the user keeps the session's instructions and its tools. */
@@ -133,10 +147,13 @@ function waits(state: State, purpose: ReplyPurpose, requestId: number | null): b
 /** Whether a waiting reply may be asked for now, as far as it is itself concerned. */
 function mayStart(state: State, reply: WaitingReply): boolean {
   // N-1: a request still open when its turn comes may have got another piece, whose words are not in yet.
-  if (reply.purpose === "request" && state.openRequest?.id === reply.requestId) return requestReady(state);
-  // One reply tells what all the tools of a request answered, so it waits for the last of them.
+  if (reply.purpose === "request" && state.openRequest?.id === reply.requestId) return requestReady(state) && !toolsPending(state);
+  // One reply tells what all the tools of a request answered, so it waits for the last of them; and it answers
+  // what the user said meanwhile, so it waits for those words.
   const running = Object.values(state.toolCalls);
-  if (reply.purpose === "after-tool") return !running.some((call) => call.requestId === reply.requestId);
+  if (reply.purpose === "after-tool") return !running.some((call) => call.requestId === reply.requestId) && (reply.requestId === null || wordsIn(state));
+  // A greeting asked for a second time is said only once nothing the user said awaits its answer.
+  if (reply.purpose === "greeting" && reply.retries > 0) return state.openRequest === null && !state.waitingReplies.some((held) => held.purpose === "request");
   return true;
 }
 
@@ -149,22 +166,34 @@ function mayStart(state: State, reply: WaitingReply): boolean {
  */
 export function startNextReply(state: State, at: number): Out {
   const open = state.openRequest;
-  const answerable = open !== null && !waits(state, "request", open.id) && requestReady(state);
+  const answerable = open !== null && !waits(state, "request", open.id) && requestReady(state) && !toolsPending(state);
   const ready = answerable ? queued(state, "request", open.id) : state;
   if (ready.speech.activeKey !== null || ready.serviceBusySince !== null || talking(ready)) return same(ready);
   const next = ready.waitingReplies.find((reply) => mayStart(ready, reply));
   if (next === undefined) return same(ready);
+  const taken = next.purpose === "after-tool" && next.requestId !== null && open !== null ? joined(ready, next.requestId, open) : ready;
   // The request is closed by its reply being asked for: what is committed from now on is the next request.
   const closing = next.purpose === "request" && open?.id === next.requestId;
   const started: State = {
-    ...ready,
-    speech: asked(ready.speech, { ...next, askedAt: at }),
-    waitingReplies: ready.waitingReplies.filter((reply) => reply !== next),
-    openRequest: closing ? null : open,
-    answering: closing ? open : ready.answering,
+    ...taken,
+    speech: asked(taken.speech, { ...next, askedAt: at }),
+    waitingReplies: taken.waitingReplies.filter((reply) => reply !== next),
+    openRequest: closing ? null : taken.openRequest,
+    answering: closing ? open : taken.answering,
   };
   const create = send({ type: "response.create", event_id: next.key, response: replyRequest(ready, next) });
   return { state: started, effects: [create] };
+}
+
+/**
+ * What the user said before a request's follow-up was asked for joins that request: the follow-up answers it
+ * too, with the tool's result, so the reply that waited for it alone goes. A follow-up that answers newer
+ * words is no goodbye any longer.
+ */
+function joined(state: State, requestId: number, said: { id: number; itemIds: string[] }): State {
+  const before = state.answering?.id === requestId ? state.answering.itemIds : [];
+  const waitingReplies = state.waitingReplies.filter((reply) => reply.purpose !== "request" || reply.requestId !== said.id);
+  return { ...state, waitingReplies, openRequest: null, answering: { id: requestId, itemIds: [...before, ...said.itemIds] }, endingByVoice: false };
 }
 
 /** G-1, G-2: the greeting's facts arrived, null when the threads could not be read (G-3). It is asked for once. */
@@ -269,12 +298,16 @@ function onToolCall(state: State, event: ServiceEvent): Out {
  * `reply` ended before any of its sound: the user talked over it first, or the service ended it and not as
  * completed. Nobody heard it, so it is asked for again, first among those waiting and under a fresh key,
  * UNHEARD_RETRIES times at most. A request is opened again with it: what the user said meanwhile joins it
- * (N-1). A reply whose tool will be followed up is left.
+ * (N-1). A reply whose tool will be followed up is left. The user's words are never answered twice: a
+ * follow-up they cut is not asked for again by itself, its request is opened again as by a request's own
+ * reply; and a reply to a tool nobody asked for is let go.
  */
-function unheard(state: State, reply: Reply): Out {
-  const { purpose, requestId } = reply;
+function unheard(state: State, reply: Reply, by: "service" | "user"): Out {
+  const { requestId } = reply;
+  const purpose = by === "user" && reply.purpose === "after-tool" ? "request" : reply.purpose;
   const running = Object.values(state.toolCalls).some((call) => call.requestId === requestId);
   if (requestId !== null && (running || waits(state, "after-tool", requestId))) return same(state);
+  if (purpose === "request" && requestId === null) return same(state);
   if (reply.retries >= UNHEARD_RETRIES) {
     const dropped = `It ended ${reply.retries + 1} times before it made a sound. It is not asked for again.`;
     return { state, effects: [log("error", "A reply was dropped", dropped)] };
@@ -302,7 +335,7 @@ function onReplyDone(state: State, event: ServiceEvent, at: number): Out {
   const failed = status === "failed" ? [log("error", "A reply failed", reason)] : [];
   // A reply this session cut itself was seen to then (cutShort): the service's report of it asks for nothing more.
   if (reply === null || reply.done || reply.cut || status === "completed" || reply.audioStartedAt !== null) return { state: closed, effects: failed };
-  const again = unheard(closed, reply);
+  const again = unheard(closed, reply, "service");
   return { state: again.state, effects: [...failed, ...again.effects] };
 }
 
@@ -362,14 +395,15 @@ function verdict(state: State, piece: Utterance): "user" | "noise" | null {
 /**
  * The user talked over `reply`: the window drops the rest of it, the service stops making it if it still is,
  * and it counts as cut from now. The relay answers with how much was played (onSound). Cut before any of its
- * sound, nobody heard it: it is asked for again with what the user said (unheard).
+ * sound, nobody heard it: its request is answered again with what the user said (unheard). A user who talks
+ * over the voice after saying goodbye is not done: the session no longer ends by itself.
  */
 function cutShort(state: State, reply: Reply, responseId: string): Out {
   const cancel = reply.done ? [] : [send({ type: "response.cancel", response_id: responseId })];
   const effects: Effect[] = [{ type: "sound.cut", responseId }, ...cancel, log("heard", "Stopped for what was said", null)];
-  const cut: State = { ...state, held: null, speech: audioCut(state.speech, responseId) };
+  const cut: State = { ...state, held: null, speech: audioCut(state.speech, responseId), endingByVoice: false };
   if (reply.audioStartedAt !== null) return { state: cut, effects };
-  const again = unheard(cut, reply);
+  const again = unheard(cut, reply, "user");
   return { state: again.state, effects: [...effects, ...again.effects] };
 }
 
