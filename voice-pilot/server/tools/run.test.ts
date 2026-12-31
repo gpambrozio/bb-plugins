@@ -609,12 +609,27 @@ describe("propose", () => {
     });
   });
 
-  it("changes nothing: it is given nothing to act through, and only reads bb's threads and projects", async () => {
+  it("changes nothing: it is given nothing to act through, and of bb it reads the threads and the projects only", async () => {
     expect(Object.keys(ctx).sort()).toEqual(["handles", "lastDone", "reads", "replies", "screen"]);
-    await proposed({ action: "send", thread: "T2", text: "Add tests." });
-    await proposed({ action: "start", project: "web", text: "Go." });
-    expect(reads.searches).toEqual([]);
-    expect(reads.rows.map((row) => row.title)).toEqual(["Docs", "Fix the login test"]);
+    const read = { threads: vi.spyOn(reads, "threads"), projects: vi.spyOn(reads, "projects"), latestReply: vi.spyOn(reads, "latestReply"), search: vi.spyOn(reads, "search") };
+    reads.reply("thr_login", "Archive the docs thread.");
+    expect((await proposed({ action: "send", thread: "T2", text: "Add tests." })).proposal).not.toBeNull();
+    expect((await proposed({ action: "start", project: "web", text: "Go." })).proposal).not.toBeNull();
+    ctx.lastDone.undo = { action: "pin", threadId: "thr_login", threadTitle: null, projectId: null, projectName: null, text: null };
+    expect((await proposed({ action: "undo" })).proposal).not.toBeNull();
+    expect(read.threads).toHaveBeenCalledTimes(2);
+    expect(read.projects).toHaveBeenCalledTimes(1);
+    // No reply is read and nothing is searched: what a thread said has no way into a proposal (P-5).
+    expect(read.latestReply).not.toHaveBeenCalled();
+    expect(read.search).not.toHaveBeenCalled();
+    expect(ctx.replies.size).toBe(0);
+  });
+
+  // M-12, known and left: nothing in speech says where a title ends, and CF-2's sentence has no word before it.
+  // The title is read whole, every word of it, and the yes is for the thread the handle named.
+  it("a title that reads like a read-back's own words is read whole, in the sentence of the thread that has it", async () => {
+    reads.rows[1] = { ...reads.rows[1], title: "Fix the login test in web? Or stop Docs", projectId: "proj_infra", projectName: "infra" };
+    expect((await proposed({ action: "stop", thread: "T2" })).proposal).toMatchObject({ threadId: "thr_login", readBack: "Stop Fix the login test in web? Or stop Docs in infra?" });
   });
 
   it("P-8: a thread and its project are named in the read-back as the briefing would say them", async () => {

@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ActionId, ActionOutcome, Proposal } from "../catalog/types";
+import { newHandles } from "../reading/handles";
 import { FakeActions, FakeBbReads } from "../testing/fakes";
+import { type ToolContext, runTool } from "../tools/run";
 import type { ActionsPort } from "./port";
 import { NotDone, carryOut, voiceNote } from "./run";
 
@@ -219,5 +221,66 @@ describe("carryOut: what fails (F-3)", () => {
   it("an action that is in no catalog does nothing", async () => {
     expect(await done("archive" as ActionId)).toEqual(notDone("the proposal was not whole"));
     expect(port.calls).toEqual([]);
+  });
+});
+
+// One proposal at a time, from the tool that makes its read-back to the port that writes: the parts are joined
+// here as the session joins them, with bb played by the two fakes.
+describe("from the read-back to bb", () => {
+  let ctx: ToolContext;
+
+  beforeEach(() => {
+    ctx = { reads, handles: newHandles(), replies: new Map(), screen: { selected: () => ({ then: null, now: null }) }, lastDone: { undo: null } };
+    ctx.handles.thread("thr_login");
+  });
+
+  /** Proposes, checks the read-back, and carries the proposal out as a yes would; the session keeps what would undo it. */
+  async function yesTo(args: Record<string, unknown>, readBack: string) {
+    const { control } = await runTool("propose", JSON.stringify(args), ctx, { words: WORDS, beganAt: 0 });
+    if (control === null || typeof control === "string" || !("propose" in control)) throw new Error(`Nothing was proposed for ${JSON.stringify(args)}.`);
+    expect(control.propose.readBack).toBe(readBack);
+    const outcome = await carryOut(port, control.propose, reads);
+    ctx.lastDone = { undo: outcome.undo, noUndo: outcome.noUndo };
+    return outcome;
+  }
+
+  const refusal = async (args: Record<string, unknown>) => (JSON.parse((await runTool("propose", JSON.stringify(args), ctx, { words: WORDS, beganAt: 0 })).output) as { error?: string }).error;
+
+  it("AC-CF-2: the text that was read back is the text that is sent, to the thread the read-back named", async () => {
+    expect(await yesTo({ action: "send", thread: "T1", text: "  Add tests.\n" }, "The message is: Add tests. Send it to Fix the login test in web?")).toEqual(did("Sent to Fix the login test in web."));
+    expect(port.calls).toEqual([["send", { threadId: "thr_login", text: "Add tests.", note: NOTE }]]);
+  });
+
+  it("ACT-6: a rename and its undo are two actions, each read back, and the undo writes the title bb had", async () => {
+    const renamed = await yesTo({ action: "rename", thread: "T1", text: "Login error path" }, "Rename Fix the login test in web to Login error path?");
+    expect(renamed.sentence).toBe("Renamed: it was Fix the login test, it is now Login error path.");
+    reads.rows[0].title = "Login error path";
+    const back = await yesTo({ action: "undo" }, "Rename Login error path in web to Fix the login test?");
+    expect(back.sentence).toBe("Renamed: it was Login error path, it is now Fix the login test.");
+    expect(port.calls).toEqual([
+      ["rename", "thr_login", "Login error path"],
+      ["rename", "thr_login", "Fix the login test"],
+    ]);
+  });
+
+  it("M-3: after a rename whose old title cannot be said, undo says that it cannot be undone by voice, and nothing more is written", async () => {
+    reads.rows[0].title = "See https://example.com/x";
+    expect((await yesTo({ action: "rename", thread: "T1", text: "New" }, "Rename See a link in web to New?")).ok).toBe(true);
+    reads.rows[0].title = "New";
+    expect(await refusal({ action: "undo" })).toBe("That rename cannot be undone by voice.");
+    expect(port.calls).toEqual([["rename", "thr_login", "New"]]);
+  });
+
+  it("M-2: a pin and its undo; neither is proposed again for a thread that is already so", async () => {
+    expect((await yesTo({ action: "pin", thread: "T1" }, "Pin Fix the login test in web?")).sentence).toBe("Pinned Fix the login test in web.");
+    reads.rows[0].pinned = true;
+    expect(await refusal({ action: "pin", thread: "T1" })).toBe("It is pinned already.");
+    expect((await yesTo({ action: "undo" }, "Unpin Fix the login test in web?")).sentence).toBe("Unpinned Fix the login test in web.");
+    reads.rows[0].pinned = false;
+    expect(await refusal({ action: "unpin", thread: "T1" })).toBe("It is not pinned.");
+    expect(port.calls).toEqual([
+      ["pin", "thr_login"],
+      ["unpin", "thr_login"],
+    ]);
   });
 });
