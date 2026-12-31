@@ -48,8 +48,8 @@ function show(next: VoiceState): void {
 
 /**
  * What the window knows once its device does `device` and its Controller gives `word` as the reason its last
- * session ended. The Controller has no reason for a session the server turned out not to have any more (its sign
- * of life was answered "not live"): that session is `gone` until the log gives its reason.
+ * session ended. The Controller has no reason for a session the server ended without this window hearing why (its
+ * sign of life was answered "not live", or the server closed its sound): it is `gone` until the log gives its reason.
  */
 function known(before: VoiceState, device: DeviceState, word: EndReason | null, view: SessionView | null): VoiceState {
   if (device.kind !== "idle") return { device, ended: null, view, gone: null };
@@ -150,9 +150,11 @@ export function onHidden(listener: () => void): () => void {
 
 /** Keeps the screen on until the function it returns is called. A browser that cannot or will not changes nothing. */
 export function keepAwake(): () => void {
-  const lock = navigator.wakeLock?.request("screen");
-  lock?.catch((error: unknown) => console.warn("[voice-pilot] the browser did not keep the screen on", error));
-  return () => void lock?.then((held) => held.release()).catch(() => undefined);
+  const lock = navigator.wakeLock?.request("screen").catch((error: unknown) => {
+    console.warn("[voice-pilot] the browser did not keep the screen on", error);
+    return null;
+  });
+  return () => void lock?.then((held) => held?.release());
 }
 
 const BROWSER: Device = {
