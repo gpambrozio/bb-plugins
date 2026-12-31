@@ -1,0 +1,57 @@
+// The plugin's RPCs: everything a window may ask of the server. The server registers this value (server.ts);
+// the app imports only its type, because this module imports the SDK's root, which the app's bundle does not
+// have at run time.
+//
+// No input takes a path, a file name or a command, and none ever may: bb names its command line a client like
+// its app, so whatever a window can ask, anything that can run `bb` can ask too.
+import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+
+import { ClientSchema, EndReasonSchema, LogKindSchema, SessionViewSchema } from "./protocol";
+
+/** A WebRTC offer, as a window's browser wrote it. */
+const Sdp = z.string().min(10).max(20_000);
+/** A bb id, or the name a window gave itself. */
+const Id = z.string().min(1).max(200);
+
+export const StartInputSchema = z.object({
+  /** The window that will hold the session's microphone and sound. */
+  holderId: Id,
+  /** The number of this Talk among the window's controls, which it numbers upward from 1 (P-9). */
+  intent: z.number().int().min(1),
+  client: ClientSchema,
+  offerSdp: Sdp,
+  /** The thread the window shows, and the machine a desktop window runs on. Kept for later: nothing reads them yet. */
+  threadOnScreen: Id.nullable(),
+  hostId: Id.nullable(),
+});
+export type StartInput = z.infer<typeof StartInputSchema>;
+
+export const IntentInputSchema = z.object({
+  sessionId: Id,
+  /** The control's number in its window. The server applies only the newest (P-9). */
+  seq: z.number().int().min(1),
+  action: z.enum(["end", "mute", "unmute"]),
+});
+export type IntentInput = z.infer<typeof IntentInputSchema>;
+
+export const rpcContract = defineRpcContract({
+  /** Talk: the window's offer goes in, the voice service's answer comes back. A start that fails is refused with a sentence to show. */
+  "session.start": { input: StartInputSchema, output: z.object({ sessionId: z.string(), answerSdp: z.string() }) },
+  /** End, Mute or Unmute. The window has already acted on its own microphone and sound. */
+  "session.intent": { input: IntentInputSchema, output: z.object({ ok: z.literal(true) }) },
+  /** The holding window shows it is still there; `live` is false once the session is not. */
+  "session.alive": { input: z.object({ sessionId: Id }), output: z.object({ live: z.boolean() }) },
+  /** The session as it now is, for a window that just loaded; null when there is none. */
+  "session.view": { input: z.object({}), output: SessionViewSchema.nullable() },
+  /** The sessions whose logs are kept, newest first (D-2). */
+  "log.sessions": {
+    input: z.object({}),
+    output: z.array(z.object({ id: z.string(), startedAt: z.number(), endedAt: z.number().nullable(), reason: EndReasonSchema.nullable() })),
+  },
+  /** One kept session's log, oldest entry first (D-1). */
+  "log.entries": {
+    input: z.object({ sessionId: Id }),
+    output: z.array(z.object({ seq: z.number(), at: z.number(), kind: LogKindSchema, title: z.string(), text: z.string().nullable() })),
+  },
+});

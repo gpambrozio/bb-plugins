@@ -1,0 +1,553 @@
+import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { beforeEach, describe, expect, it } from "vitest";
+
+import type { StartInput } from "../../shared/contract";
+import { cardTitle, type Signal } from "../../shared/protocol";
+import { ALIVE_TIMEOUT_MS } from "../core/step";
+import { MIGRATIONS, logStore, type LogStore } from "../log/store";
+import { ConnectionError, callBearer } from "../service/credentials";
+import { type SessionConfig, sessionConfig } from "../settings";
+import { FakeBbReads, FakeClock, FakeRealtime, type FakeSideband, settle } from "../testing/fakes";
+import { HANGUP_WAIT_MS, Sessions, StartEnded } from "./sessions";
+
+let clock: FakeClock;
+let realtime: FakeRealtime;
+let reads: FakeBbReads;
+let log: LogStore;
+let published: Signal[];
+/** The settings as they now are: a test changes them to see what a running session keeps. */
+let settings: SessionConfig;
+let configReads: number;
+let bearer: (config: SessionConfig) => Promise<string>;
+let sessions: Sessions;
+
+function input(holderId = "w1", intent = 1): StartInput {
+  return { holderId, intent, client: "desktop", offerSdp: `v=0 offer of ${holderId}`, threadOnScreen: null, hostId: null };
+}
+
+beforeEach(() => {
+  clock = new FakeClock();
+  realtime = new FakeRealtime();
+  reads = new FakeBbReads();
+  const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
+  const db = bb.storage.database();
+  bb.storage.migrate(db, MIGRATIONS);
+  log = logStore(db, (message) => {
+    throw new Error(message);
+  });
+  published = [];
+  settings = sessionConfig({});
+  configReads = 0;
+  bearer = async () => "tok";
+  let ids = 0;
+  sessions = new Sessions({
+    realtime,
+    clock,
+    reads,
+    config: async () => {
+      configReads += 1;
+      return settings;
+    },
+    bearer: (config) => bearer(config),
+    publish: (signal) => published.push(signal),
+    log,
+    newId: () => {
+      ids += 1;
+      return `s${ids}`;
+    },
+  });
+});
+
+/** What the windows were shown, as the card would title it, oldest first. */
+function shown(): string[] {
+  return published.flatMap((signal) => (signal.kind === "view" ? [`${signal.view.sessionId}: ${cardTitle(signal.view)}`] : []));
+}
+
+function endings(): string[] {
+  return published.flatMap((signal) => (signal.kind === "view" && signal.view.phase.kind === "ended" ? [signal.view.phase.reason] : []));
+}
+
+/** A session's log as lines. */
+function logged(sessionId: string): string[] {
+  return log.entries(sessionId).map((entry) => `${entry.kind}: ${entry.title}${entry.text === null ? "" : `: ${entry.text}`}`);
+}
+
+/** Talk is tapped and the call comes up: the control connection is open and the greeting's facts were read. */
+async function live(holderId = "w1"): Promise<{ sessionId: string; sideband: FakeSideband }> {
+  const { sessionId } = await sessions.start(input(holderId));
+  const sideband = realtime.last;
+  sideband.open();
+  await settle();
+  return { sessionId, sideband };
+}
+
+/** The service makes the reply it was asked for under `key`, says `words`, and the sound plays to its end. */
+function speaks(sideband: FakeSideband, key: string, id: string, words: string): void {
+  sideband.emit({ type: "response.created", response: { id, metadata: { vp: key } } });
+  sideband.emit({ type: "output_audio_buffer.started", response_id: id });
+  sideband.emit({ type: "response.output_audio_transcript.done", response_id: id, transcript: words });
+  sideband.emit({ type: "response.done", response: { id, status: "completed" } });
+  sideband.emit({ type: "output_audio_buffer.stopped", response_id: id });
+}
+
+/** The user says something and the service writes it down. */
+function says(sideband: FakeSideband, itemId: string, words: string): void {
+  sideband.emit({ type: "input_audio_buffer.speech_started", item_id: itemId });
+  sideband.emit({ type: "input_audio_buffer.speech_stopped", item_id: itemId });
+  sideband.emit({ type: "input_audio_buffer.committed", item_id: itemId });
+  sideband.emit({ type: "conversation.item.input_audio_transcription.completed", item_id: itemId, transcript: words });
+}
+
+/** The reply `id`, made for `key`, calls a tool and ends without a word. */
+async function calls(sideband: FakeSideband, key: string, id: string, callId: string, name: string): Promise<void> {
+  sideband.emit({ type: "response.created", response: { id, metadata: { vp: key } } });
+  sideband.emit({ type: "response.function_call_arguments.done", response_id: id, call_id: callId, name, arguments: "{}" });
+  sideband.emit({ type: "response.done", response: { id, status: "completed" } });
+  await settle();
+}
+
+/** The keys of the replies asked of the service, oldest first. */
+function asked(sideband: FakeSideband): string[] {
+  return sideband.ofType("response.create").map((event) => String(event.event_id));
+}
+
+async function failure(promise: Promise<unknown>): Promise<Error> {
+  return promise.then(
+    () => {
+      throw new Error("expected a failure");
+    },
+    (error: unknown) => error as Error,
+  );
+}
+
+describe("a session, from Talk to its end", () => {
+  it("plays a whole session: Talk, greeting, a question answered from bb, goodbye", async () => {
+    reads.thread({ id: "thr_login", title: "Fix the login test", state: "waiting", updatedAt: 2 });
+    reads.thread({ id: "thr_docs", title: "Write the docs", state: "working", updatedAt: 1 });
+    reads.reply("thr_login", "May I run the tests?");
+    settings = { ...settings, style: "Speak like a ship's bosun." };
+
+    // Talk.
+    const started = await sessions.start(input());
+    expect(started).toEqual({ sessionId: "s1", answerSdp: "answer for rtc_1" });
+    expect(realtime.calls).toHaveLength(1);
+    const call = realtime.calls[0];
+    expect(call).toMatchObject({ offerSdp: "v=0 offer of w1", bearer: "tok" });
+    const session = call.session as { instructions: string; tools: Array<{ name: string }>; audio: { input: { turn_detection: { create_response: boolean } } } };
+    expect(session.instructions).toContain("Speak like a ship's bosun.");
+    expect(session.tools.map((tool) => tool.name)).toEqual(["briefing", "waiting", "find_threads", "read_reply", "mute_microphone", "end_session"]);
+    expect(session.audio.input.turn_detection.create_response).toBe(false);
+    expect(sessions.view()).toMatchObject({ sessionId: "s1", holderId: "w1", phase: { kind: "connecting" } });
+    expect(shown()).toEqual(["s1: Voice Pilot · Connecting"]);
+
+    // The call comes up, and the voice greets from what bb's threads are doing.
+    const sideband = realtime.last;
+    expect(sideband.callId).toBe("rtc_1");
+    sideband.open();
+    await settle();
+    expect(sideband.sent).toHaveLength(1);
+    const greeting = sideband.sent[0] as { type: string; event_id: string; response: { tool_choice: string; instructions: string } };
+    expect(greeting).toMatchObject({ type: "response.create", event_id: "vp_1", response: { tool_choice: "none" } });
+    expect(greeting.response.instructions).toContain('"Fix the login test", in the project "web", is waiting on the user.');
+    expect(greeting.response.instructions).toContain("Speak like a ship's bosun.");
+    speaks(sideband, "vp_1", "resp_1", "Ahoy. Fix the login test is waiting on you, and Write the docs is under way.");
+
+    // A question, answered from bb.
+    says(sideband, "item_1", "What's going on?");
+    expect(asked(sideband)).toEqual(["vp_1", "vp_2"]);
+    await calls(sideband, "vp_2", "resp_2", "call_1", "briefing");
+    const briefing = sideband.outputs().call_1 as { information: string };
+    expect(briefing.information).toContain("T1");
+    expect(briefing.information).toContain("Fix the login test");
+    expect(briefing.information).toContain("May I run the tests?");
+    expect(briefing.information).not.toContain("thr_login");
+    expect(asked(sideband)).toEqual(["vp_1", "vp_2", "vp_3"]);
+    speaks(sideband, "vp_3", "resp_3", "Fix the login test asks whether it may run the tests.");
+
+    // Goodbye.
+    says(sideband, "item_2", "Goodbye.");
+    await calls(sideband, "vp_4", "resp_4", "call_2", "end_session");
+    expect(sessions.view()).toMatchObject({ phase: { kind: "live" } });
+    speaks(sideband, "vp_5", "resp_5", "Fair winds.");
+
+    // What went to the service, in order: each reply asked for, each tool answered before its reply.
+    expect(sideband.sent.map((event) => `${String(event.type)}${event.type === "response.create" ? ` ${String(event.event_id)}` : ""}`)).toEqual([
+      "response.create vp_1",
+      "response.create vp_2",
+      "conversation.item.create",
+      "response.create vp_3",
+      "response.create vp_4",
+      "conversation.item.create",
+      "response.create vp_5",
+    ]);
+    // D-1: the log, in order.
+    expect(logged("s1")).toEqual([
+      "said: Said: Ahoy. Fix the login test is waiting on you, and Write the docs is under way.",
+      "heard: Heard: What's going on?",
+      "lookup: Looked up: briefing",
+      "said: Said: Fix the login test asks whether it may run the tests.",
+      "heard: Heard: Goodbye.",
+      "lookup: Looked up: end_session",
+      "said: Said: Fair winds.",
+      "session: Voice ended: ended by voice",
+    ]);
+    expect(log.sessions()).toEqual([{ id: "s1", startedAt: expect.any(Number), endedAt: clock.now(), reason: "ended by voice" }]);
+    // The session is over: its call is hung up, its control connection closed, and the windows were told why.
+    expect(shown().at(1)).toBe("s1: Voice Pilot · Listening");
+    expect(shown()).toContain("s1: Voice Pilot · Speaking");
+    expect(shown()).toContain("s1: Voice Pilot · Hearing you");
+    expect(shown().at(-1)).toBe("s1: Voice ended: ended by voice.");
+    expect(sessions.view()).toBeNull();
+    expect(realtime.openCalls()).toEqual([]);
+    expect(sideband.closed).toBe(true);
+    expect(clock.waiting).toBe(0);
+  });
+
+  it("SE-3: when the service refuses the call, start rejects with the sentence and nothing is left", async () => {
+    realtime.failNextCall(new ConnectionError("The voice service refused the call."));
+    await expect(sessions.start(input())).rejects.toThrow("The voice service refused the call.");
+    expect(sessions.view()).toBeNull();
+    expect(realtime.openCalls()).toEqual([]);
+    expect(realtime.sidebands).toEqual([]);
+    // No window was told of a session: there never was one, so there is no Connecting to leave standing.
+    expect(published).toEqual([]);
+    expect(clock.waiting).toBe(0);
+    // What failed is in the log.
+    expect(logged("s1")).toEqual(["error: Voice could not start: The voice service refused the call.", "session: Voice ended: the connection was lost"]);
+    // And the next Talk starts as if nothing had been.
+    await expect(sessions.start(input("w1", 2))).resolves.toEqual({ sessionId: "s2", answerSdp: "answer for rtc_1" });
+  });
+
+  it("SE-3: a control connection that cannot be opened fails the start, and the call it was for is hung up", async () => {
+    realtime.openSideband = () => {
+      throw new ConnectionError("The control connection to the voice service could not be opened (SyntaxError).");
+    };
+    await expect(sessions.start(input())).rejects.toThrow("The control connection to the voice service could not be opened (SyntaxError).");
+    expect(realtime.calls).toHaveLength(1);
+    expect(realtime.openCalls()).toEqual([]);
+    expect(sessions.view()).toBeNull();
+    expect(published).toEqual([]);
+  });
+
+  it("Review Focus 2: an unusable subscription fails Talk with what to do", async () => {
+    const answered = 'HTTP 500: Codex login at /srv/bb/.codex/auth.json expired on 2026-12-01. Sent "Authorization: Bearer chatgpt-secret-token".';
+    bearer = (config) =>
+      callBearer({
+        connection: "chatgpt",
+        apiKey: config.apiKey,
+        subscription: async () => {
+          throw new Error(answered);
+        },
+      });
+    const failed = await failure(sessions.start(input()));
+    expect(failed).toBeInstanceOf(ConnectionError);
+    // The sentence says which and what to do, and holds nothing of what codex-realtime answered.
+    expect(failed.message).toBe(
+      'The ChatGPT sign-in on the machine that runs bb has expired. Run "codex" there once to refresh it, or "codex login" to sign in again.',
+    );
+    expect(failed.message).not.toMatch(/auth\.json|chatgpt-secret-token|HTTP 500|\n {4}at /u);
+    // No call was made and no window was told of anything.
+    expect(realtime.calls).toEqual([]);
+    expect(published).toEqual([]);
+    expect(sessions.view()).toBeNull();
+    // What was answered is kept in the log, for whoever has to find out why, without the token.
+    const [entry] = log.entries("s1");
+    expect(entry).toMatchObject({ kind: "error", title: "Voice could not start" });
+    expect(entry.text).toContain("has expired.");
+    expect(entry.text).toContain("Codex login at /srv/bb/.codex/auth.json expired on 2026-12-01");
+    expect(entry.text).not.toContain("chatgpt-secret-token");
+  });
+
+  it("Review Focus 2: a Talk that cannot get a connection leaves the session another window holds alone", async () => {
+    const first = await live("w1");
+    bearer = async () => {
+      throw new ConnectionError("Voice Pilot's connection is set to the OpenAI API key, and no key is set. Add one in Voice Pilot's settings.");
+    };
+    await expect(sessions.start(input("w2"))).rejects.toThrow(/no key is set/u);
+    expect(sessions.view()).toMatchObject({ sessionId: first.sessionId, phase: { kind: "live" } });
+    expect(realtime.openCalls()).toEqual(["rtc_1"]);
+    expect(endings()).toEqual([]);
+  });
+
+  it("an error that is not the connection's own is shown as a plain sentence, and kept in the log", async () => {
+    bearer = async () => {
+      throw new TypeError("Cannot read properties of undefined (reading 'authorization')\n    at bearer (/srv/bb/plugins/voice-pilot/server.js:10:3)");
+    };
+    const failed = await failure(sessions.start(input()));
+    expect(failed.message).toBe("Voice Pilot could not start the voice session. The session log says why.");
+    expect(log.entries("s1")[0].text).toContain("Cannot read properties of undefined");
+  });
+
+  it("Review Focus 5: two Talks at once leave exactly one session and no open call besides its own", async () => {
+    const [a, b] = await Promise.allSettled([sessions.start(input("w1")), sessions.start(input("w2"))]);
+    expect(realtime.openCalls()).toHaveLength(1);
+    expect(published.filter((s) => s.kind === "view" && s.view.phase.kind === "ended").map((s) => (s.kind === "view" && s.view.phase.kind === "ended" ? s.view.phase.reason : null))).toEqual([
+      "a new session took over",
+    ]);
+    // The later Talk has the session; the earlier window was given its answer, and then told that it was over.
+    expect(a).toEqual({ status: "fulfilled", value: { sessionId: "s1", answerSdp: "answer for rtc_1" } });
+    expect(b).toEqual({ status: "fulfilled", value: { sessionId: "s2", answerSdp: "answer for rtc_2" } });
+    expect(sessions.view()).toMatchObject({ sessionId: "s2", holderId: "w2" });
+    expect(realtime.openCalls()).toEqual(["rtc_2"]);
+    expect(shown()).toEqual(["s1: Voice Pilot · Connecting", "s1: Voice ended: a new session took over.", "s2: Voice Pilot · Connecting"]);
+    expect(log.sessions().map((session) => [session.id, session.reason])).toEqual([
+      ["s2", null],
+      ["s1", "a new session took over"],
+    ]);
+  });
+
+  it("SE-4: Talk elsewhere takes over, and the earlier call is hung up before the new one is made", async () => {
+    const first = await live("w1");
+    const make = realtime.createCall.bind(realtime);
+    let openWhenMade: string[] | null = null;
+    realtime.createCall = async (a) => {
+      openWhenMade = realtime.openCalls();
+      return make(a);
+    };
+    await sessions.start(input("w2"));
+    expect(openWhenMade).toEqual([]);
+    expect(first.sideband.closed).toBe(true);
+    expect(endings()).toEqual(["a new session took over"]);
+    expect(sessions.alive(first.sessionId)).toBe(false);
+    expect(sessions.alive("s2")).toBe(true);
+  });
+
+  it("does not wait for ever to take over when the service never answers the hang-up", async () => {
+    await live("w1");
+    realtime.hangup = () => new Promise<void>(() => undefined);
+    let taken = false;
+    const taking = sessions.start(input("w2")).then(() => {
+      taken = true;
+    });
+    await settle();
+    await clock.advance(HANGUP_WAIT_MS - 1);
+    expect(taken).toBe(false);
+    expect(endings()).toEqual(["a new session took over"]);
+    await clock.advance(1);
+    await taking;
+    expect(sessions.view()).toMatchObject({ sessionId: "s2" });
+  });
+
+  it("says that the settings could not be read, and starts nothing", async () => {
+    const broken = new Error("SQLITE_BUSY: database is locked");
+    const failing = new Sessions({
+      realtime,
+      clock,
+      reads,
+      config: async () => {
+        throw broken;
+      },
+      bearer: async () => "tok",
+      publish: (signal) => published.push(signal),
+      log,
+      newId: () => "s9",
+    });
+    const failed = await failure(failing.start(input()));
+    expect(failed.message).toBe("Voice Pilot's settings could not be read.");
+    expect(failed.cause).toBe(broken);
+    expect(log.sessions()).toEqual([]);
+    expect(realtime.calls).toEqual([]);
+    expect(published).toEqual([]);
+  });
+
+  it("a call that connects after End is hung up, not installed", async () => {
+    // The service finishes the call although the request for it was given up.
+    realtime.deafToAborts = true;
+    const release = realtime.holdCalls();
+    const starting = sessions.start(input());
+    await settle();
+    sessions.intent({ sessionId: "s1", seq: 2, action: "end" });
+    expect(realtime.calls).toEqual([]);
+    release();
+    const gone = await failure(starting);
+    expect(gone).toBeInstanceOf(StartEnded);
+    expect(gone.message).toBe("Voice ended: ended by you.");
+    // The call was made after all, and nobody will join it: it is hung up, and no control connection is opened.
+    expect(realtime.calls.map((call) => call.callId)).toEqual(["rtc_1"]);
+    expect(realtime.openCalls()).toEqual([]);
+    expect(realtime.sidebands).toEqual([]);
+    expect(sessions.view()).toBeNull();
+    expect(published).toEqual([]);
+    expect(logged("s1")).toEqual(["session: Voice ended: ended by you"]);
+  });
+
+  it("End while the call is being placed gives the request up, and shows nothing for it", async () => {
+    const release = realtime.holdCalls();
+    const starting = sessions.start(input());
+    await settle();
+    sessions.intent({ sessionId: "s1", seq: 2, action: "end" });
+    const gone = await failure(starting);
+    release();
+    expect(gone).toBeInstanceOf(StartEnded);
+    expect(realtime.calls).toEqual([]);
+    // Giving a call up is not a service that cannot be reached: the log has the ending and no error.
+    expect(logged("s1")).toEqual(["session: Voice ended: ended by you"]);
+    expect(published).toEqual([]);
+    expect(clock.waiting).toBe(0);
+  });
+
+  it("P-9: only the newest control of the holding window applies, and one for another session does nothing", async () => {
+    const { sessionId } = await live();
+    sessions.intent({ sessionId, seq: 3, action: "mute" });
+    expect(sessions.view()).toMatchObject({ phase: { kind: "live", muted: true } });
+    // An unmute tapped before the mute arrives after it.
+    sessions.intent({ sessionId, seq: 2, action: "unmute" });
+    expect(sessions.view()).toMatchObject({ phase: { kind: "live", muted: true } });
+    sessions.intent({ sessionId: "s0", seq: 9, action: "end" });
+    expect(sessions.view()).toMatchObject({ sessionId, phase: { kind: "live" } });
+    sessions.intent({ sessionId, seq: 4, action: "end" });
+    expect(sessions.view()).toBeNull();
+    expect(endings()).toEqual(["ended by you"]);
+    expect(realtime.openCalls()).toEqual([]);
+  });
+
+  it("lives as long as its window shows it is there, and ends when the window stops", async () => {
+    const { sessionId } = await live();
+    for (let beat = 0; beat < 8; beat += 1) {
+      await clock.advance(15_000);
+      expect(sessions.alive(sessionId)).toBe(true);
+    }
+    expect(sessions.view()).toMatchObject({ phase: { kind: "live" } });
+    await clock.advance(ALIVE_TIMEOUT_MS);
+    expect(endings()).toEqual(["the app stopped answering"]);
+    expect(sessions.alive(sessionId)).toBe(false);
+    expect(realtime.openCalls()).toEqual([]);
+  });
+
+  it("ends as the connection was lost when the control connection drops, and hangs the call up", async () => {
+    const { sideband } = await live();
+    sideband.drop(1006);
+    await settle();
+    expect(endings()).toEqual(["the connection was lost"]);
+    expect(sessions.view()).toBeNull();
+    expect(realtime.openCalls()).toEqual([]);
+  });
+
+  it("keeps a hang-up that failed in the log, and still starts the next Talk", async () => {
+    const { sessionId } = await live("w1");
+    realtime.failNextHangup(new ConnectionError("The voice service refused the hang-up (500)."));
+    await expect(sessions.start(input("w2"))).resolves.toMatchObject({ sessionId: "s2" });
+    expect(logged(sessionId).at(-1)).toBe(
+      "error: The call could not be hung up: The voice service refused the hang-up (500). It may stay open until the voice service ends it.",
+    );
+    // This call is the one thing left open, and the log says so.
+    expect(realtime.openCalls()).toEqual(["rtc_1", "rtc_2"]);
+  });
+
+  it("ST-1: a setting changed during a session does not change that session", async () => {
+    settings = { ...settings, style: "Speak like a ship's bosun.", voice: "cedar" };
+    const release = realtime.holdCalls();
+    const starting = sessions.start(input());
+    await settle();
+    // The settings change while the call is still being placed.
+    settings = { ...settings, style: "Speak like a judge.", voice: "ash" };
+    release();
+    await starting;
+    expect(realtime.calls[0].session).toMatchObject({ audio: { output: { voice: "cedar" } } });
+    const sideband = realtime.last;
+    sideband.open();
+    await settle();
+    const greeting = sideband.sent[0].response as { instructions: string };
+    expect(greeting.instructions).toContain("Speak like a ship's bosun.");
+    expect(greeting.instructions).not.toContain("judge");
+    expect(configReads).toBe(1);
+
+    // The next session starts with the settings as they are then.
+    await sessions.start(input("w1", 2));
+    expect(realtime.calls[1].session).toMatchObject({ audio: { output: { voice: "ash" } } });
+    expect((realtime.calls[1].session as { instructions: string }).instructions).toContain("Speak like a judge.");
+    expect(configReads).toBe(2);
+  });
+
+  it("gives each session handles of its own", async () => {
+    reads.thread({ id: "thr_a", title: "Alpha" });
+    reads.thread({ id: "thr_b", title: "Beta", updatedAt: 5 });
+    const first = await live("w1");
+    speaks(first.sideband, "vp_1", "resp_1", "Hello.");
+    says(first.sideband, "item_1", "Find beta.");
+    reads.finds(["thr_b"]);
+    first.sideband.emit({ type: "response.created", response: { id: "resp_2", metadata: { vp: "vp_2" } } });
+    first.sideband.emit({ type: "response.function_call_arguments.done", response_id: "resp_2", call_id: "call_1", name: "find_threads", arguments: '{"query":"beta"}' });
+    await settle();
+    expect((first.sideband.outputs().call_1 as { information: string }).information).toContain("T1: \"Beta\"");
+
+    const second = await live("w2");
+    speaks(second.sideband, "vp_1", "resp_1", "Hello.");
+    says(second.sideband, "item_1", "Read T1.");
+    second.sideband.emit({ type: "response.created", response: { id: "resp_2", metadata: { vp: "vp_2" } } });
+    second.sideband.emit({ type: "response.function_call_arguments.done", response_id: "resp_2", call_id: "call_1", name: "read_reply", arguments: '{"thread":"T1"}' });
+    await settle();
+    // T1 was the first session's name for a thread. The second was never told of one.
+    expect(second.sideband.outputs().call_1).toEqual({ error: "There is no such thread." });
+  });
+});
+
+describe("when the plugin stops", () => {
+  it("dispose ends the session as the plugin stopped and hangs up", async () => {
+    const { sessionId, sideband } = await live();
+    await sessions.dispose();
+    expect(endings()).toEqual(["the plugin stopped"]);
+    expect(realtime.openCalls()).toEqual([]);
+    expect(sideband.closed).toBe(true);
+    expect(sessions.view()).toBeNull();
+    expect(logged(sessionId).at(-1)).toBe("session: Voice ended: the plugin stopped");
+    expect(log.sessions()[0]).toMatchObject({ id: sessionId, reason: "the plugin stopped" });
+    expect(clock.waiting).toBe(0);
+    // Nothing starts once the plugin stopped.
+    const refused = await failure(sessions.start(input("w2")));
+    expect(refused).toBeInstanceOf(StartEnded);
+    expect(refused.message).toBe("Voice ended: the plugin stopped.");
+    expect(realtime.calls).toHaveLength(1);
+  });
+
+  it("gives up a call that is still being placed, and one that is made all the same is hung up", async () => {
+    realtime.deafToAborts = true;
+    const release = realtime.holdCalls();
+    const starting = sessions.start(input());
+    await settle();
+    const disposing = sessions.dispose();
+    release();
+    await disposing;
+    await expect(starting).rejects.toThrow("Voice ended: the plugin stopped.");
+    expect(realtime.calls).toHaveLength(1);
+    expect(realtime.openCalls()).toEqual([]);
+    expect(published).toEqual([]);
+  });
+
+  it("refuses a Talk that was waiting its turn", async () => {
+    const release = realtime.holdCalls();
+    const first = sessions.start(input("w1"));
+    const second = sessions.start(input("w2"));
+    await settle();
+    const disposing = sessions.dispose();
+    release();
+    await disposing;
+    await expect(first).rejects.toThrow("Voice ended: the plugin stopped.");
+    await expect(second).rejects.toThrow("Voice ended: the plugin stopped.");
+    expect(realtime.calls).toEqual([]);
+    expect(configReads).toBe(1);
+  });
+
+  it("does not wait for ever on a hang-up the service never answers, and writes nothing once it has stopped", async () => {
+    const { sessionId } = await live();
+    let fail: (error: Error) => void = () => undefined;
+    realtime.hangup = () =>
+      new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      });
+    let disposed = false;
+    const disposing = sessions.dispose().then(() => {
+      disposed = true;
+    });
+    await clock.advance(HANGUP_WAIT_MS - 1);
+    expect(disposed).toBe(false);
+    await clock.advance(1);
+    await disposing;
+    expect(disposed).toBe(true);
+    // bb has closed the plugin's database and log by now: a hang-up that fails this late is not written anywhere.
+    const before = logged(sessionId);
+    fail(new ConnectionError("The voice service could not be reached: timed out"));
+    await settle();
+    expect(logged(sessionId)).toEqual(before);
+  });
+});

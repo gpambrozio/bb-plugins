@@ -63,6 +63,11 @@ const ACTIVITY_WORDS: Record<Activity, string> = {
   speaking: "Speaking",
 };
 
+/** How an ending is worded wherever it is shown: "Voice ended: a new session took over." (SE-4, F-1). */
+export function endingSentence(reason: EndReason): string {
+  return `Voice ended: ${reason}.`;
+}
+
 /** The card's title: "Voice Pilot · state" while there is a session, and why it ended afterwards. */
 export function cardTitle(view: SessionView): string {
   const { phase } = view;
@@ -77,6 +82,6 @@ export function cardTitle(view: SessionView): string {
     case "coming-back":
       return "Voice Pilot · Coming back";
     case "ended":
-      return `Voice ended: ${phase.reason}.`;
+      return endingSentence(phase.reason);
   }
 }
