@@ -188,12 +188,6 @@ class Session implements Shell {
     return this.runner.state.phase.kind === "ended";
   }
 
-  /** Why the session ended; null while it has not. */
-  get endedFor(): EndReason | null {
-    const { phase } = this.runner.state;
-    return phase.kind === "ended" ? phase.reason : null;
-  }
-
   /** The holding window says which thread it now shows, or that it shows none. The time is when the server heard it. */
   screen(seq: number, threadId: string | null): void {
     this.screens = shown(this.screens, { seq, threadId, at: this.deps.clock.now() });
@@ -500,14 +494,14 @@ export class Sessions {
   /**
    * The holding window shows it is still there. `live` is false when that session is not live, which tells the
    * window. `muted` says again what a mute by voice told the window once, on a channel that may lose it (M-1).
-   * `reason` is why a session that is not live ended, for a window that was not shown its ending: the session's
-   * own word when it ended at this very sign of life, else what the kept sessions say of it.
+   * `reason` is why a session that is not live ended, for a window that was not shown its ending: what the kept
+   * sessions say of it. A session that ends at this very sign of life has closed its log's row by then.
    */
   alive(sessionId: string): { live: boolean; muted: boolean; reason: EndReason | null } {
     const session = this.find(sessionId);
     session?.push({ type: "alive" });
     if (session !== null && !session.over) return { live: true, muted: session.muted, reason: null };
-    return { live: false, muted: false, reason: session?.endedFor ?? this.keptReason(sessionId) };
+    return { live: false, muted: false, reason: this.keptReason(sessionId) };
   }
 
   /**

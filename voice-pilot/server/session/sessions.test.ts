@@ -1446,18 +1446,6 @@ describe("what the holding window is answered when it shows it is there", () => 
     expect(sessions.alive("s9")).toEqual({ live: false, muted: false, reason: null });
   });
 
-  it("says why from the session itself when it ends at that very sign of life, whatever the log holds", async () => {
-    const { sessionId } = await live();
-    const sessionsRead = vi.spyOn(log, "sessions");
-    // The sign of life is the event at which the session ends: here the plugin's stopping overtakes it.
-    const push = Runner.prototype.push;
-    vi.spyOn(Runner.prototype, "push").mockImplementationOnce(function (this: Runner) {
-      push.call(this, { type: "dispose" });
-    });
-    expect(sessions.alive(sessionId)).toEqual({ live: false, muted: false, reason: "the plugin stopped" });
-    expect(sessionsRead).not.toHaveBeenCalled();
-  });
-
   it("a kept session that never said why it ended has no reason, and a log that cannot be read is no failure of the sign of life", async () => {
     // As after a bb that stopped without unloading the plugin: the session was opened and never closed.
     log.open({ id: "s_before", startedAt: clock.now() - 60_000 });
