@@ -1,0 +1,549 @@
+import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Signal } from "../shared/protocol";
+import { ALIVE_EVERY_MS, Controller, type DeviceState, MESSAGES } from "./controller";
+import { FakeAudio, FakeLeg, FakeMicrophone, FakeRpc, deferred, refusal, settled } from "./testing/fake-leg";
+
+const COULD_NOT_START = "Voice Pilot could not start.";
+
+function named(name: string): Error {
+  return Object.assign(new Error("x"), { name });
+}
+
+function ended(sessionId: string, holderId: string, reason: "ended by voice" | "a new session took over" = "ended by voice"): Signal {
+  return { kind: "view", view: { sessionId, holderId, phase: { kind: "ended", reason }, startedAt: 0 } };
+}
+
+describe("the window's side of a session", () => {
+  let rpc: FakeRpc;
+  let microphone: FakeMicrophone;
+  let media: { getUserMedia: ReturnType<typeof vi.fn<MediaDevices["getUserMedia"]>> };
+  let audio: FakeAudio;
+  let audiosMade: number;
+  let legs: FakeLeg[];
+  /** Set to make the next leg fail its offer. */
+  let offerFails: Error | null;
+  let states: DeviceState[];
+  let onScreen: string | null;
+  let controller: Controller;
+  let warn: MockInstance<typeof console.warn>;
+
+  const tracks = () => microphone.tracks;
+  const leg = (index = 0): FakeLeg => {
+    const made = legs[index];
+    if (made === undefined) throw new Error(`No leg number ${index + 1} was made.`);
+    return made;
+  };
+
+  /** Talk, as far as it goes by itself: the server was asked and has not answered. */
+  async function asked(): Promise<{ pending: Promise<void> }> {
+    const before = rpc.calls("session.start").length;
+    const pending = controller.talk();
+    await settled();
+    expect(rpc.calls("session.start")).toHaveLength(before + 1);
+    return { pending };
+  }
+
+  /** Talk, answered: the window holds the session. */
+  async function holding(sessionId = "s1"): Promise<void> {
+    const { pending } = await asked();
+    rpc.resolve("session.start", { sessionId, answerSdp: "v=0 answer" });
+    await pending;
+    expect(controller.state()).toEqual({ kind: "holding", sessionId, muted: false });
+  }
+
+  /** Nothing is open on the device: no live microphone, no sound, no leg. */
+  function expectNothingOpen(): void {
+    expect(tracks().every((track) => track.readyState === "ended")).toBe(true);
+    expect(legs.every((made) => made.closed)).toBe(true);
+    expect(audio.paused).toBe(true);
+    expect(audio.srcObject).toBeNull();
+  }
+
+  beforeEach(() => {
+    rpc = new FakeRpc();
+    microphone = new FakeMicrophone();
+    media = { getUserMedia: vi.fn<MediaDevices["getUserMedia"]>(async () => microphone.stream()) };
+    audio = new FakeAudio();
+    audiosMade = 0;
+    legs = [];
+    offerFails = null;
+    states = [];
+    onScreen = null;
+    warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    controller = new Controller({
+      rpc,
+      makeLeg: () => {
+        const made = new FakeLeg(`v=0 offer ${legs.length + 1}`);
+        made.offerFails = offerFails;
+        legs.push(made);
+        return made;
+      },
+      media,
+      makeAudio: () => {
+        audiosMade += 1;
+        return audio as unknown as HTMLAudioElement;
+      },
+      holderId: "win_a",
+      client: "desktop",
+      threadOnScreen: () => onScreen,
+      onChange: (state) => states.push(state),
+    });
+  });
+
+  afterEach(() => {
+    // A test that expects something said in the console checks it and clears it: anything left was not expected.
+    expect(warn.mock.calls).toEqual([]);
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  describe("Talk", () => {
+    it("Review Focus 1: a refused microphone says what to do and leaves nothing behind", async () => {
+      media.getUserMedia.mockRejectedValue(named("NotAllowedError"));
+      await controller.talk();
+      expect(controller.state()).toEqual({ kind: "failed", message: MESSAGES.denied });
+      expect(MESSAGES.denied).toBe("Voice Pilot needs the microphone. Allow it and tap Talk again.");
+      expect(rpc.calls("session.start")).toHaveLength(0);
+      expect(audio.paused).toBe(true);
+      expect(legs).toHaveLength(0);
+    });
+
+    it("Review Focus 1: no microphone at all has its own sentence", async () => {
+      media.getUserMedia.mockRejectedValue(named("NotFoundError"));
+      await controller.talk();
+      expect(controller.state()).toEqual({ kind: "failed", message: MESSAGES.noMicrophone });
+      expect(MESSAGES.noMicrophone).toBe("There is no microphone to listen with.");
+      expect(rpc.calls("session.start")).toHaveLength(0);
+      expect(audio.paused).toBe(true);
+    });
+
+    it("a microphone that fails some other way gets the plain sentence, and the console says why", async () => {
+      const busy = named("NotReadableError");
+      media.getUserMedia.mockRejectedValue(busy);
+      await controller.talk();
+      expect(controller.state()).toEqual({ kind: "failed", message: COULD_NOT_START });
+      expect(warn.mock.calls).toEqual([["[voice-pilot] the microphone could not be opened", busy]]);
+      warn.mockClear();
+      expect(audio.paused).toBe(true);
+    });
+
+    it("the audio element is started before the first await", () => {
+      const order: string[] = [];
+      audio.play = () => {
+        order.push("play");
+        audio.paused = false;
+        return Promise.resolve();
+      };
+      media.getUserMedia.mockImplementation(() => {
+        order.push("getUserMedia");
+        return new Promise<MediaStream>(() => undefined);
+      });
+      void controller.talk();
+      // Still inside the tap: nothing was awaited between the call and these.
+      expect(order).toEqual(["play", "getUserMedia"]);
+      expect(audio.autoplay).toBe(true);
+      expect(audio.paused).toBe(false);
+      expect(controller.state()).toEqual({ kind: "starting" });
+    });
+
+    it("asks for the microphone with the echo taken out, and sends the offer with what the window is", async () => {
+      onScreen = "thr_on_screen";
+      const { pending } = await asked();
+      expect(media.getUserMedia.mock.calls).toEqual([[{ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }]]);
+      expect(leg().options).toMatchObject({ audio });
+      expect(leg().options?.stream.getTracks()).toEqual(tracks());
+      expect(rpc.calls("session.start")).toEqual([
+        { holderId: "win_a", intent: 1, client: "desktop", offerSdp: "v=0 offer 1", threadOnScreen: "thr_on_screen", hostId: null },
+      ]);
+      expect(controller.state()).toEqual({ kind: "starting" });
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await pending;
+      expect(leg().answers).toEqual(["v=0 answer"]);
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: false });
+      expect(states).toEqual([{ kind: "starting" }, { kind: "holding", sessionId: "s1", muted: false }]);
+      expect(tracks().map((track) => track.readyState)).toEqual(["live"]);
+    });
+
+    it("does nothing more while a Talk is starting or its session is held, and keeps one audio element", async () => {
+      const { pending } = await asked();
+      await controller.talk();
+      expect(media.getUserMedia).toHaveBeenCalledTimes(1);
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await pending;
+      await controller.talk();
+      expect(media.getUserMedia).toHaveBeenCalledTimes(1);
+      expect(rpc.calls("session.start")).toHaveLength(1);
+      controller.end();
+      await holding("s2");
+      expect(audiosMade).toBe(1);
+    });
+
+    it("a start the server refuses shows the server's sentence and closes the leg and the tracks", async () => {
+      const sentence = "No OpenAI API key is set, and the ChatGPT sign-in is not available. Set a key in Voice Pilot's settings.";
+      const { pending } = await asked();
+      rpc.reject("session.start", refusal(sentence));
+      await pending;
+      expect(controller.state()).toEqual({ kind: "failed", message: sentence });
+      expectNothingOpen();
+      expect(rpc.calls("session.cancel")).toHaveLength(0);
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+      // Talk again starts afresh.
+      await holding();
+    });
+
+    it("shows the server's sentence alone when it came with an HTTP status in front", async () => {
+      const { pending } = await asked();
+      rpc.reject("session.start", refusal("HTTP 409: The sign-in did not answer. Try again."));
+      await pending;
+      expect(controller.state()).toEqual({ kind: "failed", message: "The sign-in did not answer. Try again." });
+    });
+
+    it("shows a plain sentence, never the error's own text, when a start fails with anything else", async () => {
+      const crash = Object.assign(new Error("TypeError: undefined is not a function\n    at start (server.js:1:1)"), { code: "handler_error", status: 500 });
+      const offline = new TypeError("Failed to fetch");
+      for (const error of [crash, offline]) {
+        const { pending } = await asked();
+        rpc.reject("session.start", error);
+        await pending;
+        expect(controller.state()).toEqual({ kind: "failed", message: COULD_NOT_START });
+        expectNothingOpen();
+        expect(warn.mock.calls).toEqual([["[voice-pilot] the server did not start a session", error]]);
+        warn.mockClear();
+      }
+    });
+
+    it("a leg that cannot make its offer fails the start before the server is asked", async () => {
+      const noWebRtc = new Error("RTCPeerConnection is not defined");
+      offerFails = noWebRtc;
+      await controller.talk();
+      expect(controller.state()).toEqual({ kind: "failed", message: COULD_NOT_START });
+      expectNothingOpen();
+      expect(rpc.calls("session.start")).toHaveLength(0);
+      expect(warn.mock.calls).toEqual([["[voice-pilot] the call's offer could not be made", noWebRtc]]);
+      warn.mockClear();
+    });
+
+    it("a leg that cannot take the answer fails the start, and the server is told to give the Talk up", async () => {
+      const badAnswer = new Error("Failed to parse SessionDescription.");
+      const { pending } = await asked();
+      leg().accepting = Promise.reject(badAnswer);
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "nonsense" });
+      await pending;
+      expect(controller.state()).toEqual({ kind: "failed", message: COULD_NOT_START });
+      expectNothingOpen();
+      expect(rpc.calls("session.cancel")).toEqual([{ holderId: "win_a", intent: 1 }]);
+      expect(warn.mock.calls).toEqual([["[voice-pilot] the voice service's answer could not be taken", badAnswer]]);
+      warn.mockClear();
+    });
+
+    it("Review Focus 5: a session another Talk took over before its answer arrived is not held", async () => {
+      const { pending } = await asked();
+      controller.onSignal(ended("s1", "win_a", "a new session took over"));
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await pending;
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expectNothingOpen();
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+      expect(rpc.calls("session.cancel")).toHaveLength(0);
+    });
+
+    it("the ending of an earlier session of this window does not stop the Talk after it", async () => {
+      const { pending } = await asked();
+      controller.onSignal(ended("s0", "win_a"));
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await pending;
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: false });
+    });
+  });
+
+  describe("End", () => {
+    it("stops microphone and sound first, then tells the server", async () => {
+      await holding();
+      const atTheCall: unknown[] = [];
+      rpc.onCall = () => atTheCall.push({ microphone: tracks()[0]?.readyState, soundPaused: audio.paused, legClosed: leg().closed, state: controller.state() });
+      controller.end();
+      expect(atTheCall).toEqual([{ microphone: "ended", soundPaused: true, legClosed: true, state: { kind: "idle" } }]);
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "end" }]);
+      expectNothingOpen();
+    });
+
+    it("AC-SE-1: End during starting stops the microphone at once and a late answer is thrown away", async () => {
+      const { pending } = await asked();
+      controller.end();
+      expect(tracks().every((t) => t.readyState === "ended")).toBe(true);
+      expectNothingOpen();
+      expect(controller.state()).toEqual({ kind: "idle" });
+      // The server is told which Talk to give up, by the number that Talk was sent with.
+      expect(rpc.calls("session.cancel")).toEqual([{ holderId: "win_a", intent: 1 }]);
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0" });
+      await pending;
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expect(rpc.calls("session.intent")).toEqual([expect.objectContaining({ sessionId: "s1", action: "end" })]);
+      expect(leg().answers).toEqual([]);
+      expectNothingOpen();
+    });
+
+    it("AC-SE-1: a start the server refuses because End gave it up is the ending that was asked for", async () => {
+      const { pending } = await asked();
+      controller.end();
+      rpc.reject("session.start", refusal("Voice ended: ended by you."));
+      await pending;
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expect(states).toEqual([{ kind: "starting" }, { kind: "idle" }]);
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+    });
+
+    it("AC-SE-1: End while the device still asks for the microphone stops it as it arrives, and the server is never asked", async () => {
+      const prompt = deferred<MediaStream>();
+      media.getUserMedia.mockReturnValue(prompt.promise);
+      const pending = controller.talk();
+      controller.end();
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expect(audio.paused).toBe(true);
+      prompt.resolve(microphone.stream());
+      await pending;
+      expect(tracks().map((track) => track.readyState)).toEqual(["ended"]);
+      expect(legs).toHaveLength(0);
+      expect(rpc.calls("session.start")).toHaveLength(0);
+      expect(rpc.calls("session.cancel")).toHaveLength(0);
+      expect(controller.state()).toEqual({ kind: "idle" });
+    });
+
+    it("AC-SE-1: a microphone refused after End is no failure to show", async () => {
+      const prompt = deferred<MediaStream>();
+      media.getUserMedia.mockReturnValue(prompt.promise);
+      const pending = controller.talk();
+      controller.end();
+      prompt.reject(named("NotAllowedError"));
+      await pending;
+      expect(controller.state()).toEqual({ kind: "idle" });
+    });
+
+    it("P-9: End while the leg takes the answer ends that Talk, and nothing is held afterwards", async () => {
+      vi.useFakeTimers();
+      const taking = deferred<void>();
+      const { pending } = await asked();
+      leg().accepting = taking.promise;
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await settled();
+      controller.end();
+      expect(rpc.calls("session.cancel")).toEqual([{ holderId: "win_a", intent: 1 }]);
+      taking.resolve();
+      await pending;
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expectNothingOpen();
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 2);
+      expect(rpc.calls("session.alive")).toHaveLength(0);
+    });
+
+    it("P-9: a late answer for a Talk that was ended does not disturb the Talk after it", async () => {
+      const first = await asked();
+      controller.end();
+      const second = await asked();
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await first.pending;
+      expect(controller.state()).toEqual({ kind: "starting" });
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 3, action: "end" }]);
+      expect(leg(1).closed).toBe(false);
+      rpc.resolve("session.start", { sessionId: "s2", answerSdp: "v=0 answer" });
+      await second.pending;
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s2", muted: false });
+      expect(rpc.calls("session.start")).toMatchObject([{ intent: 1 }, { intent: 2 }]);
+    });
+
+    it("does nothing where nothing is started or held", async () => {
+      controller.end();
+      media.getUserMedia.mockRejectedValueOnce(named("NotAllowedError"));
+      await controller.talk();
+      controller.end();
+      expect(controller.state()).toEqual({ kind: "failed", message: MESSAGES.denied });
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+      expect(rpc.calls("session.cancel")).toHaveLength(0);
+    });
+
+    it("has acted on the device all the same when the server cannot be told, and the console says so", async () => {
+      const offline = new TypeError("Failed to fetch");
+      await holding();
+      rpc.fails("session.intent", offline);
+      controller.end();
+      await settled();
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expectNothingOpen();
+      expect(warn.mock.calls).toEqual([["[voice-pilot] session.intent did not reach the server", offline]]);
+      warn.mockClear();
+    });
+  });
+
+  describe("Mute", () => {
+    it("mute disables the track before the server is told, and unmute is never applied from a signal", async () => {
+      await holding();
+      const enabledAtTheCall: unknown[] = [];
+      rpc.onCall = () => enabledAtTheCall.push(tracks()[0]?.enabled);
+
+      controller.setMuted(true);
+      expect(enabledAtTheCall).toEqual([false]);
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "mute" }]);
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: true });
+
+      // M-1: the session never unmutes by itself, whatever the server sends.
+      controller.onSignal({ kind: "mute", sessionId: "s1", muted: false });
+      expect(tracks()[0]?.enabled).toBe(false);
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: true });
+      expect(rpc.calls("session.intent")).toHaveLength(1);
+
+      controller.setMuted(false);
+      expect(enabledAtTheCall).toEqual([false, true]);
+      expect(rpc.calls("session.intent")).toEqual([
+        { sessionId: "s1", seq: 2, action: "mute" },
+        { sessionId: "s1", seq: 3, action: "unmute" },
+      ]);
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: false });
+    });
+
+    it("M-1: a mute asked for by voice disables the track, and the server is not told what it already knows", async () => {
+      await holding();
+      controller.onSignal({ kind: "mute", sessionId: "another session", muted: true });
+      expect(tracks()[0]?.enabled).toBe(true);
+      controller.onSignal({ kind: "mute", sessionId: "s1", muted: true });
+      expect(tracks()[0]?.enabled).toBe(false);
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: true });
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+    });
+
+    it("says nothing to the server for a mute that changes nothing", async () => {
+      await holding();
+      controller.setMuted(false);
+      controller.setMuted(true);
+      controller.setMuted(true);
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "mute" }]);
+    });
+
+    it("there is no Mute before the session is held", async () => {
+      controller.setMuted(true);
+      expect(controller.state()).toEqual({ kind: "idle" });
+      const { pending } = await asked();
+      controller.setMuted(true);
+      controller.onSignal({ kind: "mute", sessionId: "s1", muted: true });
+      expect(controller.state()).toEqual({ kind: "starting" });
+      expect(tracks()[0]?.enabled).toBe(true);
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await pending;
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: false });
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+    });
+  });
+
+  describe("what the server says", () => {
+    it("intents are numbered upward, and a view for another holder's session is ignored", async () => {
+      await holding();
+      controller.setMuted(true);
+      controller.setMuted(false);
+      controller.onSignal(ended("s9", "win_b"));
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: false });
+      expect(tracks()[0]?.readyState).toBe("live");
+      controller.end();
+      expect(rpc.calls("session.intent")).toEqual([
+        { sessionId: "s1", seq: 2, action: "mute" },
+        { sessionId: "s1", seq: 3, action: "unmute" },
+        { sessionId: "s1", seq: 4, action: "end" },
+      ]);
+      // The next Talk takes the next number: one count for everything this window asks.
+      await asked();
+      expect(rpc.calls("session.start")).toMatchObject([{ intent: 1 }, { intent: 5 }]);
+    });
+
+    it("when the server says this session ended, microphone and sound stop", async () => {
+      await holding();
+      controller.onSignal({ kind: "view", view: { sessionId: "s1", holderId: "win_a", phase: { kind: "live", muted: false, activity: "speaking" }, startedAt: 0 } });
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: false });
+      controller.onSignal(ended("s1", "win_a"));
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expectNothingOpen();
+      // The server ended it: there is nothing to tell it.
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+    });
+
+    it("a connection that fails stops the microphone, says so, and has the server end the session", async () => {
+      await holding();
+      leg().lose();
+      expect(controller.state()).toEqual({ kind: "failed", message: "Voice ended: the connection was lost." });
+      expectNothingOpen();
+      expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "end" }]);
+    });
+
+    it("a leg that was let go says nothing of the session after it", async () => {
+      await holding();
+      controller.end();
+      await holding("s2");
+      leg(0).lose();
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s2", muted: false });
+    });
+  });
+
+  describe("the sign of life", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    it("an alive call goes out every fifteen seconds while holding, and none after", async () => {
+      expect(ALIVE_EVERY_MS).toBe(15_000);
+      const { pending } = await asked();
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 2);
+      expect(rpc.calls("session.alive")).toHaveLength(0);
+      rpc.resolve("session.start", { sessionId: "s1", answerSdp: "v=0 answer" });
+      await pending;
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS - 1);
+      expect(rpc.calls("session.alive")).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rpc.calls("session.alive")).toEqual([{ sessionId: "s1" }]);
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 2);
+      expect(rpc.calls("session.alive")).toHaveLength(3);
+      controller.end();
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 4);
+      expect(rpc.calls("session.alive")).toHaveLength(3);
+    });
+
+    it("none goes out after the server ended the session, or after its connection failed", async () => {
+      await holding();
+      controller.onSignal(ended("s1", "win_a"));
+      await holding("s2");
+      leg(1).lose();
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 4);
+      expect(rpc.calls("session.alive")).toHaveLength(0);
+    });
+
+    it("a session the server no longer has is let go at the next sign of life", async () => {
+      await holding();
+      rpc.answers("session.alive", { live: false });
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS);
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expectNothingOpen();
+      expect(rpc.calls("session.intent")).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS * 4);
+      expect(rpc.calls("session.alive")).toHaveLength(1);
+    });
+
+    it("an answer about a session that was ended meanwhile does not stop the session after it", async () => {
+      await holding();
+      const answer = deferred<{ live: boolean }>();
+      rpc.call = ((original) => (method: string, input: unknown) => (method === "session.alive" ? answer.promise : original(method, input)))(rpc.call.bind(rpc));
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS);
+      controller.end();
+      await holding("s2");
+      answer.resolve({ live: false });
+      await settled();
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s2", muted: false });
+    });
+
+    it("one that does not reach the server is said in the console, and the session goes on", async () => {
+      const offline = new TypeError("Failed to fetch");
+      await holding();
+      rpc.fails("session.alive", offline);
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS);
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: false });
+      expect(warn.mock.calls).toEqual([["[voice-pilot] session.alive did not reach the server", offline]]);
+      warn.mockClear();
+    });
+  });
+});
