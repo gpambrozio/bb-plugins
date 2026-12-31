@@ -1,6 +1,7 @@
 // Plain stand-ins for everything a window's Controller reaches outside through: the call's leg, the microphone,
 // the audio element and the server's RPCs. No test of the window makes a connection, opens a microphone or
 // plays a sound.
+import type { ControllerDeps } from "../controller";
 import type { Leg, LegOptions } from "../webrtc";
 
 /** A promise a test settles when it likes. */
@@ -89,6 +90,36 @@ export class FakeAudio {
 
   pause(): void {
     this.paused = true;
+  }
+}
+
+/** A device for a window's Controller with nothing real in it, and what a test reads of it afterwards. */
+export class FakeDevice {
+  readonly microphone = new FakeMicrophone();
+  readonly audio = new FakeAudio();
+  /** Every leg the window made, oldest first. */
+  readonly legs: FakeLeg[] = [];
+  /** Set to make the microphone refuse, as the device does: an error named as the browser names it. */
+  microphoneFails: Error | null = null;
+
+  readonly parts: Pick<ControllerDeps, "makeLeg" | "media" | "makeAudio"> = {
+    makeLeg: () => {
+      const leg = new FakeLeg(`v=0 offer ${this.legs.length + 1}`);
+      this.legs.push(leg);
+      return leg;
+    },
+    media: {
+      getUserMedia: async () => {
+        if (this.microphoneFails !== null) throw this.microphoneFails;
+        return this.microphone.stream();
+      },
+    },
+    makeAudio: () => this.audio as unknown as HTMLAudioElement,
+  };
+
+  /** Whether anything is still open on the device: a live microphone, sound, or a leg. */
+  open(): boolean {
+    return this.microphone.tracks.some((track) => track.readyState === "live") || !this.audio.paused || this.legs.some((leg) => !leg.closed);
   }
 }
 
