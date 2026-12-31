@@ -191,7 +191,7 @@ describe("the sound on the wire", () => {
 
 describe("one sound connection", () => {
   const stream = { id: "the microphone" } as unknown as MediaStream;
-  let onLost: ReturnType<typeof vi.fn<() => void>>;
+  let onLost: ReturnType<typeof vi.fn<(code: number) => void>>;
 
   const context = (): FakeContext => {
     const made = FakeContext.made[0];
@@ -234,7 +234,7 @@ describe("one sound connection", () => {
     FakeContext.loading = Promise.resolve();
     FakeWorklet.made = [];
     FakeSocket.made = [];
-    onLost = vi.fn<() => void>();
+    onLost = vi.fn<(code: number) => void>();
     vi.stubGlobal("AudioContext", FakeContext);
     vi.stubGlobal("AudioWorkletNode", FakeWorklet);
     vi.stubGlobal("WebSocket", FakeSocket);
@@ -475,10 +475,10 @@ describe("one sound connection", () => {
       expect(warn.mock.calls.every(([said]) => said === "[voice-pilot] a frame of the sound connection could not be read")).toBe(true);
     });
 
-    it("says the connection is lost when the socket closes, once", async () => {
+    it("says the connection is lost when the socket closes, once, with the code it closed with", async () => {
       await up();
       socket().closes(1006);
-      expect(onLost).toHaveBeenCalledTimes(1);
+      expect(onLost.mock.calls).toEqual([[1006]]);
       // The microphone goes nowhere afterwards.
       worklet("vp-capture").port.says(new Float32Array(UP_FRAME_SAMPLES));
       expect(socket().sent).toEqual([]);

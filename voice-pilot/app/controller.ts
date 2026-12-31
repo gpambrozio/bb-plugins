@@ -256,7 +256,7 @@ export class Controller {
     // The window stays starting until the server said "ready" on the sound connection: until then no sound
     // flows either way (SE-6). End closes the sound, which ends the wait.
     try {
-      await talk.sound.open({ stream, sessionId: started.sessionId, ticket: started.ticket, onLost: () => this.lost(talk) });
+      await talk.sound.open({ stream, sessionId: started.sessionId, ticket: started.ticket, onLost: (code) => this.lost(talk, code) });
     } catch (error) {
       if (!current()) return;
       // The server ended the session meanwhile and closed the socket with it: that is an ending, not a failure.
@@ -286,18 +286,20 @@ export class Controller {
     return true;
   }
 
-  /** The sound connection closed. With no sound either way there is no session to hold on this device. */
-  private lost(talk: Talk): void {
-    if (this.talking !== talk) return;
+  /**
+   * The sound connection of a held session closed, with `code`. With no sound either way there is no session to
+   * hold on this device. 1000 is the server's own close of a session it ended: the window lets go with no reason
+   * of its own and tells the server nothing, and whoever shows the ending asks for the reason.
+   */
+  private lost(talk: Talk, code?: number): void {
     const state = this.current;
-    if (state.kind !== "holding") {
-      // A start that failed: the Talk is given up at the server like any other that got no further.
-      console.warn("[voice-pilot] the sound connection was lost before its session was held");
-      this.stop({ kind: "failed", message: COULD_NOT_CONNECT }, "failed");
+    if (this.talking !== talk || state.kind !== "holding") return;
+    if (code === 1000) {
+      this.letGo({ kind: "idle" });
       return;
     }
-    // The session was held and is over, which this window knows before the server does. The server is told
-    // what happened, so that it does not record an End the user never tapped.
+    // Otherwise the session is over, which this window knows before the server does. The server is told what
+    // happened, so that it does not record an End the user never tapped.
     this.endedAs("the connection was lost");
     this.tell("session.intent", { sessionId: state.sessionId, seq: this.nextIntent(), action: "lost" } satisfies IntentInput);
   }

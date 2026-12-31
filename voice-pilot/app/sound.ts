@@ -10,9 +10,10 @@ export interface Sound {
   /**
    * The microphone into the socket and the socket into the loudspeaker. Resolves when the server said "ready";
    * rejects when the socket closed or the processors could not load before that, when the sound was closed, and
-   * when "ready" has not come within READY_WAIT_MS. `onLost` when the socket closes after it was up. Once per sound.
+   * when "ready" has not come within READY_WAIT_MS. `onLost` when the socket closes after it was up, with the
+   * code it closed with: 1000 when the server closed it, having ended the session. Once per sound.
    */
-  open(a: { stream: MediaStream; sessionId: string; ticket: string; onLost(): void }): Promise<void>;
+  open(a: { stream: MediaStream; sessionId: string; ticket: string; onLost(code: number): void }): Promise<void>;
   /** Lets go of everything: the socket, the nodes, the context. Safe at any moment, more than once. */
   close(): void;
 }
@@ -130,7 +131,7 @@ export function makeSound(): Sound {
         return;
       }
       up = false;
-      onLost();
+      onLost(code);
     };
     // Nothing is sent before "ready": until then the connection is not the session's.
     capture.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {

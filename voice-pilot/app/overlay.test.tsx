@@ -253,6 +253,24 @@ describe("the card", () => {
     expect(intents()).toEqual([]);
   });
 
+  it("a session whose sound the server closed itself is asked for in the log, and is never called a lost connection", async () => {
+    sessionLog = () => [{ id: "s1", startedAt: 1, endedAt: 5, reason: "quiet for ten minutes" }];
+    mount();
+    await live();
+    const shown = titles().length;
+    // The server ended the session and closed the socket with it; its view of the ending never reached this window.
+    await act(async () => {
+      device.sounds[0]?.lose(1000);
+      await settled();
+    });
+    expect(device.open()).toBe(false);
+    expect(logReads()).toBe(1);
+    expect(titles().slice(shown)).toEqual(["Voice ended.", "Voice ended: quiet for ten minutes."]);
+    expect(buttons()).toEqual(["Talk"]);
+    // The server ended it: there is nothing to tell it.
+    expect(intents()).toEqual([]);
+  });
+
   it('reads "Voice ended." while the log has no reason for the session, and asks again when the connection comes back', async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     // The log knows the session and no reason for it, or a reason this version does not know.

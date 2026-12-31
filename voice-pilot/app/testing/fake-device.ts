@@ -44,10 +44,10 @@ export class FakeSound implements Sound {
     this.closed = true;
   }
 
-  /** The socket closes, as when the network under it goes. */
-  lose(): void {
+  /** The socket closes: as when the network under it goes, or with 1000 as when the server closes it. */
+  lose(code = 1006): void {
     if (this.options === null) throw new Error("A sound that was never opened has no connection to lose.");
-    this.options.onLost();
+    this.options.onLost(code);
   }
 }
 
