@@ -1,8 +1,7 @@
-// Plain stand-ins for everything a window's Controller reaches outside through: the call's leg, the microphone,
-// the audio element and the server's RPCs. No test of the window makes a connection, opens a microphone or
-// plays a sound.
+// Plain stand-ins for everything a window's Controller reaches outside through: the sound connection, the
+// microphone and the server's RPCs. No test of the window makes a connection, opens a microphone or plays a sound.
 import type { ControllerDeps } from "../controller";
-import type { Leg, LegOptions } from "../webrtc";
+import type { Sound } from "../sound";
 
 /** A promise a test settles when it likes. */
 export function deferred<T>(): { promise: Promise<T>; resolve(value: T): void; reject(error: unknown): void } {
@@ -20,40 +19,34 @@ export async function settled(): Promise<void> {
   for (let i = 0; i < 20; i += 1) await Promise.resolve();
 }
 
-export class FakeLeg implements Leg {
-  /** What its offer was asked with; null until it was. */
-  options: LegOptions | null = null;
-  /** The answers it took, oldest first. */
-  readonly answers: string[] = [];
+export class FakeSound implements Sound {
+  /** Whether its sound context was made and started. */
+  primed = false;
+  /** What it was opened with; null until it was. */
+  options: Parameters<Sound["open"]>[0] | null = null;
   closed = false;
-  /** Set to make `offer` fail, as where the browser has no WebRTC. */
-  offerFails: Error | null = null;
   /**
-   * Set to make `accept` wait on a test, or fail: a real leg's `accept` settles when its connection is up, or
-   * could not come up. Left alone, the call connects at once.
+   * Set to make `open` wait on a test, or fail: a real sound's `open` settles when the server said "ready", or
+   * the connection could not come up. Left alone, it is up at once.
    */
-  accepting: Promise<void> = Promise.resolve();
+  opening: Promise<void> = Promise.resolve();
 
-  constructor(private readonly sdp: string) {}
-
-  async offer(options: LegOptions): Promise<string> {
-    this.options = options;
-    if (this.offerFails !== null) throw this.offerFails;
-    return this.sdp;
+  prime(): void {
+    this.primed = true;
   }
 
-  async accept(answerSdp: string): Promise<void> {
-    await this.accepting;
-    this.answers.push(answerSdp);
+  async open(options: Parameters<Sound["open"]>[0]): Promise<void> {
+    this.options = options;
+    await this.opening;
   }
 
   close(): void {
     this.closed = true;
   }
 
-  /** The connection fails, as when the network under it goes. */
+  /** The socket closes, as when the network under it goes. */
   lose(): void {
-    if (this.options === null) throw new Error("A leg that made no offer has no connection to lose.");
+    if (this.options === null) throw new Error("A sound that was never opened has no connection to lose.");
     this.options.onLost();
   }
 }
@@ -80,36 +73,19 @@ export class FakeMicrophone {
   }
 }
 
-/** An audio element, as far as the window uses one. */
-export class FakeAudio {
-  paused = true;
-  autoplay = false;
-  srcObject: unknown = null;
-
-  play(): Promise<void> {
-    this.paused = false;
-    return Promise.resolve();
-  }
-
-  pause(): void {
-    this.paused = true;
-  }
-}
-
 /** A device for a window's Controller with nothing real in it, and what a test reads of it afterwards. */
 export class FakeDevice {
   readonly microphone = new FakeMicrophone();
-  readonly audio = new FakeAudio();
-  /** Every leg the window made, oldest first. */
-  readonly legs: FakeLeg[] = [];
+  /** Every sound connection the window made, oldest first: one for each Talk. */
+  readonly sounds: FakeSound[] = [];
   /** Set to make the microphone refuse, as the device does: an error named as the browser names it. */
   microphoneFails: Error | null = null;
 
-  readonly parts: Pick<ControllerDeps, "makeLeg" | "media" | "makeAudio"> = {
-    makeLeg: () => {
-      const leg = new FakeLeg(`v=0 offer ${this.legs.length + 1}`);
-      this.legs.push(leg);
-      return leg;
+  readonly parts: Pick<ControllerDeps, "makeSound" | "media"> = {
+    makeSound: () => {
+      const sound = new FakeSound();
+      this.sounds.push(sound);
+      return sound;
     },
     media: {
       getUserMedia: async () => {
@@ -117,12 +93,11 @@ export class FakeDevice {
         return this.microphone.stream();
       },
     },
-    makeAudio: () => this.audio as unknown as HTMLAudioElement,
   };
 
-  /** Whether anything is still open on the device: a live microphone, sound, or a leg. */
+  /** Whether anything is still open on the device: a live microphone, or a sound connection. */
   open(): boolean {
-    return this.microphone.tracks.some((track) => track.readyState === "live") || !this.audio.paused || this.legs.some((leg) => !leg.closed);
+    return this.microphone.tracks.some((track) => track.readyState === "live") || this.sounds.some((sound) => !sound.closed);
   }
 }
 

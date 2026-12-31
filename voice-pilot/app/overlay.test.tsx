@@ -12,12 +12,12 @@ import type { rpcContract } from "../shared/contract";
 import { type Phase, SESSION_CHANNEL, type SessionView } from "../shared/protocol";
 import { ALIVE_EVERY_MS, MESSAGES } from "./controller";
 import { CARD_ID, HOLDER_ID, VoiceOverlay, talk } from "./overlay";
-import { FakeDevice, deferred, settled } from "./testing/fake-leg";
+import { FakeDevice, deferred, settled } from "./testing/fake-device";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { dismiss: vi.fn() }) }));
 
 type RpcContract = typeof rpcContract;
-type Started = { sessionId: string; answerSdp: string };
+type Started = { sessionId: string; ticket: string };
 
 const LIVE: Phase = { kind: "live", muted: false, activity: "listening" };
 
@@ -97,7 +97,7 @@ describe("the card", () => {
   /** The server answers the newest Talk, and the window holds its session. */
   async function answered(sessionId: string): Promise<void> {
     await act(async () => {
-      starts.at(-1)?.resolve({ sessionId, answerSdp: "v=0 answer" });
+      starts.at(-1)?.resolve({ sessionId, ticket: "t1" });
       await settled();
     });
   }
@@ -437,18 +437,18 @@ describe("the card", () => {
     expect(starts).toEqual([]);
   });
 
-  it("B1: a call that never connects from this window reads Connecting, then what failed and what to do, and never Listening", async () => {
+  it("B1: a sound connection that never comes up reads Connecting, then what failed and what to do, and never Listening", async () => {
     mount();
     await asked();
-    const noRoute = new Error("The call's connection failed before it came up.");
-    const leg = device.legs[0];
-    if (leg === undefined) throw new Error("The window made no leg.");
+    const noRoute = new Error("The sound connection closed before it came up (code 1006).");
+    const sound = device.sounds[0];
+    if (sound === undefined) throw new Error("The window made no sound.");
     const connecting = deferred<void>();
-    leg.accepting = connecting.promise;
-    // The server has the session, and calls it live: its own connection to the call is open.
+    sound.opening = connecting.promise;
+    // The server has the session, and calls it live: its own connection to the voice service is open.
     await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", LIVE) });
     await answered("s1");
-    // The answer was taken, and the window's own connection to the call is not up: still Connecting (SE-6).
+    // The server answered, and the window's sound connection is not up: still Connecting (SE-6).
     expect(card().title).toBe("Voice Pilot · Connecting");
     expect(buttons()).toEqual(["End"]);
     await act(async () => {
@@ -456,13 +456,13 @@ describe("the card", () => {
       await settled();
     });
 
-    expect(card().title).toBe("The call could not connect from this window. Check the network and tap Talk again.");
+    expect(card().title).toBe("The sound could not connect from this window. Check the network and tap Talk again.");
     expect(buttons()).toEqual(["Talk"]);
     expect(titles()).not.toContain("Voice Pilot · Listening");
     expect(device.open()).toBe(false);
     // The server's session is given up as a start that failed, not as the user's End.
     expect(slot.rpcCalls.filter((call) => call.method === "session.cancel").map((call) => call.input)).toEqual([{ holderId: HOLDER_ID, intent: 1, reason: "failed" }]);
-    expect(warn.mock.calls).toEqual([["[voice-pilot] the call could not connect from this window", noRoute]]);
+    expect(warn.mock.calls).toEqual([["[voice-pilot] the sound could not connect from this window", noRoute]]);
     warn.mockClear();
   });
 

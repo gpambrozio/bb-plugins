@@ -16,7 +16,7 @@ import { ENTRY_ICONS } from "./app/entry";
 import { VoiceOverlay } from "./app/overlay";
 import { VoicePage } from "./app/page";
 import { BB_ICON_NAMES } from "./app/testing/bb-icon-names";
-import { FakeDevice, settled } from "./app/testing/fake-leg";
+import { FakeDevice, settled } from "./app/testing/fake-device";
 import type { rpcContract } from "./shared/contract";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { dismiss: vi.fn() }) }));
@@ -94,7 +94,7 @@ describe("what the app registers", () => {
 
     // Inside the tap, before anything is awaited: the sound has started when the handler returns.
     fireEvent.click(button);
-    expect(device.audio.paused).toBe(false);
+    expect(device.sounds.at(-1)?.primed).toBe(true);
     expect([button.textContent, button.getAttribute("data-icon")]).toEqual(["End voice", ENTRY_ICONS.end]);
     await act(settled);
     expect(asked("session.start")).toHaveLength(1);
@@ -116,7 +116,7 @@ describe("what the app registers", () => {
     mount();
 
     act(() => void command.run(context));
-    expect(device.audio.paused).toBe(false);
+    expect(device.sounds.at(-1)?.primed).toBe(true);
     await act(settled);
     expect(asked("session.start")).toHaveLength(1);
 

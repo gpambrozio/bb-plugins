@@ -12,12 +12,12 @@ import { type Phase, SESSION_CHANNEL, type SessionView } from "../shared/protoco
 import { ALIVE_EVERY_MS } from "./controller";
 import { HOLDER_ID, VoiceOverlay } from "./overlay";
 import { VoicePage } from "./page";
-import { FakeDevice, deferred, settled } from "./testing/fake-leg";
+import { FakeDevice, deferred, settled } from "./testing/fake-device";
 
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { dismiss: vi.fn() }) }));
 
 type RpcContract = typeof rpcContract;
-type Started = { sessionId: string; answerSdp: string };
+type Started = { sessionId: string; ticket: string };
 
 const LIVE: Phase = { kind: "live", muted: false, activity: "listening" };
 
@@ -240,13 +240,13 @@ describe("the Voice page", () => {
 
     // Talk on the page starts the sound inside the tap, before anything is awaited.
     fireEvent.click(screen.getByRole("button", { name: "Talk" }));
-    expect(device.audio.paused).toBe(false);
+    expect(device.sounds.at(-1)?.primed).toBe(true);
     expect(status()).toBe("Voice Pilot · Connecting");
     expect(buttons()).toEqual(["End"]);
 
     await act(settled);
     await act(async () => {
-      starts[0]?.resolve({ sessionId: "s1", answerSdp: "v=0 answer" });
+      starts[0]?.resolve({ sessionId: "s1", ticket: "t1" });
       await settled();
     });
     await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", LIVE) });
@@ -273,7 +273,7 @@ describe("the Voice page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Talk" }));
     await act(settled);
     await act(async () => {
-      starts[0]?.resolve({ sessionId: "s1", answerSdp: "v=0 answer" });
+      starts[0]?.resolve({ sessionId: "s1", ticket: "t1" });
       await settled();
     });
     await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", LIVE) });

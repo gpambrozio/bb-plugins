@@ -1,30 +1,11 @@
-// The device's side of a session, one per window: the microphone, the call's leg, the audio element, and
-// Talk, End and Mute. The server decides what a session is; this decides what the device does, and does it first.
-//
-// - Talk starts the audio element inside the tap, before anything is awaited: a browser tab and the phone app
-//   play nothing from an element that was started later. Then the microphone, the leg's offer, the server's
-//   answer to it (`session.start`), and the leg's connection. The window is starting until that connection is
-//   up, whatever the server already says of the session: until then no sound flows either way (SE-6).
-// - End and Mute act on the device and only then tell the server (SE-5, M-1), so that they hold whatever the
-//   network does. A control that never arrives is the server's to notice: it ends a session whose window has
-//   gone quiet (the sign of life below).
-// - Everything this window asks is numbered from one count, a Talk included, and the server applies only the
-//   newest (P-9). Until a Talk is answered its number is its only name, and End gives it up by that number
-//   (`session.cancel`); an answer that comes after End is thrown away, and its session ended.
-// - Nothing the server sends unmutes (M-1) or starts anything: a signal can only mute, or end what is held.
-//
-// A start that fails leaves nothing open on the device, and shows one sentence (SE-3): the microphone's, the
-// server's own when the server refused, the one for a call that could not connect from this window, or a plain
-// one. Whatever else is known goes to the console. A Talk the server was asked for is given up there, as a start
-// that failed unless it was the user's End, so that a session made for it is not logged "ended by you".
-//
-// A session that was held and is over is no failure: the window is idle again, and `ended()` says why it ended.
-// The window knows its own endings before the server says anything: "ended by you" at the user's End, and "the
-// connection was lost" when this window lost the call itself or is going (`release`), which it tells the server
-// as that and not as the user's End. The server's reason for that session, when it comes, has the last word.
+// The device's side of a session, one per window: the microphone, the sound connection, and Talk, End and Mute.
+// The server decides what a session is; this decides what the device does, and does it first (SE-5, M-1).
+// Everything it asks is numbered from one count and the server applies only the newest (P-9); nothing the
+// server sends unmutes or starts anything; a start that fails leaves nothing open and shows one sentence (SE-3).
+// AGENTS.md's Orientation table says the rest.
 import type { CancelInput, IntentInput, StartInput } from "../shared/contract";
 import type { Client, EndReason, Signal } from "../shared/protocol";
-import { type Leg, play } from "./webrtc";
+import type { Sound } from "./sound";
 
 export type DeviceState =
   | { kind: "idle" }
@@ -38,9 +19,9 @@ export interface ControllerDeps {
    * it; what goes over it is typed where it is sent, from the contract's own input types.
    */
   rpc: { call(method: string, input: unknown): Promise<any> };
-  makeLeg(): Leg;
+  /** One sound connection for each Talk. */
+  makeSound(): Sound;
   media: Pick<MediaDevices, "getUserMedia">;
-  makeAudio(): HTMLAudioElement;
   /** This window's name for itself: a random id made once for each load of the window. */
   holderId: string;
   client: Client;
@@ -56,8 +37,8 @@ export const MESSAGES = {
 /** What a start that failed shows when there is no better sentence for it. */
 const COULD_NOT_START = "Voice Pilot could not start.";
 
-/** What a start shows when the server made the call and this window's connection to it did not come up. */
-const COULD_NOT_CONNECT = "The call could not connect from this window. Check the network and tap Talk again.";
+/** What a start shows when the server made the session and this window's sound connection did not come up. */
+const COULD_NOT_CONNECT = "The sound could not connect from this window. Check the network and tap Talk again.";
 
 /** How often the holding window shows the server it is still there. The server waits fifty seconds for it. */
 export const ALIVE_EVERY_MS = 15_000;
@@ -69,7 +50,8 @@ interface Talk {
   /** Its number among everything this window asks: its name at the server until it has a session id. */
   readonly intent: number;
   stream: MediaStream | null;
-  leg: Leg | null;
+  /** Made and primed inside the tap, opened once the server answered. */
+  readonly sound: Sound;
   /** Whether the server was asked for it. Only then is there anything to give up there. */
   asked: boolean;
   /** The sessions the server said had ended while the Talk was starting, and why. One may be its own. */
@@ -102,8 +84,6 @@ export class Controller {
   private current: DeviceState = { kind: "idle" };
   /** The Talk that is starting or whose session is held; null when the device holds nothing. */
   private talking: Talk | null = null;
-  /** Made at the first Talk and kept: an element that was started inside a tap stays allowed to play. */
-  private audio: HTMLAudioElement | null = null;
   /** The last number given to something this window asked. */
   private intents = 0;
   private signOfLife: ReturnType<typeof setInterval> | null = null;
@@ -122,7 +102,7 @@ export class Controller {
 
   /**
    * Why this window's last session ended: "ended by you" from the moment of the user's End, "the connection was
-   * lost" when the window lost the call itself, and the server's reason for that session once it says one. Null
+   * lost" when the window lost its sound connection, and the server's reason for that session once it says one. Null
    * before any session, while one is starting or held, after a start that failed, and until the server's word
    * arrives for a session it ended without this window hearing why. `onChange` is called when it changes.
    */
@@ -130,19 +110,21 @@ export class Controller {
     return this.endedWhy;
   }
 
-  /** Must be called inside the tap: it starts the audio element before anything is awaited. */
+  /**
+   * Must be called inside the tap: it makes and starts the sound context before anything is awaited, since a
+   * browser tab and the phone app play nothing from one that was started later.
+   */
   talk(): Promise<void> {
     if (this.current.kind === "starting" || this.current.kind === "holding") return Promise.resolve();
-    const audio = (this.audio ??= this.deps.makeAudio());
-    audio.autoplay = true;
-    play(audio);
-    const talk: Talk = { intent: this.nextIntent(), stream: null, leg: null, asked: false, endedMeanwhile: new Map() };
+    const sound = this.deps.makeSound();
+    sound.prime();
+    const talk: Talk = { intent: this.nextIntent(), stream: null, sound, asked: false, endedMeanwhile: new Map() };
     this.talking = talk;
     // The session before this one is done with: its ending is not this Talk's, and a late word of it changes nothing.
     this.session = null;
     this.endedWhy = null;
     this.set({ kind: "starting" });
-    return this.start(talk, audio);
+    return this.start(talk);
   }
 
   /**
@@ -157,9 +139,9 @@ export class Controller {
 
   /**
    * The window's copy of the plugin is going (it was reloaded, disabled or removed), and the microphone and the
-   * sound go with it. That is no End of the user's: a held session is let go and the server told the call was
-   * lost, as when its connection fails. A Talk that is still starting has no session to call lost, and is given
-   * up by its number, as a start that failed.
+   * sound go with it. That is no End of the user's: a held session is let go and the server told the connection
+   * was lost, as when its sound connection fails. A Talk that is still starting has no session to call lost, and
+   * is given up by its number, as a start that failed.
    */
   release(): void {
     const talk = this.talking;
@@ -206,10 +188,11 @@ export class Controller {
   }
 
   /**
-   * A Talk from the microphone to the held session. After each wait it checks that it is still the window's
-   * Talk: End, or a failure, may have let it go meanwhile, and then whatever it was waiting for is not used.
+   * A Talk from the microphone to the held session: the microphone, the server's answer (`session.start`), the
+   * sound connection. After each wait it checks that it is still the window's Talk: End, or a failure, may have
+   * let it go meanwhile, and then whatever it was waiting for is not used.
    */
-  private async start(talk: Talk, audio: HTMLAudioElement): Promise<void> {
+  private async start(talk: Talk): Promise<void> {
     const current = (): boolean => this.talking === talk;
 
     let stream: MediaStream;
@@ -226,28 +209,13 @@ export class Controller {
     }
     talk.stream = stream;
 
-    let offerSdp: string;
-    try {
-      talk.leg = this.deps.makeLeg();
-      offerSdp = await talk.leg.offer({ stream, audio, onLost: () => this.lost(talk) });
-    } catch (error) {
-      // A leg that was closed meanwhile fails its offer for that reason alone.
-      if (current()) {
-        console.warn("[voice-pilot] the call's offer could not be made", error);
-        this.letGo({ kind: "failed", message: COULD_NOT_START });
-      }
-      return;
-    }
-    if (!current()) return;
-
-    let started: { sessionId: string; answerSdp: string };
+    let started: { sessionId: string; ticket: string };
     try {
       talk.asked = true;
       const input: StartInput = {
         holderId: this.deps.holderId,
         intent: talk.intent,
         client: this.deps.client,
-        offerSdp,
         threadOnScreen: this.deps.threadOnScreen(),
         hostId: null,
       };
@@ -262,7 +230,7 @@ export class Controller {
         return;
       }
       // Anything else can come after the server took the Talk (an answer lost on its way, or too late), and
-      // would leave a call open and paid for until the server misses this window. So the Talk is given up
+      // would leave a session open and paid for until the server misses this window. So the Talk is given up
       // there, which does nothing where there is none.
       console.warn("[voice-pilot] the server did not start a session", error);
       this.stop({ kind: "failed", message: COULD_NOT_START }, "failed");
@@ -277,19 +245,21 @@ export class Controller {
     // Ended at the server before its answer arrived here (another window's Talk took over).
     if (this.endedBeforeHeld(talk, started.sessionId)) return;
 
-    // The window stays starting until the leg's connection is up (SE-6). End closes the leg, which ends the wait.
+    // The window stays starting until the server said "ready" on the sound connection: until then no sound
+    // flows either way (SE-6). End closes the sound, which ends the wait.
     try {
-      await talk.leg.accept(started.answerSdp);
+      await talk.sound.open({ stream, sessionId: started.sessionId, ticket: started.ticket, onLost: () => this.lost(talk) });
     } catch (error) {
-      if (current()) {
-        // The server made the session for this Talk, so it is told to give the Talk up: nobody ended it.
-        console.warn("[voice-pilot] the call could not connect from this window", error);
-        this.stop({ kind: "failed", message: COULD_NOT_CONNECT }, "failed");
-      }
+      if (!current()) return;
+      // The server ended the session meanwhile and closed the socket with it: that is an ending, not a failure.
+      if (this.endedBeforeHeld(talk, started.sessionId)) return;
+      // The server made the session for this Talk, so it is told to give the Talk up: nobody ended it.
+      console.warn("[voice-pilot] the sound could not connect from this window", error);
+      this.stop({ kind: "failed", message: COULD_NOT_CONNECT }, "failed");
       return;
     }
     if (!current()) return;
-    // Or while the leg took the answer: the answer and the word of the take-over come moments apart.
+    // Or while the sound was connecting: the answer and the word of the take-over come moments apart.
     if (this.endedBeforeHeld(talk, started.sessionId)) return;
 
     this.session = started.sessionId;
@@ -308,13 +278,13 @@ export class Controller {
     return true;
   }
 
-  /** The leg's connection failed. With no sound either way there is no session to hold on this device. */
+  /** The sound connection closed. With no sound either way there is no session to hold on this device. */
   private lost(talk: Talk): void {
     if (this.talking !== talk) return;
     const state = this.current;
     if (state.kind !== "holding") {
       // A start that failed: the Talk is given up at the server like any other that got no further.
-      console.warn("[voice-pilot] the call's connection failed before its session was held");
+      console.warn("[voice-pilot] the sound connection was lost before its session was held");
       this.stop({ kind: "failed", message: COULD_NOT_CONNECT }, "failed");
       return;
     }
@@ -358,16 +328,12 @@ export class Controller {
     this.set(next);
   }
 
-  /** The microphone first, then the sound, the leg and the sign of life. */
+  /** The microphone first, then the sound and the sign of life. */
   private closeDevice(): void {
     const talk = this.talking;
     this.talking = null;
     for (const track of talk?.stream?.getTracks() ?? []) track.stop();
-    if (this.audio !== null) {
-      this.audio.pause();
-      this.audio.srcObject = null;
-    }
-    talk?.leg?.close();
+    talk?.sound.close();
     if (this.signOfLife !== null) clearInterval(this.signOfLife);
     this.signOfLife = null;
   }

@@ -1,23 +1,8 @@
 // The window's holder: its one Controller, what the window knows of the session, and the card in bb's toast stack.
-//
-// bb mounts the overlay once in every window, whatever page is open. It makes the Controller when it mounts and
-// lets its session go when it goes (the plugin was reloaded, disabled or removed), since the microphone and the
-// sound are this copy's: the server is told the call was lost, which is no End of the user's. What the window
-// knows is kept at module level, one for each load of the plugin, so that the Voice page, the header's button and
-// the palette's command act on the same Controller.
-//
-// Of what the server says, only what is about this window's own session is kept: another window's session, or a
-// late word of a session this window held before, changes nothing here.
-//
-// The card is never put away between two things it says: bb's stack drops a card that is shown again while it is
-// being dismissed. So an ending is shown in place, and a session the server no longer has, with no word of why,
-// reads "Voice ended." in place until the session log gives the reason.
-//
-// The card is a toast in bb's own stack (the `sonner` bb hands its plugins): it does not time out, and while the
-// window is starting or holding a session it cannot be put away (SE-2). Its row of buttons is drawn by bb, outside
-// this plugin's part of the page, so the row brings the plugin's scope for its styles, and it reads the holder
-// itself: bb keeps what a toast showed in its notification list, and a row left there must not act on a state
-// that is gone.
+// bb mounts the overlay once in every window; the Controller is made with it and released when it goes, which is
+// no End of the user's. Only what the server says of this window's own session is kept, and the card is never put
+// away between two things it says: bb's stack drops a card shown again while it is being dismissed.
+// AGENTS.md's Orientation table says the rest.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
@@ -29,12 +14,12 @@ import { type EndReason, EndReasonSchema, SESSION_CHANNEL, type SessionView, Ses
 import { type Card, type CardControls, CardRow, type VoiceState, cardOf } from "./card";
 import { Controller, type ControllerDeps, type DeviceState } from "./controller";
 import { windowClient } from "./platform";
-import { makeLeg } from "./webrtc";
+import { makeSound } from "./sound";
 
 type RpcContract = typeof rpcContract;
 
 /** What a Controller reaches the device through. */
-export type Device = Pick<ControllerDeps, "makeLeg" | "media" | "makeAudio">;
+export type Device = Pick<ControllerDeps, "makeSound" | "media">;
 
 /** This load's own id. A reload mounts the new copy before the old one unmounts, and neither may pass for the other. */
 const LOAD_ID = `${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 10)}`;
@@ -155,10 +140,9 @@ export function talkOrEnd(): void {
 export const controls: CardControls = { talk, end, setMuted };
 
 const BROWSER: Device = {
-  makeLeg,
+  makeSound,
   // Read at each Talk: a page that is not served securely has no `mediaDevices`, and that is a Talk's failure.
   media: { getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints) },
-  makeAudio: () => new Audio(),
 };
 
 /** Counts the times the realtime connection has come back. */
@@ -210,8 +194,8 @@ export function VoiceOverlay({ device = BROWSER }: { device?: Device }) {
     controller = made;
     sync();
     return () => {
-      // The microphone and the sound are this copy's, so its session goes with it: as a call that was lost, since
-      // the user tapped no End.
+      // The microphone and the sound are this copy's, so its session goes with it: as a connection that was lost,
+      // since the user tapped no End.
       made.release();
       if (controller !== made) return;
       controller = null;
