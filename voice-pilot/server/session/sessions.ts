@@ -56,6 +56,8 @@ const NOT_THE_SESSIONS = 1008;
 
 const SIGN_IN_SILENT = "The sign-in did not answer. Try again.";
 const SERVICE_SILENT = "The voice service did not answer. Try again.";
+/** A connection closed before it opened is how a key or a sign-in the service does not take shows here: this runtime gives no status. */
+const SERVICE_REFUSED = "The voice service did not take the connection. Check the key or the sign-in in Voice Pilot's settings, then try again.";
 
 /** What a Talk is told when it failed for a reason that is not the connection's own, and so has no sentence. */
 const START_FAILED = "Voice Pilot could not start the voice session. bb's log of the plugin says why.";
@@ -113,8 +115,8 @@ function deferred(): { promise: Promise<void>; resolve(): void; reject(error: un
 }
 
 /** The voice service did not get as far as a session. `how` is for bb's own log of the plugin. */
-function silent(how: string): ConnectionError {
-  return new ConnectionError(SERVICE_SILENT, { cause: new Error(how) });
+function silent(how: string, sentence = SERVICE_SILENT): ConnectionError {
+  return new ConnectionError(sentence, { cause: new Error(how) });
 }
 
 /** One session: its core in a runner, its connection to the voice service, its sound, and everything the core asks to be done about them. */
@@ -276,9 +278,10 @@ class Session implements Shell {
       },
       onClose: (code) => {
         if (this.accepted) return this.lost("The voice service closed the session's connection", `Code ${code}.`);
-        const closed = silent(`Its connection closed with code ${code} before the session had begun.`);
-        opened.reject(closed);
-        settled.reject(closed);
+        const how = `Its connection closed with code ${code} before the session had begun.`;
+        // Only one of the two is still waited for: the first when the connection never opened.
+        opened.reject(silent(how, SERVICE_REFUSED));
+        settled.reject(silent(how));
       },
     });
     this.service = service;

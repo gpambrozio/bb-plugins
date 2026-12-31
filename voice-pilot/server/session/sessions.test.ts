@@ -199,6 +199,7 @@ function talk(holderId = "w1", intent = 1) {
 }
 
 const SERVICE_SILENT = "The voice service did not answer. Try again.";
+const SERVICE_REFUSED = "The voice service did not take the connection. Check the key or the sign-in in Voice Pilot's settings, then try again.";
 /** The first entry of a session's log, when the service answered the settings as they were asked for. */
 const TOOK = "session: The voice service took the session: Model gpt-realtime-2.1. Words are written down in en.";
 const NO_KEY = "Voice Pilot's connection is set to the OpenAI API key, and no key is set. Add one in Voice Pilot's settings.";
@@ -338,7 +339,7 @@ describe("a session, from Talk to its end", () => {
     const closedUnopened = talk("w1", 6);
     await settle();
     realtime.last.drop(1006);
-    await expect(closedUnopened.outcome).rejects.toThrow(SERVICE_SILENT);
+    await expect(closedUnopened.outcome).rejects.toThrow(SERVICE_REFUSED);
     realtime.takes = "open";
     const refused = talk("w1", 7);
     await settle();
@@ -750,18 +751,19 @@ describe("a Talk waits for the voice service, and not for ever", () => {
     await expect(sessions.start(input("w1", 2))).resolves.toMatchObject({ sessionId: "s2" });
   });
 
-  it("a connection that closes before it opened fails the Talk at once, with the same sentence", async () => {
+  it("a connection that closes before it opened fails the Talk at once, with a sentence of its own: that is how the service refuses a key or a sign-in", async () => {
     realtime.takes = "nothing";
     const { outcome, state } = talk();
     await settle();
     expect(state.settled).toBe(false);
+    // A refused handshake reaches this runtime as a close with no status, so nothing says more than this.
     realtime.last.drop(1006);
     const failed = await failure(outcome);
     expect(failed).toBeInstanceOf(ConnectionError);
-    expect(failed.message).toBe(SERVICE_SILENT);
+    expect(failed.message).toBe(SERVICE_REFUSED);
     nothingLeft();
     // What lay behind it is said in bb's own log of the plugin, and only there.
-    expect(warnings).toEqual([`Voice could not start: ${SERVICE_SILENT} Behind it: Its connection closed with code 1006 before the session had begun.`]);
+    expect(warnings).toEqual([`Voice could not start: ${SERVICE_REFUSED} Behind it: Its connection closed with code 1006 before the session had begun.`]);
   });
 
   it("settings the service refuses fail the Talk with its own reason, without the bearer, and the connection is closed", async () => {
@@ -799,7 +801,7 @@ describe("a Talk waits for the voice service, and not for ever", () => {
     nothingLeft();
   });
 
-  it("a connection that closes while the settings are waited for fails the Talk the same way", async () => {
+  it("a connection that closes once it was open, while the settings are waited for, fails the Talk as a service that did not answer", async () => {
     realtime.takes = "open";
     const { outcome } = talk();
     await settle();
