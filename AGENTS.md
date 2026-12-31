@@ -236,7 +236,11 @@ What a port only learns by running it:
   into a checked-in `.ts` file, a test fails when the two differ), as `firstmate-crew` does.
 - **A plugin WebSocket has no `bufferedAmount`.** `bb.http.experimental_websocket`'s socket offers
   `send`, `close` and `readyState` only, so the server cannot tell that a client is falling behind; a
-  route that streams needs the client to acknowledge what it received (`screen-sharing/app/flow.ts`).
+  route that streams needs the client to acknowledge what it received (`screen-sharing/app/flow.ts`). A route
+  carries sound well enough for a conversation (binary frames both ways; a message and back took 111 to 150 ms
+  through bb Connect, 250 ms at times), but a lead counted against the client's reports is short by a whole
+  round trip: the report is one way old and the data takes one way back (`voice-pilot/server/session/relay.ts`).
+  With `auth: "local"` a page of another origin is refused for its Origin, a bb Connect port share included.
   The fake host closes route sockets with 1012 before running dispose hooks, as bb does.
 - **`bb.storage.kv` is 256 KB per value.** A queue or a log that can outgrow that belongs in a file
   beside the data it describes, or in `bb.storage.database()`.
@@ -427,6 +431,18 @@ What a port only learns by running it:
   handler cannot tell it from the page (bb 0.52). For Claude Code, a PreToolUse hook in the thread's folder that
   answers `ask` puts such a call to the user, over their own allow rules, in `accept-edits`; in `full` the
   `ask` is ignored. Codex in `accept-edits` runs it without asking (`dream/AGENTS.md`).
+- **Any caller can resolve another thread's pending interaction, and bb records no resolver** (bb 0.52.1). The
+  route that resolves an interaction checks that the thread exists and nothing about the caller: a caller
+  known to bb as one thread approved a command another thread was waiting on (`bb thread interactions approve
+  <interaction> <thread>`), and a thread can approve its own request, so a plugin that has an agent resolve
+  one must do any refusing itself. The resolved interaction keeps its status, decision and time, and nothing
+  about who decided. A request that changes is a new interaction with a new id: when the asking turn is
+  stopped and asks for something else, the old one becomes `interrupted` and resolving it answers "HTTP 409:
+  … is already interrupted" while the new one stays pending, so an approval that names an interaction id
+  cannot land on a different request. Another decision for a resolved one answers 409 "is already resolved"
+  (the same decision again answers the resolved row, with no error), and the right id with another thread's
+  answers 404. `interactions list` shows pending ones only: read what became of one by its id
+  (`interactions show`). Tried in a throwaway bb with scripted agents, and read in bb's source.
 - **`useComposer().setInputLock(true)` does not stop a send.** It makes the editor read-only, which stops
   typing and Enter, but bb's Send button and Send-options menu still submit (bb 0.50.1, checked live). To
   hold a send, also swallow the composer form's pointer, click, key and submit events in the capture phase
