@@ -151,13 +151,21 @@ reaches the voice service. It spends voice time on the ChatGPT sign-in of whoeve
 
 - **It runs in a throwaway bb**, started and removed by `tools/shots/lib/devbb.mjs`, and refuses to install
   anything unless that bb's `status` names its own data folder. Never point it at a bb somebody uses.
-- **The sign-in file is linked, never copied or read**, into the throwaway's home, and only once every agent
-  provider but the scripted one is off: an agent's own command line would find the same file, and one that
-  refreshed the sign-in would write through the link. The run ends by saying whether the file is as it was.
-- **What costs nothing comes first**: Talk from its three places while the sign-in is refused, and a rehearsal
-  of the recording with clips and no call (`--no-call` stops there). Then a short call for the card's buttons,
-  which must work before the long, recorded one is placed. A call that ends by itself is not waited on, every
-  call is ended in a `finally`, and the calls' times are added to `voice-time.json`.
+- **The sign-in file is linked, never copied or read**, into the throwaway's home, right before the first call
+  and not earlier, and only once every agent provider but the scripted one is off: an agent's own command line
+  would find the same file, and one that refreshed the sign-in would write through the link. The run ends by
+  saying whether it linked the file and whether the file is as it was.
+- **What costs nothing comes first, and cannot cost anything**: Talk from its three places while the sign-in is
+  refused, and a rehearsal of the recording with clips and no call (`--no-call` stops there). The run sets
+  codex-realtime's list itself, without voice-pilot, and reads it back before the first tap: it must not lean on
+  that plugin's default, and with no sign-in linked yet a tap could not become a call anyway. Then a short call
+  for the card's buttons, which must work before the long, recorded one is placed. A call that ends by itself is
+  not waited on, every call is ended in a `finally`, and the calls' times are added to `voice-time.json`, a call
+  the run was stopped in included.
+- **The page's video does not say when it began**, and it begins some tenths of a second after the page was asked
+  for. Every take opens with a clap without sound (the page goes black for half a second), and where the black
+  shows in the video is what places the video against the tape; the file begins after it. The rehearsal claps
+  once more with a cough and fails unless the sound begins within 150 ms of where the picture puts it.
 - **The microphone needs a hiss between clips, and the tape needs silence fed to it.** With digital silence the
   service's turn detection held back or joined short words; and a `MediaRecorder` on a Web Audio stream does
   not start until the stream carries sound frames.

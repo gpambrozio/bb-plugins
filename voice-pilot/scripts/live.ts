@@ -13,9 +13,10 @@
 // (fake-microphone.ts). Clips come from macOS `say`.
 //
 // In order:
-// 1. With voice-pilot not yet on codex-realtime's list, Talk on the Voice page, in a thread's header and from the
-//    command palette: each must reach the server, be refused, and show the server's sentence on the card. Then the
-//    recording is rehearsed, with clips and no call. None of this costs anything.
+// 1. With codex-realtime's list set by the run itself to one without voice-pilot (whatever its default is), and
+//    the sign-in not linked yet: Talk on the Voice page, in a thread's header and from the command palette. Each
+//    must reach the server, be refused, and show the server's sentence on the card. Then the recording is
+//    rehearsed, with clips and no call: its sound must be in step with its picture. None of this can cost anything.
 // 2. A short call for the card's own buttons: Mute, Unmute, End. When it fails, the long call is not placed.
 // 3. The call that is recorded: Talk, the greeting, "What's going on?", a cough, "What did the first one say?",
 //    "Goodbye.". The page's video has no sound, so both sides are taped in the page and joined to it with ffmpeg.
@@ -23,9 +24,10 @@
 //
 // **It spends voice time on the ChatGPT sign-in of whoever runs it.** codex-realtime reads the Codex sign-in
 // file. The throwaway bb has a home of its own, so that file is linked into it (never copied, never read here,
-// never printed) once every agent provider but the scripted one is off, and the link is removed when the run
-// ends. Every call is ended in a `finally`, a call is ended by the script when it lasts longer than
-// --max-call-seconds, and the calls' times are added to voice-time.json in --out.
+// never printed) right before the first call and not earlier, once every agent provider but the scripted one is
+// off, and the link is removed when the run ends. Every call is ended in a `finally`, a call is ended by the
+// script when it lasts longer than --max-call-seconds, and the calls' times are added to voice-time.json in
+// --out, a call the run was stopped in included.
 //
 // Whatever happens, the throwaway bb is stopped and its folder removed, and the run says whether the sign-in
 // file is as it was (its size and the time it was last written; never what is in it).
@@ -170,13 +172,16 @@ function spoken(text: string, dir: string): string {
   return readFileSync(path).toString("base64");
 }
 
+/** How far into the cough its first burst begins. */
+const COUGH_ONSET_MS = 20;
+
 /**
  * A cough: two short bursts of dull noise, each loud at once and gone in a tenth of a second. It is no word, and
  * what the voice service makes of it is what the run is there to see. The same samples every time.
  */
 function cough(): string {
   const bursts = [
-    { at: 0.02, level: 0.7, decay: 0.045 },
+    { at: COUGH_ONSET_MS / 1000, level: 0.7, decay: 0.045 },
     { at: 0.27, level: 0.5, decay: 0.035 },
   ];
   const length = Math.round(CLIP_RATE * 0.5);
@@ -282,6 +287,21 @@ interface CallTime {
   seconds: number;
 }
 
+/** The call under way, from the tap on Talk until it has been counted. */
+let underWay: { what: string; startedAt: number } | null = null;
+
+/**
+ * Adds the call under way, if there is one, to `times` as over now. A call is counted once, by whichever comes
+ * first: its own end, or the end of a run that was stopped while it lasted.
+ */
+function countCall(times: CallTime[]): void {
+  if (underWay === null) return;
+  const { what, startedAt } = underWay;
+  underWay = null;
+  const endedAt = Date.now();
+  times.push({ what, startedAt: new Date(startedAt).toISOString(), endedAt: new Date(endedAt).toISOString(), seconds: Math.round((endedAt - startedAt) / 100) / 10 });
+}
+
 /**
  * One call, from the tap on Talk until the page no longer holds it. `conversation` is given up when the call
  * lasts too long, and at once when the page shows an ending other than `ending`, or a Talk that failed: a
@@ -300,6 +320,7 @@ async function call(page: Page, what: string, ending: string, times: CallTime[],
     }
   };
   try {
+    underWay = { what, startedAt };
     await sessionPart(page).getByRole("button", { name: "Talk", exact: true }).click();
     const talked = conversation(startedAt);
     // Given up below when something else ends the wait: what it throws afterwards is nobody's to catch.
@@ -318,8 +339,7 @@ async function call(page: Page, what: string, ending: string, times: CallTime[],
     const end = sessionPart(page).getByRole("button", { name: "End", exact: true });
     if (await end.isVisible().catch(() => false)) await end.click({ timeout: 3_000 }).catch(() => undefined);
     await until("the page to hold no session", 15_000, async () => !(await end.isVisible().catch(() => false))).catch((error: unknown) => say(`  ${String(error)}`));
-    const endedAt = Date.now();
-    times.push({ what, startedAt: new Date(startedAt).toISOString(), endedAt: new Date(endedAt).toISOString(), seconds: Math.round((endedAt - startedAt) / 100) / 10 });
+    countCall(times);
   }
 }
 
@@ -341,15 +361,17 @@ function ffmpeg(args: string[]): string {
 
 /**
  * Joins the page's video and the tape of the call's sound into one MP4 (H.264, AAC), from `from` to `to`
- * (epoch milliseconds). Throws unless the file has both and its sound is not silence.
+ * (epoch milliseconds). Both begin at the same moment: `from`, or when the later of the two began, since
+ * neither has anything from before its own start. Throws unless the file has both and its sound is not silence.
  */
 function mux(a: { video: string; videoStartedAt: number; audio: string; audioStartedAt: number; from: number; to: number; into: string }): string {
-  const seconds = (ms: number): string => (Math.max(0, ms) / 1000).toFixed(3);
+  const start = Math.max(a.from, a.videoStartedAt, a.audioStartedAt);
+  const seconds = (ms: number): string => (ms / 1000).toFixed(3);
   ffmpeg([
     "-loglevel", "error",
-    "-ss", seconds(a.from - a.videoStartedAt), "-i", a.video,
-    "-ss", seconds(a.from - a.audioStartedAt), "-i", a.audio,
-    "-t", seconds(a.to - a.from),
+    "-ss", seconds(start - a.videoStartedAt), "-i", a.video,
+    "-ss", seconds(start - a.audioStartedAt), "-i", a.audio,
+    "-t", seconds(a.to - start),
     "-map", "0:v:0", "-map", "1:a:0",
     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
     "-c:a", "aac", "-b:a", "128k",
@@ -365,6 +387,64 @@ function mux(a: { video: string; videoStartedAt: number; audio: string; audioSta
   if (!hasVideo || !hasAudio) throw new Error(`The recording lacks a stream: video ${hasVideo}, sound ${hasAudio}.`);
   if (!(loudest > -30)) throw new Error(`The recording's sound is silent: its loudest moment is ${loudest} dB.`);
   return `H.264 video and AAC sound; loudest ${loudest} dB, mean ${mean} dB`;
+}
+
+/** What ffmpeg decodes a file to, as bytes. */
+function decoded(file: string, args: string[]): Buffer {
+  return execFileSync(FFMPEG, ["-hide_banner", "-loglevel", "error", "-i", file, ...args, "-"], { stdio: ["ignore", "pipe", "pipe"], maxBuffer: 512 * 1024 * 1024 });
+}
+
+/**
+ * When a video's picture first goes black, in seconds from its start; null when it never does, or begins black
+ * (then nothing can be told from it).
+ */
+function pictureGoesBlackAt(file: string): number | null {
+  const size = { width: 16, height: 10, perSecond: 25 };
+  const gray = decoded(file, ["-map", "0:v:0", "-vf", `fps=${size.perSecond},scale=${size.width}:${size.height},format=gray`, "-f", "rawvideo"]);
+  const pixels = size.width * size.height;
+  // Of 255, over the whole picture: bb's pages are light, and a clap covers all of one.
+  const black = (frame: number): boolean => gray.subarray(frame * pixels, (frame + 1) * pixels).reduce((sum, pixel) => sum + pixel, 0) / pixels < 40;
+  if (gray.length < pixels || black(0)) return null;
+  for (let frame = 1; (frame + 1) * pixels <= gray.length; frame += 1) if (black(frame)) return frame / size.perSecond;
+  return null;
+}
+
+/** When a recording's sound first rises above a tenth of full scale, in seconds from its start; null when it never does. */
+function soundBeginsAt(file: string): number | null {
+  const rate = 8_000;
+  const pcm = decoded(file, ["-map", "0:a:0", "-ac", "1", "-ar", String(rate), "-f", "s16le"]);
+  for (let sample = 0; (sample + 1) * 2 <= pcm.length; sample += 1) {
+    if (Math.abs(pcm.readInt16LE(sample * 2)) > 3_277) return sample / rate;
+  }
+  return null;
+}
+
+/** How far a recording's sound may be from its picture. */
+const IN_STEP_MS = 150;
+
+/** A clap: when the page went black, when a clip was started just after (if one was), and when the black was gone. Epoch milliseconds, by the page's clock. */
+interface Clap {
+  shownAt: number;
+  soundAt: number | null;
+  goneAt: number;
+}
+
+/**
+ * Whether a recording's sound is in step with its picture, told from a clap in it: the sound must begin as long
+ * after the picture goes black as the clip was started after the page went black.
+ */
+function inStep(file: string, name: string, clap: { shownAt: number; soundAt: number; clipOnsetMs: number }): Check {
+  const what = `${name}: the sound is in step with the picture, within ${IN_STEP_MS} ms`;
+  const black = pictureGoesBlackAt(file);
+  const sound = soundBeginsAt(file);
+  if (black === null || sound === null) return { what, ok: false, seen: `the picture ${black === null ? "does not go black after its start" : `goes black at ${black.toFixed(2)} s`}, the sound ${sound === null ? "never begins" : `begins at ${sound.toFixed(2)} s`}` };
+  const between = clap.soundAt - clap.shownAt + clap.clipOnsetMs;
+  const off = Math.round((sound - black) * 1000 - between);
+  return {
+    what,
+    ok: Math.abs(off) <= IN_STEP_MS,
+    seen: `the picture goes black at ${black.toFixed(2)} s and the sound begins at ${sound.toFixed(2)} s; the page had ${between} ms between them, so the sound is ${Math.abs(off)} ms ${off < 0 ? "early" : "late"}`,
+  };
 }
 
 /** A command's stdout and stderr together. */
@@ -449,8 +529,12 @@ async function refusedTalk(page: Page, where: string, tap: () => Promise<void>):
   check({ what: `${where}: the card shows the server's sentence, with Talk`, ok: shown && (await refused.getByRole("button", { name: "Talk", exact: true }).isVisible()), seen: text });
 }
 
-/** 1. voice-pilot is not on codex-realtime's list yet, so no Talk becomes a call. */
+/**
+ * 1. This run has set codex-realtime's list without voice-pilot, and has not linked the sign-in yet, so no Talk
+ * becomes a call.
+ */
 async function refusedTalks(stage: Stage, threadId: string): Promise<void> {
+  if (signInLinked) throw new Error("The sign-in is linked already: Talk is tapped to be refused only before that, when nothing could make it a call.");
   say("Talk while the sign-in is refused (no call is placed):");
   const page = await openPage(stage);
   try {
@@ -539,17 +623,26 @@ async function shortCall(stage: Stage): Promise<void> {
 
 /**
  * A take: a page whose video is recorded while both sides of its sound are taped. When `act` is through, the
- * two are joined into `name` in --out, unless the page showed something private while it was recorded.
+ * two are joined into `name` in --out, unless the page showed something private while it was recorded. Resolves
+ * with the file, or with null when none was kept.
+ *
+ * The tape says when it began; the page's video does not, and it begins some tenths of a second after the page
+ * was asked for. So every take opens with a clap without sound, and where that black shows in the video tells
+ * when the video began. The file begins once the black is gone.
  */
-async function take(stage: Stage, name: string, act: (page: Page) => Promise<void>): Promise<void> {
+async function take(stage: Stage, name: string, act: (page: Page) => Promise<void>): Promise<string | null> {
   const deny = stage.lib.privacy.denyList();
-  const videoStartedAt = Date.now();
   const page = await openPage(stage, { deviceScaleFactor: 1, recordVideo: { dir: join(stage.root, "video"), size: VIEWPORT } });
   const audioStartedAt = await page.evaluate(() => (window as unknown as { __live: LivePage }).__live.tape.start());
+  const opening = await clap(page, null);
+  // A few frames after the black was taken away: the file does not open on it.
+  const from = opening.goneAt + 300;
   const leaks: unknown[] = [];
   const gate = setInterval(() => void stage.lib.privacy.assertPagePrivate(page, deny, name).catch((error: unknown) => leaks.push(error)), 1_000);
-  const from = Date.now() - 1_500;
+  let kept: string | null = null;
   try {
+    // The file opens on the page at rest, a second and a half before anything is done to it.
+    await sleep(from + 1_500 - Date.now());
     await act(page);
   } finally {
     const to = Date.now();
@@ -567,14 +660,20 @@ async function take(stage: Stage, name: string, act: (page: Page) => Promise<voi
       await video.saveAs(webm);
       writeFileSync(sound, Buffer.from(tape.base64, "base64"));
       const joined = await Promise.resolve()
-        .then(() => mux({ video: webm, videoStartedAt, audio: sound, audioStartedAt, from, to, into: join(OUT, name) }))
+        .then(() => {
+          const blackAt = pictureGoesBlackAt(webm);
+          if (blackAt === null) throw new Error("The page's video does not show the clap it opens with, so nothing says when the video began.");
+          return mux({ video: webm, videoStartedAt: opening.shownAt - blackAt * 1000, audio: sound, audioStartedAt, from, to, into: join(OUT, name) });
+        })
         .then(
           (told) => ({ ok: true, seen: told }),
           (error: unknown) => ({ ok: false, seen: String(error) }),
         );
       check({ what: `${name}: picture and sound in one file`, ...joined });
+      if (joined.ok) kept = join(OUT, name);
     }
   }
+  return kept;
 }
 
 /** A screenshot into --out, of the page or of one part of it, unless it would show something private. */
@@ -584,16 +683,49 @@ async function shoot(stage: Stage, page: Page, name: string, part?: Locator): Pr
 }
 
 /**
- * The recording itself, rehearsed where it costs nothing: a take of the Voice page with two clips played into
- * the microphone and no call. A run that cannot record is found out here, before any voice time is spent.
+ * A clap, as on a film set: the page goes black for half a second, and `clip`, when there is one, is played into
+ * the microphone as soon as the black has been drawn. Resolves once the black is gone.
+ */
+function clap(page: Page, clip: string | null): Promise<Clap> {
+  return page.evaluate(async (base64Wav) => {
+    const black = document.createElement("div");
+    black.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:#000";
+    document.body.append(black);
+    // Two frames on, the black one has been drawn.
+    await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+    const shownAt = Date.now();
+    let soundAt: number | null = null;
+    if (base64Wav !== null) {
+      await (window as unknown as { __live: LivePage }).__live.speak(base64Wav);
+      soundAt = Date.now();
+    }
+    await new Promise((over) => setTimeout(over, 500));
+    black.remove();
+    await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+    return { shownAt, soundAt, goneAt: Date.now() };
+  }, clip);
+}
+
+/**
+ * The recording itself, rehearsed where it costs nothing: a take of the Voice page with a clap and a clip played
+ * into the microphone, and no call. A run that cannot record, or whose sound is out of step with its picture, is
+ * found out here, before any voice time is spent.
  */
 async function rehearsal(stage: Stage, clips: Clips): Promise<void> {
   say("The recording, rehearsed without a call:");
-  await take(stage, "rehearsal.mp4", async (page) => {
+  const seen: { clap?: Clap } = {};
+  const file = await take(stage, "rehearsal.mp4", async (page) => {
+    // With the take's own second and a half, the clap comes late enough for a sound that runs ahead of its
+    // picture to be heard as such, not cut off.
+    await sleep(1_000);
+    seen.clap = await clap(page, clips.cough);
+    say("  a clap: the page goes black, and a cough into the microphone");
+    await sleep(1_000);
     await play(page, clips.first, SAID.first);
-    await play(page, clips.cough, "a cough");
     await sleep(1_000);
   });
+  const { shownAt, soundAt } = seen.clap ?? { shownAt: null, soundAt: null };
+  if (file !== null && shownAt !== null && soundAt !== null) check(inStep(file, "rehearsal.mp4", { shownAt, soundAt, clipOnsetMs: COUGH_ONSET_MS }));
 }
 
 /**
@@ -657,23 +789,79 @@ const lib = await shotsLib();
 const cfg = lib.devbb.devBbConfig({ ...process.env, SHOTS_ROOT: values.root, SHOTS_SERVER_PORT: values["server-port"], SHOTS_DAEMON_PORT: values["daemon-port"] });
 const bb = new lib.devbb.DevBb(cfg);
 const signInLink = join(cfg.home, ".codex", "auth.json");
+/** Whether this run linked the sign-in into the throwaway bb's home. */
+let signInLinked = false;
+/** Whether the command line this script uses was seen to talk to the bb this run started. */
+let ours = false;
 let browser: Browser | null = null;
 let failed: unknown = null;
 let stopping: Promise<void> | null = null;
 
+/** codex-realtime's list as this run sets it before any Talk is tapped: without voice-pilot, whatever its default is. */
+const REFUSING = ["voice-mode"];
+
+/**
+ * Sets codex-realtime's list of the plugins that may use the sign-in, and reads back what the throwaway bb then
+ * holds. Throws unless that is the list asked for and nothing else: a tap on Talk is only as safe as this setting.
+ */
+function allowOnly(ids: string[]): void {
+  bb.cli(["plugin", "config", "codex-realtime", "set", "allowedPlugins", ids.join(", ")]);
+  const held = (bb.cliJson(["plugin", "config", "codex-realtime", "--json"]) as { values?: { allowedPlugins?: unknown } }).values?.allowedPlugins;
+  // Read as codex-realtime reads it: ids separated by commas or white space.
+  const listed = typeof held === "string" ? held.split(/[\s,]+/u).filter((id) => id !== "") : null;
+  const took = listed !== null && listed.length === ids.length && ids.every((id) => listed.includes(id));
+  if (!took) throw new Error(`codex-realtime's list of plugins that may use the sign-in was set to "${ids.join(", ")}" and reads ${JSON.stringify(held)}. No Talk was tapped after that.`);
+  check({ what: `codex-realtime's list is set by this run and read back: ${ids.includes("voice-pilot") ? "with" : "without"} voice-pilot`, ok: true, seen: String(held) });
+}
+
+/** The agent providers the throwaway bb has on beside the scripted ones. */
+function looseProviders(): string[] {
+  const providers = (bb.cliJson(["provider", "list", "--json"]) as { id: string }[]).map((provider) => provider.id);
+  return providers.filter((id) => !lib.seed.KEPT_PROVIDERS.includes(id));
+}
+
+/**
+ * Links (never copies) the sign-in into the throwaway bb's home, right before the first call. Only into a bb
+ * where no agent provider could use it: an agent's own command line would find the same file, and one that
+ * refreshed the sign-in would write through the link.
+ */
+function linkSignIn(): void {
+  const loose = looseProviders();
+  if (loose.length > 0) throw new Error(`The throwaway bb has agent providers on: ${loose.join(", ")}. The sign-in was not linked.`);
+  mkdirSync(dirname(signInLink), { recursive: true });
+  symlinkSync(signIn, signInLink);
+  signInLinked = true;
+  if (!lstatSync(signInLink).isSymbolicLink()) throw new Error("The sign-in was not linked as a link.");
+}
+
 /**
  * The end of every run, however it ends: the browser, the tally, the plugins' log, the link to the sign-in, the
- * throwaway bb and its folder, and whether the sign-in file is as it was. Done once.
+ * throwaway bb and its folder, and whether the sign-in file is as it was. Done once, and each step whatever
+ * became of the one before it.
  */
 function teardown(): Promise<void> {
   stopping ??= (async () => {
-    await browser?.close().catch(() => undefined);
-    try {
-      if (times.length > 0) {
-        const all = tally(times);
-        const each = times.map((time) => time.what + " " + time.seconds + " s").join(", ");
-        say(`voice time: ${each}; ${all.totalSeconds} s over every run counted in ${join(OUT, "voice-time.json")}`);
+    /** One step of the end. When it fails, that is said and kept as the run's failure, and the next step runs. */
+    const step = async (what: string, run: () => unknown): Promise<void> => {
+      try {
+        await run();
+      } catch (error) {
+        failed ??= error;
+        say(`At the end of the run, ${what} failed: ${String(error)}`);
       }
+    };
+    await browser?.close().catch(() => undefined);
+    await step("counting the voice time", () => {
+      // A run stopped in the middle of a call: the call ended with the browser, and its own end has not counted it.
+      countCall(times);
+      if (times.length === 0) return;
+      const all = tally(times);
+      const each = times.map((time) => time.what + " " + time.seconds + " s").join(", ");
+      say(`voice time: ${each}; ${all.totalSeconds} s over every run counted in ${join(OUT, "voice-time.json")}`);
+    });
+    await step("keeping the plugins' logs", () => {
+      // Only from the bb this run started: the command line asks whichever bb holds the port.
+      if (!ours) return say("the plugins' logs: not read, since this run has no throwaway bb of its own to ask");
       // What the plugins said in the throwaway bb's own log, which goes with its folder.
       const said = ["voice-pilot", "codex-realtime"].map((id) => {
         try {
@@ -683,24 +871,21 @@ function teardown(): Promise<void> {
         }
       });
       writeFileSync(join(OUT, "plugin-logs.txt"), `${withoutCredentials(said.join("\n"))}\n`);
-    } catch (error) {
-      // Nothing here may keep the bb from being stopped.
-      failed ??= error;
-      say(`What the run leaves could not all be written: ${String(error)}`);
-    }
-    // The link first, by itself: then nothing of the sign-in is in the folder that is removed.
-    rmSync(signInLink, { force: true });
-    await bb.stop({ log: say }).catch((error: unknown) => {
-      failed ??= error;
-      say(`The throwaway bb could not be stopped: ${String(error)}`);
     });
-    const untouched = JSON.stringify(stampOf(signIn)) === JSON.stringify(signInBefore);
-    report.signIn = { linked: !values["no-call"], untouched };
-    say(`the sign-in file: ${signInBefore === null ? "there was none" : untouched ? "as it was (same size, same time of last writing)" : "CHANGED during the run"}`);
-    if (!untouched) failed ??= new Error("The sign-in file changed during the run.");
-    report.failed = failed === null ? null : failed instanceof Error ? failed.message : String(failed);
-    report.endedAt = new Date().toISOString();
-    writeFileSync(join(OUT, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
+    // The link first, by itself: then nothing of the sign-in is in the folder that is removed.
+    await step("removing the link to the sign-in", () => rmSync(signInLink, { force: true }));
+    await step("stopping the throwaway bb", () => bb.stop({ log: say }));
+    await step("looking at the sign-in file", () => {
+      const untouched = JSON.stringify(stampOf(signIn)) === JSON.stringify(signInBefore);
+      report.signIn = { linked: signInLinked, untouched };
+      say(`the sign-in file: ${signInLinked ? "linked for this run" : "never linked"}; ${signInBefore === null ? "there was none" : untouched ? "as it was (same size, same time of last writing)" : "CHANGED during the run"}`);
+      if (!untouched) failed ??= new Error("The sign-in file changed during the run.");
+    });
+    await step("writing the report", () => {
+      report.failed = failed === null ? null : failed instanceof Error ? failed.message : String(failed);
+      report.endedAt = new Date().toISOString();
+      writeFileSync(join(OUT, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
+    });
   })();
   return stopping;
 }
@@ -716,6 +901,7 @@ try {
   // Before anything is installed: the command line this script uses must be talking to the bb it started.
   const status = bb.cli(["status"]);
   if (!status.includes(cfg.data)) throw new Error(`The throwaway bb's command line does not name its data folder ${cfg.data}; nothing was installed. It said:\n${status}`);
+  ours = true;
 
   const seed = new lib.seed.Seeder(bb, { log: say });
   seed.renameMachine();
@@ -724,17 +910,11 @@ try {
   const finished = await seed.thread({ projectId: project.id, title: "Review the pull requests", prompt: "Review the open pull requests." });
   await seed.thread({ projectId: project.id, title: "Deploy the site", prompt: "Deploy the site.", until: lib.seed.THREAD_EVENTS.interaction, permissionMode: "accept-edits" });
 
-  // The sign-in is linked only into a bb where no agent provider could use it: an agent's own command line
-  // would find the same file, and one that refreshed the sign-in would write through the link.
-  const providers = (bb.cliJson(["provider", "list", "--json"]) as { id: string }[]).map((provider) => provider.id);
-  const loose = providers.filter((id) => !lib.seed.KEPT_PROVIDERS.includes(id));
-  if (loose.length > 0) throw new Error(`The throwaway bb still has agent providers on: ${loose.join(", ")}. The sign-in was not linked.`);
-  if (!values["no-call"]) {
-    if (signInBefore === null) throw new Error("There is no Codex sign-in to link, so no call can be placed. Run `codex login`, or pass --no-call.");
-    mkdirSync(dirname(signInLink), { recursive: true });
-    symlinkSync(signIn, signInLink);
-    if (!lstatSync(signInLink).isSymbolicLink()) throw new Error("The sign-in was not linked as a link.");
-  }
+  // What would stop the run at its first call is found out now, before the minutes that come first. The
+  // sign-in itself is linked only then (linkSignIn).
+  const loose = looseProviders();
+  if (loose.length > 0) throw new Error(`The throwaway bb still has agent providers on: ${loose.join(", ")}. The sign-in could not be linked.`);
+  if (!values["no-call"] && signInBefore === null) throw new Error("There is no Codex sign-in to link, so no call can be placed. Run `codex login`, or pass --no-call.");
 
   seed.installPlugin(join(REPO, "codex-realtime"));
   seed.installPlugin(PLUGIN);
@@ -753,12 +933,16 @@ try {
   mkdirSync(clipDir, { recursive: true });
   const clips: Clips = { first: spoken(SAID.first, clipDir), second: spoken(SAID.second, clipDir), bye: spoken(SAID.bye, clipDir), cough: cough() };
 
+  // Whatever codex-realtime's default list is, this run's is its own, and it is in place before the first tap.
+  allowOnly(REFUSING);
   await refusedTalks(stage, finished.id);
   await rehearsal(stage, clips);
   if (values["no-call"]) {
     say("--no-call: stopping before the first call.");
   } else {
-    bb.cli(["plugin", "config", "codex-realtime", "set", "allowedPlugins", "voice-mode, voice-pilot"]);
+    // From here on a Talk is a call: the sign-in and voice-pilot's place on the list come only now.
+    linkSignIn();
+    allowOnly([...REFUSING, "voice-pilot"]);
     try {
       await shortCall(stage);
       if (values["short-call-only"]) say("--short-call-only: stopping before the recorded call.");
