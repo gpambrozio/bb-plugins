@@ -1190,6 +1190,21 @@ describe("talking over the voice (N-2), from the service's word to the window an
     await clock.advance(20);
     expect(clock.waiting).toBe(1);
   });
+
+  it("a window that already said how far it got when it was held is not waited for: the reply is cut back at once", async () => {
+    const session = await answering(5_000);
+    const { voice, window } = session;
+    voice.emit({ type: "input_audio_buffer.speech_started", item_id: "item_2" });
+    reports(session, 2, 212.4, "held");
+    writtenDown(voice, "item_2", "Stop.");
+    // The window is still told to drop the rest; what the service is told does not wait for its answer.
+    expect(window.told().at(-1)).toEqual({ t: "cut", reply: 2 });
+    expect(sent(voice).slice(-2)).toEqual(["response.cancel", "conversation.item.truncate"]);
+    expect(voice.ofType("conversation.item.truncate")).toEqual([{ type: "conversation.item.truncate", item_id: "item_of_resp_2", content_index: 0, audio_end_ms: 212 }]);
+    // Its answer, when it comes, cuts nothing a second time.
+    reports(session, 2, 212.4, "cut");
+    expect(voice.ofType("conversation.item.truncate")).toHaveLength(1);
+  });
 });
 
 describe("what the holding window is answered when it shows it is there", () => {

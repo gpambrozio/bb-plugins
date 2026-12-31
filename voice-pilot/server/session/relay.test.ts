@@ -430,7 +430,7 @@ describe("a cut", () => {
     delta("resp_1", 5_000);
     expect(await plays(1, 1_000)).toBe(1_000);
     relay.hold("resp_1");
-    played(1, 1_000, "held");
+    // The window has said nothing of the hold yet.
     relay.cut("resp_1");
     expect(window.told().slice(-2)).toEqual([{ t: "hold", reply: 1 }, { t: "cut", reply: 1 }]);
     // Nothing is reported until the window says how far it got.
@@ -447,6 +447,54 @@ describe("a cut", () => {
     expect(window.soundMs(1)).toBe(sent);
     expect(window.told().filter((word) => word.t === "end")).toEqual([]);
     expect(clock.waiting).toBe(0);
+  });
+
+  it("is answered at once when the window already said it holds the reply, with what it said it had played, and the window is still told", async () => {
+    relay.attach(window);
+    delta("resp_1", 5_000);
+    expect(await plays(1, 1_000)).toBe(1_000);
+    relay.hold("resp_1");
+    // The window is silent, and says how far it got: nothing more of the reply is played from here.
+    played(1, 1_012.6, "held");
+    const sent = window.soundMs(1);
+    relay.cut("resp_1");
+    expect(told.at(-1)).toBe("cut resp_1 at 1012 ms, item item_of_resp_1");
+    expect(window.told().slice(-2)).toEqual([{ t: "hold", reply: 1 }, { t: "cut", reply: 1 }]);
+    // The window's own answer to the cut tells nothing new, and the rest of the reply is gone as after any cut.
+    played(1, 1_012.6, "cut");
+    delta("resp_1", 1_000);
+    done("resp_1");
+    await clock.advance(5_000);
+    expect(told.filter((line) => line.startsWith("cut"))).toHaveLength(1);
+    expect(window.soundMs(1)).toBe(sent);
+    expect(clock.waiting).toBe(0);
+  });
+
+  it("waits for the window's answer when its word of a hold is from before a resume", async () => {
+    relay.attach(window);
+    delta("resp_1", 5_000);
+    expect(await plays(1, 500)).toBe(500);
+    relay.hold("resp_1");
+    played(1, 500, "held");
+    relay.resume("resp_1");
+    // It played on, and is told to hold again: how far it got this time it has not said.
+    expect(await plays(1, 300)).toBe(800);
+    relay.hold("resp_1");
+    relay.cut("resp_1");
+    expect(told.filter((line) => line.startsWith("cut"))).toEqual([]);
+    played(1, 812, "cut");
+    expect(told.at(-1)).toBe("cut resp_1 at 812 ms, item item_of_resp_1");
+  });
+
+  it("does not take a window at its word that it holds a reply nobody told it to hold", () => {
+    relay.attach(window);
+    delta("resp_1", 1_000);
+    played(1, 100, "playing");
+    played(1, 120, "held");
+    relay.cut("resp_1");
+    expect(told.filter((line) => line.startsWith("cut"))).toEqual([]);
+    played(1, 160, "cut");
+    expect(told.at(-1)).toBe("cut resp_1 at 160 ms, item item_of_resp_1");
   });
 
   it("is answered at once, at 0 ms, for a reply the window never got any sound of", () => {

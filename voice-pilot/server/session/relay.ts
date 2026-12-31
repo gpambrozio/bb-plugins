@@ -59,6 +59,8 @@ interface Reply {
   /** The window was told that all of it was sent. */
   endTold: boolean;
   held: boolean;
+  /** The window answered the hold: it is silent, and what it said it had played stands until a resume. */
+  silent: boolean;
   /** "asked" once the window was told to drop it, "told" once the session knows how far it got. */
   cut: "no" | "asked" | "told";
   started: boolean;
@@ -134,6 +136,7 @@ export class Relay {
     const reply = this.reply(responseId);
     if (reply.held || reply.cut !== "no") return;
     reply.held = true;
+    reply.silent = false;
     this.tell({ t: "hold", reply: reply.no });
   }
 
@@ -141,6 +144,7 @@ export class Relay {
     const reply = this.replies.find((each) => each.responseId === responseId);
     if (this.closed || reply === undefined || !reply.held) return;
     reply.held = false;
+    reply.silent = false;
     // Nothing played while it was held, so what the window can have played is counted from here again.
     if (reply.played !== null) reply.played = { ms: reply.played.ms, at: this.ports.clock.now() };
     this.tell({ t: "resume", reply: reply.no });
@@ -148,8 +152,9 @@ export class Relay {
   }
 
   /**
-   * Drops what is left of the reply, here and in the window. The session is told how far it got: once the window
-   * answered, or at once when the window has nothing of it to drop.
+   * Drops what is left of the reply, here and in the window. The session is told how far it got: at once when
+   * that is known, which is when the window has nothing of it to drop, or holds it and has said how much it
+   * played; otherwise once the window answered.
    */
   cut(responseId: string): void {
     if (this.closed) return;
@@ -158,11 +163,10 @@ export class Relay {
     reply.kept = [];
     reply.keptBytes = 0;
     reply.held = false;
-    if (reply.sentBytes === 0 || reply.ended) this.say("cut", reply);
-    else {
-      reply.cut = "asked";
-      this.tell({ t: "cut", reply: reply.no });
-    }
+    const nothingToDrop = reply.sentBytes === 0 || reply.ended;
+    if (!nothingToDrop) this.tell({ t: "cut", reply: reply.no });
+    if (nothingToDrop || reply.silent) this.say("cut", reply);
+    else reply.cut = "asked";
     this.drain();
   }
 
@@ -191,7 +195,7 @@ export class Relay {
     const known = this.replies.find((each) => each.responseId === responseId);
     if (known !== undefined) return known;
     const no = this.replies.length + 1;
-    const reply: Reply = { no, responseId, itemId: null, kept: [], keptBytes: 0, sentBytes: 0, done: false, endTold: false, held: false, cut: "no", started: false, ended: false, played: null };
+    const reply: Reply = { no, responseId, itemId: null, kept: [], keptBytes: 0, sentBytes: 0, done: false, endTold: false, held: false, silent: false, cut: "no", started: false, ended: false, played: null };
     this.replies.push(reply);
     return reply;
   }
@@ -215,6 +219,9 @@ export class Relay {
     reply.played = { ms: Math.max(reply.played?.ms ?? 0, Math.min(said.ms, sentMs)), at: this.ports.clock.now() };
     if (said.state === "playing") {
       if (!reply.started) this.say("started", reply);
+    } else if (said.state === "held") {
+      // Only the answer to a hold that still stands: a window is not silent because it says so unasked.
+      reply.silent = reply.held;
     } else if (said.state === "cut") {
       if (reply.cut === "asked") this.say("cut", reply);
     } else if (said.state === "ended" && reply.cut === "no") {
