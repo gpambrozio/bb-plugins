@@ -521,9 +521,10 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
       const awaited = activeReply(state);
       const key = text(fields(response.metadata).vp) ?? (awaited !== null && awaited.responseId === null ? awaited.key : null);
       if (id === null) return unreadable(state, event, "response.id");
-      // A reply without a key of this session's is not one it asked for, and a key it no longer holds was refused.
+      // A reply without a key of this session's is not one it asked for, and a key it no longer holds was refused
+      // or let go. Its sound could be neither held nor cut here, so the service is told to stop it.
       const speech = key === null ? state.speech : created(state.speech, key, id);
-      if (key === null || speech === state.speech) return same(state);
+      if (key === null || speech === state.speech) return { state, effects: replyOf(state.speech, id) === null ? [send({ type: "response.cancel", response_id: id })] : [] };
       // Held before the service named it: the window can be told only now.
       const late = state.held?.key === key && state.speech.byKey[key].responseId === null;
       return { state: { ...state, speech, replyCreated: { key, at } }, effects: late ? [{ type: "sound.hold", responseId: id }] : [] };

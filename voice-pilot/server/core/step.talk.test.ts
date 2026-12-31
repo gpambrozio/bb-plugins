@@ -2062,9 +2062,21 @@ describe("what the service says of a reply it was asked for", () => {
     // It no longer has twenty seconds to start, and is released like any other.
     expect(play(made.state, [done("r1")]).state.speech.activeKey).toBeNull();
 
-    // Once the reply asked for was created, another one without a key is not this session's.
+    // Once the reply asked for was created, another one without a key is not this session's: it is stopped.
     const other = step(made.state, svc("response.created", { response: { id: "r9" } }));
     expect(other.state).toBe(made.state);
+    expect(other.effects).toEqual([{ type: "service.send", event: { type: "response.cancel", response_id: "r9" } }]);
+    // The same reply reported created a second time, without its key, is still this session's own.
+    expect(step(made.state, svc("response.created", { response: { id: "r1" } })).effects).toEqual([]);
+  });
+
+  it("a reply the service creates after all, for a key this session let go at its deadline, is stopped there", () => {
+    const gone = play(asked.state, [{ type: "tick", at: 10 + REPLY_START_TIMEOUT_MS }]);
+    expect(gone.state.speech.byKey).not.toHaveProperty(askedKey);
+    // Its sound would go to the window all the same, where nothing could hold it or cut it: the core does not know it.
+    const late = step(gone.state, created(askedKey, "r1", 25_000));
+    expect(late.state).toBe(gone.state);
+    expect(late.effects).toEqual([{ type: "service.send", event: { type: "response.cancel", response_id: "r1" } }]);
   });
 
   it("an error that names the reply awaiting its creation, with any code but the busy one, releases it at once, with one entry", () => {
@@ -2139,10 +2151,10 @@ describe("what the service sends that the core cannot use", () => {
     expect(out.effects).toEqual([{ type: "log", kind: "error", title: "The voice service sent an event that could not be read", text: `${type} without ${missing}` }]);
   });
 
-  it("a reply the service made that this session did not ask for joins nothing", () => {
+  it("a reply the service made that this session did not ask for joins nothing, and is stopped at the service", () => {
     const out = step(greeted, svc("response.created", { response: { id: "r9" } }));
     expect(out.state).toBe(greeted);
-    expect(out.effects).toEqual([]);
+    expect(out.effects).toEqual([{ type: "service.send", event: { type: "response.cancel", response_id: "r9" } }]);
   });
 });
 
