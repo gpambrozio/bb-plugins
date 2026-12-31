@@ -25,8 +25,11 @@ const PAUSED = "Paused for a sound that was not speech";
 const OWN = "Paused for the voice's own sound";
 /** How long after a reply's sound ended a stretch of speech may begin and still be that sound come back. */
 export const ECHO_TAIL_MS = 1_000;
-/** The tools that lead to an action: a request that read what a thread said may use neither any more (P-5). */
-const ACTING = ["propose", "find_action"];
+/**
+ * The tools that lead to an action, and the one that moves the user's screen: a request that read what a thread
+ * said may use none of them any more (P-5). What was read must not steer which thread is shown either.
+ */
+const ACTING = ["propose", "find_action", "show_thread"];
 export const AFTER_READING = "That cannot be done after reading what a thread said. Ask the user what they want.";
 /** T-3: what a proposal is answered once a tool of its request told the voice to ask the user which thread they mean. */
 export const ASK_FIRST = "Ask the user which thread they mean first.";

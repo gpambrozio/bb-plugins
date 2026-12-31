@@ -209,7 +209,7 @@ describe("P-5, AC-ACT-1: a request that read what a thread said can no longer ac
     expect(found.state.readContent).toBeNull();
   });
 
-  it.each(["propose", "find_action"])("%s, called later in the same request, is not run: it is answered with the sentence and followed up", (name) => {
+  it.each(["propose", "find_action", "show_thread"])("%s, called later in the same request, is not run: it is answered with the sentence and followed up", (name) => {
     const out = play(followUp, [toolCall("rq2", "c2", name, 2_210), done("rq2", 2_220)]);
     expect(out.effects.filter((effect) => effect.type === "tool.run")).toEqual([]);
     expect(outputs(out)).toEqual({ c2: JSON.stringify({ error: AFTER_READING }) });
