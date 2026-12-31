@@ -6,7 +6,7 @@ import type { Proposal } from "../catalog/types";
 import { gapEnd, recent, tooSoon } from "./pace";
 import { NOT_CAUGHT, NOT_CONFIRMED, NOT_RIGHT, NOTHING_DONE, told } from "./scripts";
 import { type Reply, audioCut, heardToItsEnd } from "./speech";
-import { AFTER_READING, activeReply, afterReadBack, apart, log, onToolDone, queued, same, silenced, verdict, wordsOf } from "./talk";
+import { AFTER_READING, ECHO_TAIL_MS, activeReply, afterReadBack, apart, log, onToolDone, queued, same, silenced, verdict, wordsOf } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
 import { type Utterance, usedAsAnswer } from "./utterances";
 import { endsInYes, hasEnglishLetter, isNoise, isPlainYes, plain } from "./words";
@@ -157,7 +157,8 @@ function unclear(state: State, waiting: Waiting, answer: Utterance[], at: number
 
 /**
  * CF-3, CF-4: the window is open, and the first stretch of speech that began in it and was committed decides,
- * once every stretch before it is known for what it was. The voice's own sound and a false start are no answer.
+ * once every stretch before it is known for what it was. The voice's own sound, a false start and a sound in the
+ * first second after the end are no answer.
  * The answer is complete: while the user goes on talking it waits, and what they then said is part of it, so
  * that "Yes." said twice is a yes and a yes with more attached is none. On a plain yes exactly what was stored
  * is run, once, and the proposal is spent.
@@ -166,7 +167,11 @@ function decided(state: State, waiting: Waiting, heardAt: number, at: number): O
   const pieces = answers(state);
   const known = pieces.map((piece) => verdict(state, piece));
   const closes = heardAt + YES_WINDOW_MS;
-  const answered = (piece: Utterance): boolean => piece.startedAt !== null && piece.startedAt >= heardAt && !piece.own && (piece.failed || piece.text !== null);
+  // A sound that began within the echo's tail of the end is no answer, like one over the read-back: the voice's
+  // own sound is written down as nothing or as a filler too, and the user would be asked again for it, or lose
+  // the proposal, before they said a word. (Written in other letters it is the voice's own: talk.ts, ownSound.)
+  const tail = (piece: Utterance): boolean => piece.startedAt !== null && piece.startedAt <= heardAt + ECHO_TAIL_MS && !piece.failed && piece.text !== null && isNoise(piece.text);
+  const answered = (piece: Utterance): boolean => piece.startedAt !== null && piece.startedAt >= heardAt && !piece.own && !tail(piece) && (piece.failed || piece.text !== null);
   const first = pieces.findIndex((piece, n) => known[n] === null || answered(piece));
   if (first === -1) return at >= closes ? dropped(state, at, SILENT) : same(state);
   if (known[first] === null) return same(state);

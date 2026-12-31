@@ -118,6 +118,9 @@ function checkRun(tape: Tape, run: Extract<Effect, { type: "action.run" }>, wher
     if (itemId === yesId || stretch.firstStep < heard.askedStep || stretch.wordsStep === null || ownOf(stretch, heard)) continue;
     const noise = stretch.words !== null && NOISE.includes(stretch.words);
     const over = stretch.began === null || stretch.began < endedAt;
+    // A sound, or words in other letters, in the first second after the end is no answer: it may be the voice's own.
+    const sound = noise || (stretch.words !== null && !/[a-z]/i.test(stretch.words));
+    if (!over && sound && (stretch.began ?? 0) <= endedAt + ECHO_TAIL_MS) continue;
     // Over the read-back only a sound may have been: words, a yes among them, talk over it.
     if (over) expect(noise, `${where}: ${itemId} talked over the read-back`).toBe(true);
     // In the window the yes is the first thing said: a sound before it is an unclear answer, and is asked about.

@@ -361,7 +361,7 @@ describe("AC-CF-1: given the read-back \"Stop Fix the login test in web?\", noth
     expect(again.state.proposal).toMatchObject({ heardAt: 11_000 });
     expect(nextWake(again.state)).toBe(11_000 + YES_WINDOW_MS);
 
-    const second = play(again.state, said("a2", "Hm.", 12_000));
+    const second = play(again.state, said("a2", "Hm.", 12_500));
     expect(ran(second)).toEqual([]);
     expect(second.state.proposal).toBeNull();
     expect(scripts(second)).toEqual([NOTHING_DONE]);
@@ -630,6 +630,52 @@ describe("a plain yes that begins less than half a second after the read-back's 
     const out = play(waitingSend, said("a1", "No.", HEARD + 100));
     expect(out.state.proposal).toBeNull();
     expect(logs(out, "session")).toEqual(["Not confirmed: The answer was not a plain yes."]);
+  });
+});
+
+// The voice's own sound is not always written down as its words: on the owner's Mac "Stopped." came back as
+// nothing, and as "スタッ". Within the echo's tail of the end such a sound is not the user's unclear answer.
+describe("a sound just after the read-back's end is no answer", () => {
+  it.each(["", "Hm.", "ウェブ"])("%j begun 100 ms after the end: the voice does not ask again, nothing answers it, and a yes still confirms", (words) => {
+    const out = play(waiting, said("e1", words, HEARD + 100));
+    expect(creates(out)).toEqual([]);
+    expect(out.state.proposal).toMatchObject({ heardAt: HEARD, again: false });
+    expect(out.state.openRequest).toBeNull();
+    expect(sent(out, "conversation.item.delete")).toEqual([{ type: "conversation.item.delete", item_id: "e1" }]);
+    const yes = play(out.state, said("a1", "Yes.", 7_000));
+    expect(ran(yes)).toHaveLength(1);
+    // It was no request either: nothing is asked for once the proposal is spent.
+    expect(creates(yes)).toEqual([]);
+  });
+
+  it("the log calls a sound in other letters the voice's own, with how long after the end it began", () => {
+    expect(logs(play(waiting, said("e1", "ウェブ", HEARD + 100)))).toEqual(["Paused for the voice's own sound: ウェブ, 100 ms after the read-back"]);
+  });
+
+  it.each(["Hm.", "ウェブ"])("%j at the tail's last millisecond is skipped; a millisecond later it is the unclear answer, and the voice asks again", (words) => {
+    const last = play(waiting, said("e1", words, HEARD + ECHO_TAIL_MS));
+    expect(creates(last)).toEqual([]);
+    const later = play(waiting, said("e1", words, HEARD + ECHO_TAIL_MS + 1));
+    expect(scripts(later)).toEqual([`${NOT_CAUGHT} ${STOP.readBack}`]);
+  });
+
+  it("the same after the second read-back: the proposal is not dropped before the user has said a word", () => {
+    const first = play(waiting, said("a1", "Um.", 7_000));
+    const again = readBack(first.state, keyOf(first), "rb2", `${NOT_CAUGHT} ${STOP.readBack}`, 7_100, 11_000);
+    const echo = play(again.state, said("e1", "", 11_100));
+    expect(echo.state.proposal).toMatchObject({ heardAt: 11_000, again: true });
+    expect(creates(echo)).toEqual([]);
+    expect(ran(play(echo.state, said("a2", "Yes.", 12_000)))).toHaveLength(1);
+  });
+
+  it("P-3: words that could not be written down are never skipped: that soon too the voice asks again", () => {
+    const out = play(waiting, [began("a1", HEARD + 100), committed("a1", HEARD + 110), failed("a1", HEARD + 120)]);
+    expect(scripts(out)).toEqual([`${NOT_CAUGHT} ${STOP.readBack}`]);
+  });
+
+  it("a sound in other letters after any other reply is the user's as before", () => {
+    const out = play(greeted, said("i1", "こんにちは", 1_100));
+    expect(logs(out)).toEqual(["Heard: こんにちは"]);
   });
 });
 

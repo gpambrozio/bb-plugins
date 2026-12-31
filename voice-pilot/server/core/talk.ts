@@ -11,7 +11,7 @@ import { scriptRequest } from "./scripts";
 import { type Reply, type ReplyPurpose, type Speech, asked, audioCut, audioEnded, audioStarted, created, finished, refused, replyOf, saidWords } from "./speech";
 import type { Effect, Event, LogKind, Out, ServiceEvent, State } from "./types";
 import { type Utterance, awaitingWords, committed, speechStarted, transcribed, transcriptFailed } from "./utterances";
-import { isNoise, isOwnEnd, isOwnWords } from "./words";
+import { hasEnglishLetter, isNoise, isOwnEnd, isOwnWords } from "./words";
 
 /** The service's code for a response.create it refused because a reply is under way. */
 const ACTIVE_RESPONSE = "conversation_already_has_active_response";
@@ -285,7 +285,8 @@ function onCommitted(before: State, itemId: string, at: number): Out {
  * Whether a stretch's words are the voice's own sound come back. It began while a reply sounded, and its words
  * are a run of what that reply says; or it began within ECHO_TAIL_MS of that sound's end, and its words are
  * the reply's last words: once the sound has ended nothing else of it can still be coming back, so "No." from
- * the middle of a read-back, said after it, is the user's. Slice 1 had no such rule, and the voice answered its
+ * the middle of a read-back, said after it, is the user's. In that tail of a read-back that waits for its yes,
+ * words with no English letter in them are its own too. Slice 1 had no such rule, and the voice answered its
  * own greeting. A reply's words are known once the service wrote them down, and a script's from the start.
  *
  * What the user says over a reply in the reply's own words is therefore taken for its echo (N-2): "Stop!" over
@@ -302,7 +303,10 @@ function ownSound(state: State, itemId: string, words: string): boolean {
     const says = reply.script ?? reply.said;
     if (reply.heardAt === null) return reply.key === state.speech.activeKey && !reply.cut && isOwnWords(words, says);
     if (began < reply.heardAt) return isOwnWords(words, says);
-    return began <= reply.heardAt + ECHO_TAIL_MS && isOwnEnd(words, says);
+    if (began > reply.heardAt + ECHO_TAIL_MS) return false;
+    // The echo of a read-back's end is not always written as its words ("スタッ" for "Stopped."). In the
+    // window such a sound would be an unclear answer the user never gave, so there it counts as the voice's.
+    return isOwnEnd(words, says) || (reply.key === state.proposal?.key && !hasEnglishLetter(words));
   });
 }
 
