@@ -41,7 +41,11 @@ export const IntentInputSchema = z.object({
   sessionId: Id,
   /** The control's number in its window. The server applies only the newest (P-9). */
   seq: z.number().int().min(1),
-  action: z.enum(["end", "mute", "unmute"]),
+  /**
+   * The user's End, Mute or Unmute, or "lost": the window's connection to the call failed and it let the session
+   * go. That one is no control, so its number decides nothing, and the session ends as "the connection was lost".
+   */
+  action: z.enum(["end", "mute", "unmute", "lost"]),
 });
 export type IntentInput = z.infer<typeof IntentInputSchema>;
 
@@ -54,7 +58,7 @@ export const rpcContract = defineRpcContract({
    * that names no Talk does nothing, and is answered the same.
    */
   "session.cancel": { input: CancelInputSchema, output: z.object({ ok: z.literal(true) }) },
-  /** End, Mute or Unmute. The window has already acted on its own microphone and sound. */
+  /** End, Mute or Unmute, or the word that the window lost the call. The window has already acted on its own microphone and sound. */
   "session.intent": { input: IntentInputSchema, output: z.object({ ok: z.literal(true) }) },
   /** The holding window shows it is still there; `live` is false once the session is not. */
   "session.alive": { input: z.object({ sessionId: Id }), output: z.object({ live: z.boolean() }) },

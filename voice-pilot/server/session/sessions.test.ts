@@ -622,6 +622,40 @@ describe("a session, from Talk to its end", () => {
     expect(realtime.openCalls()).toEqual([]);
   });
 
+  it("ends as the connection was lost when its window says it lost the call, whatever its controls' numbers have reached", async () => {
+    const { sessionId, sideband } = await live();
+    sessions.intent({ sessionId, seq: 9, action: "mute" });
+    // No control, so no number decides it: it is what happened to the window's own connection.
+    sessions.intent({ sessionId, seq: 2, action: "lost" });
+    await settle();
+    expect(endings()).toEqual(["the connection was lost"]);
+    expect(sessions.view()).toBeNull();
+    expect(sessions.alive(sessionId)).toBe(false);
+    expect(sideband.closed).toBe(true);
+    expect(realtime.openCalls()).toEqual([]);
+    expect(logged(sessionId).at(-1)).toBe("session: Voice ended: the connection was lost");
+  });
+
+  it("a lost connection said of a session that is over, or of none, does nothing", async () => {
+    expect(() => sessions.intent({ sessionId: "s0", seq: 1, action: "lost" })).not.toThrow();
+    const first = await live("w1");
+    sessions.intent({ sessionId: first.sessionId, seq: 2, action: "end" });
+    await settle();
+    sessions.intent({ sessionId: first.sessionId, seq: 3, action: "lost" });
+    await settle();
+    expect(endings()).toEqual(["ended by you"]);
+    expect(logged(first.sessionId).at(-1)).toBe("session: Voice ended: ended by you");
+    // Nor does it end the session that came after the one it names.
+    const second = await live("w1", 4);
+    const told = published.length;
+    sessions.intent({ sessionId: first.sessionId, seq: 5, action: "lost" });
+    sessions.intent({ sessionId: "s0", seq: 6, action: "lost" });
+    await settle();
+    expect(published).toHaveLength(told);
+    expect(sessions.view()).toMatchObject({ sessionId: second.sessionId, phase: { kind: "live" } });
+    expect(realtime.openCalls()).toEqual(["rtc_2"]);
+  });
+
   it("keeps a hang-up that failed in the log, and still starts the next Talk", async () => {
     const { sessionId } = await live("w1");
     realtime.failNextHangup(new ConnectionError("The voice service refused the hang-up (500)."));

@@ -53,9 +53,9 @@ function setup(start: () => Promise<{ sessionId: string; answerSdp: string }> = 
     },
   );
   /** Calls a handler as bb does, with whatever context bb would pass. */
-  const call = (method: keyof typeof rpcContract, context: never): Promise<unknown> => {
+  const call = (method: keyof typeof rpcContract, context: never, input: unknown = SAMPLE[method]): Promise<unknown> => {
     const handler = handlers[method] as (input: never, context: never) => unknown;
-    return Promise.resolve().then(() => handler(SAMPLE[method] as never, context));
+    return Promise.resolve().then(() => handler(input as never, context));
   };
   return { asked, call, view };
 }
@@ -89,6 +89,13 @@ describe("the caller gate (PS-3)", () => {
     expect(await call("log.sessions", CLIENT)).toEqual([{ id: "s1", startedAt: 5, endedAt: null, reason: null }]);
     expect(await call("log.entries", CLIENT)).toEqual([{ seq: 1, at: 6, kind: "said", title: "Said", text: "Hello." }]);
     expect(asked).toEqual(["start w1", "cancel w1 1", "intent s1 2 end", "alive s1", "view", "log sessions", "log entries s1"]);
+  });
+
+  it("hands on a window's word that it lost its connection, as the contract takes it", async () => {
+    const { asked, call } = setup();
+    const lost = rpcContract["session.intent"].input.parse({ sessionId: "s1", seq: 3, action: "lost" });
+    expect(await call("session.intent", CLIENT, lost)).toEqual({ ok: true });
+    expect(asked).toEqual(["intent s1 3 lost"]);
   });
 });
 
@@ -168,7 +175,7 @@ describe("the contract", () => {
       expect(cancel.safeParse(input).success, JSON.stringify(input)).toBe(false);
     }
     const intent = rpcContract["session.intent"].input;
-    expect(intent.safeParse({ sessionId: "s1", seq: 1, action: "mute" }).success).toBe(true);
+    for (const action of ["end", "mute", "unmute", "lost"]) expect(intent.safeParse({ sessionId: "s1", seq: 1, action }).success, action).toBe(true);
     expect(intent.safeParse({ sessionId: "s1", seq: 0, action: "mute" }).success).toBe(false);
     expect(intent.safeParse({ sessionId: "s1", seq: 1, action: "pause" }).success).toBe(false);
   });

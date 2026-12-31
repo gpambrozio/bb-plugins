@@ -14,7 +14,7 @@
 //
 // The credential is held here for one call's life (the offer, the control connection, the hang-up) and goes
 // nowhere else: not to a window, not into the log.
-import type { CancelInput, StartInput } from "../../shared/contract";
+import type { CancelInput, IntentInput, StartInput } from "../../shared/contract";
 import { type EndReason, type SessionView, type Signal, endingSentence } from "../../shared/protocol";
 import { initial } from "../core/step";
 import type { State } from "../core/types";
@@ -338,9 +338,17 @@ export class Sessions {
     }
   }
 
-  /** End, Mute or Unmute from a window. One for a session that is not live does nothing. */
-  intent(a: { sessionId: string; seq: number; action: "end" | "mute" | "unmute" }): void {
-    this.find(a.sessionId)?.push({ type: "intent", seq: a.seq, action: a.action });
+  /**
+   * End, Mute or Unmute from a window, or its word that it lost its connection to the call. One for a session
+   * that is not live does nothing.
+   */
+  intent(a: IntentInput): void {
+    const session = this.find(a.sessionId);
+    if (session === null) return;
+    // A lost connection is no control of the user's but what happened to the call, as when the server's own
+    // connection to it drops: the session ends for that reason, whatever number the controls have reached.
+    if (a.action === "lost") session.push({ type: "call.lost" });
+    else session.push({ type: "intent", seq: a.seq, action: a.action });
   }
 
   /** The holding window shows it is still there. False when that session is not live, which tells the window. */
