@@ -22,12 +22,6 @@ import { SESSION_CHANNEL } from "./shared/protocol";
 import { SOUND_ROUTE, WORKLETS_ROUTE } from "./shared/sound";
 import { WORKLETS } from "./shared/worklets";
 
-/**
- * `carryOut` with the fourth argument it is given here, for as long as its own type lacks it: when it has it,
- * this no longer compiles, and the cast in `act` below goes.
- */
-type CarryOutWhileWanted = (...given: [...Parameters<typeof carryOut>, wanted: () => boolean]) => ReturnType<typeof carryOut>;
-
 export interface PluginOptions {
   /** The voice service. Tests hand in a fake; bb gets the real one. */
   realtime?: RealtimePort;
@@ -61,7 +55,7 @@ export function createPlugin(options: PluginOptions = {}) {
       // The one place a change to bb starts from, and only for what the session's core asks for after a plain yes
       // (CF-8). The port is made when an action is carried out, never while the plugin loads. `wanted` is the
       // session's word on whether the action may still begin: not after its time is up, not after the session's end.
-      act: (proposal, wanted) => (carryOut as CarryOutWhileWanted)(sdkActions(bb), proposal, reads, wanted),
+      act: (proposal, wanted) => carryOut(sdkActions(bb), proposal, reads, wanted),
       publish: (signal) => bb.realtime.publish(SESSION_CHANNEL, signal),
       warn: (message) => bb.log.warn(message),
       log,

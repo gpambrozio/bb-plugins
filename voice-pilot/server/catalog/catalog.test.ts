@@ -76,6 +76,15 @@ describe("the read-backs", () => {
 });
 
 describe("textRefusal", () => {
+  it("refuses a message or a request that begins with a slash: it is heard as a word and could run as a command of the thread's agent", () => {
+    const slash = "That message begins with a slash, which is not said aloud and could run a command. Word it without the slash.";
+    expect(textRefusal(needs("send"), "/clear")).toBe(slash);
+    expect(textRefusal(needs("send"), "  /compact now")).toBe(slash);
+    expect(textRefusal(needs("start"), "/deploy")).toBe(slash.replace("message", "request"));
+    expect(textRefusal(needs("send"), "Use the path a/b")).toBeNull();
+    expect(textRefusal(needs("rename"), "/etc cleanup")).toBeNull();
+  });
+
   const needs = (id: ActionId) => entryOf(id)?.needs.text ?? "none";
 
   it("CF-1: a message or a request is there, and is at most 4,000 characters", () => {

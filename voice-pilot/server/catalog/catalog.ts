@@ -77,6 +77,8 @@ export function textRefusal(needs: CatalogEntry["needs"]["text"], text: string):
   const title = needs === "title";
   if (text === "") return title ? "That needs the new title." : `That needs the words of the ${needs}.`;
   if (text.length > (title ? TITLE_MAX : TEXT_MAX)) return title ? "That title is too long: the most is 200 characters." : `That ${needs} is too long: the most is 4,000 characters.`;
+  // A slash at the start is not said in the read-back, and a thread's agent may take what follows for a command.
+  if (!title && text.trimStart().startsWith("/")) return `That ${needs} begins with a slash, which is not said aloud and could run a command. Word it without the slash.`;
   // What is written is what was read (ACT-6), and a title is read as one line.
   if (title && LINE_END.test(text)) return "A title is one line.";
   if ((title ? UNSAID : UNSAID_IN_LINES).test(text)) return `That ${needs} holds a character that cannot be said aloud: word it in plain text.`;

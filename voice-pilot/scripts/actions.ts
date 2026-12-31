@@ -16,6 +16,7 @@ export const readBack = {
   pin: (thread: string, project: string): string => `Pin ${thread} in ${project}?`,
   unpin: (thread: string, project: string): string => `Unpin ${thread} in ${project}?`,
   markUnread: (thread: string, project: string): string => `Mark ${thread} in ${project} as unread?`,
+  markRead: (thread: string, project: string): string => `Mark ${thread} in ${project} as read?`,
 };
 
 /** A read-back as it was proposed, beside the one expected. */

@@ -408,8 +408,11 @@ class Session implements Shell {
    */
   async act(proposal: Proposal, wanted: () => boolean): Promise<ActionOutcome> {
     this.tools.lastDone.undo = null;
+    this.tools.lastDone.noUndo = null;
     const outcome = await this.deps.act(proposal, wanted);
     this.tools.lastDone.undo = outcome.undo;
+    // Why an action that was done cannot be put back, when carryOut says so: "undo that" then says that, not "nothing to undo".
+    this.tools.lastDone.noUndo = (outcome as { noUndo?: string | null }).noUndo ?? null;
     return outcome;
   }
 

@@ -24,7 +24,6 @@ let actions: FakeActions;
 /** Numbers the replies, the calls and the stretches of speech a test plays. */
 let played = 0;
 
-type CarryOutWhileWanted = (...given: [...Parameters<typeof carryOut>, wanted: () => boolean]) => ReturnType<typeof carryOut>;
 
 type Sounding = { voice: FakeVoice; window: FakeWindow; socket: SoundHandlers; sessionId: string };
 
@@ -48,10 +47,8 @@ beforeEach(() => {
     reads,
     config: async () => sessionConfig({}),
     bearer: async () => "tok",
-    // As server.ts joins them. Both casts are for the fix round's contract, which the parts built beside this one
-    // follow only once they are joined: `carryOut` then has its fourth argument (and this no longer compiles),
-    // and FakeActions answers `send` as the port does. They go then.
-    act: (proposal, wanted) => (carryOut as CarryOutWhileWanted)(actions as unknown as ActionsPort, proposal, reads, wanted),
+    // As server.ts joins them.
+    act: (proposal, wanted) => carryOut(actions, proposal, reads, wanted),
     publish: () => undefined,
     warn: fails,
     log,
