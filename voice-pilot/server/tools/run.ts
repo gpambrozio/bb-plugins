@@ -7,7 +7,7 @@ import type { z } from "zod";
 import { CATALOG, HAND_OVER_LATER, entryOf, findActions, howToPropose, readBack, textRefusal } from "../catalog/catalog";
 import type { ActionOutcome, Proposal } from "../catalog/types";
 import type { BbReads, ThreadRow } from "../reading/bb-reads";
-import { HANDLE_ROOM, briefing, briefingOrder, repliesNotRead, spokenProject, spokenThread, spokenTitle, waiting } from "../reading/briefing";
+import { HANDLE_ROOM, briefing, briefingOrder, quotedTitle, repliesNotRead, spokenProject, spokenThread, spokenTitle, waiting } from "../reading/briefing";
 import { findThreads } from "../reading/find";
 import type { Handles } from "../reading/handles";
 import { replyParts } from "../reading/reply";
@@ -170,14 +170,18 @@ async function find(args: z.infer<typeof FindThreadsArgs>, ctx: ToolContext): Pr
   );
 }
 
+/** The id of the thread the voice model named, or null. The model writes a handle loosely ("t3", "T 3", "thread 3"). */
+function idNamed(said: string, ctx: ToolContext): string | null {
+  const match = /^\s*(?:t|thread)\s*([1-9]\d*)\s*$/i.exec(said);
+  return match === null ? null : ctx.handles.threadId(`T${match[1]}`);
+}
+
 /**
- * The thread the voice model named, as bb has it now, or null. The model writes a handle loosely ("t3", "T 3",
- * "thread 3"). A thread that is no longer among bb's threads (archived, deleted or hidden since it was told
- * of) is not found either (C-10).
+ * The thread the voice model named, as bb has it now, or null. A thread that is no longer among bb's threads
+ * (archived, deleted or hidden since it was told of) is not found either (C-10).
  */
 async function threadNamed(said: string, ctx: ToolContext): Promise<ThreadRow | null> {
-  const match = /^\s*(?:t|thread)\s*([1-9]\d*)\s*$/i.exec(said);
-  const id = match === null ? null : ctx.handles.threadId(`T${match[1]}`);
+  const id = idNamed(said, ctx);
   return id === null ? null : threadOf(id, ctx);
 }
 
@@ -253,6 +257,11 @@ async function projectNamed(said: string | undefined, ctx: ToolContext): Promise
   return found.length === 0 ? `There is no project called ${asked}; bb has ${named(all)}.` : `More than one project matches ${asked}: ${named(found)}; ask the user which one.`;
 }
 
+/** How a thread sounds in a read-back: its title and its project as they are said, case, punctuation and spacing aside. */
+function sound(row: ThreadRow): string {
+  return `${nameKey(spokenTitle(row))}\n${nameKey(spokenProject(row.projectName))}`;
+}
+
 /**
  * CF-1: checks what the voice model proposes and, when it holds, hands the session the proposal with its
  * read-back. It changes nothing: the session reads it back, and only the user's yes carries it out. "undo" is
@@ -268,8 +277,16 @@ async function propose(args: z.infer<typeof ProposeArgs>, ctx: ToolContext, abou
   let project: Project;
   if (entry.needs.thread) {
     if (undo === undefined && args.thread === undefined) return refused(NEEDS_THREAD);
-    row = undo === undefined ? await threadNamed(args.thread ?? "", ctx) : await threadOf(undo.threadId, ctx);
-    if (row === null) return refused(NO_THREAD);
+    const id = undo === undefined ? idNamed(args.thread ?? "", ctx) : undo.threadId;
+    const rows = id === null ? [] : (await ctx.reads.threads()).rows;
+    const found = rows.find((each) => each.id === id);
+    if (found === undefined) return refused(NO_THREAD);
+    // I-1: the read-back is the user's guard against a wrong pick of thread (T-4). Where another listed thread
+    // sounds the same, it cannot say which one is meant, and a yes to it would be a yes to either.
+    if (rows.some((each) => each.id !== found.id && sound(each) === sound(found))) {
+      return refused(`More than one thread is called ${quotedTitle(found)} in ${quoted(spokenProject(found.projectName))}, so the voice cannot say which one. Rename one in bb first.`);
+    }
+    row = found;
     project = { id: row.projectId, name: row.projectName };
   } else {
     const found = await projectNamed(args.project, ctx);

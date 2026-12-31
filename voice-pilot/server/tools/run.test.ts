@@ -632,6 +632,52 @@ describe("propose", () => {
     expect((await proposed({ action: "rename", thread: "T2", text: "t".repeat(200) })).proposal?.text).toHaveLength(200);
   });
 
+  // I-1: the read-back is the user's only guard against the voice model's pick of a thread. Where two threads are
+  // said alike it cannot say which, so there is nothing to say no to: no read-back is made.
+  describe("threads that are said alike (I-1)", () => {
+    const alike = (title: string, project = '"web"') => `More than one thread is called ${title} in ${project}, so the voice cannot say which one. Rename one in bb first.`;
+    /** Makes the thread T2 one of two that are titled so. The other need not have been told of: it is listed. */
+    const twins = (mine: string, other: string, project = "web") => {
+      reads.rows[1] = { ...reads.rows[1], title: mine, projectName: project };
+      reads.thread({ id: "thr_twin", title: other, projectName: project });
+    };
+
+    it("refuses every action on a thread whose title and project another listed thread shares, case aside", async () => {
+      twins("Fix the login test", "fix the LOGIN test");
+      for (const args of [{ action: "stop" }, { action: "send", text: "Go." }, { action: "rename", text: "Other" }, { action: "pin" }, { action: "mark_unread" }]) {
+        expect(await refusal({ ...args, thread: "T2" })).toBe(alike('"Fix the login test"'));
+      }
+    });
+
+    it.each([
+      ["after the eightieth character", `${"Crewmate brief ".repeat(6)}for the core`, `${"Crewmate brief ".repeat(6)}for the session`, `"${"Crewmate brief ".repeat(4)}Crewmate brief…"`],
+      ["in a bb id", "Follow thr_aaa111", "Follow thr_bbb222", '"Follow an id"'],
+      ["in an address", "See https://example.com/a", "See https://example.com/b", '"See a link"'],
+      ["in punctuation and spacing, which nobody hears", "Fix: the login-test!", "Fix the login test", '"Fix: the login-test!"'],
+    ])("the same for titles that differ only where they are not said: %s", async (_, mine, other, said) => {
+      twins(mine, other);
+      expect(await refusal({ action: "stop", thread: "T2" })).toBe(alike(said));
+    });
+
+    it("untitled threads of one project are said alike, and so are threads of two projects that are", async () => {
+      twins("", " ");
+      expect(await refusal({ action: "stop", thread: "T2" })).toBe(alike("an untitled thread"));
+      reads.rows[1] = { ...reads.rows[1], title: "Docs", projectId: "proj_a", projectName: "Web." };
+      expect(await refusal({ action: "pin", thread: "T2" })).toBe(alike('"Docs"', '"Web."'));
+    });
+
+    it("a thread of the same title in another project is told apart by its project", async () => {
+      reads.thread({ id: "thr_twin", title: "Fix the login test", projectId: "proj_api", projectName: "api" });
+      expect((await proposed({ action: "pin", thread: "T2" })).proposal?.readBack).toBe("Pin Fix the login test in web?");
+    });
+
+    it("an undo is refused the same way: its read-back names the thread as it is called now", async () => {
+      twins("Login error path", "Login error path");
+      ctx.lastDone.undo = { action: "rename", threadId: "thr_login", threadTitle: null, projectId: null, projectName: null, text: "Fix the login test" };
+      expect(await refusal({ action: "undo" })).toBe(alike('"Login error path"'));
+    });
+  });
+
   describe("the project of a new thread", () => {
     beforeEach(() => {
       reads.projectList = [

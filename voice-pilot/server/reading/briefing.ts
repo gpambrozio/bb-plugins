@@ -26,7 +26,7 @@ export function spokenTitle(row: Pick<ThreadRow, "title">): string {
 }
 
 /** The title in quotes, as someone else's words; a thread without one is named, not quoted. */
-function quotedTitle(row: ThreadRow): string {
+export function quotedTitle(row: ThreadRow): string {
   const title = spokenTitle(row);
   return title === UNTITLED ? title : quoted(title);
 }
