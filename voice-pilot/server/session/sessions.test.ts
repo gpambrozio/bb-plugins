@@ -8,7 +8,7 @@ import { MIGRATIONS, logStore, type LogStore } from "../log/store";
 import { ConnectionError, callBearer } from "../service/credentials";
 import { type SessionConfig, sessionConfig } from "../settings";
 import { FakeBbReads, FakeClock, FakeRealtime, type FakeSideband, settle } from "../testing/fakes";
-import { HANGUP_WAIT_MS, Sessions, StartEnded } from "./sessions";
+import { BEARER_WAIT_MS, HANGUP_WAIT_MS, Sessions, StartEnded } from "./sessions";
 
 let clock: FakeClock;
 let realtime: FakeRealtime;
@@ -314,6 +314,45 @@ describe("a session, from Talk to its end", () => {
     expect(endings()).toEqual([]);
   });
 
+  it("a sign-in that never answers fails the Talk after fifteen seconds, and the Talk behind it starts", async () => {
+    // What codex-realtime is asked through bb has no limit of its own.
+    bearer = () => new Promise<string>(() => undefined);
+    let first: Error | null = null;
+    void sessions.start(input("w1")).catch((error: unknown) => {
+      first = error as Error;
+    });
+    await settle();
+    bearer = async () => "tok";
+    let second: { sessionId: string; answerSdp: string } | null = null;
+    void sessions.start(input("w2")).then((started) => {
+      second = started;
+    });
+    await clock.advance(BEARER_WAIT_MS - 1);
+    expect(first).toBeNull();
+    expect(second).toBeNull();
+    await clock.advance(1);
+    expect(BEARER_WAIT_MS).toBe(15_000);
+    expect(first).toBeInstanceOf(ConnectionError);
+    expect((first as unknown as Error).message).toBe("The sign-in did not answer. Try again.");
+    expect(warnings).toEqual(["Voice could not start: The sign-in did not answer. Try again."]);
+    // The Talks are taken one at a time: the one behind was held up for those fifteen seconds, and no longer.
+    expect(second).toEqual({ sessionId: "s2", answerSdp: "answer for rtc_1" });
+    expect(sessions.view()).toMatchObject({ sessionId: "s2", holderId: "w2" });
+    expect(realtime.calls).toHaveLength(1);
+    // Nothing is waited for but the new session's own deadline.
+    expect(clock.waiting).toBe(1);
+  });
+
+  it("a sign-in that throws before it answers fails the Talk like one that is refused", async () => {
+    bearer = () => {
+      throw new ConnectionError("Voice Pilot's connection is set to the OpenAI API key, and no key is set. Add one in Voice Pilot's settings.");
+    };
+    await expect(sessions.start(input())).rejects.toThrow(/no key is set/u);
+    expect(clock.waiting).toBe(0);
+    bearer = async () => "tok";
+    await expect(sessions.start(input("w1", 2))).resolves.toMatchObject({ sessionId: "s2" });
+  });
+
   it("an error that is not the connection's own is shown as a plain sentence, and said in bb's own log", async () => {
     bearer = async () => {
       throw new TypeError("Cannot read properties of undefined (reading 'authorization')\n    at bearer (/srv/bb/plugins/voice-pilot/server.js:10:3)");
@@ -575,6 +614,25 @@ describe("when the plugin stops", () => {
     expect(realtime.calls).toHaveLength(1);
     expect(realtime.openCalls()).toEqual([]);
     expect(published).toEqual([]);
+  });
+
+  it("releases a Talk that waits for a sign-in which never answers", async () => {
+    bearer = () => new Promise<string>(() => undefined);
+    const starting = failure(sessions.start(input()));
+    await settle();
+    let disposed = false;
+    void sessions.dispose().then(() => {
+      disposed = true;
+    });
+    await settle();
+    // Not after the five seconds the stopping waits at most, and not after the sign-in's fifteen: at once.
+    expect(disposed).toBe(true);
+    const gone = await starting;
+    expect(gone).toBeInstanceOf(StartEnded);
+    expect(gone.message).toBe("Voice ended: the plugin stopped.");
+    expect(clock.waiting).toBe(0);
+    expect(warnings).toEqual([]);
+    expect(realtime.calls).toEqual([]);
   });
 
   it("refuses a Talk that was waiting its turn", async () => {

@@ -31,6 +31,14 @@ import { type Happening, type LogEntry, Runner, type Shell } from "./runner";
 /** How long the plugin's stopping waits for its calls to be hung up. The voice service may not answer at all. */
 export const HANGUP_WAIT_MS = 5_000;
 
+/**
+ * How long the sign-in for a call is waited for. It is another plugin's to answer, asked through bb, and neither
+ * puts a limit on it; the Talks behind this one wait as long as it does.
+ */
+export const BEARER_WAIT_MS = 15_000;
+
+const SIGN_IN_SILENT = "The sign-in did not answer. Try again.";
+
 /** What a Talk is told when it failed for a reason that is not the connection's own, and so has no sentence. */
 const START_FAILED = "Voice Pilot could not start the voice session. bb's log of the plugin says why.";
 
@@ -76,7 +84,7 @@ class Session implements Shell {
   readonly closed: Promise<void>;
   private readonly runner: Runner;
   private readonly tools: ToolContext;
-  /** Gives up the request for the call when the session ends while it is being placed. */
+  /** Aborted when the session ends: gives up the wait for the sign-in, and the request for the call being placed. */
   private readonly placing = new AbortController();
   private call: { callId: string; bearer: string } | null = null;
   private sideband: Sideband | null = null;
@@ -141,6 +149,33 @@ class Session implements Shell {
     const behind = known ? (error.cause === undefined ? null : messageOf(error.cause)) : messageOf(error);
     this.runner.push({ type: "call.failed", message: behind === null ? sentence : `${sentence} Behind it: ${behind}` });
     return known ? error : new Error(sentence);
+  }
+
+  /**
+   * The bearer for the session's call. It is waited for no longer than the session lasts, and no longer than
+   * BEARER_WAIT_MS: a sign-in that never answers must hold up neither this Talk's ending nor, past that, the
+   * Talks behind it. Rejects with why the session ended, or with what failed, which is not yet said anywhere.
+   */
+  bearer(): Promise<string> {
+    const { clock } = this.deps;
+    const ending = this.placing.signal;
+    if (ending.aborted) return Promise.reject(this.gone());
+    return new Promise<string>((resolve, reject) => {
+      /** The first of the three outcomes is the one told; the wait for the other two is given up. */
+      const outcome = (tell: () => void): void => {
+        clock.clearTimeout(limit);
+        ending.removeEventListener("abort", ended);
+        tell();
+      };
+      const ended = (): void => outcome(() => reject(this.gone()));
+      const limit = clock.setTimeout(() => outcome(() => reject(new ConnectionError(SIGN_IN_SILENT))), BEARER_WAIT_MS);
+      ending.addEventListener("abort", ended, { once: true });
+      // Asked inside a promise, so that a sign-in which throws before it returns one is a failure like any other.
+      new Promise<string>((asked) => asked(this.deps.bearer(this.config))).then(
+        (bearer) => outcome(() => resolve(bearer)),
+        (error: unknown) => outcome(() => reject(error)),
+      );
+    });
   }
 
   /** Places the call for the window's offer and opens its control connection. */
@@ -296,7 +331,7 @@ export class Sessions {
     try {
       let bearer: string;
       try {
-        bearer = await this.deps.bearer(config);
+        bearer = await session.bearer();
       } catch (error) {
         throw session.over ? session.gone() : session.fail(error);
       }
