@@ -27,7 +27,7 @@ class RecordingShell implements Shell {
   readonly signals: Signal[] = [];
   readonly logged: Array<{ at: number; kind: LogKind; title: string; text: string | null }> = [];
   readonly tools: Array<{ name: string; args: string; about: ToolAbout; answer: ReturnType<typeof deferred<ToolResult>> }> = [];
-  readonly acts: Array<{ proposal: Proposal; answer: ReturnType<typeof deferred<ActionOutcome>> }> = [];
+  readonly acts: Array<{ proposal: Proposal; wanted: () => boolean; answer: ReturnType<typeof deferred<ActionOutcome>> }> = [];
   readonly endings: Array<{ reason: EndReason; at: number }> = [];
   facts = deferred<string>();
   /** Called with each event sent to the service, for a test that answers from inside an effect. */
@@ -60,9 +60,9 @@ class RecordingShell implements Shell {
     this.asked.push(`tool ${name}`);
     return answer.promise;
   }
-  act(proposal: Proposal): Promise<ActionOutcome> {
+  act(proposal: Proposal, wanted: () => boolean): Promise<ActionOutcome> {
     const answer = deferred<ActionOutcome>();
-    this.acts.push({ proposal, answer });
+    this.acts.push({ proposal, wanted, answer });
     this.asked.push(`act ${proposal.action}`);
     return answer.promise;
   }
@@ -549,9 +549,31 @@ describe("what the user said yes to (CF-4, P-7)", () => {
   it("an outcome that says it was not done is told as bb gave it (F-3)", async () => {
     session([RUN]);
     ran.push({ type: "alive" });
-    acting.acts[0].answer.resolve({ ok: false, sentence: "Not done: that thread is gone.", undo: null });
+    acting.acts[0].answer.resolve({ ok: false, sentence: "Not done: that thread is gone.", undo: null, fault: null } as ActionOutcome);
     await settle();
     expect(done()).toEqual([expect.objectContaining({ proposalId: 7, ok: false, sentence: "Not done: that thread is gone." })]);
+    expect(acting.logged).toEqual([]);
+  });
+
+  it("an outcome that names the fault behind it has the fault kept in the log, as the error behind its sentence, and never said", async () => {
+    session([RUN]);
+    ran.push({ type: "alive" });
+    acting.acts[0].answer.resolve({ ok: false, sentence: "Not done: bb gave no reason.", undo: null, fault: "TypeError: threads.update is not a function" } as ActionOutcome);
+    await settle();
+    expect(acting.logged).toEqual([{ at: own.now(), kind: "error", title: "An action could not be carried out", text: "TypeError: threads.update is not a function" }]);
+    expect(done()).toEqual([expect.objectContaining({ proposalId: 7, ok: false, sentence: "Not done: bb gave no reason." })]);
+  });
+
+  it("the fault behind an outcome that came too late is kept with it", async () => {
+    session([RUN]);
+    ran.push({ type: "alive" });
+    await own.advance(ACTION_TIMEOUT_MS);
+    acting.acts[0].answer.resolve({ ok: false, sentence: "Not done: bb gave no reason.", undo: null, fault: "socket hang up" } as ActionOutcome);
+    await settle();
+    expect(acting.logged.slice(1)).toEqual([
+      { at: own.now(), kind: "error", title: "An action could not be carried out", text: "socket hang up" },
+      { at: own.now(), kind: "session", title: "An action bb answered late", text: "Not done: bb gave no reason." },
+    ]);
   });
 
   it("one that throws is not done, said in a plain sentence, with the error in the log and never in the sentence", async () => {
@@ -582,7 +604,10 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     expect(ACTION_TIMEOUT_MS).toBe(TOOL_TIMEOUT_MS);
     await own.advance(ACTION_TIMEOUT_MS - 1);
     expect(done()).toEqual([]);
+    // What carries it out can ask whether it is still wanted before it changes anything: no, once its time is up.
+    expect(acting.acts[0].wanted()).toBe(true);
     await own.advance(1);
+    expect(acting.acts[0].wanted()).toBe(false);
     // Neither done nor not done: the call was not taken back, so nobody knows.
     expect(done()).toEqual([{ type: "action.done", at: own.now(), proposalId: 7, ok: null, sentence: "bb did not answer in time, so it may or may not have been done. Look in bb before asking again." }]);
     const tooLong = { at: own.now(), kind: "error", title: "An action took too long", text: "rename had not been answered after 20 seconds." };
@@ -646,8 +671,11 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     };
     ran = new Runner(initial({ sessionId: "s8", holderId: "w1", at: own.now(), style: "Plainly." }), own, acting, core);
     ran.push({ type: "alive" });
+    expect(acting.acts[0].wanted()).toBe(true);
     ran.push({ type: "intent", seq: 1, action: "end" });
     expect(ran.state.phase).toEqual({ kind: "ended", reason: "ended by you" });
+    // An action that has not begun its change by now is not to begin it: the user ended everything.
+    expect(acting.acts[0].wanted()).toBe(false);
     expect(own.waiting).toBe(0);
     expect(acting.logged.at(-1)).toMatchObject({ kind: "session", title: "Voice ended", text: "ended by you" });
     await own.advance(400);

@@ -64,6 +64,8 @@ let sessions: Sessions;
 let log: LogStore;
 /** Every proposal the session handed on to be carried out, oldest first. */
 let carried: Proposal[];
+/** For each of them, the way it was given to ask whether it is still wanted. */
+let wants: Array<() => boolean>;
 /** What bb answers for the next action. */
 let outcome: () => Promise<ActionOutcome>;
 
@@ -101,6 +103,7 @@ beforeEach(() => {
   played.tools.length = 0;
   clock = new FakeClock();
   carried = [];
+  wants = [];
   outcome = async () => RENAMED;
   const { bb } = createFakePluginHost({ pluginId: "voice-pilot" });
   const db = bb.storage.database();
@@ -115,8 +118,9 @@ beforeEach(() => {
     reads: new FakeBbReads(),
     config: async () => sessionConfig({}),
     bearer: async () => "tok",
-    act: (proposal) => {
+    act: (proposal, wanted) => {
       carried.push(proposal);
+      wants.push(wanted);
       return outcome();
     },
     publish: () => undefined,
@@ -266,13 +270,16 @@ describe("what the user said yes to", () => {
     expect(tools.lastDone.undo).toEqual(BACK);
   });
 
-  it("one bb answers after the session ended is kept in that session's log, after its ending", async () => {
+  it("one bb answers after the session ended is no longer wanted from the ending on, and is kept in that session's log, after its ending", async () => {
     const sessionId = await live();
     let answer: (outcome: ActionOutcome) => void = () => undefined;
     outcome = () => new Promise<ActionOutcome>((resolve) => (answer = resolve));
     await asks(sessionId, run(1));
+    expect(wants.map((wanted) => wanted())).toEqual([true]);
     sessions.intent({ sessionId, seq: 1, action: "end" });
     await settle();
+    // What carries it out asks this before it changes anything in bb: after End nothing is to begin.
+    expect(wants.map((wanted) => wanted())).toEqual([false]);
     expect(logged(sessionId).at(-1)).toBe("session: Voice ended: ended by you");
     answer(RENAMED);
     await settle();

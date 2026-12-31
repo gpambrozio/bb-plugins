@@ -49,8 +49,12 @@ export interface Shell {
   log(entry: LogEntry): void;
   /** Runs one of the voice's tools for the request `about` says. A rejection is told to the voice as a plain sentence and kept in the log. */
   tool(name: string, args: string, about: ToolAbout): Promise<ToolResult>;
-  /** Carries out what the user said yes to, and answers what became of it. A rejection is said as not done and kept in the log. */
-  act(proposal: Proposal): Promise<ActionOutcome>;
+  /**
+   * Carries out what the user said yes to, and answers what became of it. A rejection is said as not done and kept
+   * in the log. `wanted` answers false once the action's time is up or the session is over: what has not begun
+   * its change to bb by then is not to begin it.
+   */
+  act(proposal: Proposal, wanted: () => boolean): Promise<ActionOutcome>;
   /** What bb's threads are doing, for the greeting. */
   greetingFacts(): Promise<string>;
   /** The session ended. Told once, after the effects of its ending. */
@@ -224,8 +228,16 @@ export class Runner {
     if (this.acted.has(run.proposalId)) throw new Error(`The session core asked for action ${run.proposalId} a second time. It was not carried out again.`);
     this.acted.add(run.proposalId);
     const done = (ok: boolean | null, sentence: string): void => this.push({ type: "action.done", proposalId: run.proposalId, ok, sentence });
-    this.within(ACTION_TIMEOUT_MS, () => this.shell.act(run.proposal), {
-      answered: (outcome) => done(outcome.ok, outcome.sentence),
+    // What lay behind an outcome's "Not done" when it was no answer of bb's: kept in the log, never said (F-3).
+    const fault = (outcome: ActionOutcome): void => {
+      const behind = (outcome as { fault?: string | null }).fault;
+      if (typeof behind === "string") this.note("An action could not be carried out", behind);
+    };
+    this.within(ACTION_TIMEOUT_MS, (wanted) => this.shell.act(run.proposal, wanted), {
+      answered: (outcome) => {
+        fault(outcome);
+        done(outcome.ok, outcome.sentence);
+      },
       failed: (error) => {
         this.note("An action could not be carried out", messageOf(error));
         done(false, ACTION_FAILED);
@@ -234,7 +246,10 @@ export class Runner {
         this.note("An action took too long", `${run.proposal.action} had not been answered after ${ACTION_TIMEOUT_MS / 1000} seconds.`);
         done(null, ACTION_TOO_SLOW);
       },
-      afterwards: (outcome) => this.shell.log({ at: this.clock.now(), kind: "session", title: "An action bb answered late", text: outcome.sentence }),
+      afterwards: (outcome) => {
+        fault(outcome);
+        this.shell.log({ at: this.clock.now(), kind: "session", title: "An action bb answered late", text: outcome.sentence });
+      },
     });
   }
 
@@ -257,13 +272,15 @@ export class Runner {
    * Starts `work` and tells exactly one of its three outcomes: it answered, it failed, or it had done neither
    * within `limitMs`. Whatever it does after the limit is dropped, and so is everything once the session ended,
    * but for an answer `afterwards` asks for: that one is handed over there, and the core hears nothing of it.
+   * `work` is handed a way to ask whether it is still wanted: not once its time is up or the session is over.
    */
   private within<T>(
     limitMs: number,
-    work: () => Promise<T>,
+    work: (wanted: () => boolean) => Promise<T>,
     outcome: { answered(value: T): void; failed(error: unknown): void; late(): void; afterwards?(value: T): void },
   ): void {
     let settled = false;
+    let timeUp = false;
     /** False when the outcome came too late to be told. */
     const settle = (tell: () => void): boolean => {
       if (settled || this.over) return false;
@@ -273,10 +290,13 @@ export class Runner {
       tell();
       return true;
     };
-    const limit = this.clock.setTimeout(() => settle(outcome.late), limitMs);
+    const limit = this.clock.setTimeout(() => {
+      timeUp = true;
+      settle(outcome.late);
+    }, limitMs);
     this.limits.add(limit);
     // Started inside a promise, so that work which throws before it returns one is a failure like any other.
-    new Promise<T>((resolve) => resolve(work())).then(
+    new Promise<T>((resolve) => resolve(work(() => !timeUp && !this.over))).then(
       (value) => {
         if (!settle(() => outcome.answered(value))) outcome.afterwards?.(value);
       },

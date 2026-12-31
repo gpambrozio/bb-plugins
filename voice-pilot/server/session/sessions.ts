@@ -72,8 +72,11 @@ export interface SessionsDeps {
   config(): Promise<SessionConfig>;
   /** The bearer for the next session, or a ConnectionError whose sentence says what to do. */
   bearer(config: SessionConfig): Promise<string>;
-  /** Carries out what the user said yes to, through the actions port, and says what became of it (P-7). */
-  act(proposal: Proposal): Promise<ActionOutcome>;
+  /**
+   * Carries out what the user said yes to, through the actions port, and says what became of it (P-7). It asks
+   * `wanted` before it changes anything in bb: false once the action's time is up or the session is over.
+   */
+  act(proposal: Proposal, wanted: () => boolean): Promise<ActionOutcome>;
   publish(signal: Signal): void;
   /** bb's own log of the plugin: where a Talk that never became a session says what failed. */
   warn(message: string): void;
@@ -404,9 +407,9 @@ class Session implements Shell {
    * when the answer came too late for the voice to say it. There is none from the moment an action begins:
    * until bb has answered, "that" is the action under way, and never the one before it.
    */
-  async act(proposal: Proposal): Promise<ActionOutcome> {
+  async act(proposal: Proposal, wanted: () => boolean): Promise<ActionOutcome> {
     this.tools.lastDone.undo = null;
-    const outcome = await this.deps.act(proposal);
+    const outcome = await this.deps.act(proposal, wanted);
     this.tools.lastDone.undo = outcome.undo;
     return outcome;
   }

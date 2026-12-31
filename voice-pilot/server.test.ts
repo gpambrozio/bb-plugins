@@ -317,12 +317,16 @@ describe("what the user said yes to", () => {
       expect(stoodIn.ports).toHaveLength(1);
       expect(stoodIn.ports[0]).toBe(bb);
       expect(stoodIn.carried).toHaveLength(1);
-      const [port, proposal, reads] = stoodIn.carried[0];
+      const [port, proposal, reads, wanted] = stoodIn.carried[0] as [unknown, unknown, unknown, (() => boolean) | undefined];
       expect((port as { over?: unknown }).over).toBe(bb);
       expect(proposal).toBe(RENAME);
       // What an outcome's sentence is read through: bb, as the session's tools read it.
       expect(typeof (reads as BbReads | undefined)?.threads).toBe("function");
       expect(stoodIn.answers).toEqual([expect.objectContaining({ type: "action.done", proposalId: 1, ok: true, sentence: RENAMED.sentence })]);
+      // And with the session's word on whether the action is still wanted: not once the session is over.
+      expect(wanted?.()).toBe(true);
+      await call("session.intent", { sessionId: started.sessionId, seq: 2, action: "end" });
+      expect(wanted?.()).toBe(false);
     } finally {
       stoodIn.on = false;
     }

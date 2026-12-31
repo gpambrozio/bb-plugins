@@ -7,6 +7,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { type Played, soundQuery } from "../../shared/sound";
+import type { ActionsPort } from "../actions/port";
 import { carryOut } from "../actions/run";
 import { type LogStore, MIGRATIONS, logStore } from "../log/store";
 import { sessionConfig } from "../settings";
@@ -22,6 +23,8 @@ let sessions: Sessions;
 let actions: FakeActions;
 /** Numbers the replies, the calls and the stretches of speech a test plays. */
 let played = 0;
+
+type CarryOutWhileWanted = (...given: [...Parameters<typeof carryOut>, wanted: () => boolean]) => ReturnType<typeof carryOut>;
 
 type Sounding = { voice: FakeVoice; window: FakeWindow; socket: SoundHandlers; sessionId: string };
 
@@ -45,7 +48,10 @@ beforeEach(() => {
     reads,
     config: async () => sessionConfig({}),
     bearer: async () => "tok",
-    act: (proposal) => carryOut(actions, proposal, reads),
+    // As server.ts joins them. Both casts are for the fix round's contract, which the parts built beside this one
+    // follow only once they are joined: `carryOut` then has its fourth argument (and this no longer compiles),
+    // and FakeActions answers `send` as the port does. They go then.
+    act: (proposal, wanted) => (carryOut as CarryOutWhileWanted)(actions as unknown as ActionsPort, proposal, reads, wanted),
     publish: () => undefined,
     warn: fails,
     log,
