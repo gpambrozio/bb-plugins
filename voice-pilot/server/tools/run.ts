@@ -5,7 +5,7 @@
 import type { z } from "zod";
 
 import { CATALOG, HAND_OVER_LATER, entryOf, findActions, howToPropose, readBack, textRefusal } from "../catalog/catalog";
-import type { ActionOutcome, Proposal } from "../catalog/types";
+import type { ActionId, ActionOutcome, Proposal } from "../catalog/types";
 import type { BbReads, ThreadRow } from "../reading/bb-reads";
 import { HANDLE_ROOM, briefing, briefingOrder, quotedTitle, repliesNotRead, spokenProject, spokenThread, spokenTitle, waiting } from "../reading/briefing";
 import { findThreads } from "../reading/find";
@@ -263,6 +263,21 @@ function sound(row: ThreadRow): string {
 }
 
 /**
+ * What is so already, for an action that would change nothing; null when it would change something. Such an
+ * action is not read back: said as done it would not be true, and what would undo it is then no way back (after
+ * "Pin" for a pinned thread, "undo that" would take away a pin the voice never set). From the row as bb has it now.
+ */
+function soAlready(action: ActionId, row: ThreadRow): string | null {
+  if (action === "pin") return row.pinned ? "It is pinned already." : null;
+  if (action === "unpin") return row.pinned ? null : "It is not pinned.";
+  if (action === "mark_read") return row.unread ? null : "It is read already.";
+  if (action === "mark_unread") return row.unread ? "It is unread already." : null;
+  // A thread waiting on the user holds a turn open, and one that is starting is about to run: both can be stopped.
+  if (action === "stop") return row.state === "idle" || row.state === "failed" ? "It is not running." : null;
+  return null;
+}
+
+/**
  * CF-1: checks what the voice model proposes and, when it holds, hands the session the proposal with its
  * read-back. It changes nothing: the session reads it back, and only the user's yes carries it out. "undo" is
  * what the last action left to undo (ACT-6), on its thread and with its text, whatever else the model names.
@@ -286,6 +301,8 @@ async function propose(args: z.infer<typeof ProposeArgs>, ctx: ToolContext, abou
     if (rows.some((each) => each.id !== found.id && sound(each) === sound(found))) {
       return refused(`More than one thread is called ${quotedTitle(found)} in ${quoted(spokenProject(found.projectName))}, so the voice cannot say which one. Rename one in bb first.`);
     }
+    const so = soAlready(entry.id, found);
+    if (so !== null) return refused(so);
     row = found;
     project = { id: row.projectId, name: row.projectName };
   } else {

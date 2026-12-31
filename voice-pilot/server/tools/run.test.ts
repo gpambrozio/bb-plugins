@@ -5,6 +5,7 @@ import { newHandles } from "../reading/handles";
 import { PART_MAX } from "../reading/reply";
 import { CATALOG, HAND_OVER_LATER } from "../catalog/catalog";
 import type { ActionOutcome, Proposal } from "../catalog/types";
+import type { ThreadRow } from "../reading/bb-reads";
 import { FakeBbReads } from "../testing/fakes";
 import { OUTPUT_MAX, type ToolAbout, type ToolContext, runTool } from "./run";
 import { TOOLS, serviceTools } from "./specs";
@@ -74,7 +75,7 @@ describe("the list of tools", () => {
       find_threads: { query: "docs" },
       read_reply: { thread: "T1" },
       find_action: { query: "rename" },
-      propose: { action: "stop", thread: "T1" },
+      propose: { action: "pin", thread: "T1" },
       show_thread: { thread: "T1" },
     };
     screen = { then: "thr_a", now: "thr_a" };
@@ -517,8 +518,9 @@ describe("find_action", () => {
 });
 
 describe("propose", () => {
+  /** T2 is "Fix the login test", at work, so that it can be stopped; not pinned, and read. */
   beforeEach(() => {
-    reads.thread({ id: "thr_login", title: "Fix the login test" });
+    reads.thread({ id: "thr_login", title: "Fix the login test", state: "working" });
     ctx.handles.thread("thr_login");
   });
 
@@ -568,14 +570,41 @@ describe("propose", () => {
     });
   });
 
-  it.each([
-    [{ action: "rename", thread: "T2", text: "Login error path" }, "Rename Fix the login test in web to Login error path?", "rename"],
-    [{ action: "pin", thread: "T2" }, "Pin Fix the login test in web?", "pin"],
-    [{ action: "unpin", thread: "T2" }, "Unpin Fix the login test in web?", "unpin"],
-    [{ action: "mark_read", thread: "T2" }, "Mark Fix the login test in web as read?", "mark"],
-    [{ action: "Mark_Unread", thread: "thread 2" }, "Mark Fix the login test in web as unread?", "mark"],
-  ])("ACT-6: %j is read back as %j", async (args, readBack, verb) => {
+  it.each<[Record<string, string>, string, string, Partial<ThreadRow>]>([
+    [{ action: "rename", thread: "T2", text: "Login error path" }, "Rename Fix the login test in web to Login error path?", "rename", {}],
+    [{ action: "pin", thread: "T2" }, "Pin Fix the login test in web?", "pin", { pinned: false }],
+    [{ action: "unpin", thread: "T2" }, "Unpin Fix the login test in web?", "unpin", { pinned: true }],
+    [{ action: "mark_read", thread: "T2" }, "Mark Fix the login test in web as read?", "mark", { unread: true }],
+    [{ action: "Mark_Unread", thread: "thread 2" }, "Mark Fix the login test in web as unread?", "mark", { unread: false }],
+  ])("ACT-6: %j is read back as %j", async (args, readBack, verb, is) => {
+    Object.assign(reads.rows[1], is);
     expect((await proposed(args)).proposal).toMatchObject({ readBack, verb, threadId: "thr_login" });
+  });
+
+  // M-2: said as done, it would not be so, and its undo would take away what the voice never set: after "Pin" for
+  // a pinned thread, "undo that" unpinned it.
+  describe("an action that would change nothing (M-2)", () => {
+    it.each<[Partial<ThreadRow>, string, string]>([
+      [{ pinned: true }, "pin", "It is pinned already."],
+      [{ pinned: false }, "unpin", "It is not pinned."],
+      [{ unread: false }, "mark_read", "It is read already."],
+      [{ unread: true }, "mark_unread", "It is unread already."],
+      [{ state: "idle" }, "stop", "It is not running."],
+      [{ state: "failed" }, "stop", "It is not running."],
+    ])("for a thread that is %j, %s is refused with what is so", async (is, action, so) => {
+      Object.assign(reads.rows[1], is);
+      expect(await refusal({ action, thread: "T2" })).toBe(so);
+    });
+
+    it.each<ThreadRow["state"]>(["working", "starting", "waiting"])("a thread that is %s can be stopped", async (state) => {
+      reads.rows[1].state = state;
+      expect((await proposed({ action: "stop", thread: "T2" })).proposal?.readBack).toBe("Stop Fix the login test in web?");
+    });
+
+    it("an undo is refused the same way when the thread was put back in bb meanwhile", async () => {
+      ctx.lastDone.undo = { action: "unpin", threadId: "thr_login", threadTitle: null, projectId: null, projectName: null, text: null };
+      expect(await refusal({ action: "undo" })).toBe("It is not pinned.");
+    });
   });
 
   it("changes nothing: it is given nothing to act through, and only reads bb's threads and projects", async () => {
@@ -767,6 +796,7 @@ describe("propose", () => {
 
     it("takes its thread and text from what was done, never from what the voice model adds", async () => {
       ctx.lastDone.undo = { ...renamed, action: "unpin", text: null };
+      reads.rows[1].pinned = true;
       expect((await proposed({ action: "undo", thread: "T1", text: "Something else" })).proposal).toMatchObject({
         action: "unpin",
         threadId: "thr_login",
@@ -809,7 +839,7 @@ describe("selected_thread", () => {
     screen = { then: "thr_b", now: "thr_b" };
     expect(await answer("selected_thread")).toEqual({ information: 'The selected thread is T2: "Notes", in the project "api".' });
     expect(ctx.handles.threadId("T2")).toBe("thr_b");
-    expect((await proposed({ action: "stop", thread: "T2" })).proposal?.readBack).toBe("Stop Notes in api?");
+    expect((await proposed({ action: "pin", thread: "T2" })).proposal?.readBack).toBe("Pin Notes in api?");
   });
 
   it("AC-T-1, T-3: when the screen moved since, names both and says to ask, and proposes nothing", async () => {
