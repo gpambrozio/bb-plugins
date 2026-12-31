@@ -7,6 +7,7 @@ import {
   ClientSchema,
   END_REASONS,
   EndReasonSchema,
+  endingSentence,
   LOG_KINDS,
   LogKindSchema,
   PhaseSchema,
@@ -61,6 +62,11 @@ describe("the ending reasons", () => {
       "the connection was lost",
       "the plugin stopped",
     ]);
+  });
+
+  it("words an ending nothing gave a reason for without one, and never as a session", () => {
+    expect(endingSentence(null)).toBe("Voice ended.");
+    expect(endingSentence("the plugin stopped")).toBe("Voice ended: the plugin stopped.");
   });
 
   it("refuses a reason F-1 does not have", () => {

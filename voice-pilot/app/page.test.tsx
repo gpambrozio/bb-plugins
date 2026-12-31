@@ -9,6 +9,7 @@ import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } fr
 
 import type { rpcContract } from "../shared/contract";
 import { type Phase, SESSION_CHANNEL, type SessionView } from "../shared/protocol";
+import { ALIVE_EVERY_MS } from "./controller";
 import { HOLDER_ID, VoiceOverlay } from "./overlay";
 import { VoicePage } from "./page";
 import { FakeDevice, deferred, settled } from "./testing/fake-leg";
@@ -49,6 +50,8 @@ describe("the Voice page", () => {
   /** The server's kept sessions, newest first, and each one's entries. */
   let sessions: unknown[];
   let entries: Record<string, unknown[]>;
+  /** What `session.alive` answers: whether the server still has the session. */
+  let alive: boolean;
   /** Set to make reading the sessions fail. */
   let sessionsFail: Error | null;
   /** When set, each read of a session's entries waits here for the test, oldest first. */
@@ -72,7 +75,7 @@ describe("the Voice page", () => {
         },
         "session.cancel": () => ({ ok: true }),
         "session.intent": () => ({ ok: true }),
-        "session.alive": () => ({ live: true }),
+        "session.alive": () => ({ live: alive }),
         "session.view": () => null,
         "log.sessions": () => {
           if (sessionsFail !== null) throw sessionsFail;
@@ -101,6 +104,7 @@ describe("the Voice page", () => {
       { id: "sess_older", startedAt: at(8, 0, 0), endedAt: at(8, 5, 0), reason: "ended by you" },
     ];
     entries = { sess_newest: NEWEST, sess_older: [{ seq: 1, at: at(8, 0, 0), kind: "session", title: "An older session", text: null }] };
+    alive = true;
     sessionsFail = null;
     slowEntries = null;
     warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -109,6 +113,7 @@ describe("the Voice page", () => {
   afterEach(() => {
     cleanup();
     expect(warn.mock.calls).toEqual([]);
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -257,6 +262,39 @@ describe("the Voice page", () => {
     expect(device.open()).toBe(false);
     await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "ended", reason: "ended by you" }) });
     expect(status()).toBe("Voice ended: ended by you.");
+    expect(buttons()).toEqual(["Talk"]);
+  });
+  it('SE-6: a session gone at the server without a reason reads "Voice ended." with Talk, then why once the log says', async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    // The log knows the window's session, and no reason for it yet.
+    sessions = [{ id: "s1", startedAt: at(9, 0, 5), endedAt: null, reason: null }];
+    entries = {};
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "Talk" }));
+    await act(settled);
+    await act(async () => {
+      starts[0]?.resolve({ sessionId: "s1", answerSdp: "v=0 answer" });
+      await settled();
+    });
+    await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", LIVE) });
+    expect(status()).toBe("Voice Pilot · Listening");
+
+    // The server no longer has the session, which the window learns at its next sign of life.
+    alive = false;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ALIVE_EVERY_MS);
+      await settled();
+    });
+    expect(device.open()).toBe(false);
+    // Nobody listens any more, and the page does not say that anybody does.
+    expect(status()).toBe("Voice ended.");
+    expect(buttons()).toEqual(["Talk"]);
+
+    sessions = [{ id: "s1", startedAt: at(9, 0, 5), endedAt: at(9, 4, 0), reason: "the plugin stopped" }];
+    await slot.setRealtimeConnectionState("reconnecting");
+    await slot.setRealtimeConnectionState("connected");
+    await act(settled);
+    expect(status()).toBe("Voice ended: the plugin stopped.");
     expect(buttons()).toEqual(["Talk"]);
   });
 });

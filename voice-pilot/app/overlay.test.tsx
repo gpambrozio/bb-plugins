@@ -225,7 +225,7 @@ describe("the card", () => {
     expect(toast.dismiss).not.toHaveBeenCalled();
   });
 
-  it("a session the server no longer has keeps the card's words until the log says why it ended", async () => {
+  it('SE-6: a session the server no longer has reads "Voice ended." with Talk until the log says why it ended', async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const read = deferred<unknown>();
     sessionLog = () => read.promise;
@@ -235,9 +235,9 @@ describe("the card", () => {
     expect(logReads()).toBe(0);
 
     await goneAtTheServer();
-    // Nothing says why yet. The card does not vanish: it keeps its words, and its control is Talk.
+    // Nothing says why yet. The card does not vanish, and it no longer says Listening: nobody is (SE-6, P-7).
     expect(logReads()).toBe(1);
-    expect(card()).toEqual({ title: "Voice Pilot · Listening", options: expect.objectContaining({ id: CARD_ID, dismissible: true }) });
+    expect(card()).toEqual({ title: "Voice ended.", options: expect.objectContaining({ id: CARD_ID, dismissible: true }) });
     expect(buttons()).toEqual(["Talk"]);
     expect(toast.dismiss).not.toHaveBeenCalled();
 
@@ -253,7 +253,7 @@ describe("the card", () => {
     expect(intents()).toEqual([]);
   });
 
-  it("keeps the card's words while the log has no reason for the session, and asks again when the connection comes back", async () => {
+  it('reads "Voice ended." while the log has no reason for the session, and asks again when the connection comes back', async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     // The log knows the session and no reason for it, or a reason this version does not know.
     sessionLog = () => [{ id: "s1", startedAt: 1, endedAt: null, reason: null }];
@@ -262,9 +262,10 @@ describe("the card", () => {
     await slot.emitRealtime(SESSION_CHANNEL, { kind: "view", view: view("s1", { kind: "live", muted: false, activity: "speaking" }) });
     vi.mocked(toast.dismiss).mockClear();
 
+    const shown = titles().length;
     await goneAtTheServer();
     expect(logReads()).toBe(1);
-    expect(card().title).toBe("Voice Pilot · Speaking");
+    expect(card().title).toBe("Voice ended.");
     expect(buttons()).toEqual(["Talk"]);
 
     // A read that fails is said in the console, and the card stays.
@@ -275,7 +276,7 @@ describe("the card", () => {
     expect(logReads()).toBe(2);
     expect(warn.mock.calls).toEqual([["[voice-pilot] the session log could not be read", expect.any(Error)]]);
     warn.mockClear();
-    expect(card().title).toBe("Voice Pilot · Speaking");
+    expect(card().title).toBe("Voice ended.");
 
     sessionLog = () => [{ id: "s1", startedAt: 1, endedAt: 5, reason: "the app stopped answering" }];
     await slot.setRealtimeConnectionState("reconnecting");
@@ -284,6 +285,8 @@ describe("the card", () => {
     expect(logReads()).toBe(3);
     expect(card().title).toBe("Voice ended: the app stopped answering.");
     expect(toast.dismiss).not.toHaveBeenCalled();
+    // From the moment the session was gone, the card never claimed a session that listens or speaks.
+    expect(titles().slice(shown)).toEqual(["Voice ended.", "Voice ended: the app stopped answering."]);
 
     // Talk on the kept card is a Talk like any other, and the log is not asked about the session before it.
     tap("Talk");

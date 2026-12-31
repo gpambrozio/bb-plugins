@@ -11,7 +11,7 @@
 //
 // The card is never put away between two things it says: bb's stack drops a card that is shown again while it is
 // being dismissed. So an ending is shown in place, and a session the server no longer has, with no word of why,
-// keeps its words until the session log gives the reason.
+// reads "Voice ended." in place until the session log gives the reason.
 //
 // The card is a toast in bb's own stack (the `sonner` bb hands its plugins): it does not time out, and while the
 // window is starting or holding a session it cannot be put away (SE-2). Its row of buttons is drawn by bb, outside
@@ -26,7 +26,7 @@ import { usePortalScopeProps } from "@/lib/portal-scope";
 
 import type { rpcContract } from "../shared/contract";
 import { type EndReason, EndReasonSchema, SESSION_CHANNEL, type SessionView, SessionViewSchema, type Signal, SignalSchema } from "../shared/protocol";
-import { CONNECTING, type Card, type CardControls, CardRow, type VoiceState, cardOf } from "./card";
+import { type Card, type CardControls, CardRow, type VoiceState, cardOf } from "./card";
 import { Controller, type ControllerDeps, type DeviceState } from "./controller";
 import { windowClient } from "./platform";
 import { makeLeg } from "./webrtc";
@@ -64,14 +64,12 @@ function show(next: VoiceState): void {
 /**
  * What the window knows once its device does `device` and its Controller gives `word` as the reason its last
  * session ended. The Controller has no reason for a session the server turned out not to have any more (its sign
- * of life was answered "not live"): that session is `gone`, with the card's last words, until the log is read.
+ * of life was answered "not live"): that session is `gone` until the log gives its reason.
  */
 function known(before: VoiceState, device: DeviceState, word: EndReason | null, view: SessionView | null): VoiceState {
   if (device.kind !== "idle") return { device, ended: null, view, gone: null };
   if (word !== null) return { device, ended: word, view, gone: null };
-  if (before.device.kind === "holding") {
-    return { device, ended: null, view, gone: { sessionId: before.device.sessionId, words: cardOf(before)?.title ?? CONNECTING } };
-  }
+  if (before.device.kind === "holding") return { device, ended: null, view, gone: { sessionId: before.device.sessionId } };
   // The device did nothing new: what the log said of a session that was gone, or that it is still asked, stands.
   return { device, ended: before.ended, view, gone: before.gone };
 }

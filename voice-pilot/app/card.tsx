@@ -9,6 +9,8 @@
 // microphone is not muted (SE-6). Whether it is muted is the device's to say, for the title and the button alike:
 // a mute by voice reaches the device as a signal, and an Unmute shows before the server has heard of it. Until the
 // session is live the card says Connecting, and there is no Mute before there is a microphone that is being heard.
+// A session the device let go of is over, whether or not anything says why yet: the card then says "Voice ended."
+// and never what the session was doing last (SE-6, P-7).
 import { Button } from "@/components/ui/button";
 
 import { type EndReason, type SessionView, cardTitle, endingSentence } from "../shared/protocol";
@@ -22,11 +24,8 @@ export interface VoiceState {
   ended: EndReason | null;
   /** This window's own session as the server last described it; null when it described none. */
   view: SessionView | null;
-  /**
-   * A session this window held that the server no longer has, while nothing says why it ended: its id, and what
-   * the card said of it last. Null otherwise.
-   */
-  gone: { sessionId: string; words: string } | null;
+  /** A session this window held that the server no longer has, while nothing says why it ended. Null otherwise. */
+  gone: { sessionId: string } | null;
 }
 
 export type Card =
@@ -57,8 +56,9 @@ export function cardOf({ device, ended, view, gone }: VoiceState): Card | null {
       return { kind: "over", title: device.message };
     case "idle":
       if (ended !== null) return { kind: "over", title: endingSentence(ended) };
-      // The session is gone and nothing says why yet: the card keeps its words instead of vanishing, with Talk.
-      return gone === null ? null : { kind: "over", title: gone.words };
+      // The session is gone and nothing says why yet: the card stays, with Talk, and says no more than that it
+      // ended. What it said last ("Listening", say) would claim a session nobody holds (SE-6, P-7).
+      return gone === null ? null : { kind: "over", title: endingSentence(null) };
   }
 }
 

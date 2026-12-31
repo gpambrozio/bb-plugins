@@ -63,9 +63,12 @@ const ACTIVITY_WORDS: Record<Activity, string> = {
   speaking: "Speaking",
 };
 
-/** How an ending is worded wherever it is shown: "Voice ended: a new session took over." (SE-4, F-1). */
-export function endingSentence(reason: EndReason): string {
-  return `Voice ended: ${reason}.`;
+/**
+ * How an ending is worded wherever it is shown: "Voice ended: a new session took over." (SE-4, F-1). An ending
+ * nothing has given a reason for yet is "Voice ended.": it is said as an ending all the same, never as a session.
+ */
+export function endingSentence(reason: EndReason | null): string {
+  return reason === null ? "Voice ended." : `Voice ended: ${reason}.`;
 }
 
 /** The card's title: "Voice Pilot · state" while there is a session, and why it ended afterwards. */
