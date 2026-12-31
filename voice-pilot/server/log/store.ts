@@ -131,7 +131,9 @@ export function logStore(db: Database.Database, warn: (message: string) => void)
       write(session.id, () => {
         db.transaction(() => {
           db.prepare("INSERT OR REPLACE INTO log_sessions (id, started_at) VALUES (?, ?)").run(session.id, session.startedAt);
-          const older = "SELECT id FROM log_sessions ORDER BY started_at DESC, rowid DESC LIMIT -1 OFFSET ?";
+          // By the order they began in, which is the order of their rows, and not by their times: a clock that
+          // was set back would otherwise make the session just opened the oldest, and drop it.
+          const older = "SELECT id FROM log_sessions ORDER BY rowid DESC LIMIT -1 OFFSET ?";
           db.prepare(`DELETE FROM log_sessions WHERE id IN (${older})`).run(KEEP_SESSIONS);
           db.prepare("DELETE FROM log_entries WHERE session_id NOT IN (SELECT id FROM log_sessions)").run();
         })();
@@ -164,7 +166,7 @@ export function logStore(db: Database.Database, warn: (message: string) => void)
     },
 
     sessions() {
-      const rows = db.prepare("SELECT id, started_at, ended_at, reason FROM log_sessions ORDER BY started_at DESC, rowid DESC").all() as SessionRow[];
+      const rows = db.prepare("SELECT id, started_at, ended_at, reason FROM log_sessions ORDER BY rowid DESC").all() as SessionRow[];
       // A reason this version does not know (a later version's) is not one it could show.
       const known = (told: string | null): EndReason | null => END_REASONS.find((reason) => reason === told) ?? null;
       return rows.map((row) => ({ id: row.id, startedAt: row.started_at, endedAt: row.ended_at, reason: known(row.reason) }));

@@ -94,6 +94,16 @@ describe("the session log's store", () => {
     expect(log.sessions().map((session) => session.id)).toEqual(["s6", "s5", "s4", "s3", "s2"]);
   });
 
+  it("keeps the session just opened when the clock stepped backwards, and lists the sessions in the order they began", () => {
+    const { log } = fresh();
+    for (let n = 1; n <= KEEP_SESSIONS; n += 1) log.open({ id: `s${n}`, startedAt: n * 1_000 });
+    // The machine's clock was set back: the next session starts before every one that is kept.
+    log.open({ id: "s6", startedAt: 500 });
+    log.append("s6", { at: 501, kind: "said", title: "Said", text: "Hello." });
+    expect(log.sessions().map((session) => session.id)).toEqual(["s6", "s5", "s4", "s3", "s2"]);
+    expect(log.entries("s6")).toHaveLength(1);
+  });
+
   it("scrubs JSON as data, so a quoted value does not slip through once it is printed", () => {
     const { log } = fresh();
     log.open({ id: "s1", startedAt: 1 });
