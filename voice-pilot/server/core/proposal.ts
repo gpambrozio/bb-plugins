@@ -30,6 +30,7 @@ const TALKED_OVER = "The user spoke before it was read back to its end.";
 const WORDED_DIFFERENTLY = "The voice did not read it back word for word.";
 const NOT_HEARD = "The read-back was not heard to its end.";
 const SILENT = "No answer came within thirty seconds.";
+const SAID_ELSE = "The voice said something else.";
 const UNCLEAR_TWICE = "The answer could not be understood, twice.";
 const TOO_SOON_TWICE = "The answer was a yes too soon after the read-back, and the second that could not be taken.";
 
@@ -119,7 +120,7 @@ function dropped(state: State, at: number, why: string, a: { over?: string; say?
   const waiting = state.proposal;
   if (waiting === null) return same(state);
   const waitingReplies = state.waitingReplies.filter((reply) => reply.key !== waiting.key);
-  const quiet = silent({ ...state, proposal: null, paceUntil: null, waitingReplies }, waiting.key, at, a.over);
+  const quiet = silent({ ...state, proposal: null, paceUntil: null, saidElse: false, waitingReplies }, waiting.key, at, a.over);
   const next = a.say === undefined ? quiet.state : queued(quiet.state, "script", null, "front", 0, a.say);
   return { state: next, effects: [log("session", "Not confirmed", why), told(NOT_CONFIRMED), ...quiet.effects] };
 }
@@ -200,7 +201,7 @@ function decided(state: State, waiting: Waiting, heardAt: number, at: number): O
 
 /**
  * What was heard and said is weighed against the proposal that waits, after every event (step.ts). In this
- * order: the user's words that began before the read-back's end talk over it; a read-back whose written words
+ * order: something else said by the voice drops it; the user's words that began before the read-back's end talk over it; a read-back whose written words
  * are not the sentence, or that can no longer be heard to its end, drops it with a sentence saying so; the
  * relay's report that its sound ended opens the window, which the service's "done" never does; and then the
  * answer decides.
@@ -209,6 +210,10 @@ export function weigh(before: State, at: number): Out {
   const state = before.paceUntil !== null && at >= before.paceUntil ? { ...before, paceUntil: null } : before;
   const waiting = state.proposal;
   if (waiting === null) return same(state);
+  // CF-3: nothing is said by the voice between the read-back and the yes. A read-back the service has not named
+  // yet can be neither cut nor cancelled, so the drop waits until it has a name, or is no longer asked for.
+  const unnamed = state.speech.activeKey === waiting.key && readBackOf(state, waiting)?.responseId === null;
+  if (state.saidElse && !unnamed) return dropped(state, at, SAID_ELSE);
   const { heardAt } = waiting;
   const early = (piece: Utterance): boolean => heardAt === null || piece.startedAt === null || piece.startedAt < heardAt;
   const over = answers(state).find((piece) => early(piece) && verdict(state, piece) === "user");

@@ -480,6 +480,72 @@ describe("AC-CF-2: given the voice said \"The message is: Add tests. Send it to 
   });
 });
 
+describe("CF-3: nothing is said by the voice between the read-back and the yes", () => {
+  const stray = (id: string, at: number, vp?: string): Event => svc("response.created", { response: { id, metadata: vp === undefined ? {} : { vp } } }, at);
+
+  it.each<[string, string | undefined]>([
+    ["without a key", undefined],
+    ["with a key the session does not hold", "vp_gone"],
+  ])("a reply the session did not ask for, %s, inside the window: it is cancelled and its sound cut, the proposal is dropped, and a yes after it does nothing", (_, vp) => {
+    const out = play(waiting, [stray("r_stray", 6_000, vp)]);
+    expect(sent(out, "response.cancel")).toEqual([{ type: "response.cancel", response_id: "r_stray" }]);
+    expect(told(out)).toEqual(["sound.cut r_stray"]);
+    expect(out.state.proposal).toBeNull();
+    expect(logs(out, "session")).toEqual(["Not confirmed: The voice said something else."]);
+    expect(sent(out, "conversation.item.create")).toEqual([TOLD_DROPPED]);
+    // What the relay answers for a reply the session does not hold changes nothing, and holds no reply back.
+    const said2 = play(out.state, [wordsOfReply("r_stray", "Shall I also archive it?", 6_500), done("r_stray", 6_600), sound("cut", "r_stray", 6_610)]);
+    expect(said2.state.cutAsked).toBeNull();
+    const yes = play(said2.state, said("a1", "Yes.", 9_000));
+    expect(ran(yes)).toEqual([]);
+    expect(yes.state.speech.byKey[keyOf(yes)]).toMatchObject({ purpose: "request", requestId: 2 });
+  });
+
+  it("the same while the read-back still sounds: it is cut with the proposal", () => {
+    const sounding = play(stored.state, [created(STOP_KEY, "rb1", 2_200), sound("started", "rb1", 2_250), wordsOfReply("rb1", STOP.readBack, 2_260), done("rb1", 2_270)]).state;
+    const out = play(sounding, [stray("r_stray", 3_000)]);
+    expect(told(out)).toEqual(["sound.cut r_stray", "sound.cut rb1"]);
+    expect(out.state.proposal).toBeNull();
+    expect(logs(out, "session")).toEqual(["Not confirmed: The voice said something else."]);
+  });
+
+  it("while the read-back is asked for and has no name yet, it can be neither cut nor cancelled: the proposal is dropped once it has one", () => {
+    const out = play(stored.state, [stray("r_stray", 2_150, "vp_gone")]);
+    expect(told(out)).toEqual(["sound.cut r_stray"]);
+    expect(out.state.proposal).not.toBeNull();
+    const named = play(out.state, [created(STOP_KEY, "rb1", 2_200)]);
+    expect(told(named)).toEqual(["sound.cut rb1"]);
+    expect(sent(named, "response.cancel")).toEqual([{ type: "response.cancel", response_id: "rb1" }]);
+    expect(named.state.proposal).toBeNull();
+    expect(logs(named, "session")).toEqual(["Not confirmed: The voice said something else."]);
+    // The next proposal is not dropped for it.
+    const over = play(named.state, [sound("cut", "rb1", 2_250), done("rb1", 2_260, "cancelled")]).state;
+    expect(over.saidElse).toBe(false);
+  });
+
+  it("the sound of another reply that starts inside the window drops it too; before the window opens it does not", () => {
+    const inside = play(waiting, [sound("started", "rq1", 6_000)]);
+    expect(inside.state.proposal).toBeNull();
+    expect(logs(inside, "session")).toEqual(["Not confirmed: The voice said something else."]);
+    const before = play(stored.state, [created(STOP_KEY, "rb1", 2_200), sound("started", "rq1", 2_210), sound("started", "rb1", 2_250)]);
+    expect(before.state.proposal).not.toBeNull();
+    expect(before.state.saidElse).toBe(false);
+  });
+
+  it("what the service tells again of the read-back itself is nothing else said", () => {
+    const out = play(waiting, [svc("response.created", { response: { id: "rb1" } }, 6_000), sound("started", "rb1", 6_010)]);
+    expect(out.state.proposal).toMatchObject({ heardAt: HEARD });
+    expect(ran(play(out.state, said("a1", "Yes.", 7_000)))).toHaveLength(1);
+  });
+
+  it("with no proposal waiting, a reply nobody asked for is cancelled as before, and nothing is cut", () => {
+    const out = play(greeted, [stray("r_stray", 2_000)]);
+    expect(sent(out, "response.cancel")).toEqual([{ type: "response.cancel", response_id: "r_stray" }]);
+    expect(told(out)).toEqual([]);
+    expect(out.state.saidElse).toBe(false);
+  });
+});
+
 describe("AC-CF-3, the half that exists: given a read-back is waiting", () => {
   it.each<[string, Event]>([
     ["the user's End", { type: "intent", at: 6_000, seq: 1, action: "end" }],

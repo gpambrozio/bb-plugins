@@ -55,6 +55,7 @@ export function initial(a: { sessionId: string; holderId: string; at: number; st
     answersFrom: 0,
     running: [],
     paceUntil: null,
+    saidElse: false,
   };
 }
 

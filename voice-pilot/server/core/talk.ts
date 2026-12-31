@@ -574,7 +574,10 @@ export function onSound(state: State, sound: Extract<Event, { type: "sound" }>):
   if (reply === null) return same(state);
   switch (sound.what) {
     case "started": {
-      const sounding = spoke(state, audioStarted(state.speech, sound.responseId, sound.at));
+      const started = spoke(state, audioStarted(state.speech, sound.responseId, sound.at));
+      // CF-3: another reply's sound that starts between a read-back's end and the yes is something else said.
+      const waiting = state.proposal;
+      const sounding = waiting !== null && waiting.heardAt !== null && waiting.key !== reply.key ? { ...started, saidElse: true } : started;
       // G-2: the greeting is said once its sound started.
       return same(reply.purpose === "greeting" ? { ...sounding, greeting: "said" } : sounding);
     }
@@ -630,9 +633,16 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
       const key = text(fields(response.metadata).vp) ?? (awaited !== null && awaited.responseId === null ? awaited.key : null);
       if (id === null) return unreadable(state, event, "response.id");
       // A reply without a key of this session's is not one it asked for, and a key it no longer holds was refused
-      // or let go. Its sound could be neither held nor cut here, so the service is told to stop it.
+      // or let go. Its sound could be neither held nor cut later, so the service is told to stop it.
       const speech = key === null ? state.speech : created(state.speech, key, id);
-      if (key === null || speech === state.speech) return { state, effects: replyOf(state.speech, id) === null ? [send({ type: "response.cancel", response_id: id })] : [] };
+      if (key === null || speech === state.speech) {
+        if (replyOf(state.speech, id) !== null) return same(state);
+        const cancel = send({ type: "response.cancel", response_id: id });
+        if (state.proposal === null) return { state, effects: [cancel] };
+        // CF-3: with an action waiting for its yes, whatever this reply says is something else said by the voice.
+        // The window drops what arrives of it, and the proposal is dropped (proposal.ts, weigh).
+        return { state: { ...state, saidElse: true }, effects: [cancel, { type: "sound.cut", responseId: id }] };
+      }
       // Held before the service named it: the window can be told only now.
       const late = state.held?.key === key && state.speech.byKey[key].responseId === null;
       return { state: { ...state, speech, replyCreated: { key, at } }, effects: late ? [{ type: "sound.hold", responseId: id }] : [] };

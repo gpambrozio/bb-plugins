@@ -95,6 +95,12 @@ export interface State {
   running: number[];
   /** CF-7: until when the read-back waits, so that it is three seconds from the last action; null when it does not. */
   paceUntil: number | null;
+  /**
+   * While a proposal waited, the voice said something that is not its read-back: the service made a reply this
+   * session did not ask for, or another reply's sound started in the window. The proposal is dropped for it
+   * (proposal.ts, weigh), at once or as soon as its read-back can be silenced. False when no proposal waits.
+   */
+  saidElse: boolean;
 }
 
 /** An event from the session's connection to the voice service, as the service sent it. Sound itself does not come this way: the relay takes it. */

@@ -226,8 +226,9 @@ function anyEvent(state: State, at: number, random: () => number, fresh: () => n
   if (late !== undefined) add(5, () => svc("conversation.item.input_audio_transcription.completed", { item_id: late[0], transcript: random() < 0.6 ? pick(YES) : pick(NOT_YES) }));
   // What a session seldom sees, or never should.
   add(0.3, () => svc("error", { error: { code: pick(["conversation_already_has_active_response", "response_cancel_not_active", "invalid_value"]), event_id: active?.key } }));
-  add(0.3, () => svc("response.created", { response: { id: `r${fresh()}`, metadata: {} } }));
-  add(0.3, () => ({ type: "sound", at, what: pick(["started", "ended", "cut"] as const), responseId: pick([...tape.ids.keys(), "r_none"]), playedMs: 100, itemId: null }));
+  // A reply nobody asked for, and a report of some reply's sound: either drops an action that waits, so they are rare.
+  add(0.1, () => svc("response.created", { response: { id: `r${fresh()}`, metadata: {} } }));
+  add(0.15, () => ({ type: "sound", at, what: pick(["started", "ended", "cut"] as const), responseId: pick([...tape.ids.keys(), "r_none"]), playedMs: 100, itemId: null }));
   add(0.2, () => ({ type: "greeting.facts", at, facts: "FACTS" }));
   add(0.03, () => pick<Event>([{ type: "intent", at, seq: fresh(), action: "end" }, { type: "sound.lost", at }, { type: "takeover", at }]));
   add(0.2, () => ({ type: "intent", at, seq: fresh(), action: pick(["mute", "unmute"] as const) }));
@@ -383,6 +384,7 @@ it("CF-8: in 2,000 orders of events nothing is carried out without a stored prop
     "The voice did not read it back word for word.": 200,
     "The read-back was not heard to its end.": 500,
     "The session ended.": 50,
+    "The voice said something else.": 150,
     "Paused for the voice's own sound": 30,
     "Not looked up, after reading what a thread said": 150,
     "refused: That cannot be done after re": 30,
