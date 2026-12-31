@@ -13,7 +13,7 @@ import type { rpcContract } from "../shared/contract";
 import { type EndReason, EndReasonSchema, SESSION_CHANNEL, type SessionView, SessionViewSchema, type Signal, SignalSchema } from "../shared/protocol";
 import { type Card, type CardControls, CardRow, type VoiceState, cardOf } from "./card";
 import { Controller, type ControllerDeps, type DeviceState } from "./controller";
-import { windowClient } from "./platform";
+import { stopsWhenHidden, windowClient } from "./platform";
 import { makeSound } from "./sound";
 
 type RpcContract = typeof rpcContract;
@@ -208,6 +208,7 @@ export function VoiceOverlay({ device = BROWSER }: { device?: Device }) {
       rpc: { call: (method, input) => latestRpc.current.call(method as never, input as never) },
       holderId: HOLDER_ID,
       client: windowClient(),
+      stopsWhenHidden: stopsWhenHidden(windowClient()),
       threadOnScreen: () => null,
       onChange: () => sync(),
     });

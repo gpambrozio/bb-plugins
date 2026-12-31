@@ -9,3 +9,12 @@ export function windowClient(): Client {
   if (bridge?.native !== undefined) return "phone";
   return "browser";
 }
+
+/**
+ * Whether the page's microphone and sound stop when it leaves the screen: bb's phone app, and a browser on a
+ * phone or a tablet (seen in a phone's browser on 2026-12-31). A session held there ends then (controller.ts).
+ */
+export function stopsWhenHidden(client: Client): boolean {
+  const agent = navigator.userAgent;
+  return client === "phone" || /iPhone|iPad|iPod|Android/u.test(agent) || (/Macintosh/u.test(agent) && navigator.maxTouchPoints > 1);
+}

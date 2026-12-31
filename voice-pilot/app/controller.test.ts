@@ -68,6 +68,7 @@ describe("the window's side of a session", () => {
       },
       holderId: "win_a",
       client,
+      stopsWhenHidden: client === "phone",
       threadOnScreen: () => onScreen,
       onChange: (state) => {
         states.push(state);

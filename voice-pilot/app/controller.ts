@@ -29,6 +29,8 @@ export interface ControllerDeps {
   /** This window's name for itself: a random id made once for each load of the window. */
   holderId: string;
   client: Client;
+  /** The page stops when it leaves the screen (platform.ts): a session it holds ends there, and it keeps its screen on. */
+  stopsWhenHidden: boolean;
   threadOnScreen(): string | null;
   onChange(state: DeviceState): void;
 }
@@ -131,7 +133,7 @@ export class Controller {
     sound.prime();
     const talk: Talk = { intent: this.nextIntent(), stream: null, sound, asked: false, endedMeanwhile: new Map() };
     this.talking = talk;
-    if (this.deps.client === "phone") this.unhide = this.deps.onHidden(() => this.hidden(talk));
+    if (this.deps.stopsWhenHidden) this.unhide = this.deps.onHidden(() => this.hidden(talk));
     // The session before this one is done with: its ending is not this Talk's, and a late word of it changes nothing.
     this.session = null;
     this.endedWhy = null;
@@ -281,7 +283,7 @@ export class Controller {
     if (!current()) return;
 
     this.set({ kind: "holding", sessionId: started.sessionId, muted: false });
-    if (this.deps.client === "phone") this.sleep = this.deps.keepAwake();
+    if (this.deps.stopsWhenHidden) this.sleep = this.deps.keepAwake();
     this.signOfLife = setInterval(() => void this.alive(started.sessionId), ALIVE_EVERY_MS);
   }
 
