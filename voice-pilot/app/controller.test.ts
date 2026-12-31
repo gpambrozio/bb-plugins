@@ -538,6 +538,63 @@ describe("the window's side of a session", () => {
       expect(rpc.calls("session.intent")).toEqual([{ sessionId: "s1", seq: 2, action: "mute" }]);
     });
 
+    it("an Unmute whose word does not reach the server mutes the microphone again and shows Muted: the server would send the service silence for it", async () => {
+      const offline = new TypeError("Failed to fetch");
+      await holding();
+      controller.setMuted(true);
+      rpc.fails("session.intent", offline);
+      controller.setMuted(false);
+      expect(tracks()[0]?.enabled).toBe(true);
+      await settled();
+      expect(tracks()[0]?.enabled).toBe(false);
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: true });
+      expect(states.at(-1)).toEqual({ kind: "holding", sessionId: "s1", muted: true });
+      // The server is told nothing more: it has the session muted, which is what the window now shows.
+      expect(rpc.calls("session.intent")).toHaveLength(2);
+      expect(warn.mock.calls).toEqual([["[voice-pilot] session.intent did not reach the server", offline]]);
+      warn.mockClear();
+    });
+
+    it("an Unmute that failed changes nothing once the user has tapped Mute and Unmute since", async () => {
+      await holding();
+      controller.setMuted(true);
+      const first = deferred<unknown>();
+      const original = rpc.call.bind(rpc);
+      rpc.call = (method: string, input: unknown) => {
+        const made = original(method, input);
+        return (input as { seq?: number }).seq === 3 ? first.promise : made;
+      };
+      controller.setMuted(false);
+      controller.setMuted(true);
+      controller.setMuted(false);
+      const offline = new TypeError("Failed to fetch");
+      first.reject(offline);
+      await settled();
+      // The newest Unmute reached the server: the microphone is the user's again.
+      expect(tracks()[0]?.enabled).toBe(true);
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: false });
+      expect(warn.mock.calls).toEqual([["[voice-pilot] session.intent did not reach the server", offline]]);
+      warn.mockClear();
+    });
+
+    it("a Mute whose word does not reach the server stays a mute here, and an Unmute that failed after End changes nothing", async () => {
+      const offline = new TypeError("Failed to fetch");
+      await holding();
+      rpc.fails("session.intent", offline);
+      controller.setMuted(true);
+      await settled();
+      expect(tracks()[0]?.enabled).toBe(false);
+      expect(controller.state()).toEqual({ kind: "holding", sessionId: "s1", muted: true });
+      controller.setMuted(false);
+      controller.end();
+      const changes = states.length;
+      await settled();
+      expect(controller.state()).toEqual({ kind: "idle" });
+      expect(states).toHaveLength(changes);
+      expect(warn).toHaveBeenCalledTimes(3);
+      warn.mockClear();
+    });
+
     it("there is no Mute before the session is held", async () => {
       controller.setMuted(true);
       expect(controller.state()).toEqual({ kind: "idle" });

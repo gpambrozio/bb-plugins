@@ -175,8 +175,12 @@ export class Controller {
     if (state.kind !== "holding" || state.muted === muted) return;
     this.enableMicrophone(!muted);
     if (!muted) this.unmutes += 1;
+    const unmutes = this.unmutes;
     this.set({ ...state, muted });
-    this.tell("session.intent", { sessionId: state.sessionId, seq: this.nextIntent(), action: muted ? "mute" : "unmute" } satisfies IntentInput);
+    // An Unmute that did not reach the server leaves the session muted there, where every frame of the microphone
+    // becomes silence: the window mutes again and says so, unless the user has tapped since.
+    const unheard = muted ? undefined : () => this.muteHere(state.sessionId, unmutes);
+    this.tell("session.intent", { sessionId: state.sessionId, seq: this.nextIntent(), action: muted ? "mute" : "unmute" } satisfies IntentInput, unheard);
   }
 
   /** What the server told the windows. Only what is about this window's own session does anything. */
@@ -198,7 +202,13 @@ export class Controller {
       return;
     }
     // The voice was asked to mute. Never the other way round: only the user's own Unmute unmutes (M-1).
-    if (state.kind !== "holding" || signal.sessionId !== state.sessionId || !signal.muted || state.muted) return;
+    if (signal.muted) this.muteHere(signal.sessionId, this.unmutes);
+  }
+
+  /** Mutes the session this window holds, when it is `sessionId` and the user has not unmuted since `unmutes` was read. */
+  private muteHere(sessionId: string, unmutes: number): void {
+    const state = this.current;
+    if (state.kind !== "holding" || state.sessionId !== sessionId || state.muted || this.unmutes !== unmutes) return;
     this.enableMicrophone(false);
     this.set({ ...state, muted: true });
   }
@@ -387,20 +397,19 @@ export class Controller {
     }
     const state = this.current;
     if (state.kind !== "holding" || state.sessionId !== sessionId) return;
-    if (!answer.live) {
-      this.letGo({ kind: "idle" });
-    } else if (answer.muted === true && !state.muted && this.unmutes === unmutes) {
-      this.enableMicrophone(false);
-      this.set({ ...state, muted: true });
-    }
+    if (!answer.live) this.letGo({ kind: "idle" });
+    else if (answer.muted === true) this.muteHere(sessionId, unmutes);
   }
 
   /**
-   * Tells the server what the device has already done. One that does not arrive changes nothing here: the
-   * device has acted, and the server ends a session whose window it no longer hears from.
+   * Tells the server what the device has already done. One that does not arrive changes nothing here but what
+   * `unheard` does: the device has acted, and the server ends a session whose window it no longer hears from.
    */
-  private tell(method: "session.intent" | "session.cancel", input: IntentInput | CancelInput): void {
-    this.deps.rpc.call(method, input).catch((error: unknown) => console.warn(`[voice-pilot] ${method} did not reach the server`, error));
+  private tell(method: "session.intent" | "session.cancel", input: IntentInput | CancelInput, unheard?: () => void): void {
+    this.deps.rpc.call(method, input).catch((error: unknown) => {
+      console.warn(`[voice-pilot] ${method} did not reach the server`, error);
+      unheard?.();
+    });
   }
 
   private enableMicrophone(enabled: boolean): void {
