@@ -14,6 +14,8 @@ import { isNoise } from "./words";
 
 /** The service's code for a response.create it refused because a reply is under way. */
 const ACTIVE_RESPONSE = "conversation_already_has_active_response";
+/** The service's code for a response.cancel that found no reply under way. */
+const CANCEL_NOT_ACTIVE = "response_cancel_not_active";
 /** How often a reply the service ended before it made a sound is asked for again. */
 export const UNHEARD_RETRIES = 2;
 
@@ -304,6 +306,8 @@ function onReplyDone(state: State, event: ServiceEvent, at: number): Out {
 function onError(state: State, event: ServiceEvent, at: number): Out {
   const error = fields(event.error);
   const code = text(error.code);
+  // The cancel lost the race with the reply's own end. The reply finished, which is all the cancel wanted.
+  if (code === CANCEL_NOT_ACTIVE) return same(state);
   const named = text(error.event_id);
   const reply = activeReply(state);
   const awaited = reply !== null && reply.responseId === null ? reply : null;

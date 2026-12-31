@@ -186,12 +186,33 @@ describe("endings", () => {
     expect(out.effects.some((e) => e.type === "greeting.gather" || e.type === "service.send")).toBe(false);
   });
 
+  it("a phone's page leaving the screen ends the session as the app stopped answering, and the log says why first", () => {
+    for (const from of [start, live]) {
+      const out = step(from, { type: "away", at: 7 });
+      expect(out.state.phase).toEqual({ kind: "ended", reason: "the app stopped answering" });
+      expect(out.state.connected).toBe(false);
+      expect(out.effects).toEqual([
+        {
+          type: "log",
+          kind: "session",
+          title: "The phone's page left the screen",
+          text: "A session held by a phone ends when its page leaves the screen. Pausing comes later.",
+        },
+        { type: "service.close" },
+        { type: "log", kind: "session", title: "Voice ended", text: "the app stopped answering" },
+        { type: "window.signal", signal: { kind: "view", view: { sessionId: "s1", holderId: "w1", phase: { kind: "ended", reason: "the app stopped answering" }, startedAt: 0 } } },
+      ]);
+    }
+  });
+
   it("an ended session ignores every later event and emits nothing", () => {
     const ended = play(live, [{ type: "intent", at: 2, seq: 1, action: "end" }]).state;
     const later: Event[] = [
       { type: "sound.connected", at: 3 },
       { type: "start.failed", at: 3, message: "late" },
       { type: "sound.lost", at: 3 },
+      { type: "away", at: 3 },
+      { type: "sound", at: 3, what: "started", responseId: "r1", playedMs: 20, itemId: "item_1" },
       { type: "service", at: 3, event: { type: "input_audio_buffer.committed", item_id: "i1" } },
       { type: "intent", at: 3, seq: 9, action: "unmute" },
       { type: "intent", at: 3, seq: 10, action: "end" },

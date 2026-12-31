@@ -611,6 +611,13 @@ describe("one reply at a time", () => {
     expect(step(asked.state, svc("error")).effects).toEqual([{ type: "log", kind: "error", title: "The voice service reported an error", text: null }]);
   });
 
+  it("a cancel that arrives after the reply was finished is normal: nothing changes and nothing is logged", () => {
+    const made = play(asked.state, [created(askedKey, "r1")]).state;
+    const late = step(made, svc("error", { error: { type: "invalid_request_error", code: "response_cancel_not_active", message: "Cancellation failed: no active response found" } }));
+    expect(late.state).toBe(made);
+    expect(late.effects).toEqual([]);
+  });
+
   it("a reply the service never starts is dropped after twenty seconds, logged once and not asked for again", () => {
     expect(REPLY_START_TIMEOUT_MS).toBe(20_000);
     const waiting = play(greeted, said("i1", "What is going on?", 1_000));

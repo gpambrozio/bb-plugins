@@ -9,12 +9,13 @@
 import type { Client, EndReason } from "../../shared/protocol";
 import { onDeadlines, talkDeadline } from "./deadlines";
 import { noSpeech } from "./speech";
-import { activityOf, onGreetingFacts, onService, onToolDone, startNextReply } from "./talk";
+import { activityOf, log, onGreetingFacts, onService, onToolDone, startNextReply } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
 import { noUtterances } from "./utterances";
 
 /** How long a session lives without a sign of life from the window that holds it. */
 export const ALIVE_TIMEOUT_MS = 50_000;
+const AWAY = "A session held by a phone ends when its page leaves the screen. Pausing comes later.";
 
 type EventOf<T extends Event["type"]> = Extract<Event, { type: T }>;
 
@@ -58,15 +59,15 @@ export function step(state: State, event: Event): Out {
   switch (event.type) {
     case "sound.connected":
       return onConnected(state);
-    case "start.failed": {
+    case "start.failed":
       // A start that failed never became a session, so none of the product's reasons (F-1) is its own.
       // Its message is what the log keeps.
-      const failed: Effect = { type: "log", kind: "error", title: "Voice could not start", text: event.message };
-      const ended = end(state, "the connection was lost");
-      return { state: ended.state, effects: [failed, ...ended.effects] };
-    }
+      return end(state, "the connection was lost", log("error", "Voice could not start", event.message));
     case "sound.lost":
       return end(state, "the connection was lost");
+    case "away":
+      // Until pausing is built (slice 4): no window may show Listening for a microphone that is not heard.
+      return end(state, "the app stopped answering", log("session", "The phone's page left the screen", AWAY));
     case "intent":
       return onIntent(state, event);
     case "alive":
@@ -113,13 +114,14 @@ function published(state: State): Effect {
 }
 
 /**
- * Every ending goes through here: the call is hung up, the reason is logged, and the ended view is published last.
- * The runner ends a session through it too, when `step` threw and cannot be asked.
+ * Every ending goes through here: the service's connection is closed, the reason is logged, and the ended view is
+ * published last. `why` is an entry the log keeps before it. The runner ends a session through it too, when
+ * `step` threw and cannot be asked.
  */
-export function end(state: State, reason: EndReason): Out {
+export function end(state: State, reason: EndReason, why?: Effect): Out {
   const ended: State = { ...state, phase: { kind: "ended", reason }, connected: false };
-  const logged: Effect = { type: "log", kind: "session", title: "Voice ended", text: reason };
-  return { state: ended, effects: [{ type: "service.close" }, logged, published(ended)] };
+  const effects: Effect[] = [{ type: "service.close" }, log("session", "Voice ended", reason), published(ended)];
+  return { state: ended, effects: why === undefined ? effects : [why, ...effects] };
 }
 
 /** Hearing, answering, the greeting and the tools (talk.ts), and a reply's deadline at a tick. */
