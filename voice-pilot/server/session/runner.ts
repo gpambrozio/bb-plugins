@@ -64,7 +64,7 @@ export interface Core {
 /** Something that happened, before it has its time: the runner gives it the time it arrived at. */
 export type Happening = Event extends infer E ? (E extends Event ? Omit<E, "at"> : never) : never;
 
-function messageOf(error: unknown): string {
+export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 

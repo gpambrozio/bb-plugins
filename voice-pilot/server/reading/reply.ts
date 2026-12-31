@@ -3,7 +3,7 @@
 // that each fit one answer of a tool.
 import type { Handles } from "./handles";
 import { readableReply } from "./rich";
-import { scrub } from "./spoken";
+import { scrub, wholeCharacter } from "./spoken";
 
 /** The most characters in a part. */
 export const PART_MAX = 3500;
@@ -16,12 +16,6 @@ export const PART_JSON_MAX = 3800;
 
 function jsonLength(text: string): number {
   return JSON.stringify(text).length - 2;
-}
-
-/** `end`, or one less when a cut there would go through the two halves of one character, an emoji for one. */
-function wholeCharacter(text: string, end: number): number {
-  const last = text.charCodeAt(end - 1);
-  return last >= 0xd800 && last <= 0xdbff ? end - 1 : end;
 }
 
 /** How many characters of `text`, from its start, fit one part. Six hundred always do. */

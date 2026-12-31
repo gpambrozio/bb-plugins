@@ -21,7 +21,7 @@ import type { SessionConfig } from "../settings";
 import { type ToolContext, type ToolResult, runTool } from "../tools/run";
 import { TOOLS, serviceTools } from "../tools/specs";
 import { Relay, type WindowSocket } from "./relay";
-import { type Happening, type LogEntry, Runner, type Shell } from "./runner";
+import { type Happening, type LogEntry, Runner, type Shell, messageOf } from "./runner";
 
 /**
  * How long the sign-in for a session is waited for. It is another plugin's to answer, asked through bb, and
@@ -94,10 +94,6 @@ export class StartEnded extends Error {
   constructor(readonly reason: EndReason) {
     super(endingSentence(reason));
   }
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function viewOf(state: State): SessionView {

@@ -23,15 +23,18 @@ export function plain(text: string): string {
     .trim();
 }
 
+/** `end`, or one less when a cut there would go through the two halves of one character, an emoji for one. */
+export function wholeCharacter(text: string, end: number): number {
+  const last = text.charCodeAt(end - 1);
+  return last >= 0xd800 && last <= 0xdbff ? end - 1 : end;
+}
+
 /** `text` when it fits, else its beginning up to the last whole word that fits, and "…". */
 export function cut(text: string, max: number): string {
   if (text.length <= max) return text;
   const space = text.lastIndexOf(" ", max);
   // A word break in the first half would lose most of what fits: cut inside the word instead.
-  let end = space >= max / 2 ? space : max;
-  // Never through the two halves of one character, an emoji for one.
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  const end = wholeCharacter(text, space >= max / 2 ? space : max);
   return `${text.slice(0, end)}…`;
 }
 
