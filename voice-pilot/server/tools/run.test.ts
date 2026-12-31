@@ -17,7 +17,7 @@ let ctx: ToolContext;
 beforeEach(() => {
   reads = new FakeBbReads();
   reads.thread({ id: "thr_a", title: "Docs" });
-  ctx = { reads, handles: newHandles() };
+  ctx = { reads, handles: newHandles(), replies: new Map() };
   ctx.handles.thread("thr_a");
 });
 
@@ -138,8 +138,58 @@ describe("read_reply", () => {
   it("refuses a part the reply does not have, and says how many it has", async () => {
     reads.reply("thr_a", "Done.");
     expect(await answer("read_reply", { thread: "T1", part: 2 })).toEqual({ error: "That reply has 1 part." });
-    reads.reply("thr_a", "x ".repeat(5_000));
-    expect(await answer("read_reply", { thread: "T1", part: 9 })).toEqual({ error: "That reply has 3 parts." });
+    reads.thread({ id: "thr_b", title: "Notes" });
+    reads.reply("thr_b", "x ".repeat(5_000));
+    expect(ctx.handles.thread("thr_b")).toBe("T2");
+    expect(await answer("read_reply", { thread: "T2", part: 9 })).toEqual({ error: "That reply has 3 parts." });
+  });
+
+  it("the later parts are of the reply whose first part was given, though the thread has said more since", async () => {
+    const long = Array.from({ length: 200 }, (_, index) => `The first reply, line ${index + 1}.`).join("\n");
+    reads.reply("thr_a", long, 1);
+    const one = await answer("read_reply", { thread: "T1" });
+    expect(one).toMatchObject({ part: 1, parts: 2 });
+
+    // The thread's turn ends between the two calls: its latest reply is another one now.
+    reads.reply("thr_a", "A second reply, and a short one.", 2);
+    const latestReply = vi.spyOn(reads, "latestReply");
+    const two = await answer("read_reply", { thread: "T1", part: 2 });
+    expect(two).toMatchObject({ note: NOTE, part: 2, parts: 2 });
+    expect(`${one.information}\n${two.information}`).toBe(long);
+    expect(await answer("read_reply", { thread: "T1", part: 3 })).toEqual({ error: "That reply has 2 parts." });
+    expect(latestReply).not.toHaveBeenCalled();
+
+    // A call that names no part reads the reply anew, and so does one for part 1.
+    expect(await answer("read_reply", { thread: "T1" })).toEqual({ information: "A second reply, and a short one.", note: NOTE, part: 1, parts: 1 });
+    expect(await answer("read_reply", { thread: "T1", part: 2 })).toEqual({ error: "That reply has 1 part." });
+    reads.reply("thr_a", long, 3);
+    expect(await answer("read_reply", { thread: "T1", part: 1 })).toMatchObject({ information: one.information, part: 1, parts: 2 });
+    expect(await answer("read_reply", { thread: "T1", part: 2 })).toMatchObject({ information: two.information });
+  });
+
+  it("a later part of a reply that was never begun is read anew, and the parts after it are of that reply", async () => {
+    const long = Array.from({ length: 300 }, (_, index) => `The first reply, line ${index + 1}.`).join("\n");
+    reads.reply("thr_a", long, 1);
+    const two = await answer("read_reply", { thread: "T1", part: 2 });
+    expect(two).toMatchObject({ part: 2, parts: 3 });
+    reads.reply("thr_a", "A second reply, and a short one.", 2);
+    const three = await answer("read_reply", { thread: "T1", part: 3 });
+    expect(three).toMatchObject({ part: 3, parts: 3 });
+    expect(long.endsWith(`${two.information}\n${three.information}`)).toBe(true);
+  });
+
+  it("each thread's parts are its own, and a thread archived meanwhile is gone whatever was kept of it", async () => {
+    const replyOf = (name: string): string => Array.from({ length: 200 }, (_, index) => `${name}, line ${index + 1} of the report.`).join("\n");
+    const other = reads.thread({ id: "thr_b", title: "Notes" });
+    expect(ctx.handles.thread("thr_b")).toBe("T2");
+    reads.reply("thr_a", replyOf("Docs"));
+    reads.reply("thr_b", replyOf("Notes"));
+    await answer("read_reply", { thread: "T1" });
+    await answer("read_reply", { thread: "T2" });
+    expect((await answer("read_reply", { thread: "T1", part: 2 })).information).toMatch(/^Docs, line \d+ of the report\.[^]*Docs, line 200 of the report\.$/);
+    expect((await answer("read_reply", { thread: "T2", part: 2 })).information).toMatch(/^Notes, line \d+ of the report\.[^]*Notes, line 200 of the report\.$/);
+    reads.rows = reads.rows.filter((row) => row !== other);
+    expect(await answer("read_reply", { thread: "T2", part: 2 })).toEqual(NO_THREAD);
   });
 
   it("takes a handle in the loose forms a speech model writes, and nothing else", async () => {

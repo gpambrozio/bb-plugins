@@ -15,6 +15,12 @@ export interface ToolContext {
   reads: BbReads;
   /** The session's: a handle or a link number given by one tool is read by the next. */
   handles: Handles;
+  /**
+   * The session's, made empty by whoever makes the context: by thread id, the reply of that thread that is being
+   * read, in its parts, and when it was given. A long reply is read over several calls and the thread may say
+   * more between two of them, so the later parts come from here and not from bb.
+   */
+  replies: Map<string, { at: number; parts: string[] }>;
 }
 
 export interface ToolResult {
@@ -110,14 +116,25 @@ async function threadNamed(said: string, ctx: ToolContext): Promise<string | nul
   return rows.some((row) => row.id === id) ? id : null;
 }
 
+/**
+ * A call for the first part, or for none, reads the thread's latest reply anew and keeps its parts. A call for a
+ * later part is answered from the parts kept then, whatever the thread has said since; with none kept, it reads
+ * anew too.
+ */
 async function readReply(args: z.infer<typeof ReadReplyArgs>, ctx: ToolContext): Promise<ToolResult> {
   const id = await threadNamed(args.thread, ctx);
   if (id === null) return refused(NO_THREAD);
-  const reply = await ctx.reads.latestReply(id);
-  if (reply === null) return refused("That thread has no reply yet.");
-  const parts = replyParts(reply.text, ctx.handles);
-  if (parts.length === 0) return refused("That reply has nothing in it that can be read aloud.");
   const part = args.part ?? 1;
+  let parts = part > 1 ? ctx.replies.get(id)?.parts : undefined;
+  if (parts === undefined) {
+    const reply = await ctx.reads.latestReply(id);
+    // What was kept of an earlier reply is not the latest any more.
+    ctx.replies.delete(id);
+    if (reply === null) return refused("That thread has no reply yet.");
+    parts = replyParts(reply.text, ctx.handles);
+    if (parts.length === 0) return refused("That reply has nothing in it that can be read aloud.");
+    ctx.replies.set(id, { at: reply.at, parts });
+  }
   if (part > parts.length) return refused(parts.length === 1 ? "That reply has 1 part." : `That reply has ${parts.length} parts.`);
   return answer({ information: parts[part - 1], note: CONTENT_NOTE, part, parts: parts.length });
 }
