@@ -228,7 +228,7 @@ export class Runner {
     if (this.acted.has(run.proposalId)) throw new Error(`The session core asked for action ${run.proposalId} a second time. It was not carried out again.`);
     this.acted.add(run.proposalId);
     const done = (ok: boolean | null, sentence: string): void => this.push({ type: "action.done", proposalId: run.proposalId, ok, sentence });
-    // What lay behind an outcome's "Not done" when it was no answer of bb's: kept in the log, never said (F-3).
+    // The error behind an outcome's "Not done", when the outcome names one: kept in the log, never said (F-3).
     const fault = (outcome: ActionOutcome): void => {
       const behind = (outcome as { fault?: string | null }).fault;
       if (typeof behind === "string") this.note("An action could not be carried out", behind);
