@@ -234,7 +234,7 @@ export class Relay {
   private report(text: string): void {
     const said = playedFrom(text);
     const reply = said === null ? undefined : this.replies[said.reply - 1];
-    if (said === null || reply === undefined || reply.ended || reply.cut === "told") return;
+    if (said === null || reply === undefined || reply.sentBytes === 0 || reply.ended || reply.cut === "told") return;
     const sentMs = reply.sentBytes / BYTES_PER_MS;
     if (said.ms > sentMs) this.misstated();
     // Never more than was sent, and never less than it said before.

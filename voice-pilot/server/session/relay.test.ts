@@ -418,6 +418,27 @@ describe("what the window played", () => {
     expect(DOWN_FRAME_MS).toBe(40);
   });
 
+  it("does not take a reply as started on the word of a window that was sent none of it", () => {
+    relay.attach(window);
+    // Held from its first sound: the relay knows the reply, and the window has nothing of it to play.
+    relay.hold("resp_1");
+    delta("resp_1", 1_000);
+    played(1, 0, "playing");
+    played(1, 40, "playing");
+    expect(told).toEqual(["connected"]);
+    // Otherwise a greeting would count as said, and a reply cut before any of its sound would not be asked for again.
+    relay.cut("resp_1");
+    expect(told).toEqual(["connected", "cut resp_1 at 0 ms, item item_of_resp_1"]);
+
+    // The same for one that waits behind the reply before it.
+    delta("resp_2", 200);
+    done("resp_2");
+    delta("resp_3", 80);
+    expect(window.soundMs(3)).toBe(0);
+    played(3, 0, "playing");
+    expect(told.filter((line) => line.startsWith("started"))).toEqual([]);
+  });
+
   it("says it ended when the service finished it, all of it was sent, and the window reported it played out", async () => {
     relay.attach(window);
     delta("resp_1", 500);
