@@ -591,6 +591,21 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     expect(done()).toHaveLength(1);
   });
 
+  it("CF-4: a proposal is carried out once, however often the core asks for it, and the second asking is in the log", async () => {
+    session([RUN, RUN]);
+    ran.push({ type: "alive" });
+    expect(acting.acts).toHaveLength(1);
+    const fault = { at: own.now(), kind: "error", title: "Voice Pilot failed at something it had to do", text: "The session core asked for action 7 a second time. It was not carried out again." };
+    expect(acting.logged).toEqual([fault]);
+    acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed.", undo: null });
+    await settle();
+    // Not after its outcome either: one yes confirms one action (P-4).
+    ran.push({ type: "alive" });
+    expect(acting.acts).toHaveLength(1);
+    expect(done()).toEqual([expect.objectContaining({ proposalId: 7, ok: true })]);
+    expect(ran.state.phase.kind).not.toBe("ended");
+  });
+
   it("each action has its own answer, by the proposal's number", async () => {
     const pin: Proposal = { ...RENAME, action: "pin", text: null, readBack: "Pin Fix the login test in web?", verb: "pin" };
     session([RUN, { type: "action.run", proposalId: 8, proposal: pin }]);

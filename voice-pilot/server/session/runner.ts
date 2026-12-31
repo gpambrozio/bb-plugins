@@ -75,8 +75,10 @@ export class Runner {
   /** Set while events are being stepped: one that arrives meanwhile joins the queue and is stepped in its turn. */
   private stepping = false;
   private wake: { at: number; handle: unknown } | null = null;
-  /** The time limits of the tools and the facts that are still out. */
+  /** The time limits of the tools, the actions and the facts that are still out. */
   private readonly limits = new Set<unknown>();
+  /** The proposals that were handed on to be carried out, by their numbers: none is handed on twice (CF-4). */
+  private readonly acted = new Set<number>();
   private over = false;
 
   constructor(
@@ -210,9 +212,13 @@ export class Runner {
 
   /**
    * The core asked for it after a plain yes, and is told exactly once what became of it. Only an outcome bb gave
-   * is said as done (P-7): an action that failed here, or has not answered in time, is said as not done.
+   * is said as done (P-7): an action that failed here, or has not answered in time, is said as not done. The core
+   * asks for a proposal once. Were it to ask again, that would be a fault of its own with no yes behind it, so it
+   * is not carried out again, and the log says so.
    */
   private runAction(run: Extract<Effect, { type: "action.run" }>): void {
+    if (this.acted.has(run.proposalId)) throw new Error(`The session core asked for action ${run.proposalId} a second time. It was not carried out again.`);
+    this.acted.add(run.proposalId);
     const done = (ok: boolean, sentence: string): void => this.push({ type: "action.done", proposalId: run.proposalId, ok, sentence });
     this.within(ACTION_TIMEOUT_MS, () => this.shell.act(run.proposal), {
       answered: (outcome) => done(outcome.ok, outcome.sentence),
