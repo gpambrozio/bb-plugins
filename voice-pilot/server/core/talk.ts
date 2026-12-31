@@ -509,6 +509,9 @@ export function verdict(state: State, piece: Utterance): "user" | "noise" | null
   if (piece.failed) return "user";
   if (piece.text !== null) return piece.own || isNoise(piece.text) ? "noise" : "user";
   // Neither committed nor being spoken any longer: a false start, which the service commits nothing of.
+  // This leans on the service committing stretches in the order they began. Only the newest counts as being
+  // spoken, so a stretch that is committed after a newer one began is a false start from that beginning on:
+  // a yes said after it is acted on, and its words ("No, the other one.") then come as a new request.
   return piece.committedAt === null && state.talking?.itemId !== piece.itemId ? "noise" : null;
 }
 
