@@ -7,7 +7,7 @@
 // sound is over, and until then every other reply waits its turn.
 import type { Activity } from "../../shared/protocol";
 import { greetingInstructions } from "../instructions";
-import { type Reply, type ReplyPurpose, type Speech, asked, audioCleared, audioEnded, audioStarted, created, finished, refused, saidWords } from "./speech";
+import { type Reply, type ReplyPurpose, type Speech, asked, audioCut, audioEnded, audioStarted, created, finished, refused, replyOf, saidWords } from "./speech";
 import type { Effect, Event, LogKind, Out, ServiceEvent, State } from "./types";
 import { committed, speechStarted, transcribed, transcriptFailed } from "./utterances";
 import { isNoise } from "./words";
@@ -59,12 +59,6 @@ function spoke(state: State, speech: Speech): State {
 
 export function activeReply(state: State): Reply | null {
   return state.speech.activeKey === null ? null : state.speech.byKey[state.speech.activeKey];
-}
-
-/** The reply an event of the service belongs to: the one it names, or the active one when it names none. */
-function replyOf(state: State, responseId: string | null): Reply | null {
-  if (responseId === null) return activeReply(state);
-  return Object.values(state.speech.byKey).find((reply) => reply.responseId === responseId) ?? null;
 }
 
 /**
@@ -247,7 +241,7 @@ function onToolCall(state: State, event: ServiceEvent): Out {
   if (callId === null) return unreadable(state, event, "call_id");
   // A call runs once, however often the service reports it.
   if (Object.hasOwn(state.toolCalls, callId)) return same(state);
-  const requestId = replyOf(state, text(event.response_id))?.requestId ?? null;
+  const requestId = replyOf(state.speech, text(event.response_id))?.requestId ?? null;
   const name = text(event.name);
   const args = text(event.arguments);
   const garbled = "That tool call could not be read.";
@@ -292,7 +286,7 @@ function onReplyDone(state: State, event: ServiceEvent, at: number): Out {
   const id = text(response.id);
   if (id === null) return unreadable(state, event, "response.id");
   const status = text(response.status) ?? "";
-  const reply = replyOf(state, id);
+  const reply = replyOf(state.speech, id);
   const reason = text(fields(fields(response.status_details).error).message);
   const replyDone = reply === null ? state.replyDone : { key: reply.key, at };
   // Whatever reply this was, the service has none under way now.
@@ -328,7 +322,32 @@ function onError(state: State, event: ServiceEvent, at: number): Out {
   return { state, effects: [log("error", "The voice service reported an error", told === "" ? null : told)] };
 }
 
-/** One event from the service's control connection. An event the core does not read changes nothing. */
+/**
+ * What the relay knows of a reply's sound in the window: the service itself tells nothing of it. A cut is
+ * passed on to the service as far as the reply was played, so that the model knows what the user did not hear.
+ */
+export function onSound(state: State, sound: Extract<Event, { type: "sound" }>): Out {
+  const reply = replyOf(state.speech, sound.responseId);
+  if (reply === null) return same(state);
+  switch (sound.what) {
+    case "started": {
+      const sounding = spoke(state, audioStarted(state.speech, sound.responseId, sound.at));
+      // G-2: the greeting is said once its sound started.
+      return same(reply.purpose === "greeting" ? { ...sounding, greeting: "said" } : sounding);
+    }
+    case "ended":
+      return same(spoke(state, audioEnded(state.speech, sound.responseId, sound.at)));
+    case "cut": {
+      const cut = spoke(state, audioCut(state.speech, sound.responseId));
+      // No sound of it ever arrived: the service holds nothing of it to cut back.
+      if (sound.itemId === null) return same(cut);
+      const played = { type: "conversation.item.truncate", item_id: sound.itemId, content_index: 0, audio_end_ms: Math.floor(sound.playedMs) };
+      return { state: cut, effects: [send(played)] };
+    }
+  }
+}
+
+/** One event from the session's connection to the service. An event the core does not read changes nothing. */
 export function onService(state: State, event: ServiceEvent, at: number): Out {
   switch (event.type) {
     case "input_audio_buffer.speech_started": {
@@ -380,17 +399,6 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
       return onToolCall(state, event);
     case "response.done":
       return onReplyDone(state, event, at);
-    case "output_audio_buffer.started": {
-      const id = text(event.response_id);
-      // G-2: the greeting is said once its sound started.
-      const sounding = spoke(state, audioStarted(state.speech, id, at));
-      return same(replyOf(state, id)?.purpose === "greeting" && state.greeting !== "said" ? { ...sounding, greeting: "said" } : sounding);
-    }
-    case "output_audio_buffer.stopped":
-      return same(spoke(state, audioEnded(state.speech, text(event.response_id), at)));
-    case "output_audio_buffer.cleared":
-      // N-2: the user talked over the reply. It is cut, and nothing is said again.
-      return same(spoke(state, audioCleared(state.speech, text(event.response_id))));
     case "error":
       return onError(state, event, at);
     default:

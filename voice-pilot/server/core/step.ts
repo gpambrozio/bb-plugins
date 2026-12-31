@@ -9,7 +9,7 @@
 import type { Client, EndReason } from "../../shared/protocol";
 import { onDeadlines, talkDeadline } from "./deadlines";
 import { noSpeech } from "./speech";
-import { activityOf, log, onGreetingFacts, onService, onToolDone, startNextReply } from "./talk";
+import { activityOf, log, onGreetingFacts, onService, onSound, onToolDone, startNextReply } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
 import { noUtterances } from "./utterances";
 
@@ -79,6 +79,7 @@ export function step(state: State, event: Event): Out {
     case "tick":
       return event.at >= aliveDeadline(state) ? end(state, "the app stopped answering") : onTalk(state, event);
     case "service":
+    case "sound":
     case "greeting.facts":
     case "tool.done":
       return onTalk(state, event);
@@ -125,12 +126,14 @@ export function end(state: State, reason: EndReason, why?: Effect): Out {
 }
 
 /** Hearing, answering, the greeting and the tools (talk.ts), and a reply's deadline at a tick. */
-function onTalk(state: State, event: EventOf<"service" | "greeting.facts" | "tool.done" | "tick">): Out {
-  // Before the call connected nothing is heard and nothing is said.
+function onTalk(state: State, event: EventOf<"service" | "sound" | "greeting.facts" | "tool.done" | "tick">): Out {
+  // Before the sound connection is there nothing is heard and nothing is said.
   if (state.phase.kind !== "live") return unchanged(state);
   switch (event.type) {
     case "service":
       return settled(state, onService(state, event.event, event.at), event.at);
+    case "sound":
+      return settled(state, onSound(state, event), event.at);
     case "greeting.facts":
       return settled(state, onGreetingFacts(state, event.facts), event.at);
     case "tool.done":

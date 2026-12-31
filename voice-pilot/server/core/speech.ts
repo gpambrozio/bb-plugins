@@ -1,12 +1,9 @@
-// What the voice said: one entry per reply the server asked the service for, keyed by a key the server
-// chose and joined to the service's response id once the service names it. The service reports a reply
-// done before its audio has finished playing, so "heard to its end" needs both reports, and no cut.
+// What the voice said: one entry per reply the server asked the service for, under a key the server chose,
+// joined to the service's response id once the service names it. The service reports a reply done before
+// the window has played its sound, so "heard to its end" needs both reports, and no cut. One reply is active
+// at a time: from when it is asked for until it is done and its sound is over (ended, cut, or there was
+// none), or until the service refused it. One that completed with written words has a sound to wait for.
 // Plain data and pure functions: each returns a new ledger, and every time is an argument.
-//
-// One reply is active at a time: from the moment it is asked for until the service has reported it done
-// and its audio is no longer playing (it ended, it was cut, or the reply made no sound), or until the
-// service refused to make it. A reply that completed with written words has a sound, whichever of the two
-// reports comes first: it stays active until its sound was reported, started or ended.
 
 export type ReplyPurpose = "greeting" | "request" | "after-tool" | "script";
 
@@ -29,11 +26,11 @@ export interface Reply {
   audioStartedAt: number | null;
   /**
    * When its audio played to the end; null until then, and it stays null for a reply cut first. A reply
-   * cleared after its audio ended keeps this time and is marked cut, so to know whether a reply was heard
+   * cut after its audio ended keeps this time and is marked cut, so to know whether a reply was heard
    * read `heardToItsEnd`, not this.
    */
   heardAt: number | null;
-  /** Its audio was cleared, or it finished any other way than completed. */
+  /** The rest of its sound was dropped, or it finished any other way than completed. */
   cut: boolean;
 }
 
@@ -47,7 +44,7 @@ export interface Speech {
 export const noSpeech: Speech = { byKey: {}, order: [], activeKey: null };
 
 /** The reply an event belongs to: the one with that response id, or the active one when the event names none. */
-function replyOf(s: Speech, responseId: string | null): Reply | null {
+export function replyOf(s: Speech, responseId: string | null): Reply | null {
   if (responseId === null) return s.activeKey === null ? null : s.byKey[s.activeKey];
   const key = s.order.find((candidate) => s.byKey[candidate].responseId === responseId);
   return key === undefined ? null : s.byKey[key];
@@ -121,19 +118,20 @@ export function finished(s: Speech, responseId: string, status: string): Speech 
   return change(s, reply, { done: true, completed, cut: reply.cut || !completed });
 }
 
-export function audioStarted(s: Speech, responseId: string | null, at: number): Speech {
+/** The window played the first of the reply's sound. */
+export function audioStarted(s: Speech, responseId: string, at: number): Speech {
   return change(s, replyOf(s, responseId), { audioStartedAt: at });
 }
 
 /** The reply's audio played to its end, unless it was cut first. */
-export function audioEnded(s: Speech, responseId: string | null, at: number): Speech {
+export function audioEnded(s: Speech, responseId: string, at: number): Speech {
   const reply = replyOf(s, responseId);
   if (reply === null || reply.cut) return s;
   return change(s, reply, { heardAt: at });
 }
 
-/** The reply's audio was cleared before it had all played: the user talked over it, or it was stopped. */
-export function audioCleared(s: Speech, responseId: string | null): Speech {
+/** The rest of the reply's sound is dropped: the user talked over it, or its end was never reported. */
+export function audioCut(s: Speech, responseId: string): Speech {
   return change(s, replyOf(s, responseId), { cut: true });
 }
 

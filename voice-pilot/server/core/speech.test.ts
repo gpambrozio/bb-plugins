@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   asked,
-  audioCleared,
+  audioCut,
   audioEnded,
   audioStarted,
   created,
@@ -10,6 +10,7 @@ import {
   heardToItsEnd,
   noSpeech,
   refused,
+  replyOf,
   saidWords,
   type Reply,
   type Speech,
@@ -95,11 +96,11 @@ describe("heard to its end", () => {
   });
 
   it("a cut reply is never heard to its end", () => {
-    const cleared = audioEnded(audioCleared(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1"), "r1", 150);
+    const cleared = audioEnded(audioCut(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1"), "r1", 150);
     expect(reply(cleared)).toMatchObject({ cut: true, heardAt: null });
     expect(heardToItsEnd(reply(cleared))).toBe(false);
 
-    const clearedFirst = finished(audioEnded(audioCleared(audioStarted(started, "r1", 110), "r1"), "r1", 150), "r1", "completed");
+    const clearedFirst = finished(audioEnded(audioCut(audioStarted(started, "r1", 110), "r1"), "r1", 150), "r1", "completed");
     expect(reply(clearedFirst)).toMatchObject({ cut: true, heardAt: null });
     expect(heardToItsEnd(reply(clearedFirst))).toBe(false);
 
@@ -112,13 +113,13 @@ describe("heard to its end", () => {
     expect(reply(finished(started, "r1", status))).toMatchObject({ done: true, completed: false, cut: true });
   });
 
-  it("a reply cleared after its audio ended is still not counted as heard", () => {
-    const s = audioCleared(audioEnded(audioStarted(started, "r1", 110), "r1", 150), "r1");
+  it("a reply cut after its audio ended is still not counted as heard", () => {
+    const s = audioCut(audioEnded(audioStarted(started, "r1", 110), "r1", 150), "r1");
     expect(heardToItsEnd(reply(finished(s, "r1", "completed")))).toBe(false);
   });
 
-  it("a reply cleared after its audio ended keeps the time its audio ended: heardAt alone does not say it was heard", () => {
-    const s = finished(audioCleared(audioEnded(audioStarted(started, "r1", 110), "r1", 150), "r1"), "r1", "completed");
+  it("a reply cut after its audio ended keeps the time its audio ended: heardAt alone does not say it was heard", () => {
+    const s = finished(audioCut(audioEnded(audioStarted(started, "r1", 110), "r1", 150), "r1"), "r1", "completed");
     expect(reply(s)).toMatchObject({ heardAt: 150, cut: true, completed: true });
     expect(heardToItsEnd(reply(s))).toBe(false);
   });
@@ -132,7 +133,7 @@ describe("a reply reported done before its sound", () => {
     expect(sounding.activeKey).toBe("k1");
     expect(audioEnded(sounding, "r1", 150).activeKey).toBeNull();
     expect(audioEnded(reported, "r1", 150).activeKey).toBeNull();
-    expect(audioCleared(reported, "r1").activeKey).toBeNull();
+    expect(audioCut(reported, "r1").activeKey).toBeNull();
   });
 
   it("is over at once when it wrote no words, or did not complete", () => {
@@ -141,21 +142,18 @@ describe("a reply reported done before its sound", () => {
   });
 });
 
-describe("which reply an audio event belongs to", () => {
-  it("audio events without a response id belong to the active reply", () => {
-    let s = audioStarted(started, null, 110);
-    expect(reply(s).audioStartedAt).toBe(110);
-    s = audioEnded(finished(s, "r1", "completed"), null, 150);
-    expect(heardToItsEnd(reply(s))).toBe(true);
-
-    const cut = audioCleared(audioStarted(started, null, 110), null);
-    expect(reply(cut).cut).toBe(true);
+describe("which reply an event belongs to", () => {
+  it("an event without a response id belongs to the active reply, and to none when no reply is active", () => {
+    expect(replyOf(started, null)).toBe(reply(started));
+    expect(replyOf(started, "r1")).toBe(reply(started));
+    expect(replyOf(finished(started, "r1", "completed"), null)).toBeNull();
+    expect(replyOf(noSpeech, null)).toBeNull();
   });
 
   it("an event that names a response belongs to that reply, active or not", () => {
     let s = audioEnded(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1", 150);
     s = created(asked(s, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200, retries: 0 }), "k2", "r2");
-    s = audioCleared(s, "r1");
+    s = audioCut(s, "r1");
     expect(reply(s, "k1").cut).toBe(true);
     expect(reply(s, "k2").cut).toBe(false);
     expect(s.order).toEqual(["k1", "k2"]);
@@ -166,13 +164,7 @@ describe("which reply an audio event belongs to", () => {
     expect(finished(started, "r9", "completed")).toBe(started);
     expect(audioStarted(started, "r9", 110)).toBe(started);
     expect(audioEnded(started, "r9", 150)).toBe(started);
-    expect(audioCleared(started, "r9")).toBe(started);
-  });
-
-  it("an audio event without a response id changes nothing when no reply is active", () => {
-    expect(audioStarted(noSpeech, null, 110)).toBe(noSpeech);
-    expect(audioEnded(noSpeech, null, 150)).toBe(noSpeech);
-    expect(audioCleared(noSpeech, null)).toBe(noSpeech);
+    expect(audioCut(started, "r9")).toBe(started);
   });
 });
 
@@ -184,7 +176,7 @@ describe("the active reply", () => {
 
   it("stays active while the service has not reported it done, though its audio ended", () => {
     expect(audioEnded(audioStarted(started, "r1", 110), "r1", 150).activeKey).toBe("k1");
-    expect(audioCleared(audioStarted(started, "r1", 110), "r1").activeKey).toBe("k1");
+    expect(audioCut(audioStarted(started, "r1", 110), "r1").activeKey).toBe("k1");
   });
 
   it("is over once it is done and its audio ended", () => {
@@ -193,8 +185,8 @@ describe("the active reply", () => {
   });
 
   it("is over once it is done and was cut, in either order", () => {
-    expect(finished(audioCleared(audioStarted(started, "r1", 110), "r1"), "r1", "cancelled").activeKey).toBeNull();
-    expect(audioCleared(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1").activeKey).toBeNull();
+    expect(finished(audioCut(audioStarted(started, "r1", 110), "r1"), "r1", "cancelled").activeKey).toBeNull();
+    expect(audioCut(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1").activeKey).toBeNull();
     expect(finished(audioStarted(started, "r1", 110), "r1", "cancelled").activeKey).toBeNull();
   });
 
@@ -205,7 +197,7 @@ describe("the active reply", () => {
   it("an event for an earlier reply leaves the active one active", () => {
     let s = finished(started, "r1", "completed");
     s = created(asked(s, { key: "k2", purpose: "after-tool", requestId: 1, askedAt: 200, retries: 0 }), "k2", "r2");
-    expect(audioCleared(s, "r1").activeKey).toBe("k2");
+    expect(audioCut(s, "r1").activeKey).toBe("k2");
   });
 });
 
@@ -263,7 +255,7 @@ it("changes nothing it was given", () => {
   saidWords(before, "r1", "words");
   finished(before, "r1", "completed");
   audioEnded(before, "r1", 150);
-  audioCleared(before, "r1");
+  audioCut(before, "r1");
   expect(before).toEqual(copy);
   expect(noSpeech).toEqual({ byKey: {}, order: [], activeKey: null });
 });

@@ -3,7 +3,7 @@
 // reply after it for good. step.ts asks for a tick at the earliest deadline (nextWake) and hands the tick here.
 // Each deadline that passes releases what was held and leaves one entry in the log, but for speech that stopped
 // and was not committed: that is a false start, and nothing went wrong.
-import { audioCleared, finished, refused } from "./speech";
+import { audioCut, finished, refused } from "./speech";
 import { activeReply, log, same } from "./talk";
 import type { Out, State } from "./types";
 import { type Utterance, transcriptFailed } from "./utterances";
@@ -126,7 +126,7 @@ function replyOverdue(state: State, at: number): Out {
     `The voice service did not report the end of a reply's sound within ${AUDIO_END_TIMEOUT_MS / 60_000} minutes.`,
     "The reply counts as not heard.",
   ].join(" ");
-  const speech = audioCleared(state.speech, reply.responseId);
+  const speech = audioCut(state.speech, reply.responseId);
   return { state: { ...state, speech }, effects: [log("error", "A reply's sound did not end", unheard)] };
 }
 
