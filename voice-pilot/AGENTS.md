@@ -313,8 +313,8 @@ voice time on the ChatGPT sign-in of whoever runs it. The flags:
 
 Slice 1 was first built on a WebRTC call from the window, with a control connection from the server to the same
 call. On the ChatGPT sign-in the voice service made every call and refused the server's control connection to
-it (`call_id_not_found`, while the window's own connection to that call was up), and it answered the hang-up
-404 as well. No conversation ran. OpenAI documents the control connection only for an API key. That is why the
+it (`call_id_not_found`, while the window's own connection to that call was up), and where it was looked at it
+answered the hang-up 404 as well. No conversation ran. OpenAI documents the control connection only for an API key. That is why the
 relay was built.
 
 ### 2026-12-31: the relay
@@ -326,7 +326,7 @@ Connect, on speakers and on headphones.
 - **Delay.** The first sound came 1.5 to 2.0 s after the end of a spoken question (1.8 to 2.9 s for a longer
   request). A message to the server and back took 111 to 150 ms, and no microphone frame arrived out of step.
 - **Talking over the voice.** "Stop" ended the sound 0.4 to 0.6 s after the word began, in all four rounds that
-  had it. The owner called the sound clear in each of the four rounds that asked, on speakers and on headphones.
+  had it. The owner called the sound clear, in all four rounds with speakers or headphones.
 - **Out of sight.** On the Mac, with the page out of sight for 23 s, microphone and sound went on without a gap.
   On the phone, locked or with another app in front, microphone and sound stopped within the first seconds, the
   socket stayed open for the 6 to 13 s tried, and both went on by themselves on return.
