@@ -16,6 +16,7 @@ const SAMPLE: { [Method in keyof typeof rpcContract]: unknown } = {
   "session.cancel": { holderId: "w1", intent: 1 },
   "session.intent": { sessionId: "s1", seq: 2, action: "end" },
   "session.alive": { sessionId: "s1" },
+  "session.screen": { sessionId: "s1", seq: 1, threadId: "thr_a" },
   "session.view": {},
   "log.sessions": {},
   "log.entries": { sessionId: "s1" },
@@ -34,8 +35,9 @@ function setup(start: () => Promise<{ sessionId: string; ticket: string }> = asy
       intent: (a) => void asked.push(`intent ${a.sessionId} ${a.seq} ${a.action}`),
       alive: (sessionId) => {
         asked.push(`alive ${sessionId}`);
-        return { live: true, muted: true };
+        return { live: true, muted: true, reason: null };
       },
+      screen: (a) => void asked.push(`screen ${a.sessionId} ${a.seq} ${a.threadId}`),
       view: () => {
         asked.push("view");
         return view;
@@ -87,12 +89,13 @@ describe("the caller gate (PS-3)", () => {
     expect(await call("session.cancel", CLIENT)).toEqual({ ok: true });
     expect(await call("session.intent", CLIENT)).toEqual({ ok: true });
     // B5: the microphone as the server has it goes back with every sign of life.
-    expect(await call("session.alive", CLIENT)).toEqual({ live: true, muted: true });
+    expect(await call("session.alive", CLIENT)).toEqual({ live: true, muted: true, reason: null });
     expect(rpcContract["session.alive"].output.safeParse({ live: true }).success).toBe(false);
+    expect(await call("session.screen", CLIENT)).toEqual({ ok: true });
     expect(await call("session.view", CLIENT)).toEqual(view);
     expect(await call("log.sessions", CLIENT)).toEqual([{ id: "s1", startedAt: 5, endedAt: null, reason: null }]);
     expect(await call("log.entries", CLIENT)).toEqual([{ seq: 1, at: 6, kind: "said", title: "Said", text: "Hello." }]);
-    expect(asked).toEqual(["start w1", "cancel w1 1", "intent s1 2 end", "alive s1", "view", "log sessions", "log entries s1"]);
+    expect(asked).toEqual(["start w1", "cancel w1 1", "intent s1 2 end", "alive s1", "screen s1 1 thr_a", "view", "log sessions", "log entries s1"]);
   });
 
   it("hands on why a window gave its start up, as the contract takes it", async () => {
@@ -107,6 +110,13 @@ describe("the caller gate (PS-3)", () => {
     const lost = rpcContract["session.intent"].input.parse({ sessionId: "s1", seq: 3, action: "lost" });
     expect(await call("session.intent", CLIENT, lost)).toEqual({ ok: true });
     expect(asked).toEqual(["intent s1 3 lost"]);
+  });
+
+  it("hands on that the window shows no thread, as the contract takes it", async () => {
+    const { asked, call } = setup();
+    const none = rpcContract["session.screen"].input.parse({ sessionId: "s1", seq: 2, threadId: null });
+    expect(await call("session.screen", CLIENT, none)).toEqual({ ok: true });
+    expect(asked).toEqual(["screen s1 2 null"]);
   });
 
   it("hands on a phone's word that its page left the screen, as the contract takes it", async () => {
@@ -153,8 +163,8 @@ function inputKeys(schema: unknown): string[] {
 }
 
 describe("the contract", () => {
-  it("has the seven methods of this slice", () => {
-    expect(Object.keys(rpcContract)).toEqual(["session.start", "session.cancel", "session.intent", "session.alive", "session.view", "log.sessions", "log.entries"]);
+  it("has the eight methods of this slice", () => {
+    expect(Object.keys(rpcContract)).toEqual(["session.start", "session.cancel", "session.intent", "session.alive", "session.screen", "session.view", "log.sessions", "log.entries"]);
   });
 
   // bb names its command line a client too, so whatever an RPC could be given, an agent with a shell could give it.
@@ -165,6 +175,7 @@ describe("the contract", () => {
       "session.cancel": ["holderId", "intent", "reason"],
       "session.intent": ["sessionId", "seq", "action"],
       "session.alive": ["sessionId"],
+      "session.screen": ["sessionId", "seq", "threadId"],
       "session.view": [],
       "log.sessions": [],
       "log.entries": ["sessionId"],
@@ -197,5 +208,22 @@ describe("the contract", () => {
     for (const action of ["end", "mute", "unmute", "lost", "away"]) expect(intent.safeParse({ sessionId: "s1", seq: 1, action }).success, action).toBe(true);
     expect(intent.safeParse({ sessionId: "s1", seq: 0, action: "mute" }).success).toBe(false);
     expect(intent.safeParse({ sessionId: "s1", seq: 1, action: "pause" }).success).toBe(false);
+  });
+
+  it("takes a report of the screen only numbered, and with a thread or none", () => {
+    const screen = rpcContract["session.screen"].input;
+    expect(screen.safeParse({ sessionId: "s1", seq: 1, threadId: "thr_a" }).success).toBe(true);
+    expect(screen.safeParse({ sessionId: "s1", seq: 1, threadId: null }).success).toBe(true);
+    for (const input of [{ sessionId: "s1", seq: 0, threadId: null }, { sessionId: "s1", seq: 1 }, { sessionId: "s1", seq: 1, threadId: "" }, { seq: 1, threadId: null }]) {
+      expect(screen.safeParse(input).success, JSON.stringify(input)).toBe(false);
+    }
+  });
+
+  it("a sign of life is answered with why the session ended only in the product's own words for it (F-1)", () => {
+    const alive = rpcContract["session.alive"].output;
+    expect(alive.safeParse({ live: false, muted: false, reason: "a new session took over" }).success).toBe(true);
+    expect(alive.safeParse({ live: true, muted: false, reason: null }).success).toBe(true);
+    expect(alive.safeParse({ live: false, muted: false, reason: "it crashed" }).success).toBe(false);
+    expect(alive.safeParse({ live: false, muted: false }).success).toBe(false);
   });
 });

@@ -136,7 +136,8 @@ export class FakeRpc {
   private readonly standing = new Map<string, () => Promise<unknown>>([
     ["session.cancel", async () => ({ ok: true })],
     ["session.intent", async () => ({ ok: true })],
-    ["session.alive", async () => ({ live: true, muted: false })],
+    ["session.alive", async () => ({ live: true, muted: false, reason: null })],
+    ["session.screen", async () => ({ ok: true })],
   ]);
 
   call(method: string, input: unknown): Promise<unknown> {

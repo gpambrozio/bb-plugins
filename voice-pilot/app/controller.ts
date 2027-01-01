@@ -4,7 +4,7 @@
 // server sends unmutes or starts anything; a start that fails leaves nothing open and shows one sentence (SE-3).
 // AGENTS.md's Orientation table says the rest.
 import type { CancelInput, IntentInput, StartInput } from "../shared/contract";
-import type { Client, EndReason, Signal } from "../shared/protocol";
+import { type Client, END_REASONS, type EndReason, type Signal } from "../shared/protocol";
 import type { Sound } from "./sound";
 
 export type DeviceState =
@@ -52,6 +52,12 @@ const LEFT_THE_SCREEN = "Voice Pilot stopped because the app left the screen. Ta
 /** How often the holding window shows the server it is still there. The server waits fifty seconds for it. */
 export const ALIVE_EVERY_MS = 15_000;
 
+/** How long a Talk whose sound did not connect waits for the server to say whether it ended the session, and why. */
+export const REASON_WAIT_MS = 3_000;
+
+/** What `session.screen` takes: the thread this window shows, numbered by the window. */
+type ScreenInput = { sessionId: string; seq: number; threadId: string | null };
+
 const MICROPHONE: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
 
 /** One Talk, from the tap until its session is let go. */
@@ -89,6 +95,11 @@ function refusalSentence(error: unknown): string | null {
   return sentence === "" ? null : sentence;
 }
 
+/** Why a session ended, from an answer of the server's; null for none, and for a reason this version does not know. */
+export function reasonOf(told: unknown): EndReason | null {
+  return END_REASONS.find((reason) => reason === told) ?? null;
+}
+
 export class Controller {
   private current: DeviceState = { kind: "idle" };
   /** The Talk that is starting or whose session is held; null when the device holds nothing. */
@@ -106,6 +117,10 @@ export class Controller {
   private endedWhy: EndReason | null = null;
   /** How many Unmutes the user has tapped: a word of the server's from before the newest one is stale (M-1). */
   private unmutes = 0;
+  /** The last number given to a report of the thread on screen. */
+  private screens = 0;
+  /** The newest report did not reach the server: the screen is told again with the next sign of life. */
+  private screenOwed = false;
 
   constructor(private readonly deps: ControllerDeps) {}
 
@@ -169,6 +184,25 @@ export class Controller {
     if (this.current.kind === "holding") void this.alive(this.current.sessionId);
   }
 
+  /**
+   * Tells the server which thread this window shows now, or that it shows none: called when the window comes to
+   * hold a session and whenever its screen changes. Numbered upward, so that the server keeps only the newest
+   * (P-9). A window that holds no session tells nothing. The screen only ever proposes a target (T-4). A report
+   * that does not arrive would leave "the selected thread" at a thread the window no longer shows, so while it
+   * is the newest it is owed, and `alive` tells the screen again.
+   */
+  screen(): void {
+    const state = this.current;
+    if (state.kind !== "holding") return;
+    this.screens += 1;
+    const seq = this.screens;
+    this.screenOwed = false;
+    const unheard = (): void => {
+      if (seq === this.screens) this.screenOwed = true;
+    };
+    this.tell("session.screen", { sessionId: state.sessionId, seq, threadId: this.deps.threadOnScreen() }, unheard);
+  }
+
   /** Mutes or unmutes the microphone first, then tells the server. There is no mute before a session is held. */
   setMuted(muted: boolean): void {
     const state = this.current;
@@ -201,8 +235,9 @@ export class Controller {
       }
       return;
     }
-    // The voice was asked to mute. Never the other way round: only the user's own Unmute unmutes (M-1).
-    if (signal.muted) this.muteHere(signal.sessionId, this.unmutes);
+    // The voice was asked to mute. Never the other way round: only the user's own Unmute unmutes (M-1). A thread
+    // to show is the window's to show (overlay.tsx): the device does nothing with it.
+    if (signal.kind === "mute" && signal.muted) this.muteHere(signal.sessionId, this.unmutes);
   }
 
   /** Mutes the session this window holds, when it is `sessionId` and the user has not unmuted since `unmutes` was read. */
@@ -284,8 +319,21 @@ export class Controller {
       await talk.sound.open({ stream, sessionId: started.sessionId, ticket: started.ticket, onLost: (code) => this.lost(talk, code) });
     } catch (error) {
       if (!current()) return;
+      // This Talk can no longer come to hold: the microphone and the sound go now, not after the question below.
+      for (const track of stream.getTracks()) track.stop();
+      talk.sound.close();
+      // The server may have ended the session meanwhile, which closes the socket too: a Talk elsewhere took
+      // over, say. Its view can arrive after that close, or never, so the server is asked: a session it ended
+      // did not fail to connect, and reads as that ending. "The connection was lost" is its word for this very
+      // failure, and is no news.
+      const reason = await this.whyEnded(started.sessionId);
+      if (!current()) return;
+      if (reason !== null && reason !== "the connection was lost") {
+        this.endedAs(reason);
+        return;
+      }
       // The server made the session for this Talk, so it is told to give the Talk up: nobody ended it. If the
-      // server had ended it (a take-over closes the socket), its view replaces the sentence (`onSignal`).
+      // server ends it after all, its view replaces the sentence (`onSignal`).
       console.warn("[voice-pilot] the sound could not connect from this window", error);
       this.stop({ kind: "failed", message: COULD_NOT_CONNECT }, "failed");
       return;
@@ -295,6 +343,32 @@ export class Controller {
     this.set({ kind: "holding", sessionId: started.sessionId, muted: false });
     if (this.deps.stopsWhenHidden) this.sleep = this.deps.keepAwake();
     this.signOfLife = setInterval(() => void this.alive(started.sessionId), ALIVE_EVERY_MS);
+    // The first sign of life at once, not an interval later: the server counts its fifty seconds from the Talk,
+    // and a session that ended while the sound connected is let go here and now.
+    void this.alive(started.sessionId);
+    // The thread on screen as the session begins: "the selected thread" has a meaning from its first request on.
+    this.screen();
+  }
+
+  /**
+   * Why the server says the session ended; null when it has not ended, when the server gives no reason, and when
+   * it cannot be asked or has not answered within REASON_WAIT_MS: a window whose sound failed may have no network.
+   */
+  private whyEnded(sessionId: string): Promise<EndReason | null> {
+    return new Promise((resolve) => {
+      const limit = setTimeout(() => resolve(null), REASON_WAIT_MS);
+      this.deps.rpc
+        .call("session.alive", { sessionId })
+        .then((answer: { live?: unknown; reason?: unknown } | null) => (answer?.live === false ? reasonOf(answer.reason) : null))
+        .catch((error: unknown) => {
+          console.warn("[voice-pilot] session.alive did not reach the server", error);
+          return null;
+        })
+        .then((reason) => {
+          clearTimeout(limit);
+          resolve(reason);
+        });
+    });
   }
 
   /**
@@ -377,17 +451,22 @@ export class Controller {
     this.sleep = null;
     if (this.signOfLife !== null) clearInterval(this.signOfLife);
     this.signOfLife = null;
+    // A report owed was owed to the session let go here: the next session is told the screen as it begins.
+    this.screenOwed = false;
   }
 
   /**
-   * Shows the server this window still holds the session, and lets go of a session the server no longer has. The
-   * answer also says whether the server has the microphone muted: a mute by voice is told once, on a channel
-   * that can lose it, so a window the server calls muted mutes here, unless the user has unmuted since this was
-   * asked. Nothing unmutes from it (M-1).
+   * Shows the server this window still holds the session, and lets go of a session the server no longer has:
+   * with the server's reason for its ending when the answer gives one, and with none otherwise. The answer also
+   * says whether the server has the microphone muted: a mute by voice is told once, on a channel that can lose
+   * it, so a window the server calls muted mutes here, unless the user has unmuted since this was asked. Nothing
+   * unmutes from it (M-1).
    */
   private async alive(sessionId: string): Promise<void> {
+    // A report of the screen that was lost goes again now, as the screen is by now: `screen` tells nothing unless a session is held.
+    if (this.screenOwed) this.screen();
     const unmutes = this.unmutes;
-    let answer: { live: boolean; muted?: boolean };
+    let answer: { live: boolean; muted?: boolean; reason?: unknown };
     try {
       answer = await this.deps.rpc.call("session.alive", { sessionId });
     } catch (error) {
@@ -397,15 +476,20 @@ export class Controller {
     }
     const state = this.current;
     if (state.kind !== "holding" || state.sessionId !== sessionId) return;
-    if (!answer.live) this.letGo({ kind: "idle" });
-    else if (answer.muted === true) this.muteHere(sessionId, unmutes);
+    if (answer.live) {
+      if (answer.muted === true) this.muteHere(sessionId, unmutes);
+      return;
+    }
+    const reason = reasonOf(answer.reason);
+    if (reason === null) this.letGo({ kind: "idle" });
+    else this.endedAs(reason);
   }
 
   /**
    * Tells the server what the device has already done. One that does not arrive changes nothing here but what
    * `unheard` does: the device has acted, and the server ends a session whose window it no longer hears from.
    */
-  private tell(method: "session.intent" | "session.cancel", input: IntentInput | CancelInput, unheard?: () => void): void {
+  private tell(method: "session.intent" | "session.cancel" | "session.screen", input: IntentInput | CancelInput | ScreenInput, unheard?: () => void): void {
     this.deps.rpc.call(method, input).catch((error: unknown) => {
       console.warn(`[voice-pilot] ${method} did not reach the server`, error);
       unheard?.();

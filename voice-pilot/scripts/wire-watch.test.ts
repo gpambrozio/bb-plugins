@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isSoundSocket, soundTally, soundWord, talkAnswer, withoutTickets } from "./wire-watch.ts";
+import { type SoundWord, isSoundSocket, lastSounded, soundTally, soundWord, talkAnswer, withoutTickets } from "./wire-watch.ts";
 
 describe("what a run says of a Talk's answer", () => {
   it("never repeats an answer that carries a ticket", () => {
@@ -72,5 +72,18 @@ describe("the sound socket", () => {
     const all = [...words, ...reports].filter((word) => word !== null);
     expect(soundTally(all)).toEqual({ replies: 3, holds: 2, resumed: 1, cut: 1, playedToTheEnd: 2 });
     expect(soundTally([])).toEqual({ replies: 0, holds: 0, resumed: 0, cut: 0, playedToTheEnd: 0 });
+  });
+
+  it("tells how the reply that began to sound last came to its end", () => {
+    const window = (reply: number, state: string, at: number): SoundWord => soundWord("window", JSON.stringify({ t: "played", reply, ms: at, state }), at) as SoundWord;
+    const server = (reply: number, t: string, at: number): SoundWord => soundWord("server", JSON.stringify({ t, reply }), at) as SoundWord;
+    expect(lastSounded([])).toBeNull();
+    expect(lastSounded([server(1, "end", 1)])).toBeNull();
+    const first = [window(1, "playing", 10), server(1, "end", 20), window(1, "ended", 30)];
+    expect(lastSounded(first)).toEqual({ reply: 1, how: "ended" });
+    // The next reply sounds: the one before it no longer says anything of what is heard now.
+    expect(lastSounded([...first, window(2, "playing", 40)])).toEqual({ reply: 2, how: "sounding" });
+    expect(lastSounded([...first, window(2, "playing", 40), server(2, "hold", 50), window(2, "held", 51), server(2, "resume", 60), window(2, "ended", 70)])).toEqual({ reply: 2, how: "ended" });
+    expect(lastSounded([...first, window(2, "playing", 40), server(2, "hold", 50), server(2, "cut", 60), window(2, "cut", 61)])).toEqual({ reply: 2, how: "cut" });
   });
 });

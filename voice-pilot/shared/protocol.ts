@@ -49,6 +49,8 @@ export type SessionView = z.infer<typeof SessionViewSchema>;
 export const SignalSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("view"), view: SessionViewSchema }),
   z.object({ kind: z.literal("mute"), sessionId: z.string(), muted: z.boolean() }),
+  /** The holding window shows this thread (T-5). */
+  z.object({ kind: z.literal("show"), sessionId: z.string(), threadId: z.string() }),
 ]);
 export type Signal = z.infer<typeof SignalSchema>;
 

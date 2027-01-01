@@ -6,13 +6,21 @@ reads you their replies and questions, and carries your spoken answers and direc
 - Hear what your threads are doing and which of them are waiting for you.
 - Have an agent's reply or question read to you.
 - Answer an agent's question aloud.
-- Direct your agents by voice.
-- Nothing changes without your yes. Before anything is sent or changed, the voice reads back what it
-  is about to do, and only a plain yes from you carries it out.
+- Direct your agents by voice. The voice itself sends a message, starts or stops a thread, renames,
+  pins or marks one. Anything bigger, such as merging, archiving or approving, it hands to an agent
+  as a message and tells you how it went.
+- Nothing in bb is sent or changed without a yes. The voice first reads back what it is about to do,
+  naming the thread and reading any message whole. Only a plain yes, spoken after it has finished,
+  carries it out. An answer it cannot make out is asked for once more; anything else drops it. The
+  one exception: a thread you ask to see is opened in the window you talk in, which marks it as read
+  like any thread you open.
 - Talk over the voice and it stops to listen.
 - Talk from the Voice page, from any thread's header or from the command palette. A card on every
   page shows what the voice is doing, with Mute and End.
 - A log of what was heard, said and done in your last five sessions, on the Voice page.
+
+The yes is judged on the written words of what the microphone heard, so any voice the microphone
+hears counts as yours.
 
 ## What leaves your machines
 
@@ -26,10 +34,15 @@ While you talk, OpenAI receives:
 - your voice;
 - what the voice needs to talk about bb: thread titles, project names, the state of each thread,
   shortened recent messages, and the questions and requests waiting for you;
-- any reply or earlier turn that is read, summarised or announced to you, in full.
+- any reply or earlier turn that is read, summarised or announced to you, in full;
+- the words of what you ask it to send or change, which it reads back to you.
 
-Diffs and the contents of your files are not sent. Your API key or sign-in stays on the machine that
-runs bb, and so does the session log.
+Diffs and the contents of your files are not sent, unless a reply that is read to you quotes them.
+Your API key or sign-in is kept on the machine that runs bb and used only from there, to connect to
+OpenAI: it never reaches the device you talk on. The session log stays on that machine too.
+
+A message sent by voice also tells the agent that receives it that it came by voice, and quotes the
+words of your request.
 
 A session sends about 175 MB of sound an hour from the device you talk on to your bb server, and as
 much comes back while the voice speaks.

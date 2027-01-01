@@ -90,6 +90,13 @@ describe("heard to its end", () => {
     expect(heardToItsEnd(reply(s))).toBe(true);
   });
 
+  it("its sound ended when that was first told: a second report moves nothing, so the thirty seconds for a yes are not counted anew", () => {
+    const ended = audioEnded(finished(audioStarted(started, "r1", 110), "r1", "completed"), "r1", 150);
+    expect(audioEnded(ended, "r1", 9_000)).toBe(ended);
+    const early = audioEnded(audioStarted(started, "r1", 110), "r1", 150);
+    expect(reply(finished(audioEnded(early, "r1", 9_000), "r1", "completed")).heardAt).toBe(150);
+  });
+
   it("audio that ended is not enough while the service has not reported the reply done", () => {
     const s = audioEnded(audioStarted(started, "r1", 110), "r1", 150);
     expect(heardToItsEnd(reply(s))).toBe(false);

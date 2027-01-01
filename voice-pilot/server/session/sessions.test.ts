@@ -46,6 +46,10 @@ function make(different: Partial<SessionsDeps> = {}): Sessions {
       return settings;
     },
     bearer: (config) => bearer(config),
+    // No test of this file gets as far as a yes: the core that asks for an action is played in sessions.acts.test.ts.
+    act: async () => {
+      throw new Error("No action is carried out in this test.");
+    },
     publish: (signal) => published.push(signal),
     warn: (message) => warnings.push(message),
     log,
@@ -220,7 +224,7 @@ describe("a session, from Talk to its end", () => {
     expect(voice.sent).toHaveLength(1);
     const opened = voice.settings as { instructions: string; tools: Array<{ name: string }>; audio: { input: { turn_detection: { create_response: boolean; interrupt_response: boolean } } } };
     expect(opened.instructions).toContain("Speak like a ship's bosun.");
-    expect(opened.tools.map((tool) => tool.name)).toEqual(["briefing", "waiting", "find_threads", "read_reply", "mute_microphone", "end_session"]);
+    expect(opened.tools.map((tool) => tool.name)).toEqual(["briefing", "waiting", "find_threads", "read_reply", "mute_microphone", "end_session", "find_action", "propose", "selected_thread", "show_thread"]);
     expect(opened.audio.input.turn_detection).toMatchObject({ create_response: false, interrupt_response: false });
     // The Talk was answered once the service had accepted the settings. The session is connecting until its
     // window's sound connection is there, and no window has been shown anything yet.
@@ -723,7 +727,7 @@ describe("a Talk waits for the voice service, and not for ever", () => {
   /** Nothing is left of a Talk that failed: no session, no voice time, nothing shown, no session log, no timer. */
   function nothingLeft(): void {
     expect(sessions.view()).toBeNull();
-    expect(sessions.alive("s1")).toEqual({ live: false, muted: false });
+    expect(sessions.alive("s1")).toEqual({ live: false, muted: false, reason: null });
     expect(realtime.live()).toEqual([]);
     expect(published).toEqual([]);
     expect(log.sessions()).toEqual([]);
@@ -1021,7 +1025,7 @@ describe("a Talk waits for the voice service, and not for ever", () => {
     };
     const failed = await failure(sessions.start(input()));
     expect(failed.message).toBe("Voice Pilot could not start the voice session. bb's log of the plugin says why.");
-    expect(sessions.alive("s1")).toEqual({ live: false, muted: false });
+    expect(sessions.alive("s1")).toEqual({ live: false, muted: false, reason: null });
     expect(sessions.view()).toBeNull();
     expect(realtime.live()).toEqual([]);
     expect(published).toEqual([]);
@@ -1032,7 +1036,7 @@ describe("a Talk waits for the voice service, and not for ever", () => {
     // The voice service's port throws something that is no sentence.
     realtime.failNextOpen(new Error("no such port"));
     await expect(sessions.start(input("w1", 2))).rejects.toThrow("Voice Pilot could not start the voice session.");
-    expect(sessions.alive("s2")).toEqual({ live: false, muted: false });
+    expect(sessions.alive("s2")).toEqual({ live: false, muted: false, reason: null });
     expect(clock.waiting).toBe(0);
   });
 
@@ -1405,22 +1409,60 @@ describe("what the holding window is answered when it shows it is there", () => 
   it("B5: says whether the session is live, and whether its microphone is muted as the server has it", async () => {
     const session = await live();
     const { sessionId, voice } = session;
-    expect(sessions.alive(sessionId)).toEqual({ live: true, muted: false });
+    expect(sessions.alive(sessionId)).toEqual({ live: true, muted: false, reason: null });
     sessions.intent({ sessionId, seq: 1, action: "mute" });
-    expect(sessions.alive(sessionId)).toEqual({ live: true, muted: true });
+    expect(sessions.alive(sessionId)).toEqual({ live: true, muted: true, reason: null });
     sessions.intent({ sessionId, seq: 2, action: "unmute" });
-    expect(sessions.alive(sessionId)).toEqual({ live: true, muted: false });
+    expect(sessions.alive(sessionId)).toEqual({ live: true, muted: false, reason: null });
 
     // Muted by voice: the one broadcast that tells the window may be lost, and this answer says it again.
     speaks(session, "vp_1", "resp_1", "Hello.");
     says(voice, "item_1", "Mute the microphone.");
     await calls(voice, "vp_2", "resp_2", "call_1", "mute_microphone");
     expect(published.filter((signal) => signal.kind === "mute")).toHaveLength(1);
-    expect(sessions.alive(sessionId)).toEqual({ live: true, muted: true });
+    expect(sessions.alive(sessionId)).toEqual({ live: true, muted: true, reason: null });
 
     sessions.intent({ sessionId, seq: 3, action: "end" });
-    expect(sessions.alive(sessionId)).toEqual({ live: false, muted: false });
-    expect(sessions.alive("s0")).toEqual({ live: false, muted: false });
+    expect(sessions.alive(sessionId)).toEqual({ live: false, muted: false, reason: "ended by you" });
+    expect(sessions.alive("s0")).toEqual({ live: false, muted: false, reason: null });
+  });
+
+  it("says why a session that is no longer live ended, from the sessions that are kept", async () => {
+    const first = await live("w1");
+    expect(sessions.alive(first.sessionId).reason).toBeNull();
+    // SE-4: another window's Talk takes over. The first window may never be shown that view, and asks.
+    const second = await live("w2", 1);
+    expect(sessions.alive(first.sessionId)).toEqual({ live: false, muted: false, reason: "a new session took over" });
+    expect(sessions.alive(second.sessionId)).toEqual({ live: true, muted: false, reason: null });
+    // Asking changes nothing: no sign of life is counted for a session that is over, and none for another.
+    expect(log.sessions().map((kept) => [kept.id, kept.reason])).toEqual([
+      [second.sessionId, null],
+      [first.sessionId, "a new session took over"],
+    ]);
+    second.socket.onClose(second.window, { code: 1006 });
+    await clock.advance(WINDOW_WORD_MS);
+    expect(sessions.alive(second.sessionId)).toEqual({ live: false, muted: false, reason: "the connection was lost" });
+    // A session that is not among the kept ones, or never was one, has no reason to give.
+    expect(sessions.alive("s9")).toEqual({ live: false, muted: false, reason: null });
+  });
+
+  it("a kept session that never said why it ended has no reason, and a log that cannot be read is no failure of the sign of life", async () => {
+    // As after a bb that stopped without unloading the plugin: the session was opened and never closed.
+    log.open({ id: "s_before", startedAt: clock.now() - 60_000 });
+    expect(sessions.alive("s_before")).toEqual({ live: false, muted: false, reason: null });
+    vi.spyOn(log, "sessions").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    expect(sessions.alive("s_before")).toEqual({ live: false, muted: false, reason: null });
+    expect(warnings).toEqual(["Why a session ended could not be read from the session log: database is locked"]);
+  });
+
+  it("reads no log once the plugin has stopped: bb has closed its database", async () => {
+    const { sessionId } = await live();
+    sessions.dispose();
+    const sessionsRead = vi.spyOn(log, "sessions");
+    expect(sessions.alive(sessionId)).toEqual({ live: false, muted: false, reason: null });
+    expect(sessionsRead).not.toHaveBeenCalled();
   });
 });
 

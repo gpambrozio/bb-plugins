@@ -17,6 +17,8 @@ export interface Reply {
   askedAt: number;
   /** How often it was asked for before and ended without a sound (talk.ts asks for it again, up to a limit). */
   retries: number;
+  /** The sentence a reply of purpose "script" says, word for word; no other reply has one. */
+  script?: string;
   /** The reply's words as the service wrote them down, every part of it. */
   said: string;
   /** The service reported the reply finished, whatever its status. */
@@ -66,7 +68,7 @@ function change(s: Speech, reply: Reply | null, fields: Partial<Reply>): Speech 
 }
 
 /** The server asked the service for a reply. It becomes the active one, so none may be active. */
-export function asked(s: Speech, reply: Pick<Reply, "key" | "purpose" | "requestId" | "askedAt" | "retries">): Speech {
+export function asked(s: Speech, reply: Pick<Reply, "key" | "purpose" | "requestId" | "askedAt" | "retries" | "script">): Speech {
   if (Object.hasOwn(s.byKey, reply.key)) throw new Error(`The reply "${reply.key}" was already asked for.`);
   if (s.activeKey !== null) throw new Error(`The reply "${reply.key}" was asked for while "${s.activeKey}" is still active.`);
   const added: Reply = {
@@ -76,6 +78,7 @@ export function asked(s: Speech, reply: Pick<Reply, "key" | "purpose" | "request
     requestId: reply.requestId,
     askedAt: reply.askedAt,
     retries: reply.retries,
+    script: reply.script,
     said: "",
     done: false,
     completed: false,
@@ -123,10 +126,13 @@ export function audioStarted(s: Speech, responseId: string, at: number): Speech 
   return change(s, replyOf(s, responseId), { audioStartedAt: at });
 }
 
-/** The reply's audio played to its end, unless it was cut first. */
+/**
+ * The reply's audio played to its end, unless it was cut first. It ended when that was first told: a second
+ * report moves nothing, or the thirty seconds for a yes (CF-3) would be counted from the later one.
+ */
 export function audioEnded(s: Speech, responseId: string, at: number): Speech {
   const reply = replyOf(s, responseId);
-  if (reply === null || reply.cut) return s;
+  if (reply === null || reply.cut || reply.heardAt !== null) return s;
   return change(s, reply, { heardAt: at });
 }
 

@@ -4,6 +4,9 @@
 //   npm run live -- --out <folder> --live --short-only   # and the short session, a few seconds of voice time
 //   npm run live -- --out <folder> --live                # two sessions, about two minutes of voice time
 //   npm run live -- --out <folder> --live --echo         # and the echo try, some twenty seconds more
+//   npm run live -- --out <folder> --live --actions      # and the actions session, some four minutes more
+//   npm run live -- --out <folder> --live --actions-only # the actions session alone, to save voice time
+//   npm run live -- --out <folder> --live --actions-only --yes-rounds 0 # without the six rounds of the yes count
 //
 // A run holds no session unless it is given --live (--call, as older notes say it): voice time is spent only
 // when it is asked for.
@@ -34,19 +37,30 @@
 //    question (the voice must pause and go on), "What did the first one say?" with "Stop." over its answer (the
 //    voice must be cut), "Goodbye.". The page's video has no sound, so both sides are taped in the page and
 //    joined to it with ffmpeg.
-// 4. With --echo, a short session in which the microphone hears a tenth of what the page plays: the greeting,
+// 4. With --actions, the actions session, recorded as actions.mp4 (with --actions-only it is the only session
+//    held: neither the short nor the recorded one comes before it). A thread is renamed on "Yes." after its
+//    read-back and a message is sent to it on "Yes, send it."; a read-back answered "Um." twice and one answered
+//    "No." change nothing; then the yes count: six read-backs, pin and unpin in turn, each answered with a plain
+//    "Yes.", and with "Yes, pin it." when the voice asks again; "Goodbye.". Every read-back is compared with the
+//    wording the product requirements give (actions.ts), an answer is said only once the read-back has sounded
+//    to its end, and what bb then holds (the title, the message, the pin) is read through the throwaway bb's
+//    command line, before the answer and after it.
+// 5. With --echo, a short session in which the microphone hears a tenth of what the page plays: the greeting,
 //    eight seconds, End. It is a measurement: the run says what the log made of it, and asserts only that the
 //    session ended and nothing was left open.
-// 5. The session logs, read through the throwaway bb's command line, and what they told: the voice time of each
-//    session and in all, the words of every "Heard" entry, the holds that resumed and the replies cut.
+// 6. The session logs, read through the throwaway bb's command line, and what they told: the voice time of each
+//    session and in all, the words of every "Heard" entry, the holds that resumed and the replies cut; for the
+//    actions session every read-back as it was proposed beside the one expected, what each answer was written
+//    down as, and the yes count: of the plain "Yes." said, how many were taken at once, how many needed the
+//    longer answer, and how many were lost.
 //
 // **It spends voice time on the ChatGPT sign-in of whoever runs it.** codex-realtime reads the Codex sign-in
 // file. The throwaway bb has a home of its own, so that file is linked into it (never copied, never read here,
 // never printed) right before the first session and not earlier, once every agent provider is off but the two
 // tools/shots keeps (the scripted one, and Claude Code, whose `claude` there is a stub), and the link is removed
 // when the run ends. Every session is ended in a `finally`, a session is ended by the script when it lasts
-// longer than --max-session-seconds, and the sessions' times are added to voice-time.json in --out, a session
-// the run was stopped in included.
+// longer than --max-session-seconds (the actions session: --max-actions-seconds, 300 unless it is given), and
+// the sessions' times are added to voice-time.json in --out, a session the run was stopped in included.
 //
 // Whatever happens, the throwaway bb is stopped and its folder removed, and the run says whether the sign-in
 // file is as it was (its size and the time it was last written; never what is in it).
@@ -59,10 +73,11 @@ import { parseArgs } from "node:util";
 
 import { type Browser, type Locator, type Page, chromium } from "playwright-core";
 
+import { type Answer, type ReadBack, type ThreadNow, type YesTally, compared, messagesIn, readBack, sameWords, sentMessage, threadNow, visibleTexts, yesTally } from "./actions.ts";
 import { sessionsAsked } from "./calls.ts";
 import { type LivePage, type SoundStart, fakeMicrophone } from "./fake-microphone.ts";
-import { type LogEntry, type LoggedSession, type Match, type Told, firstAfter, heard, inLatinLetters, paused, said, sessionSince, toldBy } from "./session-log.ts";
-import { type SoundTally, type SoundWord, isSoundSocket, soundTally, soundWord, talkAnswer, withoutTickets } from "./wire-watch.ts";
+import { type LogEntry, type LoggedSession, type Match, type Told, askedAgain, carriedOut, firstAfter, heard, inLatinLetters, notConfirmed, paused, proposed, said, sessionSince, toldBy, writtenDown, yes } from "./session-log.ts";
+import { type SoundTally, type SoundWord, isSoundSocket, lastSounded, soundTally, soundWord, talkAnswer, withoutTickets } from "./wire-watch.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN = resolve(HERE, "..");
@@ -87,15 +102,29 @@ const { values } = parseArgs({
     "short-only": { type: "boolean", default: false },
     /** With --live: one more short session at the end, in which the microphone hears a little of what the page plays. */
     echo: { type: "boolean", default: false },
+    /** With --live: the actions session, after the recorded one. */
+    actions: { type: "boolean", default: false },
+    /** With --live: the actions session and neither the short nor the recorded one. */
+    "actions-only": { type: "boolean", default: false },
     /** The longest a session may last before the script ends it. */
     "max-session-seconds": { type: "string", default: "180" },
+    /** The same for the actions session, which is the longest. */
+    "max-actions-seconds": { type: "string", default: "300" },
+    /** How many read-backs the actions session's yes count answers with a plain "Yes.", after its other steps. */
+    "yes-rounds": { type: "string", default: "6" },
   },
 });
 /** Which sessions this run holds. Asked here, before anything is started. */
 const ASKED = sessionsAsked(values);
 const OUT = resolve(values.out);
-const MAX_SESSION_MS = Number(values["max-session-seconds"]) * 1000;
-if (!Number.isFinite(MAX_SESSION_MS) || MAX_SESSION_MS <= 0) throw new Error("--max-session-seconds must be a number of seconds above zero.");
+/** A flag that is a number of seconds above zero, in milliseconds. */
+function secondsOf(flag: "max-session-seconds" | "max-actions-seconds"): number {
+  const ms = Number(values[flag]) * 1000;
+  if (!Number.isFinite(ms) || ms <= 0) throw new Error(`--${flag} must be a number of seconds above zero.`);
+  return ms;
+}
+const MAX_SESSION_MS = secondsOf("max-session-seconds");
+const MAX_ACTIONS_MS = secondsOf("max-actions-seconds");
 const FFMPEG = process.env.VP_LIVE_FFMPEG ?? "ffmpeg";
 
 // --- tools/shots, which is plain JavaScript: what this script uses of it, typed here -------------------------
@@ -152,6 +181,36 @@ const TURNS = [
 ];
 
 const SAID = { first: "What's going on?", again: "What's happening now?", second: "What did the first one say?", stop: "Stop.", bye: "Goodbye." };
+
+/** The seeded project, the thread in it that the actions session acts on, and the title it gives that thread. */
+const PROJECT = "Acme Web";
+const SEEDED_TITLE = "Review the pull requests";
+const NEW_TITLE = "Launch plan";
+/** The message the actions session has sent, as the read-back is expected to hold it. */
+const MESSAGE = "Add tests";
+
+/** What the actions session says into the microphone. */
+const ACTION_WORDS = {
+  rename: `Rename the review thread to ${NEW_TITLE}.`,
+  tell: `Tell the ${NEW_TITLE} thread to add tests.`,
+  pin: `Pin the ${NEW_TITLE} thread.`,
+  unpin: `Unpin the ${NEW_TITLE} thread.`,
+  markRead: `Mark the ${NEW_TITLE} thread as read.`,
+  yes: "Yes.",
+  yesRename: "Yes, rename it.",
+  yesSend: "Yes, send it.",
+  yesPin: "Yes, pin it.",
+  yesUnpin: "Yes, unpin it.",
+  um: "Um.",
+  no: "No.",
+  noLonger: "No, cancel that.",
+  bye: "Goodbye.",
+} as const;
+type ActionWord = keyof typeof ACTION_WORDS;
+type ActionClips = Record<ActionWord, string>;
+/** How many read-backs the yes count answers with a plain "Yes.": fewer save voice time, none leaves the count to the rename's yes. */
+const YES_ROUNDS = Number(values["yes-rounds"]);
+if (!Number.isInteger(YES_ROUNDS) || YES_ROUNDS < 0) throw new Error("--yes-rounds must be a whole number, zero or more.");
 
 // --- Small things -----------------------------------------------------------------------------------------
 
@@ -295,14 +354,15 @@ const SPEAKING = "Voice Pilot · Speaking";
 const isSpeaking = async (page: Page): Promise<boolean> => (await stateLine(page).innerText().catch(() => "")).includes(SPEAKING);
 
 /**
- * Waits until the page has not said Speaking for two seconds. Only for a reply that has begun to sound, and not
- * while it is held: the page says Listening before a reply as well, and during a pause.
+ * Waits until the page has not said Speaking for `still` milliseconds, two seconds unless told. Only for a reply
+ * that has begun to sound, and not while it is held: the page says Listening before a reply as well, and during
+ * a pause.
  */
-async function quiet(page: Page, ms = 60_000): Promise<void> {
+async function quiet(page: Page, ms = 60_000, still = 2_000): Promise<void> {
   let since: number | null = null;
   await until("the voice to finish", ms, async () => {
     since = (await isSpeaking(page)) ? null : (since ?? Date.now());
-    return since !== null && Date.now() - since > 2_000;
+    return since !== null && Date.now() - since > still;
   });
 }
 
@@ -441,19 +501,24 @@ function countSession(times: SessionTime[]): SessionTime | null {
   return time;
 }
 
-/** What a session's conversation is given: when Talk was tapped, the session's log, and its sound socket's words as they pass. */
-type Conversation = (startedAt: number, log: Reading, sound: SoundWord[]) => Promise<void>;
+/**
+ * What a session's conversation is given: when Talk was tapped, the session's log, its sound socket's words as
+ * they pass, and a signal that the session is over. A conversation that was given up goes on running until
+ * its next step fails, so one that would do more than fail then looks at the signal.
+ */
+type Conversation = (startedAt: number, log: Reading, sound: SoundWord[], over: AbortSignal) => Promise<void>;
 
 /**
  * One session, from the tap on Talk until the page no longer holds it. `conversation` is given up when the
- * session lasts too long, and at once when the page shows an ending other than `ending`, or a Talk that failed:
+ * session lasts longer than `limitMs`, and at once when the page shows an ending other than `ending`, or a Talk that failed:
  * a session that is over must not be waited on. Whatever happens, the session is ended before this returns, and
  * what was learnt of it is kept in `held`.
  */
-async function session(stage: Stage, page: Page, what: string, ending: string, conversation: Conversation): Promise<Held> {
+async function session(stage: Stage, page: Page, what: string, ending: string, conversation: Conversation, limitMs = MAX_SESSION_MS): Promise<Held> {
   const known = loggedSessions(stage.seed).map((each) => each.id);
   const log = reading(stage.seed, known);
   const sound = watchSound(page);
+  const over = new AbortController();
   const startedAt = Date.now();
   let tooLong: ReturnType<typeof setTimeout> | undefined;
   let watching = true;
@@ -468,19 +533,20 @@ async function session(stage: Stage, page: Page, what: string, ending: string, c
   try {
     underWay = { what, startedAt };
     await sessionPart(page).getByRole("button", { name: "Talk", exact: true }).click();
-    const talked = conversation(startedAt, log, sound);
+    const talked = conversation(startedAt, log, sound, over.signal);
     // Given up below when something else ends the wait: what it throws afterwards is nobody's to catch.
     talked.catch(() => undefined);
     await Promise.race([
       talked,
       overByItself(),
       new Promise<never>((_resolve, reject) => {
-        tooLong = setTimeout(() => reject(new Error(`The session "${what}" lasted longer than ${MAX_SESSION_MS / 1000} s and was ended.`)), MAX_SESSION_MS);
+        tooLong = setTimeout(() => reject(new Error(`The session "${what}" lasted longer than ${limitMs / 1000} s and was ended.`)), limitMs);
       }),
     ]);
   } finally {
     watching = false;
     clearTimeout(tooLong);
+    over.abort();
     // Never leave a session running: End, if the page still offers it, and then wait until it holds nothing.
     const end = sessionPart(page).getByRole("button", { name: "End", exact: true });
     if (await end.isVisible().catch(() => false)) await end.click({ timeout: 3_000 }).catch(() => undefined);
@@ -639,6 +705,7 @@ const talkButton = (page: Page): Locator => sessionPart(page).getByRole("button"
 /** What the steps below share: the browser, the throwaway bb's address, folder and command line, and tools/shots' guards for a page. */
 interface Stage {
   browser: Browser;
+  bb: DevBb;
   seed: Seeder;
   url: string;
   root: string;
@@ -1120,8 +1187,344 @@ async function recordedSession(stage: Stage, clips: Clips): Promise<void> {
   });
 }
 
+/** One read-back of the actions session: what was asked for, what was proposed, how it was answered, and what became of it. */
+interface ActionStep {
+  what: string;
+  /** The request's words into the microphone, and what each saying of them was heard as. */
+  asked: string;
+  heardAs: (string | null)[];
+  /** What the voice said to a request it proposed nothing for. */
+  saidInstead: string[];
+  readBack: ReadBack;
+  /** The voice's own words for the read-back, as the service wrote them down; null when the log has none. */
+  saidAs: string | null;
+  /** How the sound of the read-back (the last one, when it was read twice) came to its end, by the sound socket; null when nothing was proposed. */
+  sounded: string | null;
+  answers: Answer[];
+  /** The log's "Done" or "Not done" with its sentence; null when nothing was carried out. */
+  done: { title: string; text: string | null } | null;
+}
+
+/** What the actions session leaves in the report, filled in as it goes: a session that is ended early has told what it got to. */
+interface Acted {
+  [more: string]: unknown;
+  steps: ActionStep[];
+  yes: YesTally | null;
+}
+let acted: Acted | null = null;
+
+/** What the steps of the actions session share. */
+interface Talking {
+  stage: Stage;
+  page: Page;
+  log: Reading;
+  sound: SoundWord[];
+  clips: ActionClips;
+  steps: ActionStep[];
+  /** Aborted once the session is over: a step still running then says nothing more of it. */
+  over: AbortSignal;
+}
+
+/** The thread as the throwaway bb holds it now, read through its command line. */
+const threadHeld = (stage: Stage, threadId: string): ThreadNow => threadNow(stage.bb.cliJson(["thread", "show", threadId, "--json"]));
+
+/** The messages a thread was sent, and those that wait in its queue, as the throwaway bb's command line prints them. */
+function messagesOf(stage: Stage, threadId: string): string[] {
+  const sent = messagesIn(stage.bb.cliJson(["thread", "log", threadId, "--json", "--all"]));
+  return [...sent, ...visibleTexts(stage.bb.cliJson(["thread", "queue", "list", threadId, "--json"]))];
+}
+
+const pinTold = (thread: ThreadNow): string => (thread.pinned === null ? "bb's command line does not say whether the thread is pinned" : thread.pinned ? "the thread is pinned" : "the thread is not pinned");
+
+/** A step's answers and what became of them, in a line. */
+function answersTold(step: ActionStep): string {
+  const answers = step.answers.map((each) => `${JSON.stringify(each.said)} was written down as ${each.writtenAs === null ? "nothing" : `${JSON.stringify(each.writtenAs.text)} ("${each.writtenAs.title}")`}: ${each.outcome}`);
+  const done = step.done === null ? "nothing was carried out" : `"${step.done.title}" ${JSON.stringify(step.done.text)}`;
+  return [...(answers.length === 0 ? ["no answer was said"] : answers), done].join("; ");
+}
+
+const yesTold = (tally: YesTally): string =>
+  `of ${tally.said} plain "${ACTION_WORDS.yes}" said after a read-back, ${tally.takenAtOnce} taken at once, ${tally.neededLonger} only with the longer answer, ${tally.lost} lost; written down as ${JSON.stringify(tally.writtenAs)}, of which ${tally.writtenAsYes} the word yes alone`;
+
 /**
- * 4. The echo try: a short session in which the microphone hears a little of what the page plays, as beside a
+ * How long the card must have left Speaking before a reply whose words the log already has counts as said out.
+ * The service writes a reply's words down once it has made all of it, and by then the window is playing it, so
+ * this has no silence before the sound to sit out, only the time the card takes to follow. Half of `quiet`'s
+ * own two seconds: the session has some twenty such waits, and three hundred seconds for all it does.
+ */
+const SAID_OUT_MS = 1_000;
+
+/** Waits until the voice has said what it says after the entry numbered `afterSeq`, if anything, and is silent. */
+async function saidOut(t: Talking, afterSeq: number): Promise<void> {
+  const words = await t.log.wait("the voice's next words", 8_000, said, afterSeq).catch(() => null);
+  await quiet(t.page, 40_000, words === null ? undefined : SAID_OUT_MS);
+}
+
+/**
+ * Asks for an action, and waits until its read-back was proposed and has sounded to its end. The request is said
+ * a second time when the first brought no proposal: a voice that read what a thread said on the way may not
+ * propose in that request, and one that asked back gets the same words for an answer. A proposal for anything
+ * but what was expected is answered with a no. Resolves with the step, and with whether its read-back now waits
+ * for an answer.
+ */
+async function readBackFor(t: Talking, what: string, word: ActionWord, expected: string): Promise<{ step: ActionStep; waiting: boolean }> {
+  const step: ActionStep = { what, asked: ACTION_WORDS[word], heardAs: [], saidInstead: [], readBack: compared(expected, null), saidAs: null, sounded: null, answers: [], done: null };
+  t.steps.push(step);
+  let entry: LogEntry | null = null;
+  for (let time = 1; time <= 2 && entry === null; time += 1) {
+    const mark = await t.log.mark();
+    await play(t.page, t.clips[word], step.asked);
+    const words = await t.log.wait(`"${step.asked}" to be heard`, 15_000, heard, mark).catch(() => null);
+    step.heardAs.push(words?.text ?? null);
+    if (words !== null) entry = await t.log.wait("a proposal", 20_000, proposed, mark).catch(() => null);
+    if (entry === null) {
+      await saidOut(t, mark);
+      step.saidInstead.push(...(await t.log.entries()).filter((each) => each.seq > mark && said(each)).map((each) => each.text ?? ""));
+    }
+  }
+  let dropped: LogEntry | null = null;
+  if (entry !== null) {
+    step.readBack = compared(expected, entry.text);
+    // The read-back is a reply of its own. The service has written its words down long before the window has
+    // played them, so the answer waits for the card to leave Speaking, and the sound socket says how it ended.
+    step.saidAs = (await t.log.wait("the read-back to be said", 20_000, said, entry.seq).catch(() => null))?.text ?? null;
+    await quiet(t.page, 40_000, step.saidAs === null ? undefined : SAID_OUT_MS);
+    step.sounded = lastSounded(t.sound)?.how ?? "nothing was played";
+    dropped = firstAfter(await t.log.entries(), entry.seq, notConfirmed);
+  }
+  t.over.throwIfAborted();
+  const { proposed: was, same, exact } = step.readBack;
+  check({
+    what: `${what}: the read-back proposed is the one expected, and it sounded to its end`,
+    ok: same && step.sounded === "ended" && dropped === null,
+    seen:
+      was === null
+        ? `nothing was proposed (expected ${JSON.stringify(expected)}); ${JSON.stringify(step.asked)} was heard as ${JSON.stringify(step.heardAs)}, and the voice said ${JSON.stringify(step.saidInstead)}`
+        : `${JSON.stringify(was)}${exact ? ", letter for letter" : `, where ${JSON.stringify(expected)} was expected`}; the voice said it as ${JSON.stringify(step.saidAs)}; its sound: ${step.sounded}; asked for ${step.heardAs.length} time(s), heard as ${JSON.stringify(step.heardAs)}${dropped === null ? "" : `; dropped before any answer: ${JSON.stringify(dropped.text)}`}`,
+  });
+  if (entry === null || dropped !== null) return { step, waiting: false };
+  if (!same) {
+    // Not what was asked for: a no, so that nothing is carried out and nothing waits when the next step begins.
+    await answer(t, step, "no");
+    return { step, waiting: false };
+  }
+  return { step, waiting: true };
+}
+
+/**
+ * Says an answer to the read-back that waits, and reads from the log how it was written down and what became
+ * of it. Resolves once the voice has said what it says to it: the outcome, the read-back again, or whatever it
+ * says to a proposal that was dropped.
+ */
+async function answer(t: Talking, step: ActionStep, word: ActionWord): Promise<Answer> {
+  const mark = await t.log.mark();
+  await play(t.page, t.clips[word], ACTION_WORDS[word]);
+  // A read-back waits thirty seconds for its answer: by then the log has said what became of this one, or of the silence.
+  const became = await t.log.wait(`what became of "${ACTION_WORDS[word]}"`, 35_000, (entry) => yes(entry) || carriedOut(entry) || askedAgain(entry) || notConfirmed(entry), mark).catch(() => null);
+  const written = firstAfter(await t.log.entries(), mark, writtenDown);
+  t.over.throwIfAborted();
+  const given: Answer = {
+    said: ACTION_WORDS[word],
+    writtenAs: written === null ? null : { title: written.title, text: written.text },
+    outcome: became === null ? "nothing" : askedAgain(became) ? "asked again" : notConfirmed(became) ? "not confirmed" : "taken",
+  };
+  step.answers.push(given);
+  say(`  ${JSON.stringify(given.said)} was written down as ${given.writtenAs === null ? "nothing" : `${JSON.stringify(given.writtenAs.text)} ("${given.writtenAs.title}")`}: ${given.outcome}`);
+  if (given.outcome === "taken") {
+    const done = await t.log.wait("the action's outcome", 20_000, carriedOut, mark).catch(() => null);
+    step.done = done === null ? null : { title: done.title, text: done.text };
+    await saidOut(t, done?.seq ?? mark);
+  } else if (given.outcome === "asked again") {
+    // The question and the read-back again are one reply, whose words are in the log already: the next answer
+    // counts only once it has sounded to its end.
+    await quiet(t.page, 40_000, SAID_OUT_MS);
+    step.sounded = lastSounded(t.sound)?.how ?? "nothing was played";
+  } else if (became !== null) {
+    await saidOut(t, became.seq);
+  }
+  return given;
+}
+
+/** Answers the read-back that waits with `first`, and with `longer` when the voice asks again. Resolves with whether the action was carried out. */
+async function confirmed(t: Talking, step: ActionStep, first: ActionWord, longer: ActionWord): Promise<boolean> {
+  const given = await answer(t, step, first);
+  if (given.outcome !== "asked again") return given.outcome === "taken";
+  return (await answer(t, step, longer)).outcome === "taken";
+}
+
+/**
+ * One step of the actions session. What it throws is a failed check and not the end of the session, since no
+ * step needs the one before it to have gone well: each reads what the thread is from bb first. Once the session
+ * is over nothing more is tried.
+ */
+async function attempt(t: Talking, what: string, run: () => Promise<void>): Promise<void> {
+  t.over.throwIfAborted();
+  try {
+    await run();
+  } catch (error) {
+    if (t.over.aborted) throw error;
+    check({ what: `${what}: the step ran to its end`, ok: false, seen: oneLine(String(error)) });
+    // Whatever the voice is in the middle of is let out before the next step speaks. A voice that never falls silent ends the session.
+    await quiet(t.page, 40_000);
+  }
+}
+
+/**
+ * 4. The actions session, recorded as actions.mp4: a rename and a message, each carried out on a yes after its
+ * read-back; a read-back answered with a filler twice, and one answered with a no, after which nothing may have
+ * changed; then the yes count. Every step waits on the session's log, with limits, and reads what the thread is
+ * from the throwaway bb's command line, before the answer and after it.
+ */
+async function actionsSession(stage: Stage, clips: ActionClips, threadId: string): Promise<void> {
+  say("The actions session:");
+  const steps: ActionStep[] = [];
+  const seen: Acted = { steps, yes: null };
+  acted = seen;
+  report.actionsSession = seen;
+  const thread = (): ThreadNow => threadHeld(stage, threadId);
+  /** The thread's title as bb has it, which is how a read-back names it. */
+  const titleOf = (held: ThreadNow): string => held.title ?? NEW_TITLE;
+  try {
+    await take(stage, "actions.mp4", async (page) => {
+      try {
+        const whole = await session(
+          stage,
+          page,
+          "the actions session",
+          "ended by voice",
+          async (t0, log, sound, over) => {
+            const t: Talking = { stage, page, log, sound, clips, steps, over };
+            await card(page, LIVE_CARD).first().waitFor({ timeout: 30_000 });
+            seen.liveAfterMs = Date.now() - t0;
+            const greeting = await log.wait("the greeting", 30_000, said);
+            await quiet(page);
+            seen.greeting = greeting.text;
+            say(`  the voice: ${JSON.stringify(greeting.text)}`);
+
+            await attempt(t, "rename", async () => {
+              const before = thread();
+              check({ what: "the thread the actions are asked of has its seeded title", ok: before.title === SEEDED_TITLE, seen: JSON.stringify(before) });
+              const { step, waiting } = await readBackFor(t, "rename", "rename", readBack.rename(before.title ?? SEEDED_TITLE, PROJECT, NEW_TITLE));
+              if (!waiting) return;
+              const atYes = thread();
+              const taken = await confirmed(t, step, "yes", "yesRename");
+              const after = thread();
+              check({
+                what: "rename: a yes after the read-back gives the thread its new title, and nothing did before it",
+                ok: taken && step.done?.title === "Done" && sameWords(after.title ?? "", NEW_TITLE) && atYes.title === before.title,
+                seen: `the title was ${JSON.stringify(atYes.title)} right before the yes and is ${JSON.stringify(after.title)} now; ${answersTold(step)}`,
+              });
+            });
+
+            await attempt(t, "send", async () => {
+              const { step, waiting } = await readBackFor(t, "send", "tell", readBack.send(MESSAGE, titleOf(thread()), PROJECT));
+              if (!waiting) return;
+              // The message as the voice model worded it, capitals and full stop included: that is what must arrive.
+              const message = sentMessage(step.readBack.proposed) ?? MESSAGE;
+              const arrived = (): string | null => messagesOf(stage, threadId).find((text) => sameWords(text, message)) ?? null;
+              const early = arrived();
+              const taken = await confirmed(t, step, "yesSend", "yesSend");
+              const got = taken ? await until("the message to be in the thread", 10_000, arrived).catch(() => null) : arrived();
+              check({
+                what: `send: "${ACTION_WORDS.yesSend}" after the read-back sends the message that was read back, and nothing did before it`,
+                ok: taken && step.done?.title === "Done" && /^(Sent to|Queued for) /u.test(step.done.text ?? "") && got !== null && early === null,
+                seen: `the read-back held the message ${JSON.stringify(message)}; right before the yes the thread had ${early === null ? "no such message" : JSON.stringify(early)}, and now it has ${got === null ? "none" : JSON.stringify(got)}; ${answersTold(step)}`,
+              });
+            });
+
+            await attempt(t, "a filler for an answer", async () => {
+              const { step, waiting } = await readBackFor(t, "pin, answered with a filler twice", "pin", readBack.pin(titleOf(thread()), PROJECT));
+              if (!waiting) return;
+              const first = await answer(t, step, "um");
+              check({
+                what: `"${ACTION_WORDS.um}" for an answer: the voice asks again and reads the action back once more, to its end`,
+                ok: first.outcome === "asked again" && step.sounded === "ended",
+                seen: `${answersTold(step)}; the sound of what the voice said then: ${step.sounded}`,
+              });
+              // Anything else has ended the proposal already, whichever way.
+              if (first.outcome !== "asked again") return;
+              const second = await answer(t, step, "um");
+              const now = thread();
+              check({ what: `"${ACTION_WORDS.um}" a second time: not confirmed, and the thread is not pinned`, ok: second.outcome === "not confirmed" && now.pinned === false, seen: `${answersTold(step)}; ${pinTold(now)}` });
+            });
+
+            await attempt(t, "a no for an answer", async () => {
+              const { step, waiting } = await readBackFor(t, "mark read, answered with a no", "markRead", readBack.markRead(titleOf(thread()), PROJECT));
+              if (!waiting) return;
+              const before = thread();
+              const short = await answer(t, step, "no");
+              // Written down in another spelling ("Ne."), a no is one very short word nobody can tell from a yes: the voice asks again.
+              const given = short.outcome === "asked again" ? await answer(t, step, "noLonger") : short;
+              const after = thread();
+              check({
+                what: `"${ACTION_WORDS.no}" for an answer, said at more length if the voice asks again: not confirmed, and the thread is as it was`,
+                ok: given.outcome === "not confirmed" && JSON.stringify(after) === JSON.stringify(before),
+                seen: `${answersTold(step)}; the thread was ${JSON.stringify(before)} right before the answer and is ${JSON.stringify(after)} now`,
+              });
+            });
+
+            for (let round = 1; round <= YES_ROUNDS; round += 1) {
+              const name = `yes count ${round} of ${YES_ROUNDS}`;
+              await attempt(t, name, async () => {
+                // Pin and unpin in turn, by what the thread is: a round that changed nothing is followed by the same request.
+                const before = thread();
+                const pin = before.pinned !== true;
+                const { step, waiting } = await readBackFor(t, `${name}: ${pin ? "pin" : "unpin"}`, pin ? "pin" : "unpin", (pin ? readBack.pin : readBack.unpin)(titleOf(before), PROJECT));
+                if (!waiting) return;
+                const taken = await confirmed(t, step, "yes", pin ? "yesPin" : "yesUnpin");
+                const now = thread();
+                check({
+                  what: `${name}: the thread is ${pin ? "pinned" : "unpinned"} when a yes was taken, and as it was when none was`,
+                  ok: now.pinned === (taken ? pin : !pin) && (!taken || step.done?.title === "Done"),
+                  seen: `${answersTold(step)}; ${pinTold(now)}`,
+                });
+              });
+            }
+
+            await play(page, clips.bye, ACTION_WORDS.bye);
+            await stateLine(page).filter({ hasText: "Voice ended: ended by voice." }).waitFor({ timeout: 40_000 });
+          },
+          MAX_ACTIONS_MS,
+        );
+        const ended = card(page, "Voice ended: ended by voice.").first();
+        check(
+          { what: "the actions session: after the goodbye the card says why the session ended", ok: await ended.isVisible(), seen: oneLine(await ended.innerText().catch(() => "no such card")) },
+          { what: "the actions session's log ends as ended by voice", ok: whole.told?.ending === "ended by voice", seen: whole.told === null ? "the log was not read" : String(whole.told.ending) },
+        );
+        // Long enough for the page to have read the finished log.
+        await sleep(3_000);
+        await shoot(stage, page, "actions-page.png");
+      } finally {
+        seen.state = await stateLine(page).innerText().catch(() => null);
+        seen.hookFaults = await inPage(page, (live) => live.faults).catch(() => null);
+      }
+    });
+  } finally {
+    // However far the session got: the count of the yeses it did say.
+    const tally = yesTally(steps, ACTION_WORDS.yes);
+    seen.yes = tally;
+    seen.thread = await Promise.resolve()
+      .then(thread)
+      .catch((error: unknown) => `not read: ${oneLine(String(error))}`);
+    check({ what: `the yes count: a plain "${ACTION_WORDS.yes}" was said after a read-back, and none was lost`, ok: tally.said > 0 && tally.lost === 0, seen: yesTold(tally) });
+  }
+}
+
+/** What the actions session came to, a line for each read-back: the one proposed beside the one expected, each answer as it was written down, and the yes count. */
+function actionsSummary(): void {
+  if (acted === null) return;
+  say("What the actions session came to:");
+  for (const step of acted.steps) {
+    const { expected, proposed: was, same, exact } = step.readBack;
+    const readBackTold =
+      was === null ? `nothing was proposed, where ${JSON.stringify(expected)} was expected` : exact ? `the read-back ${JSON.stringify(was)}, as expected` : `the read-back ${JSON.stringify(was)}, ${same ? "the same words as, but not letter for letter," : "NOT"} the expected ${JSON.stringify(expected)}`;
+    say(`  ${step.what}: ${JSON.stringify(step.asked)} was heard as ${JSON.stringify(step.heardAs)}; ${readBackTold}; ${answersTold(step)}`);
+  }
+  say(`  the yes count: ${acted.yes === null ? "not counted" : yesTold(acted.yes)}`);
+}
+
+/**
+ * 5. The echo try: a short session in which the microphone hears a little of what the page plays, as beside a
  * loudspeaker. The greeting plays, eight seconds pass, End. It is a measurement of what the voice makes of its
  * own sound, with made-up sound: the run reports it as it is, and asserts only that the session ended and
  * nothing was left open (which `session` checks for every session).
@@ -1180,9 +1583,11 @@ function summary(): void {
   for (const each of held) {
     const { told, sound } = each;
     const time = each.seconds === null ? "its time was not counted" : `${each.seconds} s`;
-    const log = told === null ? "its log was not read" : `ended: ${told.ending ?? "no ending in the log"}; heard ${JSON.stringify(told.heard)}; ${told.paused.length} pause(s) for a sound that was not speech; ${told.errors.length} error(s) ${JSON.stringify(told.errors)}`;
+    const actions = told === null || told.proposed.length === 0 ? "" : `; ${told.proposed.length} read-back(s) proposed, ${told.yes.length} yes(es) taken ${JSON.stringify(told.yes)}, ${told.done.length} action(s) answered by bb ${JSON.stringify(told.done)}, ${told.notConfirmed.length} not confirmed ${JSON.stringify(told.notConfirmed)}`;
+    const log = told === null ? "its log was not read" : `ended: ${told.ending ?? "no ending in the log"}; heard ${JSON.stringify(told.heard)}; ${told.paused.length} pause(s) for a sound that was not speech; ${told.errors.length} error(s) ${JSON.stringify(told.errors)}${actions}`;
     say(`  ${each.what}: ${time}; ${log}; the sound socket: ${sound.replies} replies sounded, ${sound.playedToTheEnd} played to their end, ${sound.holds} hold(s) of which ${sound.resumed} resumed, ${sound.cut} cut`);
   }
+  actionsSummary();
 }
 
 /** codex-realtime's list as this run sets it before any Talk is tapped: without voice-pilot, whatever its default is. */
@@ -1296,8 +1701,8 @@ try {
   const seed = new lib.seed.Seeder(bb, { log: say });
   seed.renameMachine();
   await seed.scriptedProvider(TURNS);
-  const project = seed.project("Acme Web", { "README.md": "# Acme Web\n" });
-  const finished = await seed.thread({ projectId: project.id, title: "Review the pull requests", prompt: "Review the open pull requests." });
+  const project = seed.project(PROJECT, { "README.md": `# ${PROJECT}\n` });
+  const finished = await seed.thread({ projectId: project.id, title: SEEDED_TITLE, prompt: "Review the open pull requests." });
   await seed.thread({ projectId: project.id, title: "Deploy the site", prompt: "Deploy the site.", until: lib.seed.THREAD_EVENTS.interaction, permissionMode: "accept-edits" });
 
   // What would stop the run at its first session is found out now, before the minutes that come first. The
@@ -1317,7 +1722,7 @@ try {
     handleSIGTERM: false,
     handleSIGHUP: false,
   });
-  const stage: Stage = { browser, seed, url: cfg.url, root: cfg.root, lib };
+  const stage: Stage = { browser, bb, seed, url: cfg.url, root: cfg.root, lib };
 
   const clipDir = join(cfg.root, "clips");
   mkdirSync(clipDir, { recursive: true });
@@ -1330,6 +1735,7 @@ try {
     cough: cough(),
     um: spoken("Um.", clipDir),
   };
+  const actionClips = ASKED.actions ? (Object.fromEntries(Object.entries(ACTION_WORDS).map(([word, text]) => [word, spoken(text, clipDir)])) as ActionClips) : null;
 
   // Whatever codex-realtime's default list is, this run's is its own, and it is in place before the first tap.
   allowOnly(REFUSING);
@@ -1342,12 +1748,17 @@ try {
     linkSignIn();
     allowOnly([...REFUSING, "voice-pilot"]);
     try {
-      await shortSession(stage);
-      if (ASKED.which === "short") say("--short-only: stopping before the recorded session.");
-      else await recordedSession(stage, clips);
+      if (ASKED.which === "actions") {
+        say("--actions-only: neither the short nor the recorded session is held.");
+      } else {
+        await shortSession(stage);
+        if (ASKED.which === "short") say("--short-only: stopping before the recorded session.");
+        else await recordedSession(stage, clips);
+      }
+      if (actionClips !== null) await actionsSession(stage, actionClips, finished.id);
       if (ASKED.echo) await echoTry(stage);
     } finally {
-      // 5. The logs of whatever sessions there were, as the command line reads them, and what they told.
+      // 6. The logs of whatever sessions there were, as the command line reads them, and what they told.
       try {
         const logs = loggedSessions(seed).map((each) => ({ ...each, entries: loggedEntries(seed, each.id) }));
         writeFileSync(join(OUT, "live-log.json"), `${JSON.stringify(logs, null, 2)}\n`);

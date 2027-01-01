@@ -1,6 +1,7 @@
 // Plain stand-ins for the outside world, for tests of everything above the ports: bb as it is read, time, the
 // voice service, and the holding window's end of the sound socket.
 import { DOWN_HEADER_BYTES, SOUND_RATE, type ToWindow } from "../../shared/sound";
+import type { ActionsPort } from "../actions/port";
 import type { ServiceEvent } from "../core/types";
 import type { BbReads, ThreadRow } from "../reading/bb-reads";
 import type { Clock, RealtimePort, VoiceSocket } from "../service/ports";
@@ -27,7 +28,7 @@ export function threadRow(fields: Partial<ThreadRow> & Pick<ThreadRow, "id">): T
 /** bb as a test sets it up: the visible threads, their latest replies and what a search finds. */
 export class FakeBbReads implements BbReads {
   rows: ThreadRow[] = [];
-  /** Set to make `threads()` throw, as when bb cannot be read. */
+  /** Set to make `threads()` and `projects()` throw, as when bb cannot be read. */
   unreadable: Error | null = null;
   /** Set to make `threads()` say bb had more threads than it read. */
   incomplete = false;
@@ -35,6 +36,8 @@ export class FakeBbReads implements BbReads {
   readonly replyUnreadable = new Set<string>();
   /** Every query `search` was asked, oldest first. */
   readonly searches: string[] = [];
+  /** The projects a thread can be started in: the one every thread of `threadRow` is in, until a test sets others. */
+  projectList: { id: string; name: string }[] = [{ id: "proj_web", name: "web" }];
   private readonly replies = new Map<string, { text: string; at: number }>();
   private found: string[] = [];
 
@@ -69,6 +72,43 @@ export class FakeBbReads implements BbReads {
     this.searches.push(query);
     return [...this.found];
   }
+
+  async projects(): Promise<{ id: string; name: string }[]> {
+    if (this.unreadable !== null) throw this.unreadable;
+    return [...this.projectList];
+  }
+}
+
+/** bb as it is acted on: every call the port was asked for, in order, and what a test makes it answer. */
+export class FakeActions implements ActionsPort {
+  /** Every call that went through, oldest first: its name, then what it was given. */
+  readonly calls: unknown[][] = [];
+  /** What `send` answers: whether bb sent or queued the message, and what a queued one waits for. */
+  delivery: "sent" | "queued" = "sent";
+  waitsFor: "turn" | "question" | "other" = "turn";
+  /** By call, what that call rejects with, as when bb refuses it. */
+  readonly fails = new Map<keyof ActionsPort, unknown>();
+  /** The calls that are taken and never answered, as when bb hangs. */
+  readonly hangs = new Set<keyof ActionsPort>();
+
+  private async call(name: keyof ActionsPort, ...given: unknown[]): Promise<void> {
+    if (this.fails.has(name)) throw this.fails.get(name);
+    this.calls.push([name, ...given]);
+    if (this.hangs.has(name)) await new Promise<never>(() => {});
+  }
+
+  async send(a: { threadId: string; text: string; note: string }): ReturnType<ActionsPort["send"]> {
+    await this.call("send", a);
+    return { delivery: this.delivery, waitsFor: this.delivery === "queued" ? this.waitsFor : null };
+  }
+
+  start = (a: { projectId: string; text: string; note: string }): Promise<void> => this.call("start", a);
+  stop = (threadId: string): Promise<void> => this.call("stop", threadId);
+  rename = (threadId: string, title: string): Promise<void> => this.call("rename", threadId, title);
+  pin = (threadId: string): Promise<void> => this.call("pin", threadId);
+  unpin = (threadId: string): Promise<void> => this.call("unpin", threadId);
+  markRead = (threadId: string): Promise<void> => this.call("markRead", threadId);
+  markUnread = (threadId: string): Promise<void> => this.call("markUnread", threadId);
 }
 
 // --- Time ------------------------------------------------------------------------------------------

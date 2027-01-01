@@ -6,6 +6,7 @@
 // follows each of their changes is settled here.
 import type { EndReason } from "../../shared/protocol";
 import { onDeadlines, talkDeadline } from "./deadlines";
+import { onActionDone, onProposed, weigh } from "./proposal";
 import { noSpeech } from "./speech";
 import { activityOf, log, onGreetingFacts, onService, onSound, onToolDone, same, settleHold, startNextReply } from "./talk";
 import type { Effect, Event, Out, State } from "./types";
@@ -46,6 +47,16 @@ export function initial(a: { sessionId: string; holderId: string; at: number; st
     held: null,
     cutAsked: null,
     endingByVoice: false,
+    proposal: null,
+    proposalSeq: 0,
+    readContent: null,
+    proposed: null,
+    asking: null,
+    actions: [],
+    answersFrom: 0,
+    running: [],
+    paceUntil: null,
+    saidElse: false,
   };
 }
 
@@ -79,6 +90,7 @@ export function step(state: State, event: Event): Out {
     case "sound":
     case "greeting.facts":
     case "tool.done":
+    case "action.done":
       return onTalk(state, event);
     default: {
       const unhandled: never = event;
@@ -113,13 +125,15 @@ function published(state: State): Effect {
  * `step` threw and cannot be asked.
  */
 export function end(state: State, reason: EndReason, why?: Effect): Out {
-  const ended: State = { ...state, phase: { kind: "ended", reason } };
-  const effects: Effect[] = [{ type: "service.close" }, log("session", "Voice ended", reason), published(ended)];
+  const ended: State = { ...state, phase: { kind: "ended", reason }, proposal: null };
+  // CF-5: an action that waited for its yes is dropped with the session, and the log says so.
+  const waiting = state.proposal === null ? [] : [log("session", "Not confirmed", "The session ended.")];
+  const effects: Effect[] = [...waiting, { type: "service.close" }, log("session", "Voice ended", reason), published(ended)];
   return { state: ended, effects: why === undefined ? effects : [why, ...effects] };
 }
 
 /** Hearing, answering, the greeting and the tools (talk.ts), and a reply's deadline at a tick. */
-function onTalk(state: State, event: EventOf<"service" | "sound" | "greeting.facts" | "tool.done" | "tick">): Out {
+function onTalk(state: State, event: EventOf<"service" | "sound" | "greeting.facts" | "tool.done" | "action.done" | "tick">): Out {
   // Before the sound connection is there nothing is heard and nothing is said.
   if (state.phase.kind !== "live") return same(state);
   switch (event.type) {
@@ -129,8 +143,14 @@ function onTalk(state: State, event: EventOf<"service" | "sound" | "greeting.fac
       return settled(state, onSound(state, event), event.at);
     case "greeting.facts":
       return settled(state, onGreetingFacts(state, event.facts), event.at);
-    case "tool.done":
-      return settled(state, onToolDone(state, event), event.at);
+    case "tool.done": {
+      // A proposal is the one answer of a tool that the session does not simply pass on (proposal.ts).
+      const { control } = event;
+      const proposed = typeof control === "object" && control !== null && "propose" in control ? control.propose : null;
+      return settled(state, proposed === null ? onToolDone(state, event) : onProposed(state, event, proposed), event.at);
+    }
+    case "action.done":
+      return settled(state, onActionDone(state, event), event.at);
     case "tick":
       return settled(state, onDeadlines(state, event.at), event.at);
   }
@@ -138,16 +158,20 @@ function onTalk(state: State, event: EventOf<"service" | "sound" | "greeting.fac
 
 /**
  * What follows whatever was heard, said or answered: a held reply is let go on or cut once that is known (N-2),
- * the next reply is asked for when it may be, a goodbye ends the session once nothing more is to be said (SE-5),
- * and the view is published when what the session is doing changed (SE-6). While the user is talking, or a
- * request of theirs is open, there is more to be said: they are answered first.
+ * a proposal that waits is weighed against it (proposal.ts), the next reply is asked for when it may be, a
+ * goodbye ends the session once nothing more is to be said (SE-5), and the view is published when what the
+ * session is doing changed (SE-6). While the user is talking, or a request of theirs is open, there is more to
+ * be said: they are answered first.
  */
 function settled(before: State, changed: Out, at: number): Out {
   const decided = settleHold(changed.state, at);
-  const started = startNextReply(decided.state, at);
-  const effects = [...changed.effects, ...decided.effects, ...started.effects];
+  const weighed = weigh(decided.state, at);
+  const started = startNextReply(weighed.state, at);
+  const effects = [...changed.effects, ...decided.effects, ...weighed.effects, ...started.effects];
   const { state } = started;
-  const owed = state.speech.activeKey !== null || state.waitingReplies.length > 0 || state.talking !== null || state.openRequest !== null;
+  const said = state.speech.activeKey !== null || state.waitingReplies.length > 0 || state.talking !== null || state.openRequest !== null;
+  // An action that waits for its yes, or for bb's answer, is owed its outcome like a request its reply.
+  const owed = said || state.proposal !== null || state.running.length > 0;
   if (state.endingByVoice && !owed) {
     const ended = end(state, "ended by voice");
     return { state: ended.state, effects: [...effects, ...ended.effects] };

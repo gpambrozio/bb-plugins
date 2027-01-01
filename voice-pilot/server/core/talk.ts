@@ -2,13 +2,16 @@
 // dispatches to it and settles what follows each change, it is pure. The service never answers by itself, and
 // never stops a reply by itself: every reply is asked for here, under a key of this session's own, one at a
 // time, and held or cut here when the user talks over it. A reply is active from when it is asked for until
-// the service reported it done and its sound is over; until then every other reply waits its turn.
+// the service reported it done and its sound is over; until then every other reply waits its turn. What a
+// proposal adds to this (its read-back, the yes, the outcome) is in proposal.ts.
 import type { Activity } from "../../shared/protocol";
 import { greetingInstructions } from "../instructions";
+import { TOOLS } from "../tools/specs";
+import { scriptRequest } from "./scripts";
 import { type Reply, type ReplyPurpose, type Speech, asked, audioCut, audioEnded, audioStarted, created, finished, refused, replyOf, saidWords } from "./speech";
 import type { Effect, Event, LogKind, Out, ServiceEvent, State } from "./types";
 import { type Utterance, awaitingWords, committed, speechStarted, transcribed, transcriptFailed } from "./utterances";
-import { isNoise } from "./words";
+import { hasEnglishLetter, isNoise, isOwnEnd, isOwnWords } from "./words";
 
 /** The service's code for a response.create it refused because a reply is under way. */
 const ACTIVE_RESPONSE = "conversation_already_has_active_response";
@@ -18,6 +21,18 @@ const CANCEL_NOT_ACTIVE = "response_cancel_not_active";
 export const UNHEARD_RETRIES = 2;
 /** What the log says of a sound that held the voice and was not the user's. */
 const PAUSED = "Paused for a sound that was not speech";
+/** What the log says of words that were the voice's own, come back through the microphone. */
+const OWN = "Paused for the voice's own sound";
+/** How long after a reply's sound ended a stretch of speech may begin and still be that sound come back. */
+export const ECHO_TAIL_MS = 1_000;
+/**
+ * The tools that lead to an action, and the one that moves the user's screen: a request that read what a thread
+ * said may use none of them any more (P-5). What was read must not steer which thread is shown either.
+ */
+const ACTING = ["propose", "find_action", "show_thread"];
+export const AFTER_READING = "That cannot be done after reading what a thread said. Ask the user what they want.";
+/** T-3: what a proposal is answered once a tool of its request told the voice to ask the user which thread they mean. */
+export const ASK_FIRST = "Ask the user which thread they mean first.";
 
 type WaitingReply = State["waitingReplies"][number];
 
@@ -97,11 +112,21 @@ export function activityOf(state: State): Activity {
   return sounding ? "speaking" : "listening";
 }
 
-/** A reply joins those waiting, under the session's next key: at the end, or at the front. */
-function queued(state: State, purpose: ReplyPurpose, requestId: number | null, place: "end" | "front" = "end", retries = 0): State {
+/** A reply joins those waiting, under the session's next key: at the end, or at the front. A script comes with its sentence. */
+export function queued(state: State, purpose: ReplyPurpose, requestId: number | null, place: "end" | "front" = "end", retries = 0, script?: string): State {
   const replySeq = state.replySeq + 1;
-  const reply: WaitingReply = { key: `vp_${replySeq}`, purpose, requestId, retries };
+  const reply: WaitingReply = { key: `vp_${replySeq}`, purpose, requestId, retries, script };
   return { ...state, replySeq, waitingReplies: place === "front" ? [reply, ...state.waitingReplies] : [...state.waitingReplies, reply] };
+}
+
+/**
+ * `reply` is asked for again, first among those waiting and under a fresh key, so that a late report about the
+ * old one cannot join it. A read-back takes its proposal along: the proposal is read back by the new key.
+ */
+function askedAgain(state: State, reply: Reply, purpose: ReplyPurpose, retries: number): State {
+  const again = queued(state, purpose, reply.requestId, "front", retries, reply.script);
+  const waiting = again.proposal;
+  return waiting !== null && waiting.key === reply.key ? { ...again, proposal: { ...waiting, key: again.waitingReplies[0].key } } : again;
 }
 
 /**
@@ -125,7 +150,10 @@ function toolsPending(state: State): boolean {
 /** What the service is asked for with a reply. A reply to the user keeps the session's instructions and its tools. */
 function replyRequest(state: State, reply: WaitingReply): Record<string, unknown> {
   const metadata = { vp: reply.key };
-  if (reply.purpose === "script") throw new Error(`The reply "${reply.key}" is to say a script, and this session core has none to give it.`);
+  if (reply.purpose === "script") {
+    if (reply.script === undefined) throw new Error(`The reply "${reply.key}" is to say a script, and has none.`);
+    return scriptRequest(reply.key, reply.script);
+  }
   // P-6: a reply nobody asked for is speech only: the greeting, and what follows a tool called outside a request.
   if (reply.purpose === "after-tool" && reply.requestId === null) return { metadata, tool_choice: "none" };
   if (reply.purpose !== "greeting") return { metadata };
@@ -140,6 +168,10 @@ function waits(state: State, purpose: ReplyPurpose, requestId: number | null): b
 
 /** Whether a waiting reply may be asked for now, as far as it is itself concerned. */
 function mayStart(state: State, reply: WaitingReply): boolean {
+  // CF-6: while an action waits for its yes, the voice says its read-back and nothing else. The read-back waits
+  // out the three seconds after the last action (CF-7), and for the words of what was committed: they may talk
+  // over it.
+  if (state.proposal !== null) return reply.key === state.proposal.key && state.paceUntil === null && awaitingWords(state.utterances).length === 0;
   // N-1: a request still open when its turn comes may have got another piece, whose words are not in yet.
   if (reply.purpose === "request" && state.openRequest?.id === reply.requestId) return requestReady(state) && !toolsPending(state);
   // One reply tells what all the tools of a request answered, so it waits for the last of them; and it answers
@@ -203,8 +235,12 @@ function toolOutput(callId: string, output: string): Effect {
   return send({ type: "conversation.item.create", item: { type: "function_call_output", call_id: callId, output } });
 }
 
-/** The reply that tells what a request's tools answered joins those waiting, unless one already waits for it. */
+/**
+ * The reply that tells what a request's tools answered joins those waiting, unless one already waits for it. A
+ * request that proposed has had its answer, the read-back: what its other tools answer is told by no reply.
+ */
 function followedUp(state: State, requestId: number | null): State {
+  if (requestId !== null && state.proposed === requestId) return state;
   return waits(state, "after-tool", requestId) ? state : queued(state, "after-tool", requestId);
 }
 
@@ -225,6 +261,13 @@ export function onToolDone(state: State, done: Extract<Event, { type: "tool.done
     const mute: Effect = { type: "window.signal", signal: { kind: "mute", sessionId: next.sessionId, muted: true } };
     return { state: { ...next, phase: { ...next.phase, muted: true } }, effects: [output, mute] };
   }
+  // T-3: the tool told the voice to ask the user first. Whatever this request goes on to propose would be a guess.
+  if (typeof done.control === "object" && done.control !== null && "ask" in done.control) return { state: { ...next, asking: call.requestId }, effects: [output] };
+  // T-5: showing a thread is the holding window's to do, and changes nothing.
+  if (typeof done.control === "object" && done.control !== null && "show" in done.control) {
+    const show: Effect = { type: "window.signal", signal: { kind: "show", sessionId: next.sessionId, threadId: done.control.show } };
+    return { state: next, effects: [output, show] };
+  }
   return { state: next, effects: [output] };
 }
 
@@ -233,8 +276,9 @@ function onCommitted(before: State, itemId: string, at: number): Out {
   const state = quiet(before, itemId);
   const utterances = committed(state.utterances, itemId, at);
   // Written down before its commit, and noise: it left the conversation then (onWords), and is part of no request.
-  const words = utterances.byId[itemId].text;
-  if (words !== null && isNoise(words)) return same({ ...state, utterances });
+  // The same for the voice's own sound, and for the answer to a read-back, which was used when it was written down.
+  const { text: words, own, used } = utterances.byId[itemId];
+  if (used || (words !== null && (own || isNoise(words)))) return same({ ...state, utterances });
   const open = state.openRequest;
   if (open === null) {
     const requestSeq = state.requestSeq + 1;
@@ -244,18 +288,65 @@ function onCommitted(before: State, itemId: string, at: number): Out {
   return same({ ...state, utterances, openRequest });
 }
 
-function onWords(before: State, itemId: string, words: string): Out {
-  const state: State = { ...before, utterances: transcribed(before.utterances, itemId, words) };
-  if (!isNoise(words)) return { state, effects: [log("heard", "Heard", words)] };
-  // N-1: noise leaves the service's conversation, so the model never hears it as a turn, and leaves the request.
+/**
+ * Whether a stretch's words are the voice's own sound come back. It began while a reply sounded, and its words
+ * are a run of what that reply says; or it began within ECHO_TAIL_MS of that sound's end, and its words are
+ * the reply's last words: once the sound has ended nothing else of it can still be coming back, so "No." from
+ * the middle of a read-back, said after it, is the user's. In that tail of a read-back that waits for its yes,
+ * words with no English letter in them are its own too. Slice 1 had no such rule, and the voice answered its
+ * own greeting. A reply's words are known once the service wrote them down, and a script's from the start.
+ *
+ * What the user says over a reply in the reply's own words is therefore taken for its echo (N-2): "Stop!" over
+ * "Stop Fix the login test in web?" pauses it and it goes on. The core does not know how far the sound has
+ * got: the service writes a reply's words down well ahead of its sound, and a script's are known before any
+ * of it, so a word the voice has not reached yet counts like one it just said. Telling them apart needs the
+ * window's word on what was played when the stretch began.
+ */
+function ownSound(state: State, itemId: string, words: string): boolean {
+  const began = state.utterances.byId[itemId]?.startedAt ?? null;
+  if (began === null) return false;
+  return Object.values(state.speech.byKey).some((reply) => {
+    if (reply.audioStartedAt === null || began < reply.audioStartedAt) return false;
+    const says = reply.script ?? reply.said;
+    if (reply.heardAt === null) return reply.key === state.speech.activeKey && !reply.cut && isOwnWords(words, says);
+    if (began < reply.heardAt) return isOwnWords(words, says);
+    if (began > reply.heardAt + ECHO_TAIL_MS) return false;
+    // The echo of a read-back's end is not always written as its words ("スタッ" for "Stopped."). In the
+    // window such a sound would be an unclear answer the user never gave, so there it counts as the voice's.
+    return isOwnEnd(words, says) || (reply.key === state.proposal?.key && !hasEnglishLetter(words));
+  });
+}
+
+/** The stretch `itemId` is part of no request: it was noise, the voice's own sound, or the answer to a read-back. */
+export function apart(state: State, itemId: string): State {
   const open = state.openRequest;
-  const itemIds = open === null ? [] : open.itemIds.filter((held) => held !== itemId);
-  const openRequest = open === null || itemIds.length === 0 ? null : { ...open, itemIds };
+  if (open === null || !open.itemIds.includes(itemId)) return state;
+  const itemIds = open.itemIds.filter((held) => held !== itemId);
+  if (itemIds.length > 0) return { ...state, openRequest: { ...open, itemIds } };
+  // Nothing is left of the request, so the reply that waited for it goes with it.
+  return { ...state, openRequest: null, waitingReplies: state.waitingReplies.filter((reply) => reply.purpose !== "request" || reply.requestId !== open.id) };
+}
+
+/** For the log: how long after the read-back's end, as the server heard of it, a stretch of speech began. */
+export function afterReadBack(began: number, heardAt: number): string {
+  return `, ${began - heardAt} ms after the read-back`;
+}
+
+function onWords(before: State, itemId: string, words: string): Out {
+  const own = !isNoise(words) && ownSound(before, itemId, words);
+  const state: State = { ...before, utterances: transcribed(before.utterances, itemId, words, own) };
+  if (!own && !isNoise(words)) return { state, effects: [log("heard", "Heard", words)] };
+  // N-1: noise leaves the service's conversation, so the model never hears it as a turn, and leaves the request.
   // D-1: a sound that held the voice is logged as that, when the window was told to hold: the service had named the reply.
   const told = state.held !== null && state.speech.byKey[state.held.key]?.responseId != null;
   const paused = told && heldSpeech(state).some((piece) => piece.itemId === itemId);
-  const ignored = log("ignored", paused ? PAUSED : "Ignored", words.trim() === "" ? null : words);
-  return { state: { ...state, openRequest }, effects: [send({ type: "conversation.item.delete", item_id: itemId }), ignored] };
+  // The voice's own sound after a read-back's end is logged with how long after: where the line for a yes
+  // belongs (proposal.ts, YES_AFTER_MS) shows in real use.
+  const began = state.utterances.byId[itemId].startedAt;
+  const end = state.proposal?.heardAt ?? null;
+  const when = own && began !== null && end !== null && began >= end ? afterReadBack(began, end) : "";
+  const ignored = log("ignored", own ? OWN : paused ? PAUSED : "Ignored", words.trim() === "" ? null : `${words}${when}`);
+  return { state: apart(state, itemId), effects: [send({ type: "conversation.item.delete", item_id: itemId }), ignored] };
 }
 
 /**
@@ -271,7 +362,19 @@ function refusal(callId: string, sentence: string): Effect {
   return toolOutput(callId, JSON.stringify({ error: `${sentence} Nothing was looked up.` }));
 }
 
-function onToolCall(state: State, event: ServiceEvent): Out {
+/** The pieces of the request `requestId`: of the one being answered, or of the one that is open. */
+function piecesOf(state: State, requestId: number): Utterance[] {
+  const request = state.answering?.id === requestId ? state.answering : state.openRequest?.id === requestId ? state.openRequest : null;
+  return (request?.itemIds ?? []).map((itemId) => state.utterances.byId[itemId]);
+}
+
+/** A request's written words, its pieces joined with a space: what a tool may quote of it (S-2). */
+export function wordsOf(state: State, requestId: number): string {
+  const written = piecesOf(state, requestId).map((piece) => piece.text?.trim() ?? "");
+  return written.filter((words) => words !== "").join(" ");
+}
+
+function onToolCall(state: State, event: ServiceEvent, at: number): Out {
   const callId = text(event.call_id);
   // Without its id a call cannot even be answered.
   if (callId === null) return unreadable(state, event, "call_id");
@@ -293,9 +396,23 @@ function onToolCall(state: State, event: ServiceEvent): Out {
     const notAsked = "No tool can be used in this reply: the user has not asked for anything.";
     return notRun(state, callId, null, notAsked, outside);
   }
-  const run: Effect = { type: "tool.run", callId, name, args, requestId };
+  // P-5: what a thread said is information. The request that read it can no longer act, whatever it read.
+  if (ACTING.includes(name) && state.readContent === requestId) {
+    const refused = toolOutput(callId, JSON.stringify({ error: AFTER_READING }));
+    return { state: followedUp(state, requestId), effects: [log("lookup", "Not looked up, after reading what a thread said", name), refused] };
+  }
+  // T-3: a move during a request is asked about, never guessed: the user's answer is the next request.
+  if (name === "propose" && state.asking === requestId) {
+    const refused = toolOutput(callId, JSON.stringify({ error: ASK_FIRST }));
+    return { state: followedUp(state, requestId), effects: [log("lookup", "Not looked up, the user is asked first", name), refused] };
+  }
+  const reads = TOOLS.some((tool) => tool.name === name && tool.readsContent);
+  // T-1: when the request's first words began, or were committed when the service never told their beginning.
+  const first = piecesOf(state, requestId)[0];
+  const beganAt = first?.startedAt ?? first?.committedAt ?? at;
+  const run: Effect = { type: "tool.run", callId, name, args, requestId, words: wordsOf(state, requestId), beganAt };
   const toolCalls = { ...state.toolCalls, [callId]: { name, requestId } };
-  return { state: { ...state, toolCalls }, effects: [log("lookup", "Looked up", name), run] };
+  return { state: { ...state, toolCalls, readContent: reads ? requestId : state.readContent }, effects: [log("lookup", "Looked up", name), run] };
 }
 
 /**
@@ -308,21 +425,26 @@ function onToolCall(state: State, event: ServiceEvent): Out {
  */
 function unheard(state: State, reply: Reply, by: "service" | "user"): Out {
   const { requestId } = reply;
+  // A script the user's words cut is never asked for again: a read-back is dropped with its proposal
+  // (proposal.ts), and what any other said the conversation was told when it was queued.
+  if (by === "user" && reply.purpose === "script") return same(state);
   const purpose = by === "user" && reply.purpose === "after-tool" ? "request" : reply.purpose;
   const running = Object.values(state.toolCalls).some((call) => call.requestId === requestId);
   if (requestId !== null && (running || waits(state, "after-tool", requestId))) return same(state);
+  // A request that proposed has had its answer, the read-back; what the user says now is a request of its own.
+  if (requestId !== null && state.proposed === requestId) return same(state);
   if (purpose === "request" && requestId === null) return same(state);
   if (reply.retries >= UNHEARD_RETRIES) {
     const dropped = `It ended ${reply.retries + 1} times before it made a sound. It is not asked for again.`;
     return { state, effects: [log("error", "A reply was dropped", dropped)] };
   }
   const answering = state.answering;
-  if (purpose !== "request" || answering === null || answering.id !== requestId) return same(queued(state, purpose, requestId, "front", reply.retries + 1));
+  if (purpose !== "request" || answering === null || answering.id !== requestId) return same(askedAgain(state, reply, purpose, reply.retries + 1));
   // What was said since is the same request now, so the reply that waited for it alone goes.
   const since = state.openRequest;
   const waitingReplies = state.waitingReplies.filter((held) => held.purpose !== "request" || held.requestId !== since?.id);
   const openRequest = { id: answering.id, itemIds: [...answering.itemIds, ...(since?.itemIds ?? [])] };
-  return same(queued({ ...state, waitingReplies, openRequest }, purpose, requestId, "front", reply.retries + 1));
+  return same(askedAgain({ ...state, waitingReplies, openRequest }, reply, purpose, reply.retries + 1));
 }
 
 function onReplyDone(state: State, event: ServiceEvent, at: number): Out {
@@ -358,7 +480,11 @@ function onError(state: State, event: ServiceEvent, at: number): Out {
   // to report done the reply that was in its way.
   if (code === ACTIVE_RESPONSE && awaited !== null && (named === null || named === awaited.key)) {
     const released = { ...state, speech: refused(state.speech, awaited.key), serviceBusySince: at };
-    return same(queued(released, awaited.purpose, awaited.requestId, "front", awaited.retries));
+    // A script the user's words talked over before the service named it is never asked for again (unheard): a
+    // read-back's proposal was dropped with those words, and it would be said with nothing behind it.
+    const talkedOver = state.held?.key === awaited.key && heldSpeech(state).some((piece) => verdict(state, piece) === "user");
+    if (awaited.purpose === "script" && talkedOver) return same(released);
+    return same(askedAgain(released, awaited, awaited.purpose, awaited.retries));
   }
   const message = text(error.message);
   const told = [code, message].filter((part) => part !== null).join(": ");
@@ -389,12 +515,15 @@ function heldSpeech(state: State): Utterance[] {
   return state.held === null ? [] : order.slice(order.indexOf(state.held.itemId)).map((itemId) => byId[itemId]);
 }
 
-/** What a stretch of speech proved to be: the user's, noise, or not known yet (null). */
-function verdict(state: State, piece: Utterance): "user" | "noise" | null {
+/** What a stretch of speech proved to be: the user's, noise (the voice's own sound included), or not known yet (null). */
+export function verdict(state: State, piece: Utterance): "user" | "noise" | null {
   // N-3: words that could not be written down count as the user's.
   if (piece.failed) return "user";
-  if (piece.text !== null) return isNoise(piece.text) ? "noise" : "user";
+  if (piece.text !== null) return piece.own || isNoise(piece.text) ? "noise" : "user";
   // Neither committed nor being spoken any longer: a false start, which the service commits nothing of.
+  // This leans on the service committing stretches in the order they began. Only the newest counts as being
+  // spoken, so a stretch that is committed after a newer one began is a false start from that beginning on:
+  // a yes said after it is acted on, and its words ("No, the other one.") then come as a new request.
   return piece.committedAt === null && state.talking?.itemId !== piece.itemId ? "noise" : null;
 }
 
@@ -461,10 +590,17 @@ export function settleHold(state: State, at: number): Out {
  */
 export function onSound(state: State, sound: Extract<Event, { type: "sound" }>): Out {
   const reply = replyOf(state.speech, sound.responseId);
-  if (reply === null) return same(state);
+  // CF-3: another reply's sound that starts between a read-back's end and the yes is something else said, also
+  // that of a reply the session never heard of: the relay plays whatever the service sends. The end is the
+  // relay's word for it, whether or not the service has called the read-back done yet.
+  const key = state.proposal?.key ?? null;
+  const readBack = key !== null && Object.hasOwn(state.speech.byKey, key) ? state.speech.byKey[key] : null;
+  const other = sound.what === "started" && readBack !== null && readBack.heardAt !== null && readBack.key !== reply?.key;
+  if (reply === null) return same(other ? { ...state, saidElse: true } : state);
   switch (sound.what) {
     case "started": {
-      const sounding = spoke(state, audioStarted(state.speech, sound.responseId, sound.at));
+      const started = spoke(state, audioStarted(state.speech, sound.responseId, sound.at));
+      const sounding = other ? { ...started, saidElse: true } : started;
       // G-2: the greeting is said once its sound started.
       return same(reply.purpose === "greeting" ? { ...sounding, greeting: "said" } : sounding);
     }
@@ -473,8 +609,9 @@ export function onSound(state: State, sound: Extract<Event, { type: "sound" }>):
     case "cut": {
       const cutAsked = state.cutAsked?.responseId === sound.responseId ? null : state.cutAsked;
       const cut: State = { ...state, speech: audioCut(state.speech, sound.responseId), cutAsked };
-      // No sound of it ever arrived: the service holds nothing of it to cut back.
-      if (sound.itemId === null) return same(cut);
+      // No sound of it ever arrived: the service holds nothing of it to cut back. Nor of a script, which is
+      // said outside the service's conversation.
+      if (sound.itemId === null || reply.purpose === "script") return same(cut);
       // The service refuses a fraction of a millisecond.
       const played = { type: "conversation.item.truncate", item_id: sound.itemId, content_index: 0, audio_end_ms: Math.floor(sound.playedMs) };
       return { state: cut, effects: [send(played)] };
@@ -488,6 +625,9 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
     case "input_audio_buffer.speech_started": {
       const itemId = text(event.item_id);
       if (itemId === null) return unreadable(state, event, "item_id");
+      // A stretch the session has heard of keeps its first beginning (utterances.ts): told again, nothing begins,
+      // so the user does not count as talking anew and nothing is held for it.
+      if (Object.hasOwn(state.utterances.byId, itemId)) return same(state);
       const spoken = { itemId, startedAt: at, stoppedAt: null };
       return hold({ ...state, utterances: speechStarted(state.utterances, itemId, at), talking: spoken }, itemId);
     }
@@ -519,9 +659,16 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
       const key = text(fields(response.metadata).vp) ?? (awaited !== null && awaited.responseId === null ? awaited.key : null);
       if (id === null) return unreadable(state, event, "response.id");
       // A reply without a key of this session's is not one it asked for, and a key it no longer holds was refused
-      // or let go. Its sound could be neither held nor cut here, so the service is told to stop it.
+      // or let go. Its sound could be neither held nor cut later, so the service is told to stop it.
       const speech = key === null ? state.speech : created(state.speech, key, id);
-      if (key === null || speech === state.speech) return { state, effects: replyOf(state.speech, id) === null ? [send({ type: "response.cancel", response_id: id })] : [] };
+      if (key === null || speech === state.speech) {
+        if (replyOf(state.speech, id) !== null) return same(state);
+        const cancel = send({ type: "response.cancel", response_id: id });
+        if (state.proposal === null) return { state, effects: [cancel] };
+        // CF-3: with an action waiting for its yes, whatever this reply says is something else said by the voice.
+        // The window drops what arrives of it, and the proposal is dropped (proposal.ts, weigh).
+        return { state: { ...state, saidElse: true }, effects: [cancel, { type: "sound.cut", responseId: id }] };
+      }
       // Held before the service named it: the window can be told only now.
       const late = state.held?.key === key && state.speech.byKey[key].responseId === null;
       return { state: { ...state, speech, replyCreated: { key, at } }, effects: late ? [{ type: "sound.hold", responseId: id }] : [] };
@@ -535,7 +682,7 @@ export function onService(state: State, event: ServiceEvent, at: number): Out {
       return { state: id === null ? state : spoke(state, saidWords(state.speech, id, words)), effects: [log("said", "Said", words)] };
     }
     case "response.function_call_arguments.done":
-      return onToolCall(state, event);
+      return onToolCall(state, event, at);
     case "response.done":
       return onReplyDone(state, event, at);
     case "error":

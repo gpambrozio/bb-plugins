@@ -3,6 +3,7 @@
 // hold back every reply after it for good. step.ts asks for a tick at the earliest deadline (nextWake) and hands
 // the tick here. Each deadline that passes releases what was held and leaves one entry in the log, but for
 // speech that stopped and was not committed: that is a false start, and nothing went wrong.
+import { proposalDeadline } from "./proposal";
 import { audioCut, finished, refused } from "./speech";
 import { activeReply, log, same, silenced } from "./talk";
 import type { Out, State } from "./types";
@@ -45,7 +46,7 @@ function speechDeadline(state: State): number | null {
 export function talkDeadline(state: State): number | null {
   const words = awaitingWords(state.utterances).map((piece) => piece.committedAt + WORDS_TIMEOUT_MS);
   const cut = state.cutAsked === null ? null : state.cutAsked.at + CUT_ANSWER_MS;
-  const single = [speechDeadline(state), replyDeadline(state), cut].filter((deadline) => deadline !== null);
+  const single = [speechDeadline(state), replyDeadline(state), cut, proposalDeadline(state)].filter((deadline) => deadline !== null);
   const running = [...words, ...single];
   return running.length === 0 ? null : Math.min(...running);
 }

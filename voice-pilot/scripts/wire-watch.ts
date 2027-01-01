@@ -74,3 +74,17 @@ export function soundTally(words: SoundWord[]): SoundTally {
     playedToTheEnd: count("window", "ended"),
   };
 }
+
+/**
+ * The reply the window began to play last, and how its sound came to its end: played out, cut, or neither yet.
+ * Null when the window has played nothing. A read-back counts as heard only once it was played out, so a run
+ * looks here before it answers one.
+ */
+export function lastSounded(words: SoundWord[]): { reply: number | null; how: "ended" | "cut" | "sounding" } | null {
+  const began = words.map((each) => each.from === "window" && each.word === "playing").lastIndexOf(true);
+  if (began === -1) return null;
+  const { reply } = words[began];
+  const after = words.slice(began + 1).filter((each) => each.reply === reply);
+  if (after.some((each) => each.word === "cut")) return { reply, how: "cut" };
+  return { reply, how: after.some((each) => each.from === "window" && each.word === "ended") ? "ended" : "sounding" };
+}

@@ -5,14 +5,14 @@
 // AGENTS.md's Orientation table says the rest.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
+import { useBbContext, useBbNavigate, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 
 import { usePortalScopeProps } from "@/lib/portal-scope";
 
 import type { rpcContract } from "../shared/contract";
-import { type EndReason, EndReasonSchema, SESSION_CHANNEL, type SessionView, SessionViewSchema, type Signal, SignalSchema } from "../shared/protocol";
+import { type EndReason, SESSION_CHANNEL, type SessionView, SessionViewSchema, type Signal, SignalSchema } from "../shared/protocol";
 import { type Card, type CardControls, CardRow, type VoiceState, cardOf } from "./card";
-import { Controller, type ControllerDeps, type DeviceState } from "./controller";
+import { Controller, type ControllerDeps, type DeviceState, reasonOf } from "./controller";
 import { stopsWhenHidden, windowClient } from "./platform";
 import { makeSound } from "./sound";
 
@@ -48,14 +48,14 @@ function show(next: VoiceState): void {
 
 /**
  * What the window knows once its device does `device` and its Controller gives `word` as the reason its last
- * session ended. The Controller has no reason for a session the server ended without this window hearing why (its
- * sign of life was answered "not live", or the server closed its sound): it is `gone` until the log gives its reason.
+ * session ended. The Controller has no reason for a session the server ended without this window hearing why (the
+ * server closed its sound, or answered its sign of life "not live" and no more): it is `gone` until the server says why.
  */
 function known(before: VoiceState, device: DeviceState, word: EndReason | null, view: SessionView | null): VoiceState {
   if (device.kind !== "idle") return { device, ended: null, view, gone: null };
   if (word !== null) return { device, ended: word, view, gone: null };
   if (before.device.kind === "holding") return { device, ended: null, view, gone: { sessionId: before.device.sessionId } };
-  // The device did nothing new: what the log said of a session that was gone, or that it is still asked, stands.
+  // The device did nothing new: what the server said of a session that was gone, or that it is still asked, stands.
   return { device, ended: before.ended, view, gone: before.gone };
 }
 
@@ -82,17 +82,14 @@ function heard(signal: Signal): void {
   sync(signal.kind === "view" && own(signal.view) ? signal.view : state.view);
 }
 
-/** The log's reason for a session that was gone, if the window still has no other word of it. */
-function logged(sessionId: string, reason: EndReason): void {
+/** The server's reason for a session that was gone, if the window still has no other word of it. */
+function explained(sessionId: string, reason: EndReason): void {
   if (state.gone?.sessionId === sessionId) show({ ...state, ended: reason, gone: null });
 }
 
-/** Why the session log says `sessionId` ended, as far as its answer can be read; null when it gives no reason. */
-function loggedReason(sessions: unknown, sessionId: string): EndReason | null {
-  if (!Array.isArray(sessions)) return null;
-  const row: unknown = sessions.find((session: unknown) => (session as { id?: unknown } | null)?.id === sessionId);
-  const reason = EndReasonSchema.safeParse((row as { reason?: unknown } | null | undefined)?.reason);
-  return reason.success ? reason.data : null;
+/** Whether this window's device holds the session `sessionId`. */
+function holds(sessionId: string): boolean {
+  return state.device.kind === "holding" && state.device.sessionId === sessionId;
 }
 
 function subscribe(listener: () => void): () => void {
@@ -201,6 +198,11 @@ export function VoiceOverlay({ device = BROWSER }: { device?: Device }) {
   const reconnects = useReconnects();
   /** Counts the views the server pushed, so that an answer asked for before one cannot replace it. */
   const pushed = useRef(0);
+  const navigate = useBbNavigate();
+  // The thread this window shows, or none: the Controller reads it at a Talk and whenever it tells the server.
+  const { threadId } = useBbContext();
+  const onScreen = useRef(threadId);
+  onScreen.current = threadId;
 
   useEffect(() => {
     const made = new Controller({
@@ -209,7 +211,7 @@ export function VoiceOverlay({ device = BROWSER }: { device?: Device }) {
       holderId: HOLDER_ID,
       client: windowClient(),
       stopsWhenHidden: stopsWhenHidden(windowClient()),
-      threadOnScreen: () => null,
+      threadOnScreen: () => onScreen.current,
       onChange: () => sync(),
     });
     controller = made;
@@ -231,9 +233,19 @@ export function VoiceOverlay({ device = BROWSER }: { device?: Device }) {
       console.warn("[voice-pilot] a signal this version cannot read was left unread", signal.error);
       return;
     }
+    if (signal.data.kind === "show") {
+      // T-5: every window is told, and only the one that holds that session shows the thread.
+      if (holds(signal.data.sessionId)) navigate.toThread(signal.data.threadId);
+      return;
+    }
     if (signal.data.kind === "view") pushed.current += 1;
     heard(signal.data);
   });
+
+  // T-1: the server is told each change of the thread this window shows while it holds a session, and again when
+  // the connection comes back, since a report made without one is lost. The Controller tells the first itself,
+  // as it comes to hold.
+  useEffect(() => controller?.screen(), [threadId, reconnects]);
 
   // A signal published while the window was not connected is gone, so the session is read on mount and again
   // whenever the connection comes back. The server answers the session there now is, or none: never one that
@@ -263,19 +275,21 @@ export function VoiceOverlay({ device = BROWSER }: { device?: Device }) {
     };
   }, [rpc, reconnects]);
 
-  // A session the server no longer has, with no word of why: the log is asked, now and whenever the connection
-  // comes back, until it gives the reason.
+  // A session the server no longer has, with no word of why: the server is asked, now and whenever the connection
+  // comes back, until it gives the reason. It answers from the sessions it keeps, and counts no sign of life for
+  // a session that is over.
   const gone = useVoice().gone?.sessionId ?? null;
   useEffect(() => {
     if (gone === null) return;
     let current = true;
     rpc
-      .call("log.sessions", {})
-      .then((sessions) => {
-        const reason = current ? loggedReason(sessions, gone) : null;
-        if (reason !== null) logged(gone, reason);
+      .call("session.alive", { sessionId: gone })
+      .then((answer) => {
+        // Read as far as it can be: a server from before it gave a reason gives none.
+        const reason = current ? reasonOf((answer as { reason?: unknown } | null)?.reason) : null;
+        if (reason !== null) explained(gone, reason);
       })
-      .catch((error: unknown) => console.warn("[voice-pilot] the session log could not be read", error));
+      .catch((error: unknown) => console.warn("[voice-pilot] why the session ended could not be read", error));
     return () => {
       current = false;
     };

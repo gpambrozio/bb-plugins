@@ -1,14 +1,54 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import defaultPlugin, { createPlugin } from "./server";
+import type { ActionOutcome, Proposal } from "./server/catalog/types";
+import type { Effect, Event } from "./server/core/types";
+import type { BbReads } from "./server/reading/bb-reads";
 import { MIGRATIONS } from "./server/log/store";
 import { FakeClock, FakeRealtime, settle } from "./server/testing/fakes";
 import { rpcContract } from "./shared/contract";
 import { SESSION_CHANNEL, type SessionView, type Signal } from "./shared/protocol";
 import { SOUND_ROUTE, WORKLETS_ROUTE, soundQuery } from "./shared/sound";
 import { WORKLETS } from "./shared/worklets";
+
+/**
+ * The core that waits for the yes, the actions port and what carries an action out are built beside this wiring,
+ * so one test stands in for the three: while `on`, the core asks for `asks` at the next sign of life and keeps
+ * what it is told of an action, and the two others keep what they were handed. Off, each is the real one.
+ */
+const stoodIn = vi.hoisted(() => ({
+  on: false,
+  asks: [] as unknown[],
+  answers: [] as unknown[],
+  ports: [] as unknown[],
+  carried: [] as unknown[][],
+  outcome: null as unknown,
+}));
+
+vi.mock("./server/actions/sdk-port", async (original) => {
+  const real = await original<typeof import("./server/actions/sdk-port")>();
+  const sdkActions = (bb: BbPluginApi) => (stoodIn.on ? (stoodIn.ports.push(bb), { over: bb }) : real.sdkActions(bb));
+  return { ...real, sdkActions };
+});
+
+vi.mock("./server/actions/run", async (original) => {
+  const real = await original<typeof import("./server/actions/run")>();
+  const carryOut = (...handed: Parameters<typeof real.carryOut>) => (stoodIn.on ? (stoodIn.carried.push(handed), Promise.resolve(stoodIn.outcome)) : real.carryOut(...handed));
+  return { ...real, carryOut };
+});
+
+vi.mock("./server/core/step", async (original) => {
+  const real = await original<typeof import("./server/core/step")>();
+  const step: typeof real.step = (state, event) => {
+    if (!stoodIn.on) return real.step(state, event);
+    if (event.type === "action.done") return stoodIn.answers.push(event), { state, effects: [] };
+    const out = real.step(state, event);
+    return event.type === "alive" ? { ...out, effects: [...out.effects, ...(stoodIn.asks.splice(0) as Effect[])] } : out;
+  };
+  return { ...real, step };
+});
 
 const CLIENT = { experimental_caller: { kind: "client" as const } };
 const OTHER_PLUGIN = { experimental_caller: { kind: "plugin" as const, pluginId: "other" } };
@@ -23,6 +63,7 @@ const SAMPLE: Record<string, unknown> = {
   "session.cancel": { holderId: "w1", intent: 1 },
   "session.intent": { sessionId: "s1", seq: 2, action: "mute" },
   "session.alive": { sessionId: "s1" },
+  "session.screen": { sessionId: "s1", seq: 1, threadId: "thr_a" },
   "session.view": {},
   "log.sessions": {},
   "log.entries": { sessionId: "s1" },
@@ -87,7 +128,9 @@ describe("the server", () => {
     const { call } = await load();
     expect(await call("session.view")).toBeNull();
     expect(await call("log.sessions")).toEqual([]);
-    expect(await call("session.alive", { sessionId: "vp_none" })).toEqual({ live: false, muted: false });
+    expect(await call("session.alive", { sessionId: "vp_none" })).toEqual({ live: false, muted: false, reason: null });
+    // A report of the screen for a session there is not is taken and does nothing.
+    expect(await call("session.screen", { sessionId: "vp_none", seq: 1, threadId: "thr_a" })).toEqual({ ok: true });
   });
 
   it("hands out the window's sound processors as a script that is never kept", async () => {
@@ -127,9 +170,10 @@ describe("the server", () => {
     expect(socket.sent.at(-1)).toHaveLength(4 + 1_920);
 
     await settle();
-    expect(await call("session.alive", { sessionId: started.sessionId })).toEqual({ live: true, muted: false });
+    expect(await call("session.alive", { sessionId: started.sessionId })).toEqual({ live: true, muted: false, reason: null });
+    expect(await call("session.screen", { sessionId: started.sessionId, seq: 1, threadId: "thr_a" })).toEqual({ ok: true });
     expect(await call("session.intent", { sessionId: started.sessionId, seq: 2, action: "mute" })).toEqual({ ok: true });
-    expect(await call("session.alive", { sessionId: started.sessionId })).toEqual({ live: true, muted: true });
+    expect(await call("session.alive", { sessionId: started.sessionId })).toEqual({ live: true, muted: true, reason: null });
     expect(await call("session.intent", { sessionId: started.sessionId, seq: 3, action: "end" })).toEqual({ ok: true });
     await settle();
 
@@ -140,6 +184,8 @@ describe("the server", () => {
     expect(realtime.live()).toEqual([]);
     expect(socket.closeCalls.map((close) => close.code)).toEqual([1000]);
     expect(await call("session.view")).toBeNull();
+    // A window that was not shown the ending is told why at its next sign of life.
+    expect(await call("session.alive", { sessionId: started.sessionId })).toEqual({ live: false, muted: false, reason: "ended by you" });
     expect(await call("log.sessions")).toEqual([{ id: started.sessionId, startedAt: expect.any(Number), endedAt: expect.any(Number), reason: "ended by you" }]);
     const entries = (await call("log.entries", { sessionId: started.sessionId })) as Array<{ kind: string; title: string; text: string | null }>;
     expect(entries.at(-1)).toMatchObject({ kind: "session", title: "Voice ended", text: "ended by you" });
@@ -239,6 +285,51 @@ describe("the server", () => {
     // as a lost connection: the plugin's stopping came within the wait for the window's word.
     expect(socket.closeCalls.map((close) => close.code)).toEqual([1012]);
     expect(views().filter((view) => view.phase.kind === "ended")).toHaveLength(1);
+  });
+});
+
+describe("what the user said yes to", () => {
+  const RENAME: Proposal = {
+    action: "rename",
+    threadId: "thr_a",
+    threadTitle: "Fix the login test",
+    projectId: "proj_web",
+    projectName: "web",
+    text: "Login error path",
+    words: "Rename the login thread to Login error path.",
+    readBack: "Rename Fix the login test in web to Login error path?",
+    verb: "rename",
+  };
+  const RENAMED: ActionOutcome = { ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: null };
+  stoodIn.outcome = RENAMED;
+
+  it("is carried out through the actions port over this bb, with what bb is read through, and only when it is asked for", async () => {
+    const { bb, call } = await load();
+    const started = (await call("session.start", START)) as Started;
+    stoodIn.on = true;
+    try {
+      // No port is made while the plugin loads, or for a session nobody said yes in.
+      expect(stoodIn.ports).toEqual([]);
+      stoodIn.asks.push({ type: "action.run", proposalId: 1, proposal: RENAME });
+      await call("session.alive", { sessionId: started.sessionId });
+      await settle();
+      // By identity: bb is not a thing to compare field by field.
+      expect(stoodIn.ports).toHaveLength(1);
+      expect(stoodIn.ports[0]).toBe(bb);
+      expect(stoodIn.carried).toHaveLength(1);
+      const [port, proposal, reads, wanted] = stoodIn.carried[0] as [unknown, unknown, unknown, (() => boolean) | undefined];
+      expect((port as { over?: unknown }).over).toBe(bb);
+      expect(proposal).toBe(RENAME);
+      // What an outcome's sentence is read through: bb, as the session's tools read it.
+      expect(typeof (reads as BbReads | undefined)?.threads).toBe("function");
+      expect(stoodIn.answers).toEqual([expect.objectContaining({ type: "action.done", proposalId: 1, ok: true, sentence: RENAMED.sentence })]);
+      // And with the session's word on whether the action is still wanted: not once the session is over.
+      expect(wanted?.()).toBe(true);
+      await call("session.intent", { sessionId: started.sessionId, seq: 2, action: "end" });
+      expect(wanted?.()).toBe(false);
+    } finally {
+      stoodIn.on = false;
+    }
   });
 });
 

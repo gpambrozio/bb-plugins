@@ -25,9 +25,29 @@ export const PAUSED = "Paused for a sound that was not speech";
 export type Match = (entry: LogEntry) => boolean;
 /** What the voice said, a reply at a time. */
 export const said: Match = (entry) => entry.kind === "said";
-/** What the user was heard to say, words that could not be written down included. */
-export const heard: Match = (entry) => entry.kind === "heard" && entry.title !== "Stopped for what was said";
+/**
+ * What the user was heard to say, words that could not be written down included. The words taken as a yes have
+ * an entry of their own (`yes`), which is not counted here: they would be heard twice.
+ */
+export const heard: Match = (entry) => entry.kind === "heard" && entry.title !== "Stopped for what was said" && entry.title !== "Yes" && entry.title !== "A yes too soon to count";
 export const paused: Match = (entry) => entry.kind === "ignored" && entry.title === PAUSED;
+
+/** An action stored to be read back: its words are the read-back. */
+export const proposed: Match = (entry) => entry.kind === "lookup" && entry.title === "Proposed";
+/** The words taken as the yes to a read-back. */
+export const yes: Match = (entry) => entry.kind === "heard" && entry.title === "Yes";
+/** What became of an action a yes was taken for: its words are the sentence the voice says of it. */
+export const carriedOut: Match = (entry) => entry.kind === "session" && (entry.title === "Done" || entry.title === "Not done" || entry.title === "Not known");
+/** A proposal dropped: its words say why. */
+export const notConfirmed: Match = (entry) => entry.kind === "session" && entry.title === "Not confirmed";
+/** The voice asking once more after an answer it could not take, before it reads the action back again. */
+export const askedAgain: Match = (entry) => said(entry) && (entry.text ?? "").startsWith("I did not catch that.");
+/**
+ * How the service wrote down something said into the microphone, whatever the server then made of it: words
+ * ("Heard", or "Yes" where a log has only that for a yes), a filler or a sound ("Ignored", a pause), or words
+ * that could not be written down.
+ */
+export const writtenDown: Match = (entry) => entry.kind === "ignored" || (entry.kind === "heard" && entry.title !== "Stopped for what was said");
 
 /**
  * Whether words were written down in Latin letters, as English is. The session asks for English: a short word
@@ -57,6 +77,14 @@ export interface Told {
   /** Noise while nothing was being said. */
   ignored: (string | null)[];
   lookups: string[];
+  /** The read-backs of the actions proposed. */
+  proposed: string[];
+  /** The words taken as a yes. */
+  yes: string[];
+  /** What became of each action a yes was taken for, as the log has it: "Done: …" or "Not done: …". */
+  done: string[];
+  /** Why each proposal that was dropped was dropped. */
+  notConfirmed: string[];
   errors: string[];
   /** Why the session ended; null while it has not. */
   ending: string | null;
@@ -69,7 +97,11 @@ export function toldBy(entries: LogEntry[]): Told {
     heard: texts(heard),
     paused: texts(paused),
     ignored: texts((entry) => entry.kind === "ignored" && !paused(entry)),
-    lookups: texts((entry) => entry.kind === "lookup").map((text) => text ?? ""),
+    lookups: texts((entry) => entry.kind === "lookup" && !proposed(entry)).map((text) => text ?? ""),
+    proposed: texts(proposed).map((text) => text ?? ""),
+    yes: texts(yes).map((text) => text ?? ""),
+    done: entries.filter(carriedOut).map((entry) => `${entry.title}: ${entry.text ?? ""}`),
+    notConfirmed: texts(notConfirmed).map((text) => text ?? ""),
     errors: entries.filter((entry) => entry.kind === "error").map((entry) => (entry.text === null ? entry.title : `${entry.title}: ${entry.text}`)),
     ending: entries.find((entry) => entry.kind === "session" && entry.title === "Voice ended")?.text ?? null,
   };
