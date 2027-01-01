@@ -10,13 +10,14 @@ today, after the second slice, "Read-back and direct actions", and what is still
 **How far it has been tried.** Conversations have run with the voice service, on 31 December 2026:
 on a ChatGPT sign-in, from a throwaway bb, in a headless browser with a made-up microphone. The
 greeting, questions and their answers, "Stop." over the voice and "Goodbye." worked there. So did
-the first actions: a thread was renamed, pinned and unpinned on "Yes." after the read-back, a
-message was sent on "Yes, send it.", and nothing was changed after "Um." or "No.". Those answers
-were clips of a computer voice: no action has been confirmed by a person speaking into a real
-microphone yet. The same day the way the sound travels was tried on real devices, a Mac and a phone,
-on speakers and on headphones, with a trial page and not with the plugin itself. The rest is covered
-by the plugin's tests, which play conversations as the voice service's events and never reach the
-service. With an OpenAI API key nothing has been tried at all.
+actions, in three runs: a thread was renamed, pinned and unpinned on "Yes." after the read-back, a
+message was sent on "Yes, send it.", and nothing was changed after "Um." twice or after "No.". Those
+answers were clips of a computer voice: no action has been confirmed by a person speaking into a
+real microphone yet, and starting a thread, stopping one, the two marks and undo have not been
+carried out live at all. The same day the way the sound travels was tried on real devices, a Mac and
+a phone, on speakers and on headphones, with a trial page and not with the plugin itself. The rest
+is covered by the plugin's tests, which play conversations as the voice service's events and never
+reach the service. With an OpenAI API key nothing has been tried at all.
 
 ## What it does today
 
@@ -33,16 +34,21 @@ service. With an OpenAI API key nothing has been tried at all.
 - **A few things done for you, each read back first and done only on your yes:** send a message to a
   thread; start a new thread in a project you name, with the project's defaults and your request as
   its first message; stop a thread's running turn; rename a thread; pin or unpin it; mark it as read
-  or unread. A message never cuts into a running turn: when the thread is busy it waits for the turn
-  to end, and the voice says it is queued.
+  or unread. A message to a busy thread is queued, not sent into the running turn: the voice says
+  "Queued for …" and, when bb names it, what the message waits for (the running turn to end, or the
+  thread's own question to be answered). bb itself can hand a queued message to a turn that is only
+  waiting on background work. Sending a message does not mark the thread as read.
 - **"Undo that"** puts back the last rename, pin or mark. It is an action like any other, with its
   own read-back and its own yes. A message that was sent, a thread that was started and a stop
-  cannot be undone.
+  cannot be undone. Nor can a rename whose old title the voice could not read back as it was (one
+  with a web address, a file path or a bb id in it, say): the voice then says "That rename cannot
+  be undone by voice." While bb has not answered for an action there is nothing to undo.
 - **"The selected thread"** is the thread your window showed when you began to speak. If you moved
   to another thread before the voice got round to it, the voice is given both and told to ask you
-  which. With no thread on screen it asks which you mean.
-- **"Show me the release thread"** opens that thread in the window you talk in. That changes
-  nothing, so it needs no yes.
+  which, and the plugin lets that request propose nothing: your answer is a new request. With no
+  thread on screen it asks which you mean.
+- **"Show me the release thread"** opens that thread in the window you talk in. It needs no
+  yes. Opening a thread marks it as read, as when you open it yourself.
 - **Talk over the voice.** When you speak while it speaks, it falls silent at once. If what it heard
   was a cough or an "um", it goes on from where it stopped. If it was words, it drops the rest and
   answers you.
@@ -68,15 +74,23 @@ proposes it to the plugin, and the plugin, not the voice, does the rest:
    that text, on that thread.
 2. **It waits for your answer,** thirty seconds from the end of the read-back, and says nothing
    meanwhile.
-3. **Only a plain yes carries it out:** "yes", "yeah", "yep", "okay", "go ahead" or "do it", alone
-   or with the action's own word ("yes, send it", "go ahead and stop it"), said after the read-back
-   has finished.
-4. **Anything else drops it, and nothing is done:** a no, a question, a yes with more attached
-   ("yes, and tell it to add tests"), words said while the read-back is still being spoken, or
-   thirty seconds of silence. What you said instead is taken as a new request, so a correction gets
-   a read-back of its own.
-5. **Then it says what bb answered,** never before: "Sent to …", "Queued for …", "Renamed: it was …,
-   it is now …", or "Not done: …" with the reason. A yes is not reported as success.
+3. **Only a plain yes carries it out:** "yes", "yeah", "yep", "yup", "sure", "okay", "go ahead" or
+   "do it", alone or with the action's own word ("yes, send it", "go ahead and stop it"), with or
+   without "please", said after the read-back has finished. Leave it a moment: a yes that begins
+   less than half a second after the read-back's end is not taken, and the voice asks again (see
+   Limits).
+4. **An answer it cannot make out is asked for once more.** After an "um", words the voice service
+   could not write down, a word in another script's letters, or one very short word that is neither
+   a plain yes nor "no", the voice says "I did not catch that. Please answer in a few words." and
+   reads the action back again: answer in a few words, such as "yes, send it" or "no, cancel that".
+   A second such answer drops the action.
+5. **Anything else drops it, and nothing is done:** a no, a question longer than a word, a yes with
+   more attached ("yes, and tell it to add tests"), words said while the read-back is still being
+   spoken, the voice itself saying something else before your answer, or thirty seconds of silence.
+   What you said instead is taken as a new request, so a correction gets a read-back of its own.
+6. **Then it says what bb answered,** never before: "Sent to …", "Queued for …", "Renamed: it was …,
+   it is now …", or "Not done: …" with the reason. A yes is not reported as success. When bb does
+   not answer within twenty seconds, it says that the action may or may not have been done.
 
 What to say, and what it answers. The thread and the message are the voice's reading of what you
 asked; the words around them are the plugin's and do not vary:
@@ -95,6 +109,18 @@ asked; the words around them are the plugin's and do not vary:
 > **Voice:** Stop Fix the login test in web?\
 > **You:** Wait, which one is that?\
 > Nothing is stopped. The question is a new request, and the voice answers it.
+
+Some requests are refused before any read-back, and the voice is told why, so that it can tell you:
+
+- a thread that another thread is said like (the same title in the same project, or titles that
+  differ only where they are cut short or not said aloud): rename one of them in bb first;
+- a new thread in a project that shares its name with another: start it in bb;
+- an action that would change nothing: pinning a pinned thread, marking a read thread as read,
+  stopping a thread that is not running;
+- a text that cannot be heard: one with no letter or digit in it, or with characters that are
+  written and never said;
+- a message or a request that begins with a slash, which is not said aloud and which the thread's
+  agent could take for a command.
 
 The voice cannot change anything else yet, and is told to say so when asked.
 
@@ -198,22 +224,32 @@ OpenAI after an ending. The data the sound takes is yours as well (see above).
   way, or one the service could not write down at all, carries nothing out. The voice says "I did
   not catch that. Please answer in a few words." and reads the action back once more: answer in a
   few words, such as "yes, send it". A second answer it cannot read drops the action, and the voice
-  says "Nothing was done." The accepted words are never widened to other spellings. In the first
-  live try three of three plain "Yes." were written down as "Yes." and taken at once; that was a
-  computer voice, not a person.
+  says "Nothing was done." The same happens after one very short word that is neither a plain yes
+  nor "no": in a live run "No." was written down as "Ne.", a yes can come out as shortly, and
+  nobody can tell which it was. The accepted words are never widened to other spellings. In the
+  three live runs eleven of eleven plain "Yes." were written down as "Yes." and taken at once; that
+  was a computer voice, not a person.
 - **On loudspeakers the voice can take its own sound for speech.** On a Mac's speakers it did, twice
   in the first ten seconds of the first session, and not in the six rounds after it. What the plugin
   does about it: the microphone is opened with the browser's echo cancelling, and a sound over the
   voice only pauses it until the plugin knows what the sound was. When it was nothing, an "um", or a
   run of the very words the voice is saying, the voice goes on from the same place. When the echo is
   written down as other words, the plugin cannot tell it from you, and the voice stops as if you had
-  spoken. Headphones avoid it.
-- **What guards the yes against the voice's own sound.** Three rules, none of them a setting: the
-  yes must begin after the read-back has ended; words heard while the voice speaks, or within a
-  second after, that are a run of what it is saying are its own sound and never a yes; and an action
-  whose read-back would itself end in a word for yes (a thread renamed to "Okay", say) is refused,
-  with the voice told to ask you to word it differently. What they do not catch is a sound the voice
-  service writes down as a plain "yes" although the voice said no such word.
+  spoken. Headphones avoid it. The price of that last rule: your own words over the voice, when they
+  are the very words it is saying ("Stop!" over "Stop Fix the login test in web?"), are taken for
+  its echo, and it goes on. Say something else, or use End.
+- **What guards the yes against the voice's own sound.** Four rules, none of them a setting. The yes
+  must begin after the read-back has ended, and a plain yes that begins less than half a second
+  after that end is not taken: the voice asks once more and reads the action back again. Words heard
+  while the voice speaks that are a run of what it is saying, and its last words heard within a
+  second after it, are its own sound and never an answer. A sound in that second that is written
+  down as nothing, as an "um" or in another script's letters is no answer either. And an action
+  whose read-back would itself end in words for yes (a thread renamed to "Okay", say) is refused,
+  with the voice told to ask you to word it differently. What they do not catch is a sound that
+  begins later than that half second and that the voice service writes down as a plain "yes"
+  although the voice said no such word. The half second is a first guess: the session log says for
+  every yes how long after the read-back it began. None of these rules has met a real loudspeaker
+  and microphone yet: the live runs of the actions had no echo.
 - **The yes rests on what the plugin is told.** That you heard the read-back to its end is what your
   window reports it has played. That your yes came after it is judged by when those reports reached
   the bb server. The words are the voice service's writing of what it heard. And any voice the
@@ -221,15 +257,16 @@ OpenAI after an ending. The data the sound takes is yours as well (see above).
 - **What a message says is the voice's wording of what you asked.** What you can rely on is the
   read-back: the text it read to you is exactly the text that is sent.
 - **After the voice has read you what a thread said, it cannot act in the same breath.** A request
-  in which it looked up a briefing or read a reply can propose nothing: ask for the action in a
-  sentence of its own. This is what keeps a reply that says "archive the docs thread" from causing
-  anything.
+  in which it looked up a briefing or read a reply can propose nothing and show no thread: ask for
+  the action in a sentence of its own. This is what keeps a reply that says "archive the docs
+  thread" from causing anything.
 - **Pace.** Three seconds pass between one action and the next read-back, and after twelve actions
   in five minutes the next is refused, with roughly when to try again.
 - **An action is carried out at your yes.** When bb does not answer within twenty seconds the voice
-  says that it may or may not have been done, and to look in bb. When the session ends before bb has
-  answered, bb may still carry the action out, and nothing says so: the log then shows the yes and
-  no outcome.
+  says that it may or may not have been done, and to look in bb; the log says "Not known". What bb
+  answers after that, or after the session has ended, is no longer said: it is written to the
+  session's log as "An action bb answered late". A change the plugin has not yet asked bb for by
+  then is not asked for any more.
 - One session for the whole bb, in one window.
 - Tried in a desktop browser and, for the sound alone, in a browser on a phone. bb's desktop app,
   bb's phone app and Safari were not tried.
@@ -264,14 +301,16 @@ npm run live -- --out <folder> --live                 # two sessions: about two 
 npm run live -- --out <folder> --live --echo          # and an echo try: some twenty seconds more
 npm run live -- --out <folder> --live --actions       # and the actions session: some four minutes more
 npm run live -- --out <folder> --live --actions-only  # the actions session alone
+npm run live -- --out <folder> --live --actions-only --yes-rounds 0  # the same, without its yes count
 ```
 
 `--actions` adds a session in which a thread of the throwaway bb is renamed, sent a message, pinned
 and unpinned by voice: each action is read back, answered with a yes, an "um" or a no, and then
 checked in that bb. It ends with a count of how many plain "Yes." were written down as that and
-taken. `--actions-only` holds that session and no other. `--echo` adds a short session in which the
-made-up microphone hears a little of what the page plays. `--max-session-seconds` is the longest a
-session may last before the script ends it (180 unless you say otherwise), and
+taken: six more read-backs unless `--yes-rounds` says another number (0 leaves the count to the
+rename's yes). `--actions-only` holds that session and no other. `--echo` adds a short session in
+which the made-up microphone hears a little of what the page plays. `--max-session-seconds` is the
+longest a session may last before the script ends it (180 unless you say otherwise), and
 `--max-actions-seconds` the same for the actions session (300). `--call` is still taken for
 `--live`, and `--no-live` says what a run without `--live` does anyway.
 

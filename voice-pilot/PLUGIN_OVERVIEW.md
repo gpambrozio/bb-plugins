@@ -9,9 +9,11 @@ reads you their replies and questions, and carries your spoken answers and direc
 - Direct your agents by voice. The voice itself sends a message, starts or stops a thread, renames,
   pins or marks one. Anything bigger, such as merging, archiving or approving, it hands to an agent
   as a message and tells you how it went.
-- Nothing in bb is sent or changed without a yes. The voice first reads back what it is about to
-  do, naming the thread and reading any message whole. Only a plain yes, spoken after it has
-  finished, carries it out; anything else drops it.
+- Nothing in bb is sent or changed without a yes. The voice first reads back what it is about to do,
+  naming the thread and reading any message whole. Only a plain yes, spoken after it has finished,
+  carries it out. An answer it cannot make out is asked for once more; anything else drops it. The
+  one exception: a thread you ask to see is opened in the window you talk in, which marks it as read
+  like any thread you open.
 - Talk over the voice and it stops to listen.
 - Talk from the Voice page, from any thread's header or from the command palette. A card on every
   page shows what the voice is doing, with Mute and End.
