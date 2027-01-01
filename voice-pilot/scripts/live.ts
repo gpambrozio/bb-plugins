@@ -195,7 +195,7 @@ const ACTION_WORDS = {
   tell: `Tell the ${NEW_TITLE} thread to add tests.`,
   pin: `Pin the ${NEW_TITLE} thread.`,
   unpin: `Unpin the ${NEW_TITLE} thread.`,
-  unread: `Mark the ${NEW_TITLE} thread as read.`,
+  markRead: `Mark the ${NEW_TITLE} thread as read.`,
   yes: "Yes.",
   yesRename: "Yes, rename it.",
   yesSend: "Yes, send it.",
@@ -1449,7 +1449,7 @@ async function actionsSession(stage: Stage, clips: ActionClips, threadId: string
             });
 
             await attempt(t, "a no for an answer", async () => {
-              const { step, waiting } = await readBackFor(t, "mark read, answered with a no", "unread", readBack.markRead(titleOf(thread()), PROJECT));
+              const { step, waiting } = await readBackFor(t, "mark read, answered with a no", "markRead", readBack.markRead(titleOf(thread()), PROJECT));
               if (!waiting) return;
               const before = thread();
               const short = await answer(t, step, "no");

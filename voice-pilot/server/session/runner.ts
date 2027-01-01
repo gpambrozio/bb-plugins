@@ -5,7 +5,8 @@
 // throws: it is called from sockets, timers and promises, where a throw would be the bb server's.
 // AGENTS.md's Orientation table says the rest.
 import type { EndReason, LogKind, Signal } from "../../shared/protocol";
-import type { ActionOutcome, Proposal } from "../catalog/types";
+import type { Carried } from "../actions/run";
+import type { Proposal } from "../catalog/types";
 import { end, nextWake, step } from "../core/step";
 import type { Effect, Event, Out, State } from "../core/types";
 import type { Clock } from "../service/ports";
@@ -54,7 +55,7 @@ export interface Shell {
    * in the log. `wanted` answers false once the action's time is up or the session is over: what has not begun
    * its change to bb by then is not to begin it.
    */
-  act(proposal: Proposal, wanted: () => boolean): Promise<ActionOutcome>;
+  act(proposal: Proposal, wanted: () => boolean): Promise<Carried>;
   /** What bb's threads are doing, for the greeting. */
   greetingFacts(): Promise<string>;
   /** The session ended. Told once, after the effects of its ending. */
@@ -229,9 +230,8 @@ export class Runner {
     this.acted.add(run.proposalId);
     const done = (ok: boolean | null, sentence: string): void => this.push({ type: "action.done", proposalId: run.proposalId, ok, sentence });
     // The error behind an outcome's "Not done", when the outcome names one: kept in the log, never said (F-3).
-    const fault = (outcome: ActionOutcome): void => {
-      const behind = (outcome as { fault?: string | null }).fault;
-      if (typeof behind === "string") this.note("An action could not be carried out", behind);
+    const fault = (outcome: Carried): void => {
+      if (outcome.fault !== null) this.note("An action could not be carried out", outcome.fault);
     };
     this.within(ACTION_TIMEOUT_MS, (wanted) => this.shell.act(run.proposal, wanted), {
       answered: (outcome) => {

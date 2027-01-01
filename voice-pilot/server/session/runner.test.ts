@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { ALIVE_TIMEOUT_MS, initial, nextWake, step } from "../core/step";
-import type { ActionOutcome, Proposal } from "../catalog/types";
+import type { Carried } from "../actions/run";
+import type { Proposal } from "../catalog/types";
 import type { Effect, Event, ServiceEvent } from "../core/types";
 import { FakeClock, settle } from "../testing/fakes";
 import type { ToolAbout, ToolResult } from "../tools/run";
@@ -27,7 +28,7 @@ class RecordingShell implements Shell {
   readonly signals: Signal[] = [];
   readonly logged: Array<{ at: number; kind: LogKind; title: string; text: string | null }> = [];
   readonly tools: Array<{ name: string; args: string; about: ToolAbout; answer: ReturnType<typeof deferred<ToolResult>> }> = [];
-  readonly acts: Array<{ proposal: Proposal; wanted: () => boolean; answer: ReturnType<typeof deferred<ActionOutcome>> }> = [];
+  readonly acts: Array<{ proposal: Proposal; wanted: () => boolean; answer: ReturnType<typeof deferred<Carried>> }> = [];
   readonly endings: Array<{ reason: EndReason; at: number }> = [];
   facts = deferred<string>();
   /** Called with each event sent to the service, for a test that answers from inside an effect. */
@@ -60,8 +61,8 @@ class RecordingShell implements Shell {
     this.asked.push(`tool ${name}`);
     return answer.promise;
   }
-  act(proposal: Proposal, wanted: () => boolean): Promise<ActionOutcome> {
-    const answer = deferred<ActionOutcome>();
+  act(proposal: Proposal, wanted: () => boolean): Promise<Carried> {
+    const answer = deferred<Carried>();
     this.acts.push({ proposal, wanted, answer });
     this.asked.push(`act ${proposal.action}`);
     return answer.promise;
@@ -537,7 +538,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     // Started and not waited for: nothing is told before bb answered (P-7).
     expect(done()).toEqual([]);
     await own.advance(900);
-    const outcome: ActionOutcome = { ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: null };
+    const outcome: Carried = { ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: null, fault: null, noUndo: null };
     acting.acts[0].answer.resolve(outcome);
     await settle();
     expect(done()).toEqual([{ type: "action.done", at: own.now(), proposalId: 7, ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path." }]);
@@ -549,7 +550,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
   it("an outcome that says it was not done is told as bb gave it (F-3)", async () => {
     session([RUN]);
     ran.push({ type: "alive" });
-    acting.acts[0].answer.resolve({ ok: false, sentence: "Not done: that thread is gone.", undo: null, fault: null } as ActionOutcome);
+    acting.acts[0].answer.resolve({ ok: false, sentence: "Not done: that thread is gone.", undo: null, fault: null, noUndo: null });
     await settle();
     expect(done()).toEqual([expect.objectContaining({ proposalId: 7, ok: false, sentence: "Not done: that thread is gone." })]);
     expect(acting.logged).toEqual([]);
@@ -558,7 +559,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
   it("an outcome that names the fault behind it has the fault kept in the log, as the error behind its sentence, and never said", async () => {
     session([RUN]);
     ran.push({ type: "alive" });
-    acting.acts[0].answer.resolve({ ok: false, sentence: "Not done: bb gave no reason.", undo: null, fault: "TypeError: threads.update is not a function" } as ActionOutcome);
+    acting.acts[0].answer.resolve({ ok: false, sentence: "Not done: bb gave no reason.", undo: null, fault: "TypeError: threads.update is not a function", noUndo: null });
     await settle();
     expect(acting.logged).toEqual([{ at: own.now(), kind: "error", title: "An action could not be carried out", text: "TypeError: threads.update is not a function" }]);
     expect(done()).toEqual([expect.objectContaining({ proposalId: 7, ok: false, sentence: "Not done: bb gave no reason." })]);
@@ -568,7 +569,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     session([RUN]);
     ran.push({ type: "alive" });
     await own.advance(ACTION_TIMEOUT_MS);
-    acting.acts[0].answer.resolve({ ok: false, sentence: "Not done: bb gave no reason.", undo: null, fault: "socket hang up" } as ActionOutcome);
+    acting.acts[0].answer.resolve({ ok: false, sentence: "Not done: bb gave no reason.", undo: null, fault: "socket hang up", noUndo: null });
     await settle();
     expect(acting.logged.slice(1)).toEqual([
       { at: own.now(), kind: "error", title: "An action could not be carried out", text: "socket hang up" },
@@ -614,7 +615,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     expect(acting.logged).toEqual([tooLong]);
     // bb answers after all: the core has had its one answer, and gets no second. What bb did is kept (D-1).
     await own.advance(3_000);
-    acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: null });
+    acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: null, fault: null, noUndo: null });
     await settle();
     expect(done()).toHaveLength(1);
     expect(acting.logged).toEqual([tooLong, { at: own.now(), kind: "session", title: "An action bb answered late", text: "Renamed: it was Fix the login test, it is now Login error path." }]);
@@ -623,7 +624,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
   it("one that fails after its time limit has no outcome of bb's to keep, and one answered in time is not kept twice", async () => {
     session([RUN, { ...RUN, proposalId: 8 }]);
     ran.push({ type: "alive" });
-    acting.acts[1].answer.resolve({ ok: true, sentence: "Renamed.", undo: null });
+    acting.acts[1].answer.resolve({ ok: true, sentence: "Renamed.", undo: null, fault: null, noUndo: null });
     await settle();
     await own.advance(ACTION_TIMEOUT_MS);
     acting.acts[0].answer.reject(new Error("HTTP 500"));
@@ -637,7 +638,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     expect(acting.acts).toHaveLength(1);
     const fault = { at: own.now(), kind: "error", title: "Voice Pilot failed at something it had to do", text: "The session core asked for action 7 a second time. It was not carried out again." };
     expect(acting.logged).toEqual([fault]);
-    acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed.", undo: null });
+    acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed.", undo: null, fault: null, noUndo: null });
     await settle();
     // Not after its outcome either: one yes confirms one action (P-4).
     ran.push({ type: "alive" });
@@ -650,7 +651,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     const pin: Proposal = { ...RENAME, action: "pin", text: null, readBack: "Pin Fix the login test in web?", verb: "pin" };
     session([RUN, { type: "action.run", proposalId: 8, proposal: pin }]);
     ran.push({ type: "alive" });
-    acting.acts[1].answer.resolve({ ok: true, sentence: "Pinned Fix the login test in web.", undo: null });
+    acting.acts[1].answer.resolve({ ok: true, sentence: "Pinned Fix the login test in web.", undo: null, fault: null, noUndo: null });
     await settle();
     acting.acts[0].answer.reject(new Error("gone"));
     await settle();
@@ -679,7 +680,7 @@ describe("what the user said yes to (CF-4, P-7)", () => {
     expect(own.waiting).toBe(0);
     expect(acting.logged.at(-1)).toMatchObject({ kind: "session", title: "Voice ended", text: "ended by you" });
     await own.advance(400);
-    acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed.", undo: null });
+    acting.acts[0].answer.resolve({ ok: true, sentence: "Renamed.", undo: null, fault: null, noUndo: null });
     await settle();
     // The session's log is still there to be written to: what bb did after the ending is its last entry.
     expect(acting.logged.at(-1)).toEqual({ at: own.now(), kind: "session", title: "An action bb answered late", text: "Renamed." });

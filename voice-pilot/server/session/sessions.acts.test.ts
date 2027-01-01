@@ -6,7 +6,8 @@
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ActionOutcome, Proposal } from "../catalog/types";
+import type { Carried } from "../actions/run";
+import type { Proposal } from "../catalog/types";
 import type { Effect, Event } from "../core/types";
 import { type LogStore, MIGRATIONS, logStore } from "../log/store";
 import { sessionConfig } from "../settings";
@@ -56,8 +57,8 @@ const RENAME: Proposal = {
   readBack: "Rename Fix the login test in web to Login error path?",
   verb: "rename",
 };
-const BACK: ActionOutcome["undo"] = { action: "rename", threadId: "thr_a", threadTitle: "Login error path", projectId: "proj_web", projectName: "web", text: "Fix the login test" };
-const RENAMED: ActionOutcome = { ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: BACK };
+const BACK: Carried["undo"] = { action: "rename", threadId: "thr_a", threadTitle: "Login error path", projectId: "proj_web", projectName: "web", text: "Fix the login test" };
+const RENAMED: Carried = { ok: true, sentence: "Renamed: it was Fix the login test, it is now Login error path.", undo: BACK, fault: null, noUndo: null };
 
 let clock: FakeClock;
 let sessions: Sessions;
@@ -67,7 +68,7 @@ let carried: Proposal[];
 /** For each of them, the way it was given to ask whether it is still wanted. */
 let wants: Array<() => boolean>;
 /** What bb answers for the next action. */
-let outcome: () => Promise<ActionOutcome>;
+let outcome: () => Promise<Carried>;
 
 /** A live session: Talk, the service's acceptance, the window's sound connection. */
 async function live(holderId = "w1", threadOnScreen: string | null = null): Promise<string> {
@@ -222,7 +223,7 @@ describe("what the user said yes to", () => {
     await asks(sessionId, run(1));
     expect(tools.lastDone.undo).toEqual(BACK);
     // A message cannot be taken back: after it there is nothing to undo, not the rename before it either.
-    outcome = async () => ({ ok: true, sentence: "Sent to Login error path in web.", undo: null });
+    outcome = async () => ({ ok: true, sentence: "Sent to Login error path in web.", undo: null, fault: null, noUndo: null });
     await asks(sessionId, run(2, { ...RENAME, action: "send", text: "Add tests.", readBack: "The message is: Add tests. Send it to Login error path in web?", verb: "send" }));
     expect(tools.lastDone.undo).toBeNull();
     expect(carried.map((proposal) => proposal.action)).toEqual(["rename", "send"]);
@@ -232,7 +233,7 @@ describe("what the user said yes to", () => {
     const sessionId = await live();
     const tools = await toolsOf(sessionId);
     await asks(sessionId, run(1));
-    outcome = async () => ({ ok: false, sentence: "Not done: that thread is gone.", undo: null });
+    outcome = async () => ({ ok: false, sentence: "Not done: that thread is gone.", undo: null, fault: null, noUndo: null });
     await asks(sessionId, run(2));
     expect(tools.lastDone.undo).toBeNull();
     expect(done().at(-1)).toMatchObject({ type: "action.done", proposalId: 2, ok: false, sentence: "Not done: that thread is gone." });
@@ -256,7 +257,7 @@ describe("what the user said yes to", () => {
     const tools = await toolsOf(sessionId);
     await asks(sessionId, run(1));
     expect(tools.lastDone.undo).toEqual(BACK);
-    outcome = () => new Promise<ActionOutcome>(() => undefined);
+    outcome = () => new Promise<Carried>(() => undefined);
     await asks(sessionId, run(2, { ...RENAME, action: "mark_unread", text: null, readBack: "Mark Login error path in web as unread?", verb: "mark" }));
     expect(tools.lastDone.undo).toBeNull();
   });
@@ -264,8 +265,8 @@ describe("what the user said yes to", () => {
   it("one bb answers only after the time limit: nobody knew, the log keeps what bb did after all, and it can be undone once it is there", async () => {
     const sessionId = await live();
     const tools = await toolsOf(sessionId);
-    let answer: (outcome: ActionOutcome) => void = () => undefined;
-    outcome = () => new Promise<ActionOutcome>((resolve) => (answer = resolve));
+    let answer: (outcome: Carried) => void = () => undefined;
+    outcome = () => new Promise<Carried>((resolve) => (answer = resolve));
     played.effects.push(run(1));
     sessions.alive(sessionId);
     // Signs of life go on meanwhile, as the window's do.
@@ -286,8 +287,8 @@ describe("what the user said yes to", () => {
 
   it("one bb answers after the session ended is no longer wanted from the ending on, and is kept in that session's log, after its ending", async () => {
     const sessionId = await live();
-    let answer: (outcome: ActionOutcome) => void = () => undefined;
-    outcome = () => new Promise<ActionOutcome>((resolve) => (answer = resolve));
+    let answer: (outcome: Carried) => void = () => undefined;
+    outcome = () => new Promise<Carried>((resolve) => (answer = resolve));
     await asks(sessionId, run(1));
     expect(wants.map((wanted) => wanted())).toEqual([true]);
     sessions.intent({ sessionId, seq: 1, action: "end" });
@@ -303,8 +304,8 @@ describe("what the user said yes to", () => {
 
   it("one bb answers after the plugin stopped is written nowhere: bb has closed the plugin's database", async () => {
     const sessionId = await live();
-    let answer: (outcome: ActionOutcome) => void = () => undefined;
-    outcome = () => new Promise<ActionOutcome>((resolve) => (answer = resolve));
+    let answer: (outcome: Carried) => void = () => undefined;
+    outcome = () => new Promise<Carried>((resolve) => (answer = resolve));
     await asks(sessionId, run(1));
     sessions.dispose();
     const before = logged(sessionId);

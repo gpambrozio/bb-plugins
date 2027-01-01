@@ -6,7 +6,8 @@
 // credential goes into that connection's header and nowhere else: not to a window, not into a log.
 import type { CancelInput, IntentInput, StartInput } from "../../shared/contract";
 import { type EndReason, type SessionView, type Signal, endingSentence } from "../../shared/protocol";
-import type { ActionOutcome, Proposal } from "../catalog/types";
+import type { Carried } from "../actions/run";
+import type { Proposal } from "../catalog/types";
 import { initial } from "../core/step";
 import type { ServiceEvent } from "../core/types";
 import { standingInstructions } from "../instructions";
@@ -76,7 +77,7 @@ export interface SessionsDeps {
    * Carries out what the user said yes to, through the actions port, and says what became of it (P-7). It asks
    * `wanted` before it changes anything in bb: false once the action's time is up or the session is over.
    */
-  act(proposal: Proposal, wanted: () => boolean): Promise<ActionOutcome>;
+  act(proposal: Proposal, wanted: () => boolean): Promise<Carried>;
   publish(signal: Signal): void;
   /** bb's own log of the plugin: where a Talk that never became a session says what failed. */
   warn(message: string): void;
@@ -406,13 +407,13 @@ class Session implements Shell {
    * when the answer came too late for the voice to say it. There is none from the moment an action begins:
    * until bb has answered, "that" is the action under way, and never the one before it.
    */
-  async act(proposal: Proposal, wanted: () => boolean): Promise<ActionOutcome> {
+  async act(proposal: Proposal, wanted: () => boolean): Promise<Carried> {
     this.tools.lastDone.undo = null;
     this.tools.lastDone.noUndo = null;
     const outcome = await this.deps.act(proposal, wanted);
     this.tools.lastDone.undo = outcome.undo;
     // Why an action that was done cannot be put back, when carryOut says so: "undo that" then says that, not "nothing to undo".
-    this.tools.lastDone.noUndo = (outcome as { noUndo?: string | null }).noUndo ?? null;
+    this.tools.lastDone.noUndo = outcome.noUndo;
     return outcome;
   }
 
