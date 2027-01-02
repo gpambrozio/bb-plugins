@@ -168,7 +168,10 @@ export const FleetCardSchema = z.object({
   column: ColumnIdSchema,
   taskId: z.string().nullable(),
   title: z.string(),
+  /** Its project's name, for reading. */
   project: z.string().nullable(),
+  /** bb's id for that project, which the board groups by; null when bb has no project of that name. */
+  projectId: z.string().nullable(),
   kind: z.string().nullable(),
   backlog: BacklogItemSchema.nullable(),
   crew: CrewSummarySchema.nullable(),

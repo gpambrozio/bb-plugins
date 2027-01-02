@@ -35,6 +35,7 @@ import {
   type MateDeps,
 } from "./server/mate";
 import type { ProjectsPort, ThreadsPort } from "./server/ports";
+import { ProjectList } from "./server/project-names";
 import { createHandover } from "./server/handover";
 import { mateAgent, restartMate } from "./server/restart";
 import { quietShipshape } from "./server/quiet-shipshape";
@@ -95,6 +96,9 @@ export default async function plugin(bb: BbPluginApi) {
   /** Crewmates' status lines, kept for the plugin's lifetime so the board's polls stay cheap. */
   let reports: ReportCache | null = null;
   const reportCache = () => (reports ??= new ReportCache(deps.threads));
+
+  /** bb's projects, kept for the plugin's lifetime: the board names its projects from them. */
+  const projectList = new ProjectList(() => deps.projects, bb.log);
 
   /** The first mate's own home while one is aboard, else the setting's (`activeHome`). */
   const currentHome = () => activeHome(deps);
@@ -410,6 +414,7 @@ export default async function plugin(bb: BbPluginApi) {
       loadFleet({
         ...deps,
         reports: reportCache(),
+        projectList,
         watches: () => (runner === null ? Promise.resolve([]) : runner.summaries()),
         log: bb.log,
       }),

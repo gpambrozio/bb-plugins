@@ -16,13 +16,15 @@ type SdkPanelTabs = Parameters<PluginBbSdk["threads"]["tabs"]["update"]>[0]["tab
 
 /** The fields of a bb thread row the plugin reads; `threads.get` and `threads.list` rows both have them. */
 interface ThreadRow extends ThreadInfo {
+  /** What bb's sidebar calls a thread without a title: the start of its first message. */
+  titleFallback?: string | null;
   deletedAt: number | null;
 }
 
 function toInfo(row: ThreadRow): ThreadInfo {
   return {
     id: row.id,
-    title: row.title,
+    title: row.title ?? row.titleFallback ?? null,
     status: row.status,
     parentThreadId: row.parentThreadId,
     parentNotifications: row.parentNotifications,

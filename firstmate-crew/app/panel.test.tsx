@@ -31,6 +31,7 @@ const FLEET: Fleet = {
       taskId: "fix-login",
       title: "Fix login",
       project: "web",
+      projectId: null,
       kind: "ship",
       backlog: {
         section: "in-flight",

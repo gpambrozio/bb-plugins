@@ -59,6 +59,17 @@ describe("shelvesOf", () => {
     expect(names(shelves)).toEqual(["Acme Web"]);
   });
 
+  it("goes by bb's project, not by its name, and by the name for a project bb does not have", () => {
+    const at = (id: string, projectId: string | null, project = "web") => card(id, "idle", { project, projectId });
+    const shelves = shelvesOf([at("a", "proj_1"), at("b", "proj_2"), at("c", "proj_1"), at("d", "proj_2"), at("e", null), at("f", null), at("g", "proj_3"), at("h", "proj_4", "docs")], "all");
+    expect(shelves.map(({ key, name, cards }) => [key, name, ids(cards)])).toEqual([
+      ["project:proj-1", "web", ["a", "c"]],
+      ["project:proj-2", "web", ["b", "d"]],
+      ["project:web", "web", ["e", "f"]],
+      ["one-each", "One task each", ["g", "h"]],
+    ]);
+  });
+
   it("keeps a card on its project's shelf when a filter leaves only it", () => {
     const shelves = shelvesOf([held("a"), card("b", "idle"), card("c", "working", { project: "api" })], "you");
     expect(names(shelves)).toEqual(["web"]);
@@ -72,7 +83,7 @@ describe("shelvesOf", () => {
 });
 
 describe("inTwoColumns", () => {
-  const shelf = (name: string, size: number): Shelf => ({ key: name, name, mixed: false, cards: Array.from({ length: size }, (_, index) => card(`${name}${index}`, "idle")) });
+  const shelf = (name: string, size: number): Shelf => ({ key: name, nameKey: name, name, mixed: false, cards: Array.from({ length: size }, (_, index) => card(`${name}${index}`, "idle")) });
 
   it("splits in order, as level as the card counts allow", () => {
     const split = (...sizes: number[]) => inTwoColumns(sizes.map((size, index) => shelf(String(index), size))).map((part) => part.map((each) => each.cards.length));

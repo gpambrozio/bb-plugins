@@ -30,6 +30,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Restart, Compact and the settings are in a "…" menu** beside Bearings and Catchup.
 - **Two columns where there is room**, when you maximize the board.
 - **The watches are folded** into one line that says how many are on or failing.
+- A worker without a title shows the start of its first message, as bb's sidebar does, not "Untitled crewmate".
 - The Hold label setting no longer adds words in front of a question; it names the mark on the card.
 
 ## 0.17.0

@@ -3,6 +3,7 @@
  * comes first, and how the shelves split into two columns. Landed tasks are not pieces of work any more; the
  * board lists them on their own.
  */
+import { projectWords } from "../shared/project-words";
 import type { FleetCard } from "../shared/types";
 import { waitsOnCaptain } from "../shared/waiting";
 import { cardSubject } from "./format";
@@ -66,6 +67,8 @@ export function staysInFold(card: FleetCard): boolean {
 export interface Shelf {
   /** Stable across refreshes: what its fold is remembered by. */
   key: string;
+  /** What its fold was remembered by while bb's project for the name was not known. */
+  nameKey: string;
   name: string;
   cards: FleetCard[];
   /** Cards of several projects, so each names its own. */
@@ -74,9 +77,11 @@ export interface Shelf {
 
 const SINGLES = "one-each";
 
-/** "Acme Web", "acme-web" and "acme_web" are one project: a worker's tag and a backlog line may spell it differently. */
+const keyOf = (project: string | null | undefined) => `project:${projectWords(project ?? "")}`;
+
+/** By bb's id, since two projects may share a name; by the name for a project bb does not have. */
 function projectKey(card: FleetCard): string {
-  return `project:${(card.project ?? "").trim().toLowerCase().replace(/[\s_-]+/g, "-")}`;
+  return keyOf(card.projectId ?? card.project);
 }
 
 /**
@@ -102,10 +107,10 @@ export function shelvesOf(all: readonly FleetCard[], filter: Filter): Shelf[] {
   const shelves: Shelf[] = [];
   const singles: FleetCard[] = [];
   for (const [key, cards] of ordered) {
-    if ((sizes.get(key) ?? 0) > 1) shelves.push({ key, name: cards[0]?.project?.trim() || "No project", cards: inOrder(cards), mixed: false });
+    if ((sizes.get(key) ?? 0) > 1) shelves.push({ key, nameKey: keyOf(cards[0]?.project), name: cards[0]?.project?.trim() || "No project", cards: inOrder(cards), mixed: false });
     else singles.push(...cards);
   }
-  if (singles.length > 0) shelves.push({ key: SINGLES, name: shelves.length > 0 ? "One task each" : "Projects", cards: inOrder(singles), mixed: true });
+  if (singles.length > 0) shelves.push({ key: SINGLES, nameKey: SINGLES, name: shelves.length > 0 ? "One task each" : "Projects", cards: inOrder(singles), mixed: true });
   return shelves;
 }
 

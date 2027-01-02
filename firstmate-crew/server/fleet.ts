@@ -29,6 +29,7 @@ import { isHomeReady, readBacklog, readSuggestions } from "./home";
 import { errorText, type Log } from "./log";
 import { activeHome, resolveMate, type MateDeps } from "./mate";
 import type { ThreadInfo, ThreadsPort } from "./ports";
+import { withProjectNames, type ProjectList } from "./project-names";
 
 interface CachedReport {
   updatedAt: number;
@@ -140,7 +141,8 @@ export interface CrewMember {
  * Crewmates and backlog items joined into cards. A crewmate is matched to its item by its task
  * metadata, or by the thread id the item recorded; whatever is left over on either side is a card of
  * its own. An item in Done is never claimed: its id may be an older task's, and the landed work is
- * not the crewmate's to carry.
+ * not the crewmate's to carry. A card's project is still as the tag or the line has it, until
+ * `withProjectNames` looks it up.
  */
 export function buildCards(backlog: readonly BacklogItem[], crew: readonly CrewMember[]): FleetCard[] {
   const cards: FleetCard[] = [];
@@ -163,6 +165,7 @@ export function buildCards(backlog: readonly BacklogItem[], crew: readonly CrewM
       taskId,
       title: item?.title ?? summary.title ?? taskId ?? "Untitled crewmate",
       project: summary.project ?? item?.project ?? null,
+      projectId: null,
       kind: summary.kind ?? item?.kind ?? null,
       backlog: item,
       crew: summary,
@@ -180,6 +183,7 @@ export function buildCards(backlog: readonly BacklogItem[], crew: readonly CrewM
       taskId: item.id,
       title: item.title,
       project: item.project,
+      projectId: null,
       kind: item.kind,
       backlog: item,
       crew: null,
@@ -266,6 +270,7 @@ async function charterState(home: string): Promise<CharterState> {
 
 export type FleetDeps = MateDeps & {
   reports: ReportCache;
+  projectList: ProjectList;
   watches: () => Promise<WatchSummary[]>;
   /** Where the reads the board does without are logged: bb's plugin log. */
   log: Log;
@@ -348,13 +353,15 @@ export async function loadFleet(deps: FleetDeps): Promise<Fleet> {
     }),
   );
 
+  const named = await withProjectNames(buildCards(backlog, crew), deps.projectList);
+
   // Each card's files, from its task's folder and the paths its words name. One that cannot be read is logged
   // and drawn without a Files button.
   const filesOf = (what: string, taskId: string | null, texts: Array<string | null>) =>
     orFallback(deps.log, `the files of ${what}`, NO_FILES, () => summarizeCardFiles(home, taskId, texts), home);
   const [cards, suggestionCards] = await Promise.all([
     Promise.all(
-      buildCards(backlog, crew).map(async (card) => ({
+      named.map(async (card) => ({
         ...card,
         files: await filesOf(card.taskId ?? card.key, card.taskId, [card.backlog?.line ?? null, card.report?.text ?? null]),
       })),

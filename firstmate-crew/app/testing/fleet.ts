@@ -45,7 +45,7 @@ export function card(id: string, column: ColumnId, overrides: Partial<FleetCard>
   const { item: fields, ...rest } = overrides;
   const project = rest.project === undefined ? "web" : rest.project;
   const backlog = item(id, { project, section: column === "done" ? "done" : column === "queued" ? "queued" : "in-flight", ...fields });
-  return { key: `backlog:${id}`, column, taskId: id, title: backlog.title, project, kind: backlog.kind, backlog, crew: null, report: null, url: backlog.url, files: NO_FILES, ...rest };
+  return { key: `backlog:${id}`, column, taskId: id, title: backlog.title, project, projectId: null, kind: backlog.kind, backlog, crew: null, report: null, url: backlog.url, files: NO_FILES, ...rest };
 }
 
 /** A card the first mate holds for the captain. */

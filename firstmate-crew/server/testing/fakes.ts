@@ -680,6 +680,10 @@ export class FakeProjects implements ProjectsPort {
   readonly created: { id: string; name: string; path: string }[] = [];
   /** The error the next `create` throws, once. */
   private createFailure: Error | null = null;
+  /** How many times the list was read. */
+  lists = 0;
+  /** While set, `list` throws it. */
+  listFailure: Error | null = null;
   private nextId = 1;
 
   constructor(existing: { id: string; path: string; name?: string }[] = []) {
@@ -709,7 +713,9 @@ export class FakeProjects implements ProjectsPort {
   }
 
   async list(): Promise<{ id: string; name: string }[]> {
+    this.lists++;
     await tick();
+    if (this.listFailure !== null) throw this.listFailure;
     return this.projects.map(({ id, name }) => ({ id, name }));
   }
 }

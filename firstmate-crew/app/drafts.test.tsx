@@ -47,7 +47,7 @@ function item(id: string, overrides: Partial<BacklogItem> = {}): BacklogItem {
 
 function backlogCard(id: string): FleetCard {
   const backlog = item(id);
-  return { key: `backlog:queued:${id}:0`, column: "blocked", taskId: id, title: backlog.title, project: "web", kind: "captain", backlog, crew: null, report: null, url: null, files: NO_FILES };
+  return { key: `backlog:queued:${id}:0`, column: "blocked", taskId: id, title: backlog.title, project: "web", projectId: null, kind: "captain", backlog, crew: null, report: null, url: null, files: NO_FILES };
 }
 
 function crew(threadId: string): CrewSummary {
@@ -67,7 +67,7 @@ function crew(threadId: string): CrewSummary {
 }
 
 function workerCard(threadId: string): FleetCard {
-  return { key: `crew:${threadId}`, column: "idle", taskId: null, title: "A worker", project: "web", kind: "ship", backlog: null, crew: crew(threadId), report: null, url: null, files: NO_FILES };
+  return { key: `crew:${threadId}`, column: "idle", taskId: null, title: "A worker", project: "web", projectId: null, kind: "ship", backlog: null, crew: crew(threadId), report: null, url: null, files: NO_FILES };
 }
 
 function fleetOf(cards: FleetCard[]): Fleet {

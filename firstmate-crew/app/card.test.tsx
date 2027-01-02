@@ -56,6 +56,7 @@ function cardOf(item: BacklogItem): FleetCard {
     taskId: item.id,
     title: item.title,
     project: item.project,
+    projectId: null,
     kind: item.kind,
     backlog: item,
     crew: null,
@@ -373,6 +374,7 @@ describe("Answer box on a crewmate card", () => {
       taskId: overrides.taskId,
       title: overrides.title,
       project: "web",
+      projectId: null,
       kind: "ship",
       backlog: overrides.backlog,
       crew: {

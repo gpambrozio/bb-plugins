@@ -240,6 +240,18 @@ describe("bbThreads.children", () => {
   });
 });
 
+describe("a thread's title", () => {
+  it("is what bb's sidebar calls a thread without one", async () => {
+    const titled = async (fields: object) => {
+      const { sdk } = createFakeSdk({ pluginId: "firstmate-crew", overrides: { threads: { get: () => makeThreadResponse({ id: "thr_1", ...fields }) } } });
+      return (await bbThreads(sdk).get("thr_1"))?.title;
+    };
+    expect(await titled({ title: "Footer", titleFallback: "Look at the footer" })).toBe("Footer");
+    expect(await titled({ title: null, titleFallback: "Look at the footer" })).toBe("Look at the footer");
+    expect(await titled({ title: null, titleFallback: null })).toBeNull();
+  });
+});
+
 describe("bbThreads.children, past a page", () => {
   // bb 0.51 lists at most `limit` rows; a crew past one page must still all reach the board.
   it("asks for page after page until one comes back short", async () => {

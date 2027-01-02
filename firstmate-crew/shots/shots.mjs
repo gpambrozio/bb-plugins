@@ -380,12 +380,14 @@ async function sailVoyage({ bb, seed }) {
   bb.cli(["thread", "tell", mateId, "Deep links land on the home page after signing in, the API needs rate limiting, and dark mode is overdue. The nightly run keeps failing, and the date library wants version 4."]);
   await seed.waitForEvent(mateId, THREAD_EVENTS.turnStarted, 2);
 
-  // The crew, dispatched as the first mate would: through the plugin's `crew spawn`, from its thread.
+  // The crew, dispatched as the first mate would: through the plugin's `crew spawn`, from its thread. Most by
+  // their project's id and one by its name, as first mates do; the board must name and group them all the same.
+  const ids = new Map(bb.cliJson(["project", "list", "--json"]).map((project) => [project.name, project.id]));
   for (const crew of [LANDED_CREW, ...CREW]) {
     const out = seed.cliAs(mateId, [
       PLUGIN, "crew", "spawn",
       "--task", crew.task,
-      "--project", crew.project,
+      "--project", crew.task === "dark-mode" ? crew.project : ids.get(crew.project),
       "--kind", crew.kind,
       "--title", crew.title,
       "--provider", "acp-demo",

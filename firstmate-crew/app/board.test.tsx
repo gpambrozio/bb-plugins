@@ -50,6 +50,21 @@ describe("the board's shelves", () => {
     expect(shown(shelf("web"))).toHaveLength(3);
   });
 
+  it("keep a fold made before bb's project for the name was known, until it is changed", () => {
+    renderBoard(fleet(WORK));
+    fireEvent.click(within(shelf("web")).getByRole("button", { name: /^web/ }));
+    cleanup();
+
+    const known = fleet(WORK.map((each) => (each.project === "web" ? { ...each, projectId: "proj_web1" } : each)));
+    renderBoard(known);
+    expect(shown(shelf("web"))).toEqual(["Task merge"]);
+    fireEvent.click(within(shelf("web")).getByRole("button", { name: /^web/ }));
+    cleanup();
+
+    renderBoard(known);
+    expect(shown(shelf("web"))).toHaveLength(3);
+  });
+
   it("start folded on a board with many tasks", () => {
     renderBoard(fleet([held("merge"), ...Array.from({ length: 15 }, (_, index) => card(`t${index}`, "queued"))]));
     expect(shown()).toEqual(["Task merge"]);

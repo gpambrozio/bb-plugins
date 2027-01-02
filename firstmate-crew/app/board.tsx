@@ -70,8 +70,8 @@ export function Board({ fleet, mateThreadId, onChanged }: { fleet: Fleet; mateTh
   const landed = fleet.cards.filter((card) => card.column === "done");
   const counts = tally(work);
   const shelves = shelvesOf(work, filter);
-  const isFolded = (key: string) => view.folded[key] ?? (key === LANDED || key === WATCHES || work.length >= MANY_TASKS);
-  const fold = (key: string) => setView({ folded: { ...view.folded, [key]: !isFolded(key) } });
+  const isFolded = (key: string, nameKey = key) => view.folded[key] ?? view.folded[nameKey] ?? (key === LANDED || key === WATCHES || work.length >= MANY_TASKS);
+  const fold = (key: string, nameKey = key) => setView({ folded: { ...view.folded, [key]: !isFolded(key, nameKey) } });
 
   function show(card: FleetCard): void {
     const id = cardSubject(card).id;
@@ -86,8 +86,8 @@ export function Board({ fleet, mateThreadId, onChanged }: { fleet: Fleet; mateTh
       <ShelfView
         key={shelf.key}
         shelf={shelf}
-        folded={isFolded(shelf.key)}
-        onFold={() => fold(shelf.key)}
+        folded={isFolded(shelf.key, shelf.nameKey)}
+        onFold={() => fold(shelf.key, shelf.nameKey)}
         stays={(card) => staysInFold(card) || failed.has(card.key) || view.open === cardSubject(card).id}
         draw={(card) => {
           const id = cardSubject(card).id;

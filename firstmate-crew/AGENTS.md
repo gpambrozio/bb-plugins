@@ -34,6 +34,7 @@ phone, light and dark, by keyboard.
 | `server/restart.ts`, `server/tab-carry.ts`, `server/handover.ts` | Restart: a new first mate in a new thread, the crew moved to it, the previous thread's side-panel tabs copied over and the previous thread archived; `mateAgent` for the picker; direct sends to the previous thread refused while it hands over. |
 | `server/crew.ts` | Steer, interrupt, end, relaunch, board note. |
 | `server/fleet.ts` | The first mate's children joined to backlog items on `task`; each card's column; `ReportCache`. |
+| `server/project-names.ts`, `shared/project-words.ts` | Which bb project a card belongs to and what it is called; bb's project list, kept for a minute. |
 | `shared/waiting.ts`, `app/waiting-status.ts`, `server/backlog-watch.ts` | What waits on the captain, one rule for the columns, the cards and the FirstMate tab's count (`loadWaiting` in `server/fleet.ts`); the tab's `usePresentation` hook; the watch on `data/backlog.md` that keeps the count live. |
 | `server/catchup.ts` | Catchup, for the board, the palette and the CLI alike: the one fixed request, refused while one is out, and the offer of questions behind its Yes and No. |
 | `server/task-threads.ts` | The threads that worked on a task, archived ones included, for an opened landed card (`task.threads`). |
@@ -346,6 +347,13 @@ Do not break these; each was paid for.
   be drawn** (0.18.0; the captain chose folding by project on that condition). "Waits on the captain" is
   `waitsOnCaptain` in `shared/waiting.ts`, the same rule as the tab's count, so the two never differ; a card the
   rule cannot read counts as in trouble.
+- **A shelf is a bb project, never the words for it** (0.18.0). `crew spawn --project` takes an id or a name and the
+  tag keeps it as typed, so `server/project-names.ts` goes by the `projectId` bb stamps on the worker's thread,
+  matches a backlog line's name to bb's list, and sends each card the project's `projectId` (what shelves and
+  folds are keyed by) and its name in bb. Names are not unique in bb (one repository on two machines is two
+  projects), a project can be renamed or deleted, and the list can fail to load: then the words of the worker's
+  backlog line or tag name it, and "Unknown project" when there are none. Never show an id. The list is kept for
+  a minute, and read early only for an id not asked for before.
 - **A card that opens moves no shelf.** The two columns are split by the number of cards alone (`inTwoColumns`),
   and CSS columns are not used: Safari balances them by what was shown before.
 - **The threads of a landed task are looked up when its card opens, never on a refresh.** `task.threads` lists
