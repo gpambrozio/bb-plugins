@@ -1,7 +1,7 @@
 /**
  * The captain's unsent words on a card — its Answer box, its open Steer or Relaunch line, a worker's Note —
  * kept in this browser's storage, so leaving the first mate's thread (which unmounts the board) and coming
- * back finds them where they were. A per-viewer convenience, like the folds: nothing goes to the server.
+ * back finds them where they were. A per-viewer convenience, like the open card and the folds (`./board-view`): nothing goes to the server.
  *
  * - One entry, `DRAFTS_KEY`, maps a card's id (`cardSubject`: its task id, or its thread id when it has
  *   none) to its lines, each stamped with when it was last written.

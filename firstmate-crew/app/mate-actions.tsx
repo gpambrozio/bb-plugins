@@ -1,20 +1,24 @@
 /**
- * The first mate's own controls at the top of the board: the split Restart button (`restart.tsx`), whose
- * menu also holds Compact, and a gear that opens FirstMate's settings page. Compact and Restart go only
- * while the first mate is idle or errored — the server refuses mid-turn too — and not while a message to
- * it is on its way.
+ * The first mate's own controls on the board, in the "…" menu at the top: Restart, Restart with another agent,
+ * Compact, and FirstMate's settings page. All but the settings go only while the first mate is idle or errored
+ * (the server refuses mid-turn too) and not while a message to it is on its way; the menu says so when they wait.
  */
 import { useRpc } from "@get-bb/plugin-sdk/app";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "../components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../components/ui/dropdown-menu";
 import { Icon } from "../components/ui/icon";
+import { cn } from "../lib/utils";
 import type { rpcContract } from "../server";
 import type { ThreadStatus } from "../shared/types";
 import { reportError } from "./notify";
 import { openPluginSettings } from "./open-plugin-settings";
-import { RestartButton } from "./restart";
+import { ANOTHER_AGENT, useRestartFlow } from "./restart";
+import { TAP } from "./sizes";
+
+export const BLOCKED_HINT = "Restart and Compact wait until the first mate is idle.";
 
 export function isBetweenTurns(status: ThreadStatus): boolean {
   return status === "idle" || status === "error";
@@ -33,18 +37,20 @@ export function MateActions({
   onChanged: () => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
-  const [busy, setBusy] = useState(false);
-  const blocked = busy || sending || !isBetweenTurns(status);
+  const restart = useRestartFlow(mateId, onChanged);
+  const [compacting, setCompacting] = useState(false);
+  const blocked = compacting || restart.busy || sending || !isBetweenTurns(status);
 
-  function run(action: () => Promise<unknown>, success: string): void {
-    setBusy(true);
-    action()
+  function compact(): void {
+    setCompacting(true);
+    rpc
+      .call("mate.compact", {})
       .then(() => {
-        toast.success(success);
+        toast.success("The first mate is compacting its conversation.");
         onChanged();
       })
       .catch(reportError)
-      .finally(() => setBusy(false));
+      .finally(() => setCompacting(false));
   }
 
   function openPreferences(): void {
@@ -53,16 +59,28 @@ export function MateActions({
 
   return (
     <>
-      <RestartButton
-        size="sm"
-        disabled={blocked}
-        {...(mateId === undefined ? {} : { mateId })}
-        onChanged={onChanged}
-        onCompact={() => run(() => rpc.call("mate.compact", {}), "The first mate is compacting its conversation.")}
-      />
-      <Button size="sm" variant="ghost" className="ml-auto px-1.5" aria-label="FirstMate settings" onClick={openPreferences}>
-        <Icon name="Settings" className="size-4" />
-      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button size="sm" variant="outline" className={cn("ml-auto px-2.5", TAP)} aria-label="More first mate actions">
+            <Icon name="MoreHorizontal" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-44" mobileTitle="First mate">
+          <DropdownMenuItem disabled={blocked} onSelect={restart.askRestart}>
+            Restart
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={blocked} onSelect={restart.askAgent}>
+            {ANOTHER_AGENT.label}
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={blocked} onSelect={compact}>
+            Compact
+          </DropdownMenuItem>
+          {blocked ? <p className="max-w-52 px-2 py-1 text-xs text-muted-foreground">{BLOCKED_HINT}</p> : null}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={openPreferences}>Settings</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {restart.dialogs}
     </>
   );
 }

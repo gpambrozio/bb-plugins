@@ -5,6 +5,33 @@ Notable changes to `firstmate`. The other plugins in this repository version sep
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version numbers
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.18.0
+
+### Added
+
+- **Details of what has landed.** Landed tasks are folded at the foot of the board. Press one for the links to
+  its pull request, artifacts and pages, its files, the thread that did the work, also when it is archived, and a
+  box to ask the first mate about it. If the thread was deleted, the card says so.
+- **Counts that filter.** All, For you, Running and Trouble stand at the top; press one to see only those cards.
+- **Undo for a removed suggestion.** The message that follows the trash has an Undo, which puts the suggestion
+  back where it was.
+- **Words you didn't send are not forgotten.** A closed card with words you typed but never sent says so.
+
+### Changed
+
+- **The board has a new look, by project.** Each project has a shelf; those with most waiting on you come first,
+  and projects with one task share a shelf. The seven columns and their arrows are gone.
+- **Cards are one or two lines.** A closed card shows its name, where it stands and, when it waits on you, the
+  question with its answers. Press the name to open it for the rest. One card is open at a time.
+- **Folding never hides what matters.** A folded project still shows what waits on you and what is in trouble.
+  With many tasks, all projects start folded.
+- **The worker's buttons are in a "…" menu** on the opened card: Open thread, Steer, Interrupt, Relaunch, End.
+- **Suggestions take one line each.**
+- **Restart, Compact and the settings are in a "…" menu** beside Bearings and Catchup.
+- **Two columns where there is room**, when you maximize the board.
+- **The watches are folded** into one line that says how many are on or failing.
+- The Hold label setting no longer adds words in front of a question; it names the mark on the card.
+
 ## 0.17.0
 
 ### Added

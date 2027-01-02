@@ -1,19 +1,22 @@
 // @vitest-environment jsdom
 /**
- * A card's backlog actions and its Answer box: an action sends its prompt to the first mate, the Answer box —
- * on every card — sends the typed words under the card's id and title, and both wait while another send is out.
+ * A card, closed and opened: what it says, its backlog actions, its Answer box (the typed words go under the
+ * card's id and title; both wait while another send is out) and its worker's controls.
  */
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { toast } from "sonner";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { NO_FILES, type BacklogItem, type CrewSummary, type FleetCard } from "../shared/types";
 import { Card } from "./card";
+import { writeDraft } from "./drafts";
 import { answerText } from "./format";
+import { stubBrowser } from "./testing/browser";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
+beforeAll(stubBrowser);
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -67,7 +70,7 @@ function renderCard(item: BacklogItem, ask: () => unknown = () => null, holdLabe
   const changed: unknown[] = [];
   const view = renderSlot(
     { component: Card },
-    { card: cardOf(item), mateThreadId: "thr_mate", onChanged: () => changed.push(null), holdLabel },
+    { card: cardOf(item), open: true, mateThreadId: "thr_mate", onChanged: () => changed.push(null), holdLabel },
     { rpc: { "mate.ask": ask } },
   );
   return { ...view, changed };
@@ -81,22 +84,26 @@ const answerBox = () => screen.getByRole("textbox", { name: "Answer for pick-db"
 const sendButton = () => screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
 
 describe("Card actions", () => {
-  it("shows a held card's actions under the captain's call, most likely first", () => {
+  it("shows what a held card asks, and its actions, most likely first and standing out", () => {
     renderCard(backlog());
-    expect(screen.getByText("Captain's call:")).toBeTruthy();
-    const labels = screen.getAllByRole("button").map((button) => button.textContent);
-    expect(labels.slice(0, 2)).toEqual(["Merge", "Wait"]);
+    expect(screen.getByText("Postgres or SQLite?")).toBeTruthy();
+    const answers = screen.getAllByRole("button", { name: /to the first mate$/ });
+    expect(answers.map((button) => button.textContent)).toEqual(["Merge", "Wait"]);
+    expect(answers[0]!.className).toContain("bg-foreground");
+    expect(answers[1]!.className).not.toContain("bg-foreground");
   });
 
-  it("puts the hold label setting in front of the hold", () => {
+  it("names a held card's mark by the hold label setting, else Captain's call", () => {
     renderCard(backlog(), undefined, "Needs you");
-    expect(screen.getByText("Needs you:")).toBeTruthy();
-    expect(screen.queryByText("Captain's call:")).toBeNull();
+    expect(screen.getByRole("img", { name: "Needs you" })).toBeTruthy();
+    cleanup();
+    renderCard(backlog(), undefined, undefined);
+    expect(screen.getByRole("img", { name: "Captain's call" })).toBeTruthy();
   });
 
-  it("says Captain's call when no label is given", () => {
-    renderCard(backlog(), undefined, undefined);
-    expect(screen.getByText("Captain's call:")).toBeTruthy();
+  it("says a decision of the captain's with no words on it is theirs", () => {
+    renderCard(backlog({ hold: null }));
+    expect(screen.getByText("This is yours to decide.")).toBeTruthy();
   });
 
   it("sends an action's prompt to the first mate and brings its thread into view", async () => {
@@ -110,8 +117,8 @@ describe("Card actions", () => {
 
   it("shows actions on a card with no hold, and the Answer box there too", () => {
     renderCard(backlog({ hold: null, kind: "ship", actions: [MERGE] }));
-    expect(actionButton(MERGE)).toBeTruthy();
-    expect(answerBox().placeholder).toBe("Tell the first mate about this…");
+    expect(actionButton(MERGE).className).not.toContain("bg-foreground");
+    expect(answerBox().placeholder).toBe("Or answer in your own words…");
   });
 
   it("draws no actions where the item has none", () => {
@@ -297,7 +304,7 @@ describe("Answer box", () => {
 
   it("asks a held card's question back as an answer", () => {
     renderCard(backlog());
-    expect(answerBox().placeholder).toBe("Answer the first mate…");
+    expect(answerBox().placeholder).toBe("Or answer in your own words…");
   });
 
   it("is on a backlog card with no hold and no actions, and sends under its id and title", async () => {
@@ -391,7 +398,7 @@ describe("Answer box on a crewmate card", () => {
     const changed: unknown[] = [];
     const view = renderSlot(
       { component: Card },
-      { card, mateThreadId: "thr_mate", onChanged: () => changed.push(null) },
+      { card, open: true, mateThreadId: "thr_mate", onChanged: () => changed.push(null) },
       { rpc: { "mate.ask": () => null } },
     );
     return { ...view, changed };
@@ -406,7 +413,7 @@ describe("Answer box on a crewmate card", () => {
   }
 
   it("is on a worker's card with no actions, and sends under its backlog item", async () => {
-    const item = backlog({ section: "in-flight", hold: null, actions: [], threadId: "thr_worker" });
+    const item = backlog({ section: "in-flight", kind: "ship", hold: null, actions: [], threadId: "thr_worker" });
     const view = renderWorker(workerCard({ taskId: "pick-db", backlog: item, title: item.title }));
     expect(screen.queryByRole("button", { name: /to the first mate$/ })).toBeNull();
     await send(view, "Answer for pick-db", "Is the PR green?");
@@ -446,41 +453,27 @@ describe("Long card text", () => {
 
   const LONG = "Merged main in; runs 1-3 done on the phone, prompts and all. ".repeat(20).trim();
 
-  it("folds a long title and a long hold to three lines, each with the whole text a click away", () => {
-    const restore = layOutLongTextAsOverflowing();
-    try {
-      renderCard(backlog({ title: `Fix login ${LONG}`, hold: `Which one? ${LONG}` }));
-      const title = screen.getByText(`Fix login ${LONG}`);
-      expect(title.className).toContain("line-clamp-3");
-      expect(title.getAttribute("title")).toBe(`Fix login ${LONG}`);
-
-      fireEvent.click(screen.getByRole("button", { name: "Show all of the title" }));
-      expect(title.className).not.toContain("line-clamp-3");
-      expect(screen.getByRole("button", { name: "Show less of the title" }).getAttribute("aria-expanded")).toBe("true");
-
-      const hold = screen.getByRole("button", { name: "Show all of the Captain's call" });
-      expect(hold.previousElementSibling?.className).toContain("line-clamp-3");
-      expect(hold.previousElementSibling?.textContent).toBe(`Captain's call: Which one? ${LONG}`);
-      fireEvent.click(hold);
-      expect(screen.getByRole("button", { name: "Show less of the Captain's call" }).previousElementSibling?.className).not.toContain(
-        "line-clamp-3",
-      );
-
-      fireEvent.click(screen.getByRole("button", { name: "Show less of the title" }));
-      expect(title.className).toContain("line-clamp-3");
-    } finally {
-      restore();
-    }
+  it("cuts a long title to one line on a closed card, and shows it whole on an open one", () => {
+    const card = cardOf(backlog({ title: `Fix login ${LONG}` }));
+    const view = renderSlot({ component: Card }, { card, onToggle: () => undefined, onChanged: () => undefined }, { rpc: {} });
+    const name = screen.getByText(`Fix login ${LONG}`);
+    expect(name.className).toContain("truncate");
+    expect(name.closest("button")?.getAttribute("title")).toBe(`Fix login ${LONG}`);
+    view.rerender(<Card card={card} open onToggle={() => undefined} onChanged={() => undefined} />);
+    expect(screen.getByText(`Fix login ${LONG}`).className).not.toContain("truncate");
   });
 
-  it("folds a long latest note too, and opens it whole", () => {
+  it("folds a long question, and a long note, to three lines, each with the whole text a click away", () => {
     const restore = layOutLongTextAsOverflowing();
     try {
-      renderCard(backlog({ hold: null, kind: "ship", notes: [LONG] }));
-      const note = screen.getByRole("button", { name: "Show all of the latest note" });
-      expect(note.previousElementSibling?.className).toContain("line-clamp-3");
-      fireEvent.click(note);
-      expect(screen.getByRole("button", { name: "Show less of the latest note" }).previousElementSibling?.textContent).toBe(`Latest: ${LONG}`);
+      renderCard(backlog({ hold: `Which one? ${LONG}`, notes: [LONG] }));
+      const hold = screen.getByText(`Which one? ${LONG}`);
+      expect(hold.className).toContain("line-clamp-3");
+      fireEvent.click(screen.getByRole("button", { name: "Show all of the question" }));
+      expect(hold.className).not.toContain("line-clamp-3");
+      expect(screen.getByRole("button", { name: "Show less of the question" }).getAttribute("aria-expanded")).toBe("true");
+      fireEvent.click(screen.getByRole("button", { name: "Show all of the latest note" }));
+      expect(screen.getByText(LONG).className).not.toContain("line-clamp-3");
     } finally {
       restore();
     }
@@ -490,7 +483,7 @@ describe("Long card text", () => {
     const restore = layOutLongTextAsOverflowing();
     try {
       renderCard(backlog());
-      expect(screen.getByText("Choose the database").getAttribute("title")).toBeNull();
+      expect(screen.getByText("Postgres or SQLite?").getAttribute("title")).toBeNull();
       expect(screen.queryByRole("button", { name: /^Show (all|less) of/ })).toBeNull();
     } finally {
       restore();
@@ -503,9 +496,17 @@ describe("Files on a card", () => {
     return renderSlot({ component: Card }, { card: { ...cardOf(backlog()), files }, mateThreadId, onChanged: () => undefined }, { rpc: {} });
   }
 
-  it("puts a Files button with the count beside the title of a card that has files", () => {
-    renderWithFiles({ taskId: "pick-db", paths: [], count: 3, more: false });
+  const THREE = { taskId: "pick-db", paths: [], count: 3, more: false };
+
+  it("gives a closed card that waits on the captain its files, and any other card only when it is open", () => {
+    renderWithFiles(THREE);
     expect(screen.getByRole("button", { name: "Files of pick-db: 3" })).toBeTruthy();
+    cleanup();
+    const card = { ...cardOf(backlog({ hold: null, kind: "ship", actions: [] })), files: THREE };
+    const view = renderSlot({ component: Card }, { card, mateThreadId: "thr_mate", onChanged: () => undefined }, { rpc: {} });
+    expect(screen.queryByRole("button", { name: /^Files of/ })).toBeNull();
+    view.rerender(<Card card={card} open mateThreadId="thr_mate" onChanged={() => undefined} />);
+    expect(screen.getByRole("button", { name: "Files of pick-db: 3" }).textContent).toBe("3 files");
   });
 
   it("draws no Files button on a card without files", () => {
@@ -515,42 +516,168 @@ describe("Files on a card", () => {
 });
 
 describe("Card latest note", () => {
-  const NOTES = ["started on the phone", "merged main (#206) in; runs 1-3 done"];
+  const NOTES = ["started on the phone", "2026-12-18 14:05: merged main (#206) in; retry after 2026-12-20"];
 
-  it("shows a queued item's newest note, muted, under its hold", () => {
-    renderCard(backlog({ notes: NOTES }));
-    const note = screen.getByText("Latest:").parentElement;
-    expect(note?.textContent).toBe(`Latest: ${NOTES[1]}`);
-    expect(note?.className).toContain("text-muted-foreground");
-    expect(note?.className).toContain("line-clamp-3");
-    expect(screen.queryByText(NOTES[0] ?? "", { exact: false })).toBeNull();
-    const hold = screen.getByText("Captain's call:").parentElement as HTMLElement;
-    expect(hold.compareDocumentPosition(note as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it("shows the note without a leading date, and keeps dates elsewhere in it", () => {
-    renderCard(backlog({ notes: ["old", "2026-12-18 14:05: merged main in; retry after 2026-12-20"] }));
-    expect(screen.getByText("Latest:").parentElement?.textContent).toBe("Latest: merged main in; retry after 2026-12-20");
-  });
-
-  it("shows an in-flight item's newest note", () => {
-    renderCard(backlog({ section: "in-flight", hold: null, kind: "ship", notes: NOTES }));
-    expect(screen.getByText("Latest:").parentElement?.textContent).toBe(`Latest: ${NOTES[1]}`);
-  });
-
-  it("shows no note on a Done card, which keeps its outcome", () => {
-    renderCard(backlog({ section: "done", hold: null, kind: "ship", actions: [], notes: NOTES, outcome: "merged 2026-09-21" }));
-    expect(screen.queryByText("Latest:")).toBeNull();
-    expect(screen.getByText("merged 2026-09-21")).toBeTruthy();
+  it("shows the newest note, without its leading date, on an open card only", () => {
+    const card = cardOf(backlog({ notes: NOTES }));
+    const view = renderSlot({ component: Card }, { card, onChanged: () => undefined }, { rpc: {} });
+    expect(screen.queryByText(/merged main/)).toBeNull();
+    view.rerender(<Card card={card} open onChanged={() => undefined} />);
+    expect(screen.getByText("merged main (#206) in; retry after 2026-12-20").className).toContain("text-muted-foreground");
+    expect(screen.queryByText(NOTES[0]!)).toBeNull();
   });
 
   it("shows nothing for an item with no notes, or one from a board read before notes existed", () => {
-    renderCard(backlog({ notes: [] }));
-    expect(screen.queryByText("Latest:")).toBeNull();
-    cleanup();
     const { notes: _dropped, ...older } = backlog();
     renderCard(older as BacklogItem);
-    expect(screen.queryByText("Latest:")).toBeNull();
-    expect(screen.getByText("Captain's call:")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Postgres or SQLite?")).toBeTruthy();
+  });
+});
+
+describe("a card, closed and opened", () => {
+  const HELD = backlog({ section: "in-flight" });
+
+  function crewCard(overrides: Partial<FleetCard> = {}, crew: Partial<CrewSummary> = {}): FleetCard {
+    return {
+      ...cardOf(backlog({ section: "in-flight", hold: null, kind: "ship", actions: [] })),
+      column: "idle",
+      crew: {
+        threadId: "thr_worker",
+        title: "Choose the database",
+        status: "idle",
+        pendingInteractions: 0,
+        parentNotifications: "auto",
+        projectId: "proj_web",
+        environmentId: "env_w",
+        updatedAt: Date.now() - 2 * 60 * 60 * 1000,
+        task: "pick-db",
+        kind: "ship",
+        project: "web",
+        ...crew,
+      },
+      report: { state: "done", text: "PR ready" },
+      url: "https://github.com/you/web/pull/42",
+      ...overrides,
+    };
+  }
+
+  function renderCrew(card: FleetCard, props: Record<string, unknown> = {}, rpc: Record<string, (input: unknown) => unknown> = {}) {
+    const changed: unknown[] = [];
+    const view = renderSlot({ component: Card }, { card, mateThreadId: "thr_mate", onChanged: () => changed.push(null), ...props }, { rpc });
+    return { ...view, changed };
+  }
+
+  async function pick(label: string) {
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Worker of pick-db: more actions" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: label }));
+  }
+
+  it("is a button that says whether it is open, and a region of details only when it is", () => {
+    const onToggle = vi.fn();
+    const card = crewCard();
+    const view = renderCrew(card, { onToggle });
+    const name = screen.getByRole("button", { name: /Choose the database/ });
+    expect(name.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(name);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    view.rerender(<Card card={card} open onToggle={onToggle} mateThreadId="thr_mate" onChanged={() => undefined} />);
+    const open = screen.getByRole("button", { name: /Choose the database/ });
+    expect(open.getAttribute("aria-expanded")).toBe("true");
+    expect(document.getElementById(open.getAttribute("aria-controls") ?? "")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "you/web#42" }).getAttribute("href")).toBe("https://github.com/you/web/pull/42");
+  });
+
+  it("says what its worker last said and when it stopped; while it works, that those words are from before", () => {
+    renderCrew(crewCard());
+    expect(screen.getByText(/^Done: PR ready/).textContent).toBe("Done: PR ready 2h ago");
+    expect(screen.getByRole("img", { name: "Idle" })).toBeTruthy();
+    cleanup();
+    renderCrew(crewCard({ column: "working" }, { status: "active" }));
+    expect(screen.getByText("Working. Before that: Done: PR ready")).toBeTruthy();
+    cleanup();
+    renderCrew(crewCard({ column: "working", report: null }, { status: "active" }));
+    expect(screen.getByText("Working.")).toBeTruthy();
+    cleanup();
+    renderCrew(crewCard({ crew: null, report: null }));
+    expect(screen.getByText("No worker is running for this item.")).toBeTruthy();
+  });
+
+  it("offers the worker's thread when the worker itself waits on an answer", () => {
+    const view = renderCrew(crewCard({ column: "blocked" }, { pendingInteractions: 2 }));
+    expect(screen.getByText("The worker waits on 2 answers.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open its thread" }));
+    expect(view.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_worker" }]);
+  });
+
+  it("has the worker's controls in a menu when open, and no menu with nobody on it", async () => {
+    renderCrew(crewCard());
+    expect(screen.queryByRole("button", { name: /^Worker of/ })).toBeNull();
+    cleanup();
+    renderCrew(crewCard(), { open: true });
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Worker of pick-db: more actions" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await screen.findByRole("menu");
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Open thread", "Steer", "Interrupt", "Relaunch", "End"]);
+    expect(screen.getByRole("menuitem", { name: "Interrupt" }).getAttribute("aria-disabled")).toBe("true");
+    cleanup();
+    renderCrew(crewCard({ crew: null }), { open: true });
+    expect(screen.queryByRole("button", { name: /^Worker of/ })).toBeNull();
+  });
+
+  it("steers the worker from a line that takes the keyboard, and keeps the words when that fails", async () => {
+    let fails = true;
+    const view = renderCrew(crewCard(), { open: true }, {
+      "crew.steer": () => {
+        if (fails) throw new Error("The worker is gone.");
+        return null;
+      },
+    });
+    await pick("Steer");
+    const line = await screen.findByRole("textbox", { name: "Steer the worker of pick-db" });
+    await waitFor(() => expect(document.activeElement).toBe(line));
+    fireEvent.change(line, { target: { value: " Use Postgres " } });
+    const send = screen.getAllByRole("button", { name: "Send" }).at(-1)!;
+    fireEvent.click(send);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The worker is gone."));
+    expect((line as HTMLTextAreaElement).value).toBe(" Use Postgres ");
+    fails = false;
+    fireEvent.click(send);
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: /^Steer/ })).toBeNull());
+    expect(view.rpcCalls.at(-1)).toEqual({ method: "crew.steer", input: { threadId: "thr_worker", text: "Use Postgres" } });
+    expect(view.changed).toHaveLength(1);
+  });
+
+  it("asks before it ends a worker whose task is not done", async () => {
+    const view = renderCrew(crewCard(), { open: true }, {
+      "crew.end": (input) => {
+        const { confirmed } = input as { confirmed: boolean };
+        return { ended: confirmed, needsConfirmation: !confirmed };
+      },
+    });
+    await pick("End");
+    fireEvent.click(await screen.findByRole("button", { name: "End it" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("The worker was ended."));
+    expect(view.rpcCalls.map((call) => call.input)).toEqual([
+      { threadId: "thr_worker", confirmed: false },
+      { threadId: "thr_worker", confirmed: true },
+    ]);
+  });
+
+  it("says, closed, that words typed on it were not sent", () => {
+    const card = { ...cardOf(HELD) };
+    const view = renderCrew(card, { open: true });
+    fireEvent.change(screen.getByRole("textbox", { name: "Answer for pick-db" }), { target: { value: "SQLite, for now" } });
+    view.rerender(<Card card={card} mateThreadId="thr_mate" onChanged={() => undefined} />);
+    expect(screen.getByText("Not sent: SQLite, for now")).toBeTruthy();
+  });
+
+  it("mentions an unsent Steer line only while there is a worker to send it to", () => {
+    writeDraft(window.localStorage, "pick-db", "worker", { kind: "steer", text: "Rebase first" });
+    renderCrew(crewCard());
+    expect(screen.getByText("Not sent: Rebase first")).toBeTruthy();
+    cleanup();
+    renderCrew(crewCard({ crew: null }));
+    expect(screen.queryByText(/^Not sent/)).toBeNull();
   });
 });

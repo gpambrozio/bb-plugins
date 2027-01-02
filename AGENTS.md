@@ -312,6 +312,10 @@ What a port only learns by running it:
   a thread is archived meanwhile, so a row it misses may come back only from `threads.get`. bb
   queues its own notices to a thread (a child moved off or finished) beside what people send:
   `threads.queuedMessages.list` rows say which by `initiator` (`"system"` for bb's own).
+- **A plugin's own archived threads can be found again.** `threads.list({ originPluginId, limit, offset })` with no
+  `archived` lists live and archived threads alike, and `experimental_listPluginMetadata` still reads an archived
+  thread's metadata, so a tag given at spawn finds it whoever its parent was (bb 0.52.1, live). `toThread` opens an
+  archived thread, which bb shows read-only with Unarchive (`firstmate-crew/server/task-threads.ts`).
 - **`threads.clearContext` is not a new thread.** It ends the thread's process (bb 0.52: the next turn
   starts a new provider session on the current CLI) but keeps the thread's model, reasoning, environment
   and anything a plugin decided once for it, such as Code Mode, which the code-mode plugin decides on a

@@ -118,11 +118,13 @@ function FilesPopover({
           size="sm"
           variant="ghost"
           aria-label={`Files of ${subject}: ${count}`}
-          className={cn("h-6 shrink-0 gap-1 px-1.5 text-xs text-muted-foreground max-md:pointer-coarse:h-9", className)}
+          className={cn("h-7 shrink-0 gap-1.5 px-1.5 text-xs text-muted-foreground max-md:pointer-coarse:h-10 max-md:pointer-coarse:text-[13px]", className)}
         >
           <Icon name="Paperclip" />
-          {compact ? null : <span>Files</span>}
-          <span className="rounded bg-muted px-1 font-semibold tabular-nums text-foreground">{count}</span>
+          <span className="tabular-nums">
+            {count}
+            {compact ? "" : files.count === 1 && !files.more ? " file" : " files"}
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-1 p-2" mobileTitle={`Files of ${subject}`}>

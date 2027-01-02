@@ -332,7 +332,8 @@ function descendantsOf(root: string, links: ReadonlyMap<string, readonly string[
   return found;
 }
 
-export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
+/** `pluginId` is this plugin's own, which bb stamps on every thread the plugin starts. */
+export function bbThreads(sdk: PluginBbSdk, pluginId = "firstmate-crew"): ThreadsPort {
   return {
     async get(id, signal) {
       try {
@@ -352,6 +353,20 @@ export function bbThreads(sdk: PluginBbSdk): ThreadsPort {
         if (page.length < THREAD_PAGE) break;
       }
       return rows.filter(isLive).map(toInfo);
+    },
+    async ownThreads() {
+      // No `archived`, so bb lists live and archived threads alike.
+      const rows: ThreadRow[] = [];
+      for (let offset = 0; ; offset += THREAD_PAGE) {
+        const page = await sdk.threads.list({ originPluginId: pluginId, limit: THREAD_PAGE, offset });
+        rows.push(...page);
+        if (page.length < THREAD_PAGE) break;
+      }
+      return rows.filter((row) => row.deletedAt === null).map(toInfo);
+    },
+    async find(id) {
+      const row = await nullIfNotFound(sdk.threads.get({ threadId: id }));
+      return row === null || row.deletedAt !== null ? null : toInfo(row);
     },
     async childIds(parentId) {
       const ids: string[] = [];

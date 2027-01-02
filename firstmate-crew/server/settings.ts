@@ -75,7 +75,7 @@ export const SETTINGS = {
   holdLabel: {
     type: "string",
     label: "Hold label",
-    description: `The words in front of a held card's question on the board, such as "Held" or "Needs you". Empty uses "${DEFAULT_HOLD_LABEL}".`,
+    description: `What the mark on a card held for you is called, in its tooltip and by a screen reader, such as "Held" or "Needs you". Empty uses "${DEFAULT_HOLD_LABEL}".`,
     default: DEFAULT_HOLD_LABEL,
   },
   mateQuietShipshape: {

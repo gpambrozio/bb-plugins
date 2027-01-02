@@ -200,6 +200,10 @@ export interface ThreadsPort {
   get(id: string, signal?: AbortSignal): Promise<ThreadInfo | null>;
   /** The thread's non-archived children. */
   children(parentId: string, signal?: AbortSignal): Promise<ThreadInfo[]>;
+  /** Every visible thread this plugin started and bb still has, archived ones included. */
+  ownThreads(): Promise<ThreadInfo[]>;
+  /** The thread, archived or not; null when bb has no such thread or it is deleted. */
+  find(id: string): Promise<ThreadInfo | null>;
   /** The ids of every child of the thread that is not archived, hidden ones included. */
   childIds(parentId: string): Promise<string[]>;
   /** Makes the thread a child of another; bb tells both parents (bb 0.52, "ownership change"). */

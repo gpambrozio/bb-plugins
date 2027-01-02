@@ -106,6 +106,7 @@ describe("a worker's panel, answering its hold", () => {
     // Follow the navigation: the tab now shows the first mate's board, where the card is too.
     view.lifecycle.rerender(<Panel threadId="thr_mate" />);
     await waitFor(() => expect(screen.getByRole("button", { name: "Bearings" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Fix login/ }));
     expect(answerBox().disabled).toBe(false);
 
     // And back to the worker: its card, its line open and empty, nothing else sent.

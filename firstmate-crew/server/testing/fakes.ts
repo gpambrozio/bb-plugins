@@ -281,6 +281,22 @@ export class FakeThreads implements ThreadsPort {
       .map((thread) => ({ ...thread }));
   }
 
+  async ownThreads(): Promise<ThreadInfo[]> {
+    this.record("ownThreads");
+    await this.settle("ownThreads", undefined);
+    this.throwIfFailing("ownThreads");
+    // A thread with metadata is one the plugin started.
+    return [...this.threads.values()].filter((thread) => this.metadataById.has(thread.id)).map((thread) => ({ ...thread }));
+  }
+
+  async find(id: string): Promise<ThreadInfo | null> {
+    this.record("find", id);
+    await this.settle("find", undefined);
+    this.throwIfFailing("find");
+    const thread = this.threads.get(id);
+    return thread === undefined ? null : { ...thread };
+  }
+
   async childIds(parentId: string): Promise<string[]> {
     this.record("childIds", parentId);
     await this.settle("childIds", undefined);

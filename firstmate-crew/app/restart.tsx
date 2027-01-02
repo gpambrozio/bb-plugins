@@ -1,10 +1,10 @@
 /**
- * Restarting the first mate: the split Restart button (the board and the settings section), whose menu holds
- * "Restart with another agent" and, on the board, Compact; the agent picker that entry opens; and the
- * overlay that takes every window showing the previous first mate to the new one.
+ * Restarting the first mate: what asks, picks the agent and restarts (`useRestartFlow`, which the board's menu
+ * uses, `mate-actions.tsx`); the settings section's split Restart button, whose menu holds "Restart with another
+ * agent"; and the overlay that takes every window showing the previous first mate to the new one.
  *
  * Restart and "Restart with another agent" both start a new first mate in a new thread, move the crew to it
- * and archive the previous thread (`server/restart.ts`); they differ only in the agent. The button goes
+ * and archive the previous thread (`server/restart.ts`); they differ only in the agent. Either goes
  * only while the first mate is idle or errored, as the server also insists.
  */
 import {
@@ -25,7 +25,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../components/ui/dropdown-menu";
 import { Icon } from "../components/ui/icon";
@@ -50,12 +49,6 @@ export const ANOTHER_AGENT = {
   hint: "Pick the provider, model and reasoning",
   dialogTitle: "Restart with another agent",
   dialogDescription: "The new first mate starts on the agent you pick. Your crew keep the agents they run on.",
-} as const;
-
-/** The board's Compact, in the same menu: it runs at once, as it did as a button of its own. */
-export const COMPACT = {
-  label: "Compact",
-  hint: "Summarise the conversation to free room",
 } as const;
 
 /** The confirmation for a restart on another agent, naming it. */
@@ -179,68 +172,17 @@ function AgentDialog({ open, onOpenChange, onPicked }: { open: boolean; onOpenCh
 type Asking = { kind: "restart"; mateId: string | undefined } | { kind: "pick"; mateId: string | undefined } | { kind: "confirm-agent"; agent: Agent; mateId: string | undefined } | null;
 
 /**
- * Restart, with a menu for "Restart with another agent" and, when `onCompact` is given (the board), Compact:
- * an outline split button, as bb's own Talk button. `disabled` is the caller's gate (the first mate
- * mid-turn, a message on its way, a compaction being asked for); a restart running is this button's own, and
- * `onBusyChange` tells the caller, so it can hold its other actions meanwhile. `mateId` is the first mate on
- * screen: a confirmation restarts only that one.
+ * Asking for a restart: `askRestart` and `askAgent` open the confirmation and the picker, which `dialogs` draws,
+ * and a confirmed one runs. `mateId` is the first mate on screen when the captain starts asking: a confirmation
+ * restarts only that one. `onBusyChange` hears when a restart starts and ends.
  */
-export function RestartButton({
-  disabled,
-  size,
-  mateId,
-  onChanged,
-  onBusyChange,
-  onCompact,
-}: {
-  disabled: boolean;
-  size?: "sm" | "default";
-  mateId?: string;
-  onChanged: () => void;
-  onBusyChange?: (busy: boolean) => void;
-  onCompact?: () => void;
-}) {
+export function useRestartFlow(mateId: string | undefined, onChanged: () => void, onBusyChange?: (busy: boolean) => void) {
   const { busy, restart } = useRestart(onChanged, onBusyChange);
   const [asking, setAsking] = useState<Asking>(null);
-  const blocked = disabled || busy;
   const close = (open: boolean) => !open && setAsking(null);
 
-  return (
+  const dialogs = (
     <>
-      <div className="inline-flex" role="group" aria-label="Restart the first mate">
-        <Button size={size} variant="outline" className="rounded-r-none" disabled={blocked} onClick={() => setAsking({ kind: "restart", mateId })}>
-          <Icon name="RotateCcw" />
-          Restart
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button size={size} variant="outline" className="rounded-l-none border-l-0 px-1.5" disabled={blocked} aria-label={onCompact === undefined ? "More ways to restart" : "More first mate actions"}>
-              <Icon name="ChevronDown" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-72">
-            <DropdownMenuItem className="items-start gap-2" onSelect={() => setAsking({ kind: "pick", mateId })}>
-              <Icon name="Bot" className="mt-0.5 shrink-0 text-muted-foreground" />
-              <span className="flex min-w-0 flex-col">
-                <span>{ANOTHER_AGENT.label}</span>
-                <span className="text-muted-foreground">{ANOTHER_AGENT.hint}</span>
-              </span>
-            </DropdownMenuItem>
-            {onCompact === undefined ? null : (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem className="items-start gap-2" onSelect={onCompact}>
-                  <Icon name="Minimize2" className="mt-0.5 shrink-0 text-muted-foreground" />
-                  <span className="flex min-w-0 flex-col">
-                    <span>{COMPACT.label}</span>
-                    <span className="text-muted-foreground">{COMPACT.hint}</span>
-                  </span>
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
       <ConfirmDialog
         open={asking?.kind === "restart"}
         onOpenChange={close}
@@ -266,6 +208,55 @@ export function RestartButton({
           if (asking?.kind === "confirm-agent") restart(asking.mateId, asking.agent);
         }}
       />
+    </>
+  );
+  return { busy, askRestart: () => setAsking({ kind: "restart", mateId }), askAgent: () => setAsking({ kind: "pick", mateId }), dialogs };
+}
+
+/**
+ * Restart with a menu for "Restart with another agent", in the settings: an outline split button, as bb's own
+ * Talk button. `disabled` is the caller's gate (the first mate mid-turn, a message on its way); a restart running
+ * is this button's own, and `onBusyChange` tells the caller, so it can hold its other actions meanwhile.
+ */
+export function RestartButton({
+  disabled,
+  mateId,
+  onChanged,
+  onBusyChange,
+}: {
+  disabled: boolean;
+  mateId?: string;
+  onChanged: () => void;
+  onBusyChange?: (busy: boolean) => void;
+}) {
+  const { busy, askRestart, askAgent, dialogs } = useRestartFlow(mateId, onChanged, onBusyChange);
+  const blocked = disabled || busy;
+
+  return (
+    <>
+      <div className="inline-flex" role="group" aria-label="Restart the first mate">
+        <Button variant="outline" className="rounded-r-none" disabled={blocked} onClick={askRestart}>
+          <Icon name="RotateCcw" />
+          Restart
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" className="rounded-l-none border-l-0 px-1.5" disabled={blocked} aria-label="More ways to restart">
+              <Icon name="ChevronDown" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-72">
+            <DropdownMenuItem className="items-start gap-2" onSelect={askAgent}>
+              <Icon name="Bot" className="mt-0.5 shrink-0 text-muted-foreground" />
+              <span className="flex min-w-0 flex-col">
+                <span>{ANOTHER_AGENT.label}</span>
+                <span className="text-muted-foreground">{ANOTHER_AGENT.hint}</span>
+              </span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      {dialogs}
     </>
   );
 }

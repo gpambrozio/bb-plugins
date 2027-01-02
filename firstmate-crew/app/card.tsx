@@ -1,75 +1,65 @@
 /**
- * One card: a crewmate, a backlog item, or both. Steering and interrupting go to the crewmate directly;
- * relaunching goes through the first mate, because it owns the brief the new crewmate starts from.
- * Ending archives the thread, which removes its worktree after bb's grace period — so a worker whose
- * task is not Done is only ended after the captain has said so.
+ * One card: a worker, a backlog item, or both. Closed, it is a name, one line on where it stands and, when it
+ * waits on the captain, what it asks with the answers as buttons. Opened, it adds the newest note, the Answer
+ * box, its facts, links and files, and its worker's controls (`./worker-controls`).
  *
- * A backlog item's `(actions: …)` are buttons that send their prompt to the first mate, as a suggestion
- * does; every card also gets an Answer box, whose words go to the first mate under the card's id and title
- * (`cardSubject`). Both share the one send in flight (`./send-gate`). Unsent words in the Answer box and an
- * open Steer or Relaunch line outlive the card's unmount (`./drafts`).
+ * A backlog item's `(actions: …)` are buttons that send their prompt to the first mate, as a suggestion does;
+ * the Answer box's words go to the first mate under the card's id and title (`cardSubject`). Both share the one
+ * send in flight (`./send-gate`). Unsent words outlive the card's unmount (`./drafts`), and a closed card that
+ * has some says so.
  */
-import { UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
-import { useState } from "react";
-import { toast } from "sonner";
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { useId } from "react";
 
 import { Button } from "../components/ui/button";
-import { Textarea } from "../components/ui/textarea";
 import { cn } from "../lib/utils";
-import type { rpcContract } from "../server";
-import { DEFAULT_HOLD_LABEL, type BacklogAction, type ColumnId, type FleetCard } from "../shared/types";
+import { DEFAULT_HOLD_LABEL, type BacklogAction, type FleetCard } from "../shared/types";
 import { isAsking } from "../shared/waiting";
-import { useAutoGrow } from "./auto-grow";
+import { AnswerBox } from "./answer-box";
 import { CardFilesButton } from "./card-files";
+import { CardLinks } from "./card-links";
 import { ClampedText } from "./clamped-text";
-import { ConfirmDialog } from "./confirm-dialog";
+import { browserStorage, readDraft } from "./drafts";
 import { ErrorBoundary } from "./error-boundary";
-import { useCardDraft } from "./drafts";
-import {
-  STATE_WORDS,
-  STATUS_WORDS,
-  answerText,
-  cardSubject,
-  isRunning,
-  noteText,
-  parentNotificationsWarning,
-  relativeTime,
-  shortUrl,
-} from "./format";
-import { reportError } from "./notify";
-import { useMateSender } from "./use-mate-sender";
-
-const TONES: Readonly<Record<ColumnId, string>> = {
-  queued: "border-l-muted-foreground",
-  working: "border-l-primary",
-  blocked: "border-l-destructive",
-  parked: "border-l-muted-foreground",
-  done: "border-l-foreground",
-  failed: "border-l-destructive",
-  idle: "border-l-muted-foreground",
-};
-
-const END_WARNING =
-  "This worker's task isn't Done. Archiving removes its worktree after bb's grace period; only committed work can be restored.";
-
-type WorkerLine = { kind: "steer" | "relaunch"; text: string };
+import { COLUMN_TITLES, STATUS_WORDS, askText, askingText, cardSubject, noteText, nowText, parentNotificationsWarning, relativeTime } from "./format";
+import { linkOf } from "./links";
+import { PieceMark } from "./piece-mark";
+import { pieceState } from "./pieces";
+import { BODY, SMALL, TAP, TITLE } from "./sizes";
+import { useTellMate } from "./use-tell-mate";
+import { WorkerControls } from "./worker-controls";
 
 type CardProps = {
   card: FleetCard;
+  /** Opened: everything about the task. */
+  open?: boolean;
+  /** Pressing the card's name; absent on the worker's own tab, where the card is always open. */
+  onToggle?: () => void;
+  /** Names the card's project above its title, where the shelf does not. */
+  showProject?: boolean;
+  /** The card this one waits for, when it is on the board, and how to go to it. */
+  blocker?: { title: string; onShow: () => void } | null;
   /** Called after an action lands, so the board refreshes without waiting for its poll. */
   onChanged: () => void;
   /** The first mate's thread, brought into view once an action or answer has reached it. */
   mateThreadId?: string | null;
   /** False where the worker's own thread is already in view. */
   showOpen?: boolean;
-  /** The words in front of a hold, from the settings (`Fleet.holdLabel`). */
+  /** What a hold is called, from the settings (`Fleet.holdLabel`): the name of the mark on a held card. */
   holdLabel?: string;
+  /** Told when the card could not be drawn. */
+  onFailed?: () => void;
 };
 
 /** A card that cannot be drawn says so in its place; the rest of the board stays. */
 export function Card(props: CardProps) {
   return (
-    <ErrorBoundary what={`the card ${props.card.key}`} resetKey={props.card} fallback={(error) => <CardFailed card={props.card} error={error} />}>
+    <ErrorBoundary
+      what={`the card ${props.card.key}`}
+      resetKey={props.card}
+      onFailed={props.onFailed}
+      fallback={(error) => <CardFailed card={props.card} error={error} />}
+    >
       <CardBody {...props} />
     </ErrorBoundary>
   );
@@ -77,274 +67,182 @@ export function Card(props: CardProps) {
 
 function CardFailed({ card, error }: { card: FleetCard; error: Error }) {
   return (
-    <div role="alert" className="rounded-lg border border-border border-l-4 border-l-destructive bg-card px-3 py-2 text-xs text-muted-foreground">
-      <span className="font-semibold text-foreground">{String(card.title ?? card.key)}</span>: this card could not be drawn ({error.message}).
+    <div role="alert" className={cn("flex flex-col gap-0.5 rounded-[10px] border border-destructive/40 bg-surface-destructive px-3 py-2.5", BODY)}>
+      <p>
+        <span className="font-semibold">{String(card.title ?? card.key)}</span>: this card could not be drawn.
+      </p>
+      <p className={cn("text-muted-foreground [overflow-wrap:anywhere]", SMALL)}>{error.message}</p>
     </div>
   );
 }
 
-function CardBody({ card, onChanged, mateThreadId = null, showOpen = true, holdLabel = DEFAULT_HOLD_LABEL }: CardProps) {
-  const rpc = useRpc<typeof rpcContract>();
+function CardBody({
+  card,
+  open = false,
+  onToggle,
+  showProject = false,
+  blocker = null,
+  onChanged,
+  mateThreadId = null,
+  showOpen = true,
+  holdLabel = DEFAULT_HOLD_LABEL,
+}: CardProps) {
   const navigate = useBbNavigate();
-  const mate = useMateSender();
+  const mate = useTellMate(mateThreadId, onChanged);
+  const bodyId = useId();
   const subject = cardSubject(card);
-  const [stored, setDraft] = useCardDraft(subject.id, "worker");
-  const draft: WorkerLine | null = stored?.kind === undefined ? null : { kind: stored.kind, text: stored.text };
-  const growDraft = useAutoGrow(draft?.text ?? "");
-  const [busy, setBusy] = useState(false);
-  const [confirmEnd, setConfirmEnd] = useState(false);
+  const state = pieceState(card);
+  const { crew, backlog } = card;
 
-  const crew = card.crew;
-  const backlog = card.backlog;
-
-  function run(success: string, action: () => Promise<unknown>): void {
-    setBusy(true);
-    action()
-      .then(() => {
-        toast.success(success);
-        setDraft(null);
-        onChanged();
-      })
-      .catch(reportError)
-      .finally(() => setBusy(false));
-  }
-
-  function end(confirmed: boolean): void {
-    if (crew === null) return;
-    setBusy(true);
-    rpc
-      .call("crew.end", { threadId: crew.threadId, confirmed })
-      .then((result) => {
-        if (result.needsConfirmation) setConfirmEnd(true);
-        else if (result.ended) {
-          toast.success("The worker was ended.");
-          onChanged();
-        }
-      })
-      .catch(reportError)
-      .finally(() => setBusy(false));
-  }
-
-  /** Sends the captain's words to the first mate; refused while another send is out. */
-  function tellMate(text: string, onSent?: () => void): void {
-    mate.ask(text, () => {
-      toast.success("Sent to the first mate.");
-      onSent?.();
-      onChanged();
-      if (mateThreadId !== null) navigate.toThread(mateThreadId);
-    });
-  }
-
-  function submitDraft(): void {
-    if (crew === null || draft === null) return;
-    const text = draft.text.trim();
-    if (text === "") return;
-    if (draft.kind === "steer") run("Sent to the worker.", () => rpc.call("crew.steer", { threadId: crew.threadId, text }));
-    else run("Asked the first mate to relaunch it.", () => rpc.call("crew.relaunch", { threadId: crew.threadId, note: text }));
-  }
-
+  const question = askText(card);
+  const asking = crew !== null && isAsking(crew);
   const muted = crew === null ? null : parentNotificationsWarning(crew.parentNotifications);
-  // Where a Queued or In flight item stands; a Done card says so with its outcome instead. `notes` is read as
-  // possibly missing: an app updated with the board open can be handed the previous version's fleet.
-  const newestNote = backlog === null || backlog.section === "done" ? undefined : backlog.notes?.at(-1);
-  const latestNote = newestNote === undefined ? null : noteText(newestNote);
-  const facts = [card.project, card.kind, card.taskId, backlog?.blockedBy ? `after ${backlog.blockedBy}` : null].filter(
-    (fact): fact is string => fact !== null && fact !== "",
+  // `notes` is read as possibly missing: an app updated with the board open can be handed the previous version's fleet.
+  const newestNote = backlog?.notes?.at(-1);
+  const note = newestNote === undefined ? null : noteText(newestNote);
+  const moved = crew === null ? null : relativeTime(new Date(crew.updatedAt).toISOString());
+  const actions = backlog === null ? [] : backlog.actions;
+  // A closed card that waits on the captain keeps its files in reach, for reading up before answering.
+  const filesInRow = !open && state === "you" && (card.files?.count ?? 0) > 0;
+  const openThread = asking && showOpen;
+  const now = nowText(card, open ? null : (blocker?.title ?? backlog?.blockedBy));
+
+  const files = (compact: boolean) => <CardFilesButton files={card.files} mateThreadId={mateThreadId} subject={subject.id} compact={compact} className={compact ? "ml-auto" : "-ml-1.5"} />;
+  const heading = (
+    <>
+      <PieceMark state={state} label={question === null ? (asking ? "Waits on you" : COLUMN_TITLES[card.column]) : holdLabel} />
+      <span className="min-w-0 flex-1">
+        {showProject && card.project ? <span className={cn("block truncate font-normal text-subtle-foreground", SMALL)}>{card.project}</span> : null}
+        <span className={cn("block text-foreground", TITLE, open ? "[overflow-wrap:anywhere]" : "truncate")}>{card.title}</span>
+      </span>
+    </>
   );
-  const summary = [
-    crew === null ? null : STATUS_WORDS[crew.status],
-    crew === null ? (backlog?.outcome ?? backlog?.since ?? null) : relativeTime(new Date(crew.updatedAt).toISOString()),
-  ].filter((part): part is string => part !== null && part !== "");
+  const headingRow = "flex w-full min-w-0 items-center gap-2.5 text-left";
 
   return (
-    <div className={cn("flex flex-col gap-2 rounded-lg border border-l-4 border-border bg-card p-3 text-card-foreground", TONES[card.column])}>
-      <div className="flex min-w-0 items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <ClampedText text={card.title} label="title" className="text-sm font-semibold" />
-        </div>
-        <CardFilesButton files={card.files} mateThreadId={mateThreadId} subject={subject.id} className="-mr-1 -mt-0.5" />
-      </div>
-      {facts.length === 0 ? null : <div className="text-xs text-muted-foreground">{facts.join(" · ")}</div>}
-      {card.report === null ? (
-        backlog === null ? null : <div className="text-xs text-muted-foreground">Backlog: {backlog.section}</div>
-      ) : (
-        <div className="text-xs leading-relaxed">
-          <span className="font-semibold">{STATE_WORDS[card.report.state]}: </span>
-          {card.report.text}
-        </div>
+    <article
+      aria-label={card.title}
+      className={cn(
+        "flex min-w-0 flex-col gap-2 rounded-[10px] border bg-background px-3 py-2.5 text-foreground",
+        state === "you" ? "border-attention/55 bg-surface-attention" : state === "stuck" ? "border-destructive/40" : "border-border",
       )}
-      {backlog?.hold ? (
-        <ClampedText text={backlog.hold} label={holdLabel} className="text-xs">
-          <span className="font-semibold">{holdLabel}: </span>
-          {backlog.hold}
-        </ClampedText>
-      ) : null}
-      {latestNote === null ? null : (
-        <ClampedText text={latestNote} label="latest note" className="text-xs text-muted-foreground">
-          <span className="font-semibold">Latest: </span>
-          {latestNote}
-        </ClampedText>
-      )}
-      {backlog === null || backlog.actions.length === 0 ? null : (
-        <BacklogActions actions={backlog.actions} sending={mate.sending} onPick={(action) => tellMate(action.prompt)} />
-      )}
-      <AnswerBox subject={subject} held={Boolean(backlog?.hold)} sending={mate.sending} onSend={tellMate} />
-      {crew === null && backlog?.section === "in-flight" ? (
-        <div className="text-xs text-muted-foreground">No worker is running for this item.</div>
-      ) : null}
-      {crew !== null && isAsking(crew) ? (
-        <div className="text-xs text-destructive">
-          Waiting on {crew.pendingInteractions === 1 ? "an answer" : `${crew.pendingInteractions} answers`}
-        </div>
-      ) : null}
-      {muted === null ? null : <div className="text-xs text-warning-text">{muted}</div>}
-      {card.url === null ? null : (
-        <UrlLink href={card.url} className="truncate text-xs text-primary underline">
-          {shortUrl(card.url)}
-        </UrlLink>
-      )}
-      {summary.length === 0 ? null : <div className="text-xs text-muted-foreground">{summary.join(" · ")}</div>}
+    >
+      <h4 className="flex min-w-0">
+        {onToggle === undefined ? (
+          <span className={headingRow}>{heading}</span>
+        ) : (
+          <button
+            type="button"
+            onClick={onToggle}
+            aria-expanded={open}
+            aria-controls={open ? bodyId : undefined}
+            title={open ? undefined : card.title}
+            className={cn(headingRow, "cursor-pointer rounded-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:-my-1 max-md:pointer-coarse:min-h-9")}
+          >
+            {heading}
+          </button>
+        )}
+      </h4>
 
-      {crew === null ? null : (
-        <div className="flex flex-wrap gap-2">
-          {showOpen ? (
-            <Button size="sm" variant="outline" onClick={() => navigate.toThread(crew.threadId)}>
-              Open thread
+      {question === null ? null : <ClampedText text={question} label="question" className={cn("font-medium", BODY)} />}
+      {asking ? <p className={cn("font-medium", BODY)}>{askingText(crew)}</p> : null}
+      {state === "you" ? null : (
+        <ClampedText text={now} label="last words" className={cn("text-muted-foreground", BODY)}>
+          {now}
+          {moved === null || card.column === "working" ? null : <span className={cn("whitespace-nowrap text-subtle-foreground", SMALL)}> {moved}</span>}
+        </ClampedText>
+      )}
+      {open && note !== null ? <ClampedText text={note} label="latest note" className={cn("text-muted-foreground", BODY)} /> : null}
+
+      {actions.length === 0 && !openThread && !filesInRow ? null : (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {openThread ? (
+            <Button size="sm" className={TAP} onClick={() => navigate.toThread(crew.threadId)}>
+              Open its thread
             </Button>
           ) : null}
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => setDraft({ kind: "steer", text: "" })}>
-            Steer
-          </Button>
-          <Button size="sm" variant="outline" disabled={busy || !isRunning(crew.status)} onClick={() => run("Interrupted.", () => rpc.call("crew.interrupt", { threadId: crew.threadId }))}>
-            Interrupt
-          </Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => setDraft({ kind: "relaunch", text: "" })}>
-            Relaunch
-          </Button>
-          <Button size="sm" variant="outline" className="text-destructive" disabled={busy} onClick={() => end(false)}>
-            End
-          </Button>
+          <BacklogActions actions={actions} held={state === "you"} sending={mate.sending} onPick={(action) => mate.tell(action.prompt)} />
+          {filesInRow ? files(true) : null}
         </div>
       )}
+      {muted === null ? null : <p className={cn("text-warning-text", SMALL)}>{muted}</p>}
+      {open ? null : <UnsentWords id={subject.id} worker={crew !== null} />}
 
-      {draft === null ? null : (
-        <div className="flex flex-col gap-2">
-          <Textarea
-            ref={growDraft}
-            value={draft.text}
-            className="max-h-52 resize-none overflow-y-auto"
-            onChange={(event) => setDraft({ kind: draft.kind, text: event.target.value })}
-            placeholder={
-              draft.kind === "steer"
-                ? "Tell the worker… (the first mate hears about it)"
-                : "What the new worker should know: progress so far, what to avoid"
-            }
-            autoFocus
+      {open ? (
+        <div id={bodyId} className="flex min-w-0 flex-col gap-3 border-t border-border pt-2.5">
+          <AnswerBox
+            subject={subject}
+            placeholder={question !== null || actions.length > 0 ? "Or answer in your own words…" : "Tell the first mate about this…"}
+            sending={mate.sending}
+            onSend={mate.tell}
           />
-          <div className="flex gap-2">
-            <Button size="sm" disabled={busy || draft.text.trim() === ""} onClick={submitDraft}>
-              {draft.kind === "steer" ? "Send" : "Relaunch"}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setDraft(null)}>
-              Cancel
-            </Button>
-          </div>
+          {state === "you" && crew !== null ? <ClampedText text={now} label="last words" className={cn("text-muted-foreground", BODY)} /> : null}
+          <p className={cn("text-subtle-foreground [overflow-wrap:anywhere]", SMALL)}>
+            {[card.kind, card.taskId, crew === null ? null : `${STATUS_WORDS[crew.status]}, ${moved}`, crew === null && backlog?.since ? `since ${backlog.since}` : null]
+              .filter((fact): fact is string => fact !== null && fact !== "")
+              .join(" · ")}
+          </p>
+          {backlog?.blockedBy ? (
+            <p className={BODY}>
+              <span className="text-subtle-foreground">Comes after </span>
+              {blocker === null ? (
+                backlog.blockedBy
+              ) : (
+                <button
+                  type="button"
+                  onClick={blocker.onShow}
+                  className="cursor-pointer text-left font-semibold underline decoration-input underline-offset-2 hover:decoration-current"
+                >
+                  {blocker.title}
+                </button>
+              )}
+            </p>
+          ) : null}
+          <CardLinks links={card.url === null ? [] : [linkOf(card.url)]} />
+          {crew === null ? (
+            files(false)
+          ) : (
+            <WorkerControls crew={crew} subject={subject.id} showOpen={showOpen} onChanged={onChanged}>
+              {files(false)}
+            </WorkerControls>
+          )}
         </div>
-      )}
-
-      <ConfirmDialog
-        open={confirmEnd}
-        onOpenChange={setConfirmEnd}
-        title="End this worker?"
-        description={END_WARNING}
-        confirmLabel="End it"
-        onConfirm={() => end(true)}
-      />
-    </div>
+      ) : null}
+    </article>
   );
 }
 
 function BacklogActions({
   actions,
+  held,
   sending,
   onPick,
 }: {
   actions: readonly BacklogAction[];
+  /** The card waits on the captain, so its likeliest answer, the first, stands out. */
+  held: boolean;
   sending: boolean;
   onPick: (action: BacklogAction) => void;
 }) {
-  return (
-    <div className="flex flex-wrap gap-2">
-      {actions.map((action, index) => (
-        <Button
-          key={`${index}:${action.label}`}
-          size="sm"
-          variant="secondary"
-          className="max-w-full"
-          disabled={sending}
-          aria-label={`${action.label}: send "${action.prompt}" to the first mate`}
-          onClick={() => onPick(action)}
-        >
-          <span className="truncate">{action.label}</span>
-        </Button>
-      ))}
-    </div>
-  );
+  return actions.map((action, index) => (
+    <Button
+      key={`${index}:${action.label}`}
+      size="sm"
+      variant={held && index === 0 ? "default" : "outline"}
+      className={cn("max-w-full", TAP)}
+      disabled={sending}
+      aria-label={`${action.label}: send "${action.prompt}" to the first mate`}
+      onClick={() => onPick(action)}
+    >
+      <span className="truncate">{action.label}</span>
+    </Button>
+  ));
 }
 
-/**
- * A line for the captain's own words about a card — an answer to its hold, or anything else — sent under the
- * card's id and title. The line is shut while a send is out: a landed send clears it and may bring the first
- * mate's thread into view, which unmounts a worker's panel, so words typed meanwhile would be lost either way.
- * Unsent words are kept under the card's id until they are sent (`./drafts`).
- */
-function AnswerBox({
-  subject,
-  held,
-  sending,
-  onSend,
-}: {
-  subject: { id: string; title: string };
-  /** A held card asks the captain something, so its line reads as an answer. */
-  held: boolean;
-  sending: boolean;
-  onSend: (text: string, onSent: () => void) => void;
-}) {
-  const [stored, store] = useCardDraft(subject.id, "answer");
-  const text = stored?.text ?? "";
-  const setText = (next: string) => store(next === "" ? null : { text: next });
-  const answer = text.trim();
-  const grow = useAutoGrow(text);
-
-  return (
-    <form
-      className="flex items-end gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (answer === "" || sending) return;
-        onSend(answerText(subject, answer), () => setText(""));
-      }}
-    >
-      <Textarea
-        ref={grow}
-        rows={1}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => {
-          // Enter sends, as a one-line box did; Shift+Enter starts a new line, and Enter that ends an IME
-          // composition only picks the composed word.
-          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
-          event.preventDefault();
-          event.currentTarget.form?.requestSubmit();
-        }}
-        placeholder={held ? "Answer the first mate…" : "Tell the first mate about this…"}
-        aria-label={`Answer for ${subject.id}`}
-        disabled={sending}
-        className="max-h-40 min-h-8 min-w-0 max-md:pointer-coarse:min-h-10 flex-1 resize-none overflow-y-auto py-1.5 text-xs"
-      />
-      <Button type="submit" size="sm" className="shrink-0" disabled={sending || answer === ""}>
-        Send
-      </Button>
-    </form>
-  );
+/** A closed card still says that words typed on it were never sent: its Answer box's, or its worker's line while it has one. */
+export function UnsentWords({ id, worker = false }: { id: string; worker?: boolean }) {
+  const storage = browserStorage();
+  const text = readDraft(storage, id, "answer")?.text ?? (worker ? readDraft(storage, id, "worker")?.text : undefined);
+  if (text === undefined) return null;
+  return <p className={cn("truncate text-subtle-foreground", SMALL)}>Not sent: {text}</p>;
 }

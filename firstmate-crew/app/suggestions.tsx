@@ -1,28 +1,29 @@
 /**
- * The first mate's suggestions: one button per next step it wrote in `data/suggestions.md`. Pressing one
- * sends its prompt to the first mate; once the send has landed, the suggestion is taken out of the file as
- * the trash would, and the first mate's thread is brought into view. A send that fails leaves the card
- * where it was. A trash button beside it takes that one line out of the file without sending anything, and
- * records it as dismissed, so the board hides it should the first mate write it again; a sent suggestion
- * is not recorded. The trash is the button's sibling, not its child, so pressing it never presses the
- * suggestion. Hidden when there is nothing to suggest.
+ * The first mate's suggestions, one line each: a button per next step it wrote in `data/suggestions.md`.
+ * Pressing one sends its prompt to the first mate; once the send has landed, the suggestion is taken out of the
+ * file, and the first mate's thread is brought into view. A send that fails leaves the line where it was.
+ *
+ * Beside the button, never inside it, so that none of them can send: the files its words name, a chevron that
+ * opens the whole message under the line (shown only when something is cut), and a trash, which takes the line
+ * out of the file without sending anything and records it as dismissed, so the board hides it should the first
+ * mate write it again. A removed suggestion can be taken back with Undo; a sent one is not recorded.
  *
  * Bringing the thread into view is `toThread`, and the board is a panel on that same thread, so on a wide
- * layout the chat is already beside it. bb 0.45 gives a plugin no way to close a thread's side panel, so
- * on a phone the board stays open over the chat; the card going away is what shows the send landed.
- *
- * A card cuts a long label to one line and its prompt to two. A chevron beside the trash, shown only when
- * something is cut, opens the whole suggestion below the card, wrapped and selectable, without sending it.
+ * layout the chat is already beside it. bb gives a plugin no way to close a thread's side panel, so on a phone
+ * the board stays open over the chat; the line going away is what shows the send landed.
  */
 import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { toast } from "sonner";
 
 import { Icon } from "../components/ui/icon";
+import { cn } from "../lib/utils";
 import type { rpcContract } from "../server";
 import type { Suggestion, SuggestionCard as SuggestionWithFiles } from "../shared/types";
 import { CardFilesButton } from "./card-files";
 import { ErrorBoundary } from "./error-boundary";
 import { reportError } from "./notify";
+import { BODY, SMALL } from "./sizes";
 import { suggestionRemovals } from "./suggestion-removals";
 import { useMateSender } from "./use-mate-sender";
 
@@ -47,41 +48,60 @@ export function Suggestions({
     // Refused while another message is on its way, so a double press sends the prompt once. The removal is
     // by label and prompt, so a file the first mate rewrote meanwhile loses this suggestion or nothing.
     mate.ask(suggestion.prompt, () => {
-      remove(suggestion, "suggestion.remove");
+      take(suggestion, "suggestion.remove");
       navigate.toThread(mateThreadId);
     });
   }
 
   // Sent: taken out of the file. Trashed: also recorded as dismissed.
-  function remove(suggestion: Suggestion, method: "suggestion.remove" | "suggestion.dismiss"): void {
-    void suggestionRemovals.run(suggestion, () =>
+  function take({ label, prompt }: Suggestion, method: "suggestion.remove" | "suggestion.dismiss", onTaken?: () => void): void {
+    void suggestionRemovals.run({ label, prompt }, () =>
       rpc
-        .call(method, { label: suggestion.label, prompt: suggestion.prompt })
-        .then(onChanged)
+        .call(method, { label, prompt })
+        .then(() => {
+          onTaken?.();
+          onChanged();
+        })
         .catch(reportError),
     );
   }
 
+  function dismiss(suggestion: Suggestion, next: Suggestion | undefined): void {
+    take(suggestion, "suggestion.dismiss", () =>
+      toast("Suggestion removed", {
+        description: suggestion.label,
+        action: { label: "Undo", onClick: () => restore(suggestion, next) },
+      }),
+    );
+  }
+
+  function restore({ label, prompt }: Suggestion, next: Suggestion | undefined): void {
+    const before = next === undefined ? null : { label: next.label, prompt: next.prompt };
+    rpc.call("suggestion.restore", { label, prompt, before }).then(onChanged).catch(reportError);
+  }
+
   return (
-    <section className="flex flex-col gap-2">
-      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Suggestions</h3>
-      {suggestions.map((suggestion, index) => (
-        <ErrorBoundary key={`${index}:${suggestion.label}`} what={`the suggestion "${suggestion.label}"`} resetKey={suggestion}>
-          <SuggestionCard
-            suggestion={suggestion}
-            mateThreadId={mateThreadId}
-            busy={suggestionRemovals.pending(suggestion)}
-            sending={mate.sending}
-            onPick={() => pick(suggestion)}
-            onRemove={() => remove(suggestion, "suggestion.dismiss")}
-          />
-        </ErrorBoundary>
-      ))}
+    <section aria-label="Suggestions" className="flex flex-col gap-1.5">
+      <h3 className={cn("font-semibold text-subtle-foreground", SMALL)}>Suggestions</h3>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))] items-start gap-x-2 gap-y-1.5">
+        {suggestions.map((suggestion, index) => (
+          <ErrorBoundary key={`${index}:${suggestion.label}`} what={`the suggestion "${suggestion.label}"`} resetKey={suggestion}>
+            <SuggestionLine
+              suggestion={suggestion}
+              mateThreadId={mateThreadId}
+              busy={suggestionRemovals.pending(suggestion)}
+              sending={mate.sending}
+              onPick={() => pick(suggestion)}
+              onRemove={() => dismiss(suggestion, suggestions[index + 1])}
+            />
+          </ErrorBoundary>
+        ))}
+      </div>
     </section>
   );
 }
 
-function SuggestionCard({
+function SuggestionLine({
   suggestion,
   mateThreadId,
   busy,
@@ -100,30 +120,25 @@ function SuggestionCard({
   const clipped = useClipped(expanded, suggestion);
   const fullId = useId();
 
+  const side = "flex shrink-0 cursor-pointer items-center rounded-md px-1.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring max-md:pointer-coarse:px-2.5";
+
   return (
-    <div
-      className="flex flex-col rounded-lg border border-border bg-card text-card-foreground data-[busy=true]:opacity-50"
-      data-busy={busy}
-    >
-      <div className="flex items-stretch">
+    <div className="flex min-w-0 flex-col rounded-lg border border-border bg-background text-foreground data-[busy=true]:opacity-50" data-busy={busy}>
+      <div className="flex items-stretch pr-1">
         <button
           type="button"
           disabled={busy || sending}
           onClick={onPick}
           aria-label={`${suggestion.label}: send "${suggestion.prompt}" to the first mate`}
-          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 px-3 py-2 text-left hover:bg-state-hover disabled:cursor-not-allowed"
+          className="flex min-w-0 flex-1 cursor-pointer items-baseline gap-2 rounded-l-[7px] py-1.5 pl-2.5 pr-1 text-left hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed max-md:pointer-coarse:min-h-11 max-md:pointer-coarse:items-center"
         >
-          {expanded ? (
-            <span className="break-words text-sm font-semibold">{suggestion.label}</span>
-          ) : (
-            <>
-              <span ref={clipped.label} className="truncate text-sm font-semibold">
-                {suggestion.label}
-              </span>
-              <span ref={clipped.prompt} className="line-clamp-2 text-xs text-muted-foreground">
-                {suggestion.prompt}
-              </span>
-            </>
+          <span ref={clipped.label} className={cn("font-semibold", BODY, expanded ? "min-w-0 [overflow-wrap:anywhere]" : "min-w-0 truncate")}>
+            {suggestion.label}
+          </span>
+          {expanded ? null : (
+            <span ref={clipped.prompt} className={cn("min-w-0 flex-1 truncate text-subtle-foreground", SMALL)}>
+              {suggestion.prompt}
+            </span>
           )}
         </button>
         <CardFilesButton
@@ -131,7 +146,7 @@ function SuggestionCard({
           mateThreadId={mateThreadId}
           subject={`the suggestion "${suggestion.label}"`}
           compact
-          className="h-auto self-stretch rounded-none px-2 max-md:pointer-coarse:h-auto"
+          className="h-auto self-stretch max-md:pointer-coarse:h-auto"
         />
         {expanded || clipped.cut ? (
           <button
@@ -140,26 +155,17 @@ function SuggestionCard({
             aria-expanded={expanded}
             aria-controls={expanded ? fullId : undefined}
             aria-label={`${expanded ? "Hide" : "Show"} the whole suggestion: ${suggestion.label}`}
-            className="flex cursor-pointer items-center px-2 text-muted-foreground hover:text-foreground"
+            className={side}
           >
             <Icon name={expanded ? "ChevronUp" : "ChevronDown"} className="size-4" />
           </button>
         ) : null}
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onRemove}
-          aria-label={`Remove suggestion: ${suggestion.label}`}
-          className="flex cursor-pointer items-center px-3 text-muted-foreground hover:text-foreground disabled:cursor-not-allowed"
-        >
+        <button type="button" disabled={busy} onClick={onRemove} aria-label={`Remove suggestion: ${suggestion.label}`} className={cn(side, "disabled:cursor-not-allowed")}>
           <Icon name="Trash2" className="size-4" />
         </button>
       </div>
       {expanded ? (
-        <p
-          id={fullId}
-          className="cursor-text select-text whitespace-pre-wrap break-words border-t border-border px-3 py-2 text-xs text-muted-foreground"
-        >
+        <p id={fullId} className={cn("cursor-text select-text whitespace-pre-wrap border-t border-border px-2.5 py-2 text-muted-foreground [overflow-wrap:anywhere]", SMALL)}>
           {suggestion.prompt}
         </p>
       ) : null}
@@ -168,9 +174,9 @@ function SuggestionCard({
 }
 
 /**
- * Whether the collapsed card cuts its label or prompt, measured again whenever either line changes size.
+ * Whether the closed line cuts its label or prompt, measured again whenever either line changes size.
  * Assumed cut where the browser cannot say (no `ResizeObserver`), so the whole text is always one press
- * away. While expanded nothing is measured; the chevron stays to fold the card again.
+ * away. While expanded nothing is measured; the chevron stays to fold it again.
  */
 function useClipped(expanded: boolean, suggestion: Suggestion) {
   const label = useRef<HTMLSpanElement>(null);
