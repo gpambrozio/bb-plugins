@@ -20,7 +20,7 @@ import { acknowledgeCharter, NEW_CHARTER_FILE, writeNewCharter } from "./server/
 import { firstmateCli } from "./server/cli";
 import { endCrew, interruptCrew, noteCrew, relaunchCrew, steerCrew } from "./server/crew";
 import { loadCrewHeader, loadFleet, loadWaiting, ReportCache } from "./server/fleet";
-import { dismissSuggestion, isHomeReady, prepareHome, removeSuggestion } from "./server/home";
+import { dismissSuggestion, isHomeReady, prepareHome, removeSuggestion, restoreSuggestion } from "./server/home";
 import { considerIntro, dismissIntro, finishIntro, introStatus, startIntro, type IntroDeps } from "./server/intro";
 import {
   activeHome,
@@ -35,6 +35,7 @@ import {
   type MateDeps,
 } from "./server/mate";
 import type { ProjectsPort, ThreadsPort } from "./server/ports";
+import { ProjectList } from "./server/project-names";
 import { createHandover } from "./server/handover";
 import { mateAgent, restartMate } from "./server/restart";
 import { quietShipshape } from "./server/quiet-shipshape";
@@ -42,6 +43,7 @@ import { serialized } from "./server/serialize";
 import { sharedLoop } from "./server/shared-loop";
 import { autoCompactRules, DEFAULT_REFRESH_SECONDS, homeConfig, homePath, refreshMs, SETTINGS } from "./server/settings";
 import { createStore } from "./server/store";
+import { taskThreads } from "./server/task-threads";
 import { createDeliver } from "./server/watch-delivery";
 import { readWatchNote } from "./server/watch-notes";
 import { WatchRunner } from "./server/watches";
@@ -81,7 +83,7 @@ export default async function plugin(bb: BbPluginApi) {
   /** One set of dependencies for the RPCs, the CLI and the watches. The ports are made on first read. */
   const deps: MateDeps = {
     get threads() {
-      return (threads ??= bbThreads(bb.sdk));
+      return (threads ??= bbThreads(bb.sdk, bb.pluginId));
     },
     get projects() {
       return (projects ??= bbProjects(bb.sdk));
@@ -94,6 +96,9 @@ export default async function plugin(bb: BbPluginApi) {
   /** Crewmates' status lines, kept for the plugin's lifetime so the board's polls stay cheap. */
   let reports: ReportCache | null = null;
   const reportCache = () => (reports ??= new ReportCache(deps.threads));
+
+  /** bb's projects, kept for the plugin's lifetime: the board names its projects from them. */
+  const projectList = new ProjectList(() => deps.projects, bb.log);
 
   /** The first mate's own home while one is aboard, else the setting's (`activeHome`). */
   const currentHome = () => activeHome(deps);
@@ -409,6 +414,7 @@ export default async function plugin(bb: BbPluginApi) {
       loadFleet({
         ...deps,
         reports: reportCache(),
+        projectList,
         watches: () => (runner === null ? Promise.resolve([]) : runner.summaries()),
         log: bb.log,
       }),
@@ -516,6 +522,8 @@ export default async function plugin(bb: BbPluginApi) {
     },
     "suggestion.remove": async (suggestion) => removeSuggestion(await currentHome(), suggestion),
     "suggestion.dismiss": async (suggestion) => dismissSuggestion(await currentHome(), suggestion),
+    "suggestion.restore": async ({ before, ...suggestion }) => restoreSuggestion(await currentHome(), suggestion, before),
+    "task.threads": (query) => taskThreads(deps.threads, query),
     "charter.compare": async () => {
       await writeNewCharter(await currentHome());
       return { path: NEW_CHARTER_FILE };

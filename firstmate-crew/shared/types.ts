@@ -168,7 +168,10 @@ export const FleetCardSchema = z.object({
   column: ColumnIdSchema,
   taskId: z.string().nullable(),
   title: z.string(),
+  /** Its project's name, for reading. */
   project: z.string().nullable(),
+  /** bb's id for that project, which the board groups by; null when bb has no project of that name. */
+  projectId: z.string().nullable(),
   kind: z.string().nullable(),
   backlog: BacklogItemSchema.nullable(),
   crew: CrewSummarySchema.nullable(),
@@ -179,6 +182,20 @@ export const FleetCardSchema = z.object({
   files: CardFilesSchema,
 });
 export type FleetCard = z.infer<typeof FleetCardSchema>;
+
+/** One thread that worked on a task, as an opened landed card lists it (`task.threads`). */
+export const TaskThreadSchema = z.object({
+  threadId: z.string(),
+  title: z.string().nullable(),
+  archived: z.boolean(),
+  /** When it was archived, or last moved for a live one; epoch milliseconds. */
+  at: z.number(),
+});
+export type TaskThread = z.infer<typeof TaskThreadSchema>;
+
+/** The threads bb still has for a task, newest first, and whether the one its backlog line names is gone. */
+export const TaskThreadsSchema = z.object({ threads: z.array(TaskThreadSchema), gone: z.boolean() });
+export type TaskThreads = z.infer<typeof TaskThreadsSchema>;
 
 /**
  * What the row under a crewmate's thread header shows (`crew.header`): its card's task, title, column and
@@ -314,7 +331,7 @@ export const FleetSchema = z.object({
   charter: CharterStateSchema,
   /** The home's watch scripts, by name; empty hides the card. */
   watches: z.array(WatchSummarySchema),
-  /** The words in front of a held card's hold, from the settings (`holdLabelText`). */
+  /** What a held card's mark is called, from the settings (`holdLabelText`). */
   holdLabel: z.string(),
 });
 export type Fleet = z.infer<typeof FleetSchema>;

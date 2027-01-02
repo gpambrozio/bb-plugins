@@ -38,6 +38,7 @@ const CREW_CARD: FleetCard = {
   taskId: "voice-plugin",
   title: "A voice plugin that speaks first with a brief thread list",
   project: "bb-plugins",
+  projectId: null,
   kind: "ship",
   backlog: {
     section: "in-flight",
@@ -81,6 +82,7 @@ const DECISION_CARD: FleetCard = {
   taskId: "shell-phase-3-decisions",
   title: "Shell phase 3: the 12 decisions in section 7",
   project: null,
+  projectId: null,
   kind: "captain",
   backlog: {
     section: "queued",
@@ -112,6 +114,7 @@ const DONE_CARD: FleetCard = {
   taskId: "sheet-overlap",
   title: "Sheets covered by the toolbar (merged 2026-12-03; found: a fresh install crashes at launch, not fixed)",
   project: null,
+  projectId: null,
   kind: null,
   backlog: {
     section: "done",

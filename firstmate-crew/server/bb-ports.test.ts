@@ -240,6 +240,18 @@ describe("bbThreads.children", () => {
   });
 });
 
+describe("a thread's title", () => {
+  it("is what bb's sidebar calls a thread without one", async () => {
+    const titled = async (fields: object) => {
+      const { sdk } = createFakeSdk({ pluginId: "firstmate-crew", overrides: { threads: { get: () => makeThreadResponse({ id: "thr_1", ...fields }) } } });
+      return (await bbThreads(sdk).get("thr_1"))?.title;
+    };
+    expect(await titled({ title: "Footer", titleFallback: "Look at the footer" })).toBe("Footer");
+    expect(await titled({ title: null, titleFallback: "Look at the footer" })).toBe("Look at the footer");
+    expect(await titled({ title: null, titleFallback: null })).toBeNull();
+  });
+});
+
 describe("bbThreads.children, past a page", () => {
   // bb 0.51 lists at most `limit` rows; a crew past one page must still all reach the board.
   it("asks for page after page until one comes back short", async () => {
@@ -260,6 +272,30 @@ describe("bbThreads.children, past a page", () => {
       [200, 200],
       [200, 400],
     ]);
+  });
+});
+
+describe("bbThreads.ownThreads and find", () => {
+  it("lists the plugin's threads page by page, archived ones included and deleted ones not", async () => {
+    const rows = Array.from({ length: 201 }, (_, index) => makeThreadResponse({ id: `thr_${index}`, archivedAt: index % 2 === 0 ? 5 : null, deletedAt: index === 200 ? 9 : null }));
+    const { sdk, harness } = createFakeSdk({
+      pluginId: "firstmate-crew",
+      overrides: { threads: { list: ({ limit, offset }) => rows.slice(offset ?? 0, (offset ?? 0) + limit) } },
+    });
+    const own = await bbThreads(sdk, "my-plugin").ownThreads();
+    expect(own).toHaveLength(200);
+    expect(own[0]).toMatchObject({ id: "thr_0", archivedAt: 5 });
+    expect(harness.callsTo("threads.list")).toEqual([
+      [{ originPluginId: "my-plugin", limit: 200, offset: 0 }],
+      [{ originPluginId: "my-plugin", limit: 200, offset: 200 }],
+    ]);
+  });
+
+  it("finds an archived thread, and answers null for a deleted one", async () => {
+    const at = (deletedAt: number | null) =>
+      createFakeSdk({ pluginId: "firstmate-crew", overrides: { threads: { get: ({ threadId }) => makeThreadResponse({ id: threadId, archivedAt: 5, deletedAt }) } } }).sdk;
+    expect(await bbThreads(at(null)).find("thr_a")).toMatchObject({ id: "thr_a", archivedAt: 5 });
+    expect(await bbThreads(at(9)).find("thr_a")).toBeNull();
   });
 });
 

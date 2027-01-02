@@ -20,7 +20,9 @@ settled event and the palette's callback context (0.13.0) against bb 0.51.0 and 
 needs since 0.13.0 (unit-tested and built, not staged live); restart into a new thread (0.14.0) against bb
 0.52.0 and the same SDK, live in the screenshot harness's dev bb with its scripted agent, and what a
 cleared thread keeps against bb 0.52.0 with Claude Code 2.1; the tab's count (0.17.0) against bb 0.52.1 and
-SDK 0.6.343, live, and on bb 0.51.0, which ignores `usePresentation` and keeps the plain title.
+SDK 0.6.343, live, and on bb 0.51.0, which ignores `usePresentation` and keeps the plain title; the board by
+project (0.18.0) against bb 0.52.1, live in the screenshot harness's dev bb: narrow and wide panel, maximized,
+phone, light and dark, by keyboard.
 
 ## Orientation
 
@@ -31,14 +33,16 @@ SDK 0.6.343, live, and on bb 0.51.0, which ignores `usePresentation` and keeps t
 | `server/mate.ts` | Launch, adopt, release, compact, `askMate`; the `mate` lock; the stored id. |
 | `server/restart.ts`, `server/tab-carry.ts`, `server/handover.ts` | Restart: a new first mate in a new thread, the crew moved to it, the previous thread's side-panel tabs copied over and the previous thread archived; `mateAgent` for the picker; direct sends to the previous thread refused while it hands over. |
 | `server/crew.ts` | Steer, interrupt, end, relaunch, board note. |
-| `server/fleet.ts` | The first mate's children joined to backlog items on `task`; the seven columns; `ReportCache`. |
+| `server/fleet.ts` | The first mate's children joined to backlog items on `task`; each card's column; `ReportCache`. |
+| `server/project-names.ts`, `shared/project-words.ts` | Which bb project a card belongs to and what it is called; bb's project list, kept for a minute. |
 | `shared/waiting.ts`, `app/waiting-status.ts`, `server/backlog-watch.ts` | What waits on the captain, one rule for the columns, the cards and the FirstMate tab's count (`loadWaiting` in `server/fleet.ts`); the tab's `usePresentation` hook; the watch on `data/backlog.md` that keeps the count live. |
 | `server/catchup.ts` | Catchup, for the board, the palette and the CLI alike: the one fixed request, refused while one is out, and the offer of questions behind its Yes and No. |
+| `server/task-threads.ts` | The threads that worked on a task, archived ones included, for an opened landed card (`task.threads`). |
 | `server/last-words.ts` | What the captain last said, through the threads of the first mates before a restart; which words are theirs. |
 | `server/cli.ts` | `bb firstmate-crew crew spawn`, `tell` (words or `--message-base64`, always under the relay line), `catchup` (the button's words, no relay line; `--ask`), `offer-questions` and `last-words` (first mate only). |
 | `server/bb-ports.ts`, `server/ports.ts` | The narrow `ThreadsPort` and `ProjectsPort` over `bb.sdk`, so everything else is tested against fakes. Where the machine rule below lives. |
 | `server/store.ts` | `bb.storage.kv`: the first mate's thread id, the last restart's hand-over (`succession`), the open offer of questions, the switched-off watches, autocompact's marks and the first-run guide's state. Nothing else. |
-| `server/settings.ts` | `bb.settings.define`: home directory, crew provider/model/reasoning, board refresh, the hold label (sent with the fleet, `holdLabelText` in `shared/types.ts`, so the board needs no settings read), quiet shipshape, and autocompact's six (on, thousands of tokens, idle minutes, for the first mate and for the crew). The token thresholds are set in thousands (`*KTokens`, ×1,000 in `autoCompactRules`) because bb's number field shows no thousands separators. |
+| `server/settings.ts` | `bb.settings.define`: home directory, crew provider/model/reasoning, board refresh, the hold label (what a held card's mark is called; sent with the fleet, `holdLabelText` in `shared/types.ts`, so the board needs no settings read), quiet shipshape, and autocompact's six (on, thousands of tokens, idle minutes, for the first mate and for the crew). The token thresholds are set in thousands (`*KTokens`, ×1,000 in `autoCompactRules`) because bb's number field shows no thousands separators. |
 | `server/intro.ts` | The first-run guide's server half: whether this install is offered it (`considerIntro`, decided once), the home folder check, and `startIntro` (writes the home setting, launches with the first-session prompt). |
 | `server/quiet-shipshape.ts` | `mateQuietShipshape`: the no-op rule (`isNoOpReply`) and marking the first mate's no-op turn read. |
 | `server/autocompact.ts` | One autocompact check: which thread is at rest, idle long enough (bb's cache deadline, else the idle minutes) and over its threshold; the once-per-idle-stretch marks; `dueNow` for one thread. |
@@ -54,7 +58,10 @@ SDK 0.6.343, live, and on bb 0.51.0, which ignores `usePresentation` and keeps t
 | `server/testing/` | `createFakeSdk` and the other fakes. |
 | `skills/fm/` | The `/fm` skill bb puts in every thread: it pipes the user's request, base64, into `tell --message-base64-stdin`. Its test is `server/fm-skill.test.ts`, because bb copies the skill's folder into threads whole. |
 | `templates/` | **Everything the plugin writes into the home**, laid out as it lands there, plus `messages/` (what the plugin says to the first mate) and `parts/` (pieces inside other files). The first mate's behaviour is `templates/data/charter.md`. |
-| `app/restart.tsx`, `app/succession.ts`, `app/stored-files.ts` | The split Restart button (board and settings) with "Restart with another agent" and its picker, Compact in the same menu on the board (`app/mate-actions.tsx` runs it), and the overlay that takes a window showing the previous first mate to the new one, where it opens the carried files bb may not show. |
+| `app/board.tsx`, `app/pieces.ts`, `app/board-view.ts` | The board: shelves by project, the counts that filter, one open card, two columns from 720 px of its own width. `pieces.ts` holds every rule (a card's state, its shelf, the order, the split) as pure functions; `board-view.ts` what this browser remembers. |
+| `app/card.tsx`, `app/worker-controls.tsx`, `app/answer-box.tsx`, `app/landed.tsx`, `app/links.ts` | A card, closed and opened; its worker's "…" menu with the Steer and Relaunch line; the box for the captain's words; landed tasks and their details; the links in a backlog line. `app/testing/` has the cards and boards the app's tests build on. |
+| `app/mate-actions.tsx` | The "…" menu beside Bearings and Catchup: both restarts, Compact, the settings. |
+| `app/restart.tsx`, `app/succession.ts`, `app/stored-files.ts` | Asking for a restart (`useRestartFlow`, for the board's menu and the settings' split button) with "Restart with another agent" and its picker, and the overlay that takes a window showing the previous first mate to the new one, where it opens the carried files bb may not show. |
 | `app/card-files.tsx` | A card's Files button and its list (a popover, a sheet on a phone), opening a file in bb's preview. |
 | `app.tsx`, `app/` | The "FirstMate" action tab (`experimental_tab`; `panel.tsx` branches on the thread), the board and cards, the settings section, the command palette entries (`commands.tsx`), the row under a crewmate's thread header (`crew-header.tsx`), and the overlay that expands watch notes in chat. `use-fleet.ts` is the board's one read. |
 | `app/intro.tsx`, `app/intro-store.ts`, `app/local-host.ts`, `app/folder-browser.tsx` | The first-run guide: the offer's toast and the setup dialog (an app overlay), the window's own state (open, "Later", which thread gets the board), the composer contribution that opens the FirstMate tab in the new first mate's pane, the desktop app's machine lookup for Browse, and the in-dialog folder browser. |
@@ -293,13 +300,15 @@ Do not break these; each was paid for.
 - **The board draws whatever a read brings, card by card.** Installing 0.12.0 over 0.11.0 with the FirstMate
   tab open crashed the whole tab: the board the old copy had read, with no `files` anywhere, reached the
   new Files button. So a field added to `Fleet` is read as possibly missing in the app (`CardFilesButton`
-  takes `files: CardFiles | undefined`), and each card, each suggestion and each Files button sits in an
+  takes `files: CardFiles | undefined`), and each card, landed ones too, each suggestion and each Files button sits in an
   `ErrorBoundary` (`app/error-boundary.tsx`): what cannot be drawn is logged and becomes a note (a card)
   or nothing (a suggestion, a button), and the next read of the board tries it again.
 - **One watch runner at a time, drained before the next.** `WatchRunner.stop()` resolves only once its
   ticks, runs, deliveries and saves have settled, and `server.ts` changes runners through `syncRunner`,
   one change at a time, so a delivery still sending cannot overwrite what a new runner saved.
-- **Suggestions are removed by label and prompt**, not position. Nothing in code adds one. A sent
+- **Suggestions are removed by label and prompt**, not position. Nothing in code adds one, except Undo on the
+  trash (`suggestion.restore`, 0.18.0): it puts the line back in front of the one it stood before, then forgets
+  every dismissal with its prompt, in that order, so a failure in between leaves it hidden rather than lost. A sent
   suggestion is removed the same way, and only after `mate.ask` has resolved; a failed send keeps it.
 - **The trash dismisses; a send only removes.** The trash calls `suggestion.dismiss`, which appends
   `- <label> :: <prompt> (dismissed YYYY-MM-DD)` to `data/suggestions-dismissed.md` (newest 50 kept,
@@ -307,9 +316,9 @@ Do not break these; each was paid for.
   is never recorded. The board hides any suggestion whose whitespace-normalized prompt matches a dismissed
   one, and never edits `data/suggestions.md` to do it. The file name and line shape are shared with the
   Paseo plugin's first mate; keep them as they are.
-- **Only the card's main button sends a suggestion.** The chevron that opens the whole text and the trash
+- **Only the line's main button sends a suggestion.** The chevron that opens the whole text and the trash
   are its siblings, not its children, so neither can press it (`app/suggestions.tsx`).
-- **A backlog item's `(actions: …)` are its card's buttons; every card, held or not, gets an Answer box**,
+- **A backlog item's `(actions: …)` are its card's buttons, closed or opened; every card, held, landed or neither, gets an Answer box once opened**,
   named by the backlog id, else the task id, else the crewmate's thread id (`cardSubject`). Both
   send through `useMateSender` like a suggestion, so they share the one send in flight, and nothing in the
   plugin edits the backlog afterwards: the first mate rewrites or drops the actions. The field's syntax
@@ -321,22 +330,45 @@ Do not break these; each was paid for.
 - **Every `(key: value)` group runs to its balanced `)`, whatever its key** (`takeGroups` in
   `server/backlog.ts`), so a note or hold holding parentheses never lands in the card's title: a regex
   that stopped at the first `(` inside a value once gave titles of thousands of characters. The board
-  still folds a card's title, hold and latest note to three lines (`app/clamped-text.tsx`), so no one
-  card's text can fill a column whatever the parser misses. `(actions: …)` is read first, and only the
+  still cuts a closed card's title to one line and folds its question, last words and note to three
+  (`app/clamped-text.tsx`), so no closed card can fill the board whatever the parser misses. `(actions: …)` is read first, and only the
   first such field gives buttons; it looks for that field only outside other groups, ending them exactly
   as `takeGroups` does (escapes included), so the two passes never disagree on where a note ends. Of the
   other groups, a repeated key keeps its last value as the field, except `(note: …)`: the first mate
   appends notes in time order, so every note that is not empty once trimmed is kept as `notes`, in line
-  order, and Queued and In flight cards show the last, without a leading date (`noteText`).
+  order, and an opened card, a landed one included, shows the last, without a leading date (`noteText`).
 - **Unsent words on a card outlive its unmount** — the Answer box, an open Steer or Relaunch line, a
   worker's Note. Leaving the first mate's thread unmounts the board, so they are kept in `localStorage`
   under the card's `cardSubject` id (`app/drafts.ts`), written on every edit, removed when emptied,
   cancelled or sent (even when the send lands after the card is gone), and dropped after a week or when
-  the board shows a fleet without that card. Every storage access is in try/catch.
+  the board shows a fleet without that card. Every storage access is in try/catch. A closed card hides these
+  lines, so it says it has some ("Not sent: …"): don't close a card over words without that.
+- **A folded shelf is its heading and nothing else** (0.18.0; the captain tried a fold that kept what waits on them
+  in sight, and found a chevron that leaves cards standing confusing). The heading counts what waits and what is
+  in trouble, and says "unsent words" for a card that holds some. A count at the top shows its cards on folded
+  shelves too, with folds of its own (`filterFolds`) that never touch the kept ones. Folding unmounts cards, so
+  what is typed must outlive them even where storage is refused (`unsaved` in `app/drafts.ts`), and nothing but
+  a press may fold: whether a board has many tasks is decided when it opens. "Waits on the captain" is
+  `waitsOnCaptain` in `shared/waiting.ts`, the same rule as the tab's count, so the two never differ; a card the
+  rule cannot read counts as in trouble.
+- **A shelf is a bb project, never the words for it** (0.18.0). `crew spawn --project` takes an id or a name and the
+  tag keeps it as typed, so `server/project-names.ts` goes by the `projectId` bb stamps on the worker's thread,
+  matches a backlog line's name to bb's list, and sends each card the project's `projectId` (what shelves and
+  folds are keyed by) and its name in bb. Names are not unique in bb (one repository on two machines is two
+  projects), a project can be renamed or deleted, and the list can fail to load: then the words of the worker's
+  backlog line or tag name it, and "Unknown project" when there are none. Never show an id. The list is kept for
+  a minute, and read early only for an id not asked for before.
+- **A card that opens moves no shelf.** The two columns are split by the number of cards alone (`inTwoColumns`),
+  and CSS columns are not used: Safari balances them by what was shown before.
+- **The threads of a landed task are looked up when its card opens, never on a refresh.** `task.threads` lists
+  every thread bb stamps with this plugin's id, archived ones included (`threads.list` with `originPluginId` and no
+  `archived`), and reads their task tags, so a crewmate of an earlier first mate is found too. The thread the
+  line names is asked for by id when it is not among them, and the card says so when bb has deleted it.
 - **Watch output reaches the first mate only between turns**, at most 32,000 characters in one message,
   `<` of anything tag-shaped escaped. Failures are queued once until the watch succeeds.
-- **Titles never change; status lives in the section, the status line and `(hold: …)`.** The board's
-  columns follow from those, not from the plugin's guesses.
+- **Titles never change; status lives in the section, the status line and `(hold: …)`.** A card's column
+  (`crewColumn`, `backlogColumn`) follows from those, not from the plugin's guesses, and its place on a shelf
+  from the column. The columns themselves are no longer drawn; the crew header row still names a worker's.
 - **Autocompact never touches a thread that is not at rest, and compacts each idle stretch once.** At
   rest is `isAtRest` in `server/autocompact.ts`: status and runtime status `idle`, no queued message, no
   pending interaction, no background agent. Idle time runs from the thread's latest `turn/completed`
@@ -515,11 +547,11 @@ Do not break these; each was paid for.
   Files view was dropped because its workspace is the home, which bb's file panel already opens.
 - **End archives.** Immediate when the task is in the backlog's Done; otherwise a confirmation, because
   bb removes the worktree after its grace period and only committed work can be restored.
-- **The board's gear opens `/settings/plugins/firstmate-crew` by pushing that route.** The panel SDK hands
+- **The board's Settings opens `/settings/plugins/firstmate-crew` by pushing that route.** The panel SDK hands
   `openSettings()` only to sidebar-footer actions; bb 0.44's app routes plugin settings there and uses
   react-router browser history, so `app/open-plugin-settings.ts` pushes the route with the router's
   `{ usr, key, idx }` state and dispatches `popstate`. It is an internal route: if a bb upgrade moves it,
-  the gear lands on a not-found page, and this is the place to fix.
+  the menu's Settings lands on a not-found page, and this is the place to fix.
 - **Autocompact has its own one-minute service, not the watch runner's tick.** The runner exists only
   for a prepared home and stops with it; autocompact concerns threads, not the home. Its first check is a
   minute after load, so a reload's new instance does not check while the old one is being disposed. Its
@@ -620,8 +652,10 @@ charter tells the first mate to always pass `--title`.
   nothing" apart needs the timeline.
 - **Changing the crew settings does not re-render the first mate's `AGENTS.md`** until the next launch,
   restart or plugin reload. Settings changes do not reload a plugin.
-- **The board UI has not yet been looked at** wide and narrow, light and dark. The live run had no display;
-  everything behind it was driven over RPC.
+- **The board of 0.18.0 has not been used on a real iPhone or iPad, nor heard with VoiceOver.** Names, roles and
+  expanded states were read from Chromium's accessibility tree.
+- **Author and reviewer are two cards**, each with its own "…" menu; the design the captain chose has them on one.
+  Its steps, times and merge order need facts the board does not read yet, and are left out.
 - **A restart follows only windows that showed the previous thread**, by what bb tells a plugin: the
   composers on screen. A thread that left the screen counts for 30 seconds only while no other thread came
   on screen since (archiving takes a composer away; going to another thread brings one). A window that had it in a split pane is moved as a whole (`toThread` replaces the

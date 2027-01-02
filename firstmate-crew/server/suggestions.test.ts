@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { REMOVE_ATTEMPTS, dismissSuggestion, readSuggestions, removeSuggestion } from "./home";
+import { REMOVE_ATTEMPTS, dismissSuggestion, readSuggestions, removeSuggestion, restoreSuggestion } from "./home";
 import {
   DISMISSED_FILE,
   MAX_DISMISSED,
@@ -12,6 +12,7 @@ import {
   parseSuggestions,
   withDismissal,
   withoutSuggestion,
+  withSuggestion,
 } from "./suggestions";
 import { TEMPLATES, readTemplate } from "./templates";
 
@@ -366,5 +367,54 @@ describe("dismissSuggestion and readSuggestions", () => {
         { label: "Scout", prompt: "Look around" },
       ]);
     });
+  });
+});
+
+describe("withSuggestion", () => {
+  const land = { label: "Land", prompt: "Merge it" };
+  const scout = { label: "Scout", prompt: "Look around" };
+
+  it("puts a suggestion back in front of the one it stood before", () => {
+    expect(withSuggestion("# Suggestions\n\n- Scout :: Look around\n", land, scout)).toBe("# Suggestions\n\n- Land :: Merge it\n- Scout :: Look around\n");
+  });
+
+  it("puts it at the end when it was last, or when the one after it has gone", () => {
+    expect(withSuggestion("- Scout :: Look around", land, null)).toBe("- Scout :: Look around\n- Land :: Merge it\n");
+    expect(withSuggestion("- Other :: Thing\n", land, scout)).toBe("- Other :: Thing\n- Land :: Merge it\n");
+    expect(withSuggestion("", land, scout)).toBe("- Land :: Merge it\n");
+  });
+
+  it("adds nothing when the first mate has written it again meanwhile", () => {
+    const list = "- Scout :: Look around\n- Land :: Merge it\n";
+    expect(withSuggestion(list, land, scout)).toBe(list);
+  });
+
+  it("goes to the end rather than into a note beside the next one", () => {
+    const list = "<!-- a note --- \n--> - Scout :: Look around\n";
+    const next = withSuggestion(list, land, scout);
+    expect(parseSuggestions(next)).toHaveLength(2);
+    expect(next).toContain("<!-- a note --- \n-->");
+  });
+});
+
+describe("restoreSuggestion", () => {
+  it("undoes a dismissal: back in its place, and no longer hidden", async () => {
+    const home = await mkdtemp(join(tmpdir(), "firstmate-restore-"));
+    try {
+      await mkdir(join(home, "data"));
+      const list = "# Suggestions\n\n- Land :: Merge   it\n- Scout :: Look around\n";
+      await writeFile(join(home, TEMPLATES.suggestions), list);
+      await writeFile(join(home, DISMISSED_FILE), "- Old :: Something else (dismissed 2026-10-01)\n");
+      const land = { label: "Land", prompt: "Merge   it" };
+      const scout = { label: "Scout", prompt: "Look around" };
+      await dismissSuggestion(home, land);
+      expect(await readSuggestions(home)).toEqual([scout]);
+
+      expect(await restoreSuggestion(home, land, scout)).toEqual([land, scout]);
+      expect(await readFile(join(home, TEMPLATES.suggestions), "utf8")).toBe(list);
+      expect(await readFile(join(home, DISMISSED_FILE), "utf8")).toBe("- Old :: Something else (dismissed 2026-10-01)\n");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });

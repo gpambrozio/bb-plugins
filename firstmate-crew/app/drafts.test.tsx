@@ -6,15 +6,17 @@
  */
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { NO_FILES, type BacklogItem, type CrewSummary, type Fleet, type FleetCard } from "../shared/types";
 import { Board } from "./board";
 import { CrewPanel } from "./crew-panel";
 import { DRAFTS_KEY, DRAFT_KEEP_MS, pruneDrafts, readDraft, writeDraft } from "./drafts";
+import { stubBrowser } from "./testing/browser";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }));
 
+beforeAll(stubBrowser);
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -45,7 +47,7 @@ function item(id: string, overrides: Partial<BacklogItem> = {}): BacklogItem {
 
 function backlogCard(id: string): FleetCard {
   const backlog = item(id);
-  return { key: `backlog:queued:${id}:0`, column: "blocked", taskId: id, title: backlog.title, project: "web", kind: "captain", backlog, crew: null, report: null, url: null, files: NO_FILES };
+  return { key: `backlog:queued:${id}:0`, column: "blocked", taskId: id, title: backlog.title, project: "web", projectId: null, kind: "captain", backlog, crew: null, report: null, url: null, files: NO_FILES };
 }
 
 function crew(threadId: string): CrewSummary {
@@ -65,7 +67,7 @@ function crew(threadId: string): CrewSummary {
 }
 
 function workerCard(threadId: string): FleetCard {
-  return { key: `crew:${threadId}`, column: "idle", taskId: null, title: "A worker", project: "web", kind: "ship", backlog: null, crew: crew(threadId), report: null, url: null, files: NO_FILES };
+  return { key: `crew:${threadId}`, column: "idle", taskId: null, title: "A worker", project: "web", projectId: null, kind: "ship", backlog: null, crew: crew(threadId), report: null, url: null, files: NO_FILES };
 }
 
 function fleetOf(cards: FleetCard[]): Fleet {
@@ -76,7 +78,20 @@ function renderBoard(cards: FleetCard[], rpc: Record<string, () => unknown> = {}
   return renderSlot({ component: Board }, { fleet: fleetOf(cards), mateThreadId: "thr_mate", onChanged: () => undefined }, { rpc: { "mate.ask": () => null, ...rpc } });
 }
 
-const answerBox = (id: string) => screen.getByRole("textbox", { name: `Answer for ${id}` }) as HTMLInputElement;
+/** Opens a card by its name unless it is open already; one is open at a time. */
+function openCard(title: string): void {
+  const name = screen.getByText(title).closest("button") as HTMLButtonElement;
+  if (name.getAttribute("aria-expanded") === "false") fireEvent.click(name);
+}
+const answerBox = (id: string) => {
+  openCard(`Task ${id}`);
+  return screen.getByRole("textbox", { name: `Answer for ${id}` }) as HTMLInputElement;
+};
+async function pickLine(label: "Steer" | "Relaunch"): Promise<void> {
+  openCard("A worker");
+  fireEvent.pointerDown(screen.getByRole("button", { name: /^Worker of/ }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: label }));
+}
 const type = (box: HTMLElement, value: string) => fireEvent.change(box, { target: { value } });
 
 describe("the Answer box across a thread switch", () => {
@@ -160,13 +175,25 @@ describe("the Answer box across a thread switch", () => {
     renderBoard([backlogCard("pick-db")]);
     type(answerBox("pick-db"), "SQLite");
     expect(answerBox("pick-db").value).toBe("SQLite");
+
+    // Folding its shelf takes the card off the page; the words come back with it.
+    const heading = () => screen.getByRole("button", { name: /^Projects/ });
+    fireEvent.click(heading());
+    expect(heading().textContent).toContain("unsent words");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(heading());
+    expect(answerBox("pick-db").value).toBe("SQLite");
+
+    vi.restoreAllMocks();
+    type(answerBox("pick-db"), "");
+    expect(readDraft(window.localStorage, "pick-db", "answer")).toBeNull();
   });
 });
 
 describe("a worker card's Steer and Relaunch lines across a thread switch", () => {
-  it("reopens the line that was being written, with its words", () => {
+  it("reopens the line that was being written, with its words", async () => {
     renderBoard([workerCard("thr_w")]);
-    fireEvent.click(screen.getByRole("button", { name: "Relaunch" }));
+    await pickLine("Relaunch");
     type(screen.getByPlaceholderText(/What the new worker should know/), "Skip the flaky test");
     cleanup();
 
@@ -174,9 +201,9 @@ describe("a worker card's Steer and Relaunch lines across a thread switch", () =
     expect((screen.getByPlaceholderText(/What the new worker should know/) as HTMLTextAreaElement).value).toBe("Skip the flaky test");
   });
 
-  it("forgets the line on Cancel", () => {
+  it("forgets the line on Cancel", async () => {
     renderBoard([workerCard("thr_w")]);
-    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+    await pickLine("Steer");
     type(screen.getByPlaceholderText(/Tell the worker/), "Rebase first");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     cleanup();
@@ -187,7 +214,7 @@ describe("a worker card's Steer and Relaunch lines across a thread switch", () =
 
   it("forgets the line once it is sent", async () => {
     const view = renderBoard([workerCard("thr_w")], { "crew.steer": () => ({}) });
-    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+    await pickLine("Steer");
     type(screen.getByPlaceholderText(/Tell the worker/), "Rebase first");
     const sends = screen.getAllByRole("button", { name: "Send" }) as HTMLButtonElement[];
     fireEvent.click(sends.find((button) => button.closest("form") === null) as HTMLButtonElement);

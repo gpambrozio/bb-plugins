@@ -1,7 +1,7 @@
 /**
  * The captain's unsent words on a card — its Answer box, its open Steer or Relaunch line, a worker's Note —
  * kept in this browser's storage, so leaving the first mate's thread (which unmounts the board) and coming
- * back finds them where they were. A per-viewer convenience, like the folds: nothing goes to the server.
+ * back finds them where they were. A per-viewer convenience, like the open card and the folds (`./board-view`): nothing goes to the server.
  *
  * - One entry, `DRAFTS_KEY`, maps a card's id (`cardSubject`: its task id, or its thread id when it has
  *   none) to its lines, each stamped with when it was last written.
@@ -9,8 +9,9 @@
  *   storage even after the card has unmounted, so a send that lands once the board is gone still clears it.
  * - Old words go: a line older than `DRAFT_KEEP_MS` is ignored and dropped, and the board drops the lines of
  *   every card it no longer shows (`pruneDrafts`).
- * - Storage that is missing, full, blocked or holds something unreadable is no drafts at all: every access
- *   is in try/catch, and the lines keep working for as long as the card is mounted.
+ * - Every access is in try/catch, and something unreadable in storage is no drafts at all. While storage is missing,
+ *   full or blocked the lines are kept in memory instead (`unsaved`), so folding a shelf or closing a card over
+ *   them still loses nothing; they then last as long as the page.
  */
 import { useCallback, useState } from "react";
 
@@ -49,11 +50,14 @@ function isEntry(value: unknown): value is Entry {
   );
 }
 
+/** Every line, as JSON, when storage would not take it; null while storage has them. */
+let unsaved: string | null = null;
+
 /** Every readable, unexpired line in storage; anything else is left out. */
 function load(storage: Storage | null, now: number): Stored {
-  let raw: string | null = null;
+  let raw: string | null = unsaved;
   try {
-    raw = storage?.getItem(DRAFTS_KEY) ?? null;
+    raw ??= storage?.getItem(DRAFTS_KEY) ?? null;
   } catch {
     return {};
   }
@@ -79,10 +83,14 @@ function load(storage: Storage | null, now: number): Stored {
 }
 
 function save(storage: Storage | null, stored: Stored): void {
+  const json = JSON.stringify(stored);
+  unsaved = json;
   try {
-    storage?.setItem(DRAFTS_KEY, JSON.stringify(stored));
+    if (storage === null) return;
+    storage.setItem(DRAFTS_KEY, json);
+    unsaved = null;
   } catch {
-    // Full or blocked: the words live on in the card for as long as it is mounted.
+    // Full or blocked: the words stay in memory.
   }
 }
 
@@ -104,6 +112,11 @@ export function writeDraft(storage: Storage | null, card: string, slot: DraftSlo
   save(storage, stored);
 }
 
+/** The words typed on a card's Answer box, or on its worker's line while it has a worker, and never sent; null for none. */
+export function unsentWords(storage: Storage | null, card: string, worker: boolean): string | null {
+  return readDraft(storage, card, "answer")?.text ?? (worker ? readDraft(storage, card, "worker")?.text : null) ?? null;
+}
+
 /** Drops expired and unreadable lines and, when `shown` is given, every card's that is not in it. */
 export function pruneDrafts(storage: Storage | null, shown: ReadonlySet<string> | null, now = Date.now()): void {
   const stored = load(storage, now);
@@ -115,7 +128,7 @@ export function pruneDrafts(storage: Storage | null, shown: ReadonlySet<string> 
     return;
   }
   const next = JSON.stringify(stored);
-  if (raw !== null && raw !== next) save(storage, stored);
+  if (unsaved !== null || (raw !== null && raw !== next)) save(storage, stored);
 }
 
 /**

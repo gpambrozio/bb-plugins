@@ -17,7 +17,12 @@ export function isAsking(crew: Pick<CrewSummary, "pendingInteractions">): boolea
   return crew.pendingInteractions > 0;
 }
 
+/** The card waits on the captain: held for them, or its worker is asking. */
+export function waitsOnCaptain({ backlog, crew }: Pick<FleetCard, "backlog" | "crew">): boolean {
+  return (backlog !== null && isHeld(backlog)) || (crew !== null && isAsking(crew));
+}
+
 /** How many cards wait on the captain. A held card whose worker is asking too is one card. */
 export function countWaiting(cards: readonly Pick<FleetCard, "backlog" | "crew">[]): number {
-  return cards.filter(({ backlog, crew }) => (backlog !== null && isHeld(backlog)) || (crew !== null && isAsking(crew))).length;
+  return cards.filter(waitsOnCaptain).length;
 }

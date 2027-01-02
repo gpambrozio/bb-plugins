@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CREW_METADATA } from "../shared/types";
 import { endCrew, interruptCrew, noteCrew, relaunchCrew, steerCrew } from "./crew";
 import { ReportCache, type FleetDeps } from "./fleet";
+import { ProjectList } from "./project-names";
 import { defaultSettings, type FirstmateSettings } from "./settings";
 import { fakeLog, fakeProjects, fakeThreads, memoryStore } from "./testing/fakes";
 
@@ -31,14 +32,17 @@ async function setup(backlog = "") {
   const threads = fakeThreads();
   const store = memoryStore();
   const settings: FirstmateSettings = { ...defaultSettings(), homeDirectory: home };
+  const projects = fakeProjects();
+  const log = fakeLog();
   const deps: FleetDeps = {
     threads,
-    projects: fakeProjects(),
+    projects,
     store,
     settings: async () => settings,
     reports: new ReportCache(threads),
+    projectList: new ProjectList(() => projects, log),
     watches: async () => [],
-    log: fakeLog(),
+    log,
   };
   const mate = threads.add({ id: "thr_mate", title: "First mate", environmentId: "env_mate" });
   await store.setMateThreadId(mate.id);

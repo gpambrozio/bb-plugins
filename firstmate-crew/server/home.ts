@@ -53,7 +53,7 @@ import {
   writeInHome,
   type WriteHooks,
 } from "./files";
-import { DISMISSED_FILE, parseDismissedPrompts, parseSuggestions, withDismissal, withoutSuggestion } from "./suggestions";
+import { DISMISSED_FILE, parseDismissedPrompts, parseSuggestions, withDismissal, withoutDismissal, withoutSuggestion, withSuggestion } from "./suggestions";
 import { TEMPLATES, readTemplate, withoutNotes, type TemplatePath } from "./templates";
 import { seedWatches } from "./watch-files";
 
@@ -191,6 +191,17 @@ export async function dismissSuggestion(
   const now = options.now ?? new Date();
   await updateInHome(home, DISMISSED_FILE, (current) => withDismissal(current, target, now));
   return removeSuggestion(home, target, options.hooks);
+}
+
+/**
+ * Undo on the trash: the suggestion goes back into `data/suggestions.md`, in front of `before` (the one it stood
+ * before on the board), and then its dismissal is forgotten, so the board shows it again. Back in the list first:
+ * a failure in between leaves it hidden, not lost.
+ */
+export async function restoreSuggestion(home: string, target: Suggestion, before: Suggestion | null): Promise<Suggestion[]> {
+  await updateInHome(home, TEMPLATES.suggestions, (current) => withSuggestion(current ?? "", target, before));
+  await updateInHome(home, DISMISSED_FILE, (current) => (current === null ? null : withoutDismissal(current, target)));
+  return readSuggestions(home);
 }
 
 /**

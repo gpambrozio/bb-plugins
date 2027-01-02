@@ -1,5 +1,5 @@
 /**
- * What a crewmate's own thread shows: its card, and a place to leave a note for it and the first mate. An
+ * What a crewmate's own thread shows: its card, opened, and a place to leave a note for it and the first mate. An
  * unsaved note outlives a thread switch, kept under the card's id (`./drafts`).
  */
 import { useRpc } from "@get-bb/plugin-sdk/app";
@@ -8,12 +8,14 @@ import { toast } from "sonner";
 
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
+import { cn } from "../lib/utils";
 import type { rpcContract } from "../server";
 import type { FleetCard } from "../shared/types";
 import { Card } from "./card";
 import { useCardDraft } from "./drafts";
 import { cardSubject } from "./format";
 import { reportError } from "./notify";
+import { BODY, SMALL, TAP } from "./sizes";
 
 export function CrewPanel({
   card,
@@ -25,7 +27,7 @@ export function CrewPanel({
   card: FleetCard;
   threadId: string;
   mateThreadId: string | null;
-  /** The words in front of a hold, from the settings. */
+  /** What a hold is called, from the settings. */
   holdLabel?: string;
   onChanged: () => void;
 }) {
@@ -49,20 +51,21 @@ export function CrewPanel({
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <Card card={card} onChanged={onChanged} mateThreadId={mateThreadId} showOpen={false} holdLabel={holdLabel} />
+    <div className="flex max-w-[620px] flex-col gap-4">
+      <Card card={card} open showProject onChanged={onChanged} mateThreadId={mateThreadId} showOpen={false} holdLabel={holdLabel} />
       <div className="flex flex-col gap-2">
-        <label htmlFor="firstmate-note" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <label htmlFor="firstmate-note" className={cn("font-semibold text-subtle-foreground", SMALL)}>
           Note
         </label>
         <Textarea
           id="firstmate-note"
           value={note}
+          className={cn(BODY, "max-md:pointer-coarse:text-base")}
           onChange={(event) => setNote(event.target.value)}
           placeholder="Something the first mate should know about this worker"
         />
         <div>
-          <Button size="sm" disabled={busy || note.trim() === ""} onClick={send}>
+          <Button size="sm" className={TAP} disabled={busy || note.trim() === ""} onClick={send}>
             Save note
           </Button>
         </div>

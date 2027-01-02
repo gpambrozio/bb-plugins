@@ -1,10 +1,11 @@
 // Shot list for FirstMate. First the first-run guide, on the fresh install the harness makes: its toast,
 // each setup step, and the first mate it starts greeting the captain beside the board, as stills and as
-// the README's demo GIF. Then the board beside the first mate's chat, with suggestions, a crewmate at
-// work, held cards with the captain's answer buttons, a failed and a parked crewmate (Notify parent
-// off), queued and done work, and the watches; light and dark, on a desktop window and at phone width.
-// Run with `npm run shots -- firstmate-crew` in tools/shots; it writes into
-// firstmate-crew/docs/screenshots/.
+// the README's demo GIF. Then the board beside the first mate's chat, a shelf per project, with suggestions, a
+// crewmate at work, held cards with the captain's answer buttons, a failed and a parked crewmate (Notify parent
+// off), queued work, landed work with its archived thread, and the watches; light and dark, on a desktop window
+// and at phone width.
+// Run with `npm run shots -- firstmate-crew` in tools/shots; it writes into firstmate-crew/docs/screenshots/.
+// FIRSTMATE_SHOTS=board leaves out the guide and shoots the board alone.
 //
 // The guide's first mate runs on the scripted agent in ~/FirstMate in the dev bb's fake HOME, a folder the
 // demo makes with the guide's folder browser, and is released and archived once shot. The board's first mate lives in a second home,
@@ -97,6 +98,17 @@ const CREW = [
   },
 ];
 
+/** A crewmate whose work has landed: its thread is archived before the board is shot. */
+const LANDED_CREW = {
+  task: "signup-captcha",
+  title: "Add a captcha to sign-up",
+  project: WEB,
+  kind: "ship",
+  brief: "Sign-up gets a few hundred fake accounts a day. Add a captcha to the form.",
+  reply: "The form asks for the captcha after the e-mail address, and the server checks it.\n\ndone: PR https://github.com/acme/web/pull/39 ready, CI green",
+  tools: [{ title: "Edit src/signup/form.tsx", kind: "edit" }],
+};
+
 const BEARINGS =
   "**Needs your call**\n\n- **web#42**, the login redirect fix, is green: merge it? The card has Merge and Hold.\n- **Analytics store**: Postgres or SQLite?\n\n" +
   "**Landed**\n\n- api#17, rate limiting, is ready for review.\n\n" +
@@ -135,7 +147,7 @@ export const turns = [
   },
   {
     match: "deep links land",
-    reply: "Aye. Five crewmates dispatched, one per task, each in its own worktree. The board has them.",
+    reply: "Aye. Six crewmates dispatched, one per task, each in its own worktree. The board has them.",
     tools: [
       { title: "Edit data/backlog.md", kind: "edit" },
       ...CREW.map((crew) => ({ title: `bb firstmate-crew crew spawn --task ${crew.task}`, kind: "execute" })),
@@ -146,7 +158,7 @@ export const turns = [
   // Held while the shot list makes the first mate's offer of questions, as the first mate would mid-turn.
   { match: "Catchup, please", reply: CATCHUP, tools: [{ title: "Read data/backlog.md", kind: "read" }], waitFor: "catchup" },
   { match: "Bearings", reply: BEARINGS, tools: [{ title: "Read data/backlog.md", kind: "read" }] },
-  ...CREW.map((crew) => ({ match: escapeRegExp(crew.brief), reply: crew.reply, tools: crew.tools, error: crew.error, waitFor: crew.waitFor })),
+  ...[...CREW, LANDED_CREW].map((crew) => ({ match: escapeRegExp(crew.brief), reply: crew.reply, tools: crew.tools, error: crew.error, waitFor: crew.waitFor })),
   // bb's notices of the crew's finished turns. They end while the dispatch turn is held, so bb steers them
   // into that turn: up to bb 0.51 as one batch, on bb 0.52 one by one, the failed one last. The batch or that
   // last one is answered.
@@ -176,7 +188,7 @@ function records() {
 Work items only, one line each. The first mate keeps this file; the FirstMate board reads it.
 
 ## In flight
-${line(login, " https://github.com/acme/web/pull/42 (mode: reviewed-PR) (hold: captain's word to merge) (actions: Merge => Merge https://github.com/acme/web/pull/42 | Hold => Hold https://github.com/acme/web/pull/42 until Monday)")}
+${line(login, " https://github.com/acme/web/pull/42 (mode: reviewed-PR) (hold: merge web#42?) (actions: Merge => Merge https://github.com/acme/web/pull/42 | Hold => Hold https://github.com/acme/web/pull/42 until Monday)")}
 ${line(dark, " (mode: reviewed-PR)")}
 ${line(rate, " https://github.com/acme/api/pull/17 (mode: direct-PR)")}
 ${line(nightly)}
@@ -188,9 +200,9 @@ ${line(dates, " (mode: reviewed-PR)")}
 - [ ] onboarding-emails - Rewrite the onboarding emails (project: ${WEB}) (kind: ship)
 
 ## Done
-- [x] signup-captcha - Add a captcha to sign-up https://github.com/acme/web/pull/39 (merged ${ago(4)})
-- [x] api-reference - Publish the API reference https://github.com/acme/api/pull/15 (merged ${ago(5)})
-- [x] slow-dashboard - Find why the dashboard loads slowly data/slow-dashboard/report.md (done ${ago(7)})
+- [x] signup-captcha - Add a captcha to sign-up https://github.com/acme/web/pull/39 (project: ${WEB}) (kind: ship) (merged ${ago(1)}) (note: fake sign-ups fell from 300 a day to 4; the comparison of the three captchas is at https://claude.ai/artifact/captcha-comparison)
+- [x] api-reference - Publish the API reference https://github.com/acme/api/pull/15 (project: ${API}) (kind: ship) (merged ${ago(5)})
+- [x] slow-dashboard - Find why the dashboard loads slowly data/slow-dashboard/report.md (project: ${WEB}) (kind: scout) (done ${ago(7)})
 `;
   const suggestions = `# Suggestions
 
@@ -301,6 +313,7 @@ const TASK_FILES = {
   "data/login-redirect/steer-1.md": ["Keep the change to the login handler; leave the session store alone.\n", 50],
   "data/rate-limit/report.html": [`<!doctype html><title>Rate limiting</title><h1>Rate limiting</h1><p>100 requests a minute per key, then 429 with Retry-After.</p>\n`, 30],
   "data/slow-dashboard/report.md": ["# Slow dashboard\n\nThe dashboard ran one query per widget. One batched query brings the load from 4.1 s to 0.6 s.\n", 7 * 24 * 60],
+  "data/signup-captcha/report.md": ["# Captcha on sign-up\n\nThree were compared; the one without a puzzle let the fewest fake accounts in.\n", 26 * 60],
   "data/nightly-e2e/failure.log": ["nightly e2e — run 3 of 3\nchromium: out of memory after 41 of 212 specs\n", 70],
 };
 
@@ -332,7 +345,7 @@ export async function seed({ seed }) {
 
   // The home's records and the inert watch, before the launch prepares the rest of it.
   const { backlog, suggestions, projects } = records();
-  const briefs = Object.fromEntries(CREW.map((crew) => [`data/${crew.task}/brief.md`, `You are a crewmate.\n\n${crew.brief}\n`]));
+  const briefs = Object.fromEntries([...CREW, LANDED_CREW].map((crew) => [`data/${crew.task}/brief.md`, `You are a crewmate.\n\n${crew.brief}\n`]));
   writeTree(home, {
     "data/backlog.md": backlog,
     "data/suggestions.md": suggestions,
@@ -367,12 +380,14 @@ async function sailVoyage({ bb, seed }) {
   bb.cli(["thread", "tell", mateId, "Deep links land on the home page after signing in, the API needs rate limiting, and dark mode is overdue. The nightly run keeps failing, and the date library wants version 4."]);
   await seed.waitForEvent(mateId, THREAD_EVENTS.turnStarted, 2);
 
-  // The crew, dispatched as the first mate would: through the plugin's `crew spawn`, from its thread.
-  for (const crew of CREW) {
+  // The crew, dispatched as the first mate would: through the plugin's `crew spawn`, from its thread. Most by
+  // their project's id and one by its name, as first mates do; the board must name and group them all the same.
+  const ids = new Map(bb.cliJson(["project", "list", "--json"]).map((project) => [project.name, project.id]));
+  for (const crew of [LANDED_CREW, ...CREW]) {
     const out = seed.cliAs(mateId, [
       PLUGIN, "crew", "spawn",
       "--task", crew.task,
-      "--project", crew.project,
+      "--project", crew.task === "dark-mode" ? crew.project : ids.get(crew.project),
       "--kind", crew.kind,
       "--title", crew.title,
       "--provider", "acp-demo",
@@ -392,6 +407,7 @@ async function sailVoyage({ bb, seed }) {
     } else {
       await seed.waitForEvent(threadId, THREAD_EVENTS.turnEnded, 1);
     }
+    if (crew === LANDED_CREW) bb.cli(["thread", "archive", threadId]);
   }
   const back = CREW.filter((crew) => !crew.waitFor).length;
   await bb.waitFor("bb's notices of the crew's turns", () => {
@@ -406,37 +422,33 @@ async function sailVoyage({ bb, seed }) {
   return mateId;
 }
 
-/**
- * The board's section order and folds, which each browser keeps in localStorage (`app/column-order.ts`,
- * `app/folds.ts`): the cards waiting on the captain first, the long Done list folded.
- */
-const LAYOUTS = {
-  calls: { order: ["blocked", "working", "parked", "failed", "idle", "queued", "done"], folds: ["queued", "done"] },
-  crew: { order: ["working", "parked", "failed", "blocked", "idle", "queued", "done"], folds: ["blocked", "queued", "done"] },
+/** What is open and folded on the board, which each browser keeps in localStorage (`app/board-view.ts`). */
+const VIEWS = {
+  calls: { open: null, folded: {} },
+  worker: { open: "date-library", folded: {} },
+  landed: { open: "landed:signup-captcha", folded: { "section:landed": false } },
 };
+const keepView = (page, view) => page.evaluate((stored) => localStorage.setItem("firstmate.board", JSON.stringify(stored)), VIEWS[view]);
 
 /** The first mate's thread with the board open in its panel, as the captain opens it: + → FirstMate. */
-async function openBoard(shots, variant, mateId, layout) {
+async function openBoard(shots, variant, mateId, view) {
   const page = await shots.page(variant, "/");
-  return showBoard(page, variant, mateId, layout);
+  return showBoard(page, variant, mateId, view);
 }
 
 /** `openBoard` on a page already open (a video's). */
-async function showBoard(page, variant, mateId, layout) {
-  await page.evaluate(({ order, folds }) => {
-    localStorage.setItem("firstmate.order", JSON.stringify(order));
-    localStorage.setItem("firstmate.folds", JSON.stringify(folds));
-  }, LAYOUTS[layout]);
+async function showBoard(page, variant, mateId, view) {
+  await keepView(page, view);
   await page.goto(new URL(`/threads/${mateId}`, page.url()).href, { waitUntil: "networkidle" });
   await page.getByText("Needs your call", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Show right panel (⌘ J)" }).click();
   await page.getByRole("button", { name: "Open new tab (⌘ T)" }).click();
   await page.getByText("FirstMate", { exact: true }).last().click();
   await page.getByText("SUGGESTIONS", { exact: false }).first().waitFor();
-  // The newest cards to draw: a held card's answer buttons, or a crewmate's status line.
-  if (layout === "calls") await page.getByRole("button", { name: /^Merge: send/ }).waitFor();
-  else await page.getByText(/Notify parent is Off/).waitFor();
-  await page.getByText("pr-watch", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /^Merge: send/ }).waitFor();
+  await page.getByText(/Notify parent is Off/).waitFor();
+  await page.getByRole("button", { name: /^Watches/ }).waitFor();
+  if (view === "landed") await page.getByRole("button", { name: /archived/ }).waitFor();
   // An install with a first mate aboard is never offered the guide.
   if ((await page.locator("[data-sonner-toast]").filter({ hasText: "Start using FirstMate?" }).count()) > 0) {
     throw new Error("the first-run guide was offered to an install that is set up");
@@ -447,12 +459,12 @@ async function showBoard(page, variant, mateId, layout) {
   return page;
 }
 
-/** A card on the board, by its title. */
-const cardByTitle = (page, title) => page.getByText(title, { exact: true }).last().locator("xpath=ancestor::div[contains(@class,'border-l-4')][1]");
+/** A card on the board, by its title. By attribute: an open menu hides the page behind it from roles. */
+const cardByTitle = (page, title) => page.locator(`article[aria-label="${title}"]`);
+const shelf = (page, name) => page.locator(`section[aria-label="${name}"]`);
 
-/** The card whose files the shots open, and a card beside it with none. */
+/** The card whose files the shots open. */
 const LOGIN_CARD = "Fix the login redirect";
-const NO_FILES_CARD = "Postgres or SQLite for the analytics store?";
 
 /** Opens a card's Files list and waits for its rows. */
 async function openFiles(page, title, firstRow) {
@@ -514,7 +526,12 @@ async function stepToStart(page, dialog, { pace = 0 } = {}) {
   await dialog.getByText("Step 3 of 3").waitFor();
 }
 
-export async function shoot({ bb, seed, shots, VARIANTS }) {
+export async function shoot(context) {
+  if (process.env.FIRSTMATE_SHOTS !== "board") await shootGuide(context);
+  await shootBoard(context);
+}
+
+async function shootGuide({ bb, seed, shots, VARIANTS }) {
   // The guide, step by step, as stills; cancelled at the last step, so the install still offers it.
   {
     const page = await shots.page(VARIANTS.desktopLight, "/");
@@ -574,6 +591,9 @@ export async function shoot({ bb, seed, shots, VARIANTS }) {
   if (!mate) throw new Error("the guide started no first mate");
   seed.rpc(PLUGIN, "mate.release", {});
   bb.cli(["thread", "archive", mate.threadId]);
+}
+
+async function shootBoard({ bb, seed, shots, VARIANTS }) {
   const mateId = await sailVoyage({ bb, seed });
   const wide = (variant) => ({ ...variant, viewport: { width: 1440, height: 960 } });
 
@@ -587,27 +607,67 @@ export async function shoot({ bb, seed, shots, VARIANTS }) {
     await shots.closePage(page);
   }
 
-  // The crew's cards: one at work, one parked with Notify parent off, one failed.
+  // A worker's card, opened, with its controls in the menu.
   for (const [variant, file] of [
     [wide(VARIANTS.desktopLight), "crew-light.png"],
     [wide(VARIANTS.desktopDark), "crew-dark.png"],
   ]) {
-    const page = await openBoard(shots, variant, mateId, "crew");
-    const header = (name) => page.getByRole("button", { name: new RegExp(`^${name} \\(\\d+\\)`, "i") }).first();
-    const card = (title) => page.getByText(title, { exact: true }).last().locator("xpath=ancestor::div[contains(@class,'border-l-4')][1]");
-    await shots.still(page, file, { around: [header("Working"), card("Add dark mode"), card("Upgrade the date library to version 4")], pad: 16 });
+    const page = await openBoard(shots, variant, mateId, "worker");
+    await page.getByRole("button", { name: "Worker of date-library: more actions" }).click();
+    await page.getByRole("menuitem", { name: "Relaunch" }).waitFor();
+    await page.waitForTimeout(400);
+    await shots.still(page, file, { around: [cardByTitle(page, "Upgrade the date library to version 4"), page.locator("[role=menu]")], pad: 16 });
     await shots.closePage(page);
   }
 
-  // A card's Files: the list beside its card (and a card with none under it), then a report open in bb's preview.
+  // A landed task, opened: its links, files and archived thread.
+  for (const [variant, file] of [
+    [wide(VARIANTS.desktopLight), "landed-light.png"],
+    [wide(VARIANTS.desktopDark), "landed-dark.png"],
+  ]) {
+    const page = await openBoard(shots, variant, mateId, "landed");
+    await cardByTitle(page, LANDED_CREW.title).scrollIntoViewIfNeeded();
+    await page.waitForTimeout(400);
+    await shots.still(page, file, { around: [shelf(page, "Landed")], pad: 16 });
+    await shots.closePage(page);
+  }
+
+  // The demo: what waits on the captain alone, a worker's card opened with its menu, a fold, and a landed task.
+  await shots.video(
+    "board-demo",
+    { ...wide(VARIANTS.desktopLight), viewport: { width: 1440, height: 900 } },
+    async (page) => {
+      await showBoard(page, { viewport: { width: 1440, height: 900 } }, mateId, "calls");
+      await page.waitForTimeout(1500);
+      await page.getByRole("button", { name: /^For you: / }).click();
+      await page.waitForTimeout(1800);
+      await page.getByRole("button", { name: /^All: / }).click();
+      await page.waitForTimeout(900);
+      await cardByTitle(page, "Upgrade the date library to version 4").getByRole("button").first().click();
+      await page.waitForTimeout(1500);
+      await page.getByRole("button", { name: "Worker of date-library: more actions" }).click();
+      await page.waitForTimeout(1800);
+      await page.keyboard.press("Escape");
+      await shelf(page, WEB).getByRole("button", { name: new RegExp(`^${WEB}`) }).click();
+      await page.waitForTimeout(1800);
+      await page.getByRole("button", { name: /^Landed/ }).click();
+      await page.waitForTimeout(900);
+      await cardByTitle(page, LANDED_CREW.title).getByRole("button").first().click();
+      await page.getByRole("button", { name: /archived/ }).waitFor();
+      await cardByTitle(page, LANDED_CREW.title).scrollIntoViewIfNeeded();
+      await page.waitForTimeout(3000);
+    },
+    { formats: ["gif"], gifWidth: 800, fps: 10 },
+  );
+
+  // A card's Files: the list beside its card, then a report open in bb's preview.
   for (const [variant, file] of [
     [wide(VARIANTS.desktopLight), "files-light.png"],
     [wide(VARIANTS.desktopDark), "files-dark.png"],
   ]) {
     const page = await openBoard(shots, variant, mateId, "calls");
     await openFiles(page, LOGIN_CARD, "data/login-redirect/report.md");
-    const blocked = page.getByRole("button", { name: /^Blocked \(\d+\)/i }).first();
-    await shots.still(page, file, { around: [blocked, cardByTitle(page, LOGIN_CARD), cardByTitle(page, NO_FILES_CARD), page.locator("[data-radix-popper-content-wrapper]")], pad: 16 });
+    await shots.still(page, file, { around: [cardByTitle(page, LOGIN_CARD), page.locator("[data-radix-popper-content-wrapper]")], pad: 16 });
     if (file === "files-light.png") {
       await page.getByRole("button", { name: "Open data/login-redirect/report.md" }).click();
       await page.getByText("Desktop, Chrome").last().waitFor({ timeout: 20_000 });
@@ -689,10 +749,7 @@ export async function shoot({ bb, seed, shots, VARIANTS }) {
     "crew-header-demo",
     { ...wide(VARIANTS.desktopLight), viewport: { width: 1440, height: 900 } },
     async (page) => {
-      await page.evaluate(({ order, folds }) => {
-        localStorage.setItem("firstmate.order", JSON.stringify(order));
-        localStorage.setItem("firstmate.folds", JSON.stringify(folds));
-      }, LAYOUTS.calls);
+      await keepView(page, "calls");
       await page.goto(new URL(`/threads/${loginCrew}`, page.url()).href, { waitUntil: "networkidle" });
       const row = await crewRow(page);
       await page.waitForTimeout(2500);

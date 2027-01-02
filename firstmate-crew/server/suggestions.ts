@@ -142,6 +142,26 @@ export function withoutSuggestion(markdown: string, target: Suggestion): string 
 }
 
 /**
+ * `markdown` with `suggestion` on a line of its own in front of `before`, or at the end when `before` is null, is
+ * no longer there, or stands where a line cannot go in cleanly (beside a note, say). One the file already has is
+ * not added twice.
+ */
+export function withSuggestion(markdown: string, suggestion: Suggestion, before: Suggestion | null): string {
+  const all = scan(markdown);
+  if (all.some((found) => same(found.suggestion, suggestion))) return markdown;
+  const line = `- ${suggestion.label} :: ${suggestion.prompt}\n`;
+  const index = before === null ? -1 : all.findIndex((found) => same(found.suggestion, before));
+  const at = all[index]?.ranges[0]?.start;
+  if (at !== undefined) {
+    const next = markdown.slice(0, at) + line + markdown.slice(at);
+    const expected = [...all.slice(0, index).map((found) => found.suggestion), suggestion, ...all.slice(index).map((found) => found.suggestion)];
+    const got = scan(next).map((found) => found.suggestion);
+    if (got.length === expected.length && got.every((found, other) => same(found, expected[other]!))) return next;
+  }
+  return `${markdown}${markdown === "" || /[\r\n]$/.test(markdown) ? "" : "\n"}${line}`;
+}
+
+/**
  * The suggestions the captain removed with the trash, `data/suggestions-dismissed.md` in the home, so
  * the first mate does not write them again and the board hides them if it does. The board appends one
  * line per removal, the newest last, in the suggestions' own shape plus the day:
@@ -195,4 +215,15 @@ export function withDismissal(markdown: string | null, suggestion: Suggestion, n
   const appended = `${text}${text === "" || /[\r\n]$/.test(text) ? "" : "\n"}${line}\n`;
   const all = scan(appended);
   return withoutRanges(appended, all.slice(0, Math.max(0, all.length - MAX_DISMISSED)).flatMap((found) => found.ranges));
+}
+
+/** The dismissed file without any dismissal of `suggestion`, by its prompt, as the board hides by prompt. */
+export function withoutDismissal(markdown: string, suggestion: Suggestion): string {
+  const prompt = normalizePrompt(suggestion.prompt);
+  return withoutRanges(
+    markdown,
+    scan(markdown)
+      .filter((found) => normalizePrompt(dismissedPrompt(found)) === prompt)
+      .flatMap((found) => found.ranges),
+  );
 }

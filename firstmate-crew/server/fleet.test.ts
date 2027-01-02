@@ -7,6 +7,7 @@ import { CREW_METADATA, NO_FILES, type BacklogItem, type CrewReport, type CrewSu
 import { parseBacklog } from "./backlog";
 import { ReportCache, backlogColumn, buildCards, crewColumn, loadCrewHeader, loadFleet, loadWaiting, type FleetDeps } from "./fleet";
 import { countWaiting } from "../shared/waiting";
+import { ProjectList } from "./project-names";
 import { defaultSettings, type FirstmateSettings } from "./settings";
 import { fakeLog, fakeProjects, fakeThreads, memoryStore } from "./testing/fakes";
 
@@ -251,7 +252,7 @@ describe("loadFleet", () => {
     await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
-  async function setup(files: Record<string, string> = {}, watches: WatchSummary[] = []) {
+  async function setup(files: Record<string, string> = {}, watches: WatchSummary[] = [], projects = fakeProjects()) {
     const home = await mkdtemp(join(tmpdir(), "firstmate-fleet-"));
     tempDirs.push(home);
     await mkdir(join(home, "data"), { recursive: true });
@@ -262,14 +263,15 @@ describe("loadFleet", () => {
     const log = fakeLog();
     const deps: FleetDeps = {
       threads,
-      projects: fakeProjects(),
+      projects,
       store,
       settings: async () => settings,
       reports: new ReportCache(threads),
+      projectList: new ProjectList(() => projects, log),
       watches: async () => watches,
       log,
     };
-    return { home, threads, store, deps, log };
+    return { home, threads, store, deps, log, projects };
   }
 
   it("with no stored first mate, draws the backlog alone", async () => {
@@ -439,6 +441,29 @@ describe("loadFleet", () => {
     expect(fleet.cards).toHaveLength(1);
     expect(fleet.cards[0]).toMatchObject({ column: "idle", report: null });
     expect(log.errors).toEqual([expect.stringMatching(/status line of thr_a.*timeline unavailable/)]);
+  });
+
+  it("names and groups workers started by project id with the backlog's names, also when bb's list cannot be read", async () => {
+    const files = { "data/backlog.md": "## In flight\n- [ ] fix-login - Fix the login (project: acme-web)\n## Queued\n- [ ] next - Next (project: acme-web)\n## Done\n- [x] old - Old (project: acme-web)\n" };
+    const at = { id: "proj_c5y4", name: "Acme Web", path: "/web" };
+    for (const reachable of [true, false]) {
+      const { deps, store, threads, projects, log } = await setup(files, [], fakeProjects([at]));
+      if (!reachable) projects.listFailure = new Error("bb is busy");
+      const mate = threads.add({ id: "thr_mate" });
+      await store.setMateThreadId(mate.id);
+      for (const [id, tag, task] of [["thr_id", at.id, "fix-login"], ["thr_name", "Acme Web", "side"]] as const) {
+        threads.add({ id, parentThreadId: mate.id, projectId: at.id });
+        threads.setMetadata(id, { [CREW_METADATA.task]: task, [CREW_METADATA.project]: tag });
+      }
+
+      const { cards } = await loadFleet(deps);
+      await loadFleet(deps);
+      expect(cards).toHaveLength(4);
+      expect(new Set(cards.map((card) => card.project))).toEqual(new Set([reachable ? "Acme Web" : "acme-web"]));
+      expect(new Set(cards.map((card) => card.projectId))).toEqual(new Set([at.id]));
+      expect(projects.lists).toBe(1);
+      expect(log.errors).toEqual(reachable ? [] : ["Could not read bb's projects: bb is busy"]);
+    }
   });
 
   it("with backlog.md and suggestions.md missing, draws an empty board without throwing", async () => {

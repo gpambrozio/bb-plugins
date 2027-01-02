@@ -1,4 +1,6 @@
-/** Words and small pure helpers the board shares. */import type { BacklogItem, ColumnId, CrewState, FleetCard, ParentNotifications, ThreadStatus, WatchResult, WatchSummary } from "../shared/types";
+/** Words and small pure helpers the board shares. */
+import { isHeld } from "../shared/waiting";
+import type { BacklogItem, ColumnId, CrewState, CrewSummary, FleetCard, ParentNotifications, ThreadStatus, WatchResult, WatchSummary } from "../shared/types";
 
 export const COLUMN_TITLES: Readonly<Record<ColumnId, string>> = {
   queued: "Queued",
@@ -42,6 +44,35 @@ export function parentNotificationsWarning(value: ParentNotifications): string |
     case "off":
       return "Notify parent is Off: the first mate isn't told anything about this worker.";
   }
+}
+
+/**
+ * Where a card stands, in one line: what its worker last said, or why nobody has said anything. A worker in a
+ * new turn has not reported on it yet, so what it said before is named as such. `blocker` is what a task not
+ * started yet waits for.
+ */
+export function nowText(card: FleetCard, blocker?: string | null): string {
+  const { crew, report, backlog } = card;
+  if (crew === null) return backlog?.section === "in-flight" ? "No worker is running for this item." : `Not started.${blocker ? ` Waits for: ${blocker}` : ""}`;
+  const said = report === null ? null : `${STATE_WORDS[report.state]}: ${report.text}`;
+  if (card.column === "working") return said === null ? "Working." : `Working. Before that: ${said}`;
+  return said ?? `${capitalized(STATUS_WORDS[crew.status])}.`;
+}
+
+/** What a card that waits on the captain asks: the hold, else that the decision is theirs. */
+export function askText(card: FleetCard): string | null {
+  const { backlog } = card;
+  if (backlog === null || !isHeld(backlog)) return null;
+  return backlog.hold || "This is yours to decide.";
+}
+
+/** What the worker itself is waiting for: an answer to its questions, permissions or plans. */
+export function askingText(crew: Pick<CrewSummary, "pendingInteractions">): string {
+  return crew.pendingInteractions === 1 ? "The worker waits on an answer." : `The worker waits on ${crew.pendingInteractions} answers.`;
+}
+
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** Whether the thread is in the middle of a turn, so it can be interrupted. */

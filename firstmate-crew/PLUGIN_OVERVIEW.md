@@ -3,8 +3,9 @@ You tell the first mate what you want done; it sends each task to a worker, a bb
 ## What you get
 
 - **A first mate in bb's own chat.** It is an ordinary pinned thread, so you read its tool calls and talk to it like any other thread. Its workers appear under it in the sidebar.
-- **A board of the crew.** A FirstMate tab on the first mate's thread sorts every worker into Queued, Working, Blocked, Parked, Done, Failed and Idle, with its last word on what it is doing and a link to its pull request.
-- **The task on each worker's thread.** A line under its header shows its task, column and last word, and leads back to the board.
+- **A board of the crew.** A FirstMate tab on the first mate's thread has a shelf for each project: what waits on you first, then trouble, then what is running.
+- **The task on each worker's thread.** A line under its header shows its task, state and last word, and leads back to the board.
+- **What landed.** Press it for its links, files and thread.
 - **Control from each card.** Steer a worker with a word, interrupt its turn, relaunch it in the same worktree, or end it. Ending a worker whose task is not done asks first.
 - **Answers on every card.** A card waiting on your call carries a button for each answer the first mate expects, and every card has a box to type your own words about it; either goes straight to the first mate.
 - **Where things stand, what you missed.** Bearings gives the state of everything; Catchup, what is new and needs you.

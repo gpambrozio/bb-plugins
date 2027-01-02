@@ -10,8 +10,8 @@ yours. You are the captain.
 
 The first mate is an ordinary pinned thread, in bb's own chat, so you talk to it there and open its
 tool calls like any other thread's. Its workers are its child threads in bb's sidebar. A **FirstMate**
-tab on the first mate's thread puts a board of the crew beside it: Queued, Working, Blocked, Parked,
-Done, Failed and Idle, each worker's last word on what it is doing, and a link to its pull request.
+tab on the first mate's thread puts a board of the crew beside it, a shelf for each project: what waits on
+you, what is in trouble and what is running, each worker's last word on what it is doing, and what has landed.
 
 This is a bb port of the Paseo `firstmate` plugin in
 [`gpambrozio/paseo-plugins`](https://github.com/gpambrozio/paseo-plugins), itself a take on
@@ -24,11 +24,11 @@ board, the dispatch command and the watch runner, and nothing else.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/board-dark.png">
-  <img alt="The FirstMate board beside the first mate's chat: three suggestions, then two blocked cards, one with Merge and Hold buttons and one with Postgres and SQLite, each with an Answer box" src="docs/screenshots/board-light.png">
+  <img alt="The FirstMate board beside the first mate's chat: three suggestions on one line each, the counts All, For you, Running and Trouble, then the shelf Acme Web with a card that asks whether to merge, with Merge and Hold buttons, a failed card, one at work and two waiting, and the shelf Acme API" src="docs/screenshots/board-light.png">
 </picture>
 
-_The board beside the first mate's chat: suggestions to send with one press, then the cards waiting on
-you, each with a button for every answer the first mate expects and a box for any other._
+_The board beside the first mate's chat: suggestions to send with one press, then a shelf for each project.
+What waits on you comes first, with a button for every answer the first mate expects._
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/catchup-dark.png">
@@ -39,15 +39,22 @@ _Catchup: what is new since your last message, then Yes when you are ready for w
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/crew-dark.png">
-  <img width="560" alt="Two crew cards: Add dark mode, working, and Upgrade the date library, parked, with the warning that Notify parent is Off" src="docs/screenshots/crew-light.png">
+  <img width="560" alt="An opened card, Upgrade the date library to version 4: paused, the warning that Notify parent is Off, a box to tell the first mate something, its file, and a menu with Open thread, Steer, Interrupt, Relaunch and End" src="docs/screenshots/crew-light.png">
 </picture>
 
-_Crew cards: Steer, Interrupt, Relaunch and End for each worker, and a warning when a worker's Notify
-parent is set so that the first mate isn't told when it finishes._
+_An opened card: Steer, Interrupt, Relaunch and End for its worker in the "…" menu, and a warning when a
+worker's Notify parent is set so that the first mate isn't told when it finishes._
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/landed-dark.png">
+  <img width="560" alt="The Landed part of the board with Add a captcha to sign-up opened: when it merged, a note, a box to ask the first mate about it, links to its pull request and an artifact, its archived thread and its files; two more landed tasks below" src="docs/screenshots/landed-light.png">
+</picture>
+
+_What has landed: press a task for its links, its files, its archived thread and a box to ask about it._
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/files-dark.png">
-  <img width="560" alt="A card's Files list open beside it: report.md, checklist-phone.md, signed-in.png and results.json, each with its folder, size and age, and the first mate's instructions folded; the card below, with no files, has no Files button" src="docs/screenshots/files-light.png">
+  <img width="560" alt="A card's Files list open beside it: report.md, checklist-phone.md, signed-in.png and results.json, each with its folder, size and age, and the first mate's instructions folded" src="docs/screenshots/files-light.png">
 </picture>
 
 _A card's Files: what the work on its task left in the first mate's home, newest first. Pick one to open
@@ -62,7 +69,7 @@ _A worker's own thread: its task, column and last word under the header, and Boa
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/board-phone-dark.png">
-  <img width="240" alt="The FirstMate board on a phone-width screen, with suggestions and a blocked card's Merge and Hold buttons" src="docs/screenshots/board-phone-light.png">
+  <img width="240" alt="The FirstMate board on a phone-width screen, with suggestions, the counts, and a card's Merge and Hold buttons" src="docs/screenshots/board-phone-light.png">
 </picture>
 
 _The board on a phone, where it takes the screen over the chat._
@@ -185,83 +192,96 @@ Two bb settings are worth a look once you are under way. FirstMate changes neith
   that the first mate was asked, or why not. For Apple's Shortcuts, Siri or an automation, use the same button
   through the shortcut action **Run a bb shell button quietly**.
 - **Suggestions.** When the first mate has an idea of what you will want next ("Land web#42"), it shows
-  as a button above the columns. Pressing one sends that request to the first mate as if you had typed
-  it; it joins a turn under way, or starts one, and never interrupts. Once the first mate has it, the
-  card leaves the list; a send that fails keeps it. On a phone the board stays open over the chat after
-  a send, as bb gives plugins no way to close it. A card too long to show whole
+  as a button at the top of the board, one line each. Pressing one sends that request to the first mate as if
+  you had typed it; it joins a turn under way, or starts one, and never interrupts. Once the first mate has it,
+  the line leaves the list; a send that fails keeps it. On a phone the board stays open over the chat after
+  a send, as bb gives plugins no way to close it. A line too long to show whole
   gets a chevron that opens the full request below it, to read or copy, without sending it. The trash
   takes a suggestion off the list without sending it, and remembers it: the first mate is told not to
-  suggest it again, and the board hides it if the first mate does, word for word. A suggestion whose
-  words change shows as usual.
-- **Restart** sits beside Bearings and Catchup at the top of the board, with a gear that opens FirstMate's
-  settings. Restart, after asking you, starts a new first mate in a new thread, on the
+  suggest it again, and the board hides it if the first mate does, word for word. **Undo**, in the message that
+  follows, puts it back where it was. A suggestion whose words change shows as usual.
+- **Restart** is in the "…" menu at the top of the board, with **Restart with another agent**, **Compact** and
+  FirstMate's settings. Restart, after asking you, starts a new first mate in a new thread, on the
   same agent: a brand-new session, so it runs the current Claude Code and comes up in Code Mode when your
   setup turns Code Mode on for new threads. Its records carry over, the workers keep going and move over to
   it as its crew, and the old thread is archived but stays readable. Files and other tabs open beside the
   old thread open beside the new one, and a window that was showing the old thread moves to the new one
-  with the board open. The arrow beside Restart opens a menu with **Restart with another agent**, which
-  picks the provider, model and reasoning first, and **Compact**, which has bb summarise the first mate's
-  conversation to free room, as bb's own `/compact` does. All three wait until the first mate is between
-  turns.
+  with the board open. **Restart with another agent** picks the provider, model and reasoning first.
+  **Compact** has bb summarise the first mate's conversation to free room, as bb's own `/compact` does. All
+  three wait until the first mate is between turns.
 
 ## The board
 
-Press **FirstMate** on the first mate's thread. Each card is a worker, a backlog item, or both:
+Press **FirstMate** on the first mate's thread. Each card is a worker, a backlog item, or both, and stands on
+its project's shelf; projects with a single task share the last one, **Other**. The projects with most waiting on you come
+first, and on a shelf what waits on you, then what is in trouble, then what is running.
 
-- **Steer** sends a word straight to the worker. The first mate hears about it when the worker's turn
-  ends, as with any turn.
-- **Interrupt** stops the worker's current turn. bb does not tell the first mate about a stop, and the
-  first mate asks you before resuming a worker it finds stopped this way.
-- **Relaunch** asks the first mate for a fresh worker in the same worktree, with your note. The work on
-  disk carries over; the conversation does not.
-- **End** archives the worker. If its task is not in Done, it asks first: bb removes the worktree after
-  its grace period, and only committed work can be restored.
-- **Open thread** goes to the worker's own thread.
+- **Counts.** All, For you, Running and Trouble count the cards; press one to see only those, also on folded
+  shelves. What you fold there lasts until you press a count again; All brings back your own folds. A card is **for
+  you** when the first mate holds it for your word or its worker has a question nobody has answered, and **in
+  trouble** when its worker failed or is blocked.
+- **Shelves fold.** The small marks beside a project's name are its tasks, one each. A folded shelf
+  is its heading alone: the marks, how many wait on you, are in trouble and run, and "unsent words" when a card
+  in it holds words you typed but never sent. Landed and Watches fold the same way. A board that opens with 16
+  tasks or more starts with every shelf folded. This browser remembers the folds and which card is open.
+- **A closed card** says where its task stands in one line: what its worker last said, or what you are asked.
+  Its mark tells the state as well: waiting on you, failed or blocked, at work, stopped, or not started.
+- **Press a card's name to open it**, one at a time. It shows the whole title, the newest note the first mate
+  left on the backlog line, a box for your words, what it comes after, its pull request, its files, and a
+  "…" menu for its worker:
+  - **Open thread** goes to the worker's own thread.
+  - **Steer** sends a word straight to the worker. The first mate hears about it when the worker's turn
+    ends, as with any turn.
+  - **Interrupt** stops the worker's current turn. bb does not tell the first mate about a stop, and the
+    first mate asks you before resuming a worker it finds stopped this way.
+  - **Relaunch** asks the first mate for a fresh worker in the same worktree, with your note. The work on
+    disk carries over; the conversation does not.
+  - **End** archives the worker. If its task is not in Done, it asks first: bb removes the worktree after
+    its grace period, and only committed work can be restored.
+- **What waits on you** shows the first mate's question, and under it a button for
+  each answer it expects ("Merge", "Hold"), the likeliest first. Pressing one sends that answer to the first
+  mate as if you had typed it, as a suggestion does, and brings its chat into view. For anything else, open the
+  card, type in its box and press Send or Enter: the first mate gets your words with the task's id and title in
+  front, so it knows what they answer. Buttons the first mate adds to a card that is not waiting on you work the
+  same way, and every card has the box, so you can tell the first mate something about any task or
+  worker; a worker with no task id is named by its thread id. A worker with a question of its own gets **Open
+  its thread**, where you answer it.
 - **Files** lists, newest first, what the work on a card's task has left in the first mate's home (its
   report, checklists, screenshots, review passes, results), and any file the card's line or the worker's
   last words name, with the first mate's own instructions to the worker folded away below. The list is
   read again each time it opens. Pick a file to open it in bb, beside the board: Markdown, text, HTML,
   images and video show there, from a phone through bb Connect too, and anything else offers a download.
-  A card with no files has no button. Hidden files and key files (`.env`, `*.p8`, `*.pem` and the like)
-  are never listed, nor anything outside the home. Suggestions that name a file get the button too.
-- **The captain's call.** A card waiting on you shows what the first mate needs, and under it a button for
-  each answer it expects ("Merge", "Hold"). Pressing one sends that answer to the first mate as if you had
-  typed it, as a suggestion does, and brings its chat into view. For anything else, type in the card's
-  **Answer** box and press Send: the first mate gets your words with the task's id and title in front, so
-  it knows what they answer. Buttons the first mate adds to a card that is not waiting on you work the
-  same way, and every card has the box, so you can tell the first mate something about any task or
-  worker; a worker with no task id is named by its thread id. The words in front of what the first mate
-  needs ("Captain's call") are yours to change in the settings.
+  A card with no files has no button; a closed card has it only while it waits on you. Hidden files and key
+  files (`.env`, `*.p8`, `*.pem` and the like) are never listed, nor anything outside the home. Suggestions
+  that name a file get the button too.
+- **Landed**, folded at the foot, lists the backlog's Done items with how each ended. Press one for its newest
+  note, the links in its line (pull requests, artifacts, pages), its files, the threads that worked on it, and a
+  box to ask the first mate about it. Archived threads are found too, by the task they were started for; they
+  open as bb shows an archived thread. When a thread has been deleted, the card says so.
 - **How many wait on you, on the tab.** On the first mate's thread the FirstMate tab says how many cards are
   waiting on you: "FirstMate (2 waiting)", or "FirstMate (2)" at phone width, where bb leaves less room. With
-  none waiting it is plain "FirstMate". It counts every card that is not Done and that the first mate holds
-  for you (the captain's call, or a decision of yours), and every worker with a question or an approval
-  nobody has answered ("Waiting on an answer"); a card that is both counts once. A worker that only ended on
+  none waiting it is plain "FirstMate". It is the board's **For you** count. A worker that only ended on
   "Blocked" or "Needs a decision" is not counted: that goes to the first mate first, which holds the card if
   it needs you. The number follows each change as it happens, also with the board closed. It needs bb
   0.52.1; on an older bb the tab keeps its plain title.
-- **Latest.** A Queued or In flight card shows the newest note the first mate left on its backlog line,
-  without a date at its start, so the card says where the task stands. A Done card shows how it ended
-  instead.
 - **Notify parent.** FirstMate starts every worker with bb's Notify parent on Auto, so the first mate
   hears about each turn it finishes. bb lets you change that from any thread's menu; a card whose worker
   is set to When stuck or Off says so, because the first mate then isn't told when that worker finishes
   (or anything at all). FirstMate leaves your choice alone: the first mate checks on such a worker itself
   whenever it is awake, and tells you when it is waiting on one. A relaunched worker starts on Auto again.
 
-The sections are stacked and foldable, empty ones are hidden, and the arrows on each section's header
-move it up or down; this browser remembers the folds and the order, and anything you have typed on a
-card but not sent yet. On a worker's own thread the
-FirstMate tab shows just its card, with a note box that tells the first mate something about that worker
+This browser keeps anything you have typed on a card but not sent yet, and a closed card with such words says
+so. On a worker's own thread the
+FirstMate tab shows just its card, opened, with a note box that tells the first mate something about that worker
 without touching the worker; on any other thread it offers to adopt it (when it works in the home), or a
 way to the first mate.
 
-A worker's own thread also gets a line under its header: its task, its title and column on the board,
-and its last word on what it is doing, with a **Board** button that goes to the first mate's thread with
-the board open.
+A worker's own thread also gets a line under its header: its task, its title and state (Queued, Working,
+Blocked, Parked, Failed or Idle), and its last word on what it is doing, with a **Board** button that goes to the
+first mate's thread with the board open.
 
-Above the sections, the board shows a notice when FirstMate's own charter has moved on since you edited
-yours, and below them the watches.
+At its top the board shows a notice when FirstMate's own charter has moved on since you edited
+yours, and at its foot, under Landed, the watches.
 
 ## The first mate's home
 
@@ -296,8 +316,8 @@ the plugin's tags left out. The home keeps the last 50 in `.firstmate/watch-note
 built in: every five minutes it checks the pull requests on the backlog and tells the first mate when one
 is merged or closed, gets a review or comment, or has its checks go red or green. Watches find their
 commands, `gh` included, on the same PATH bb gives its own tools: your login shell's, plus Homebrew,
-`~/.local/bin`, mise, asdf and Volta. The Watches card lists
-each watch with its last run, and switches any of them off or on. `watches/README.md` in the home explains
+`~/.local/bin`, mise, asdf and Volta. **Watches**, folded at the foot of the board, says
+how many are on or failing; opened, it lists each watch with its last run and output, and switches any of them off or on. `watches/README.md` in the home explains
 how to write one; the first mate adds none without your approval.
 
 ## Settings
@@ -313,15 +333,15 @@ how to write one; the first mate adds none without your approval.
   the refresh catches the rest, such as edits to the backlog. It runs once for every open board, in any
   window, and stops when the last one closes. On bb 0.48 a board whose tab is hidden, or whose panel is
   closed, does not reload until it is shown again.
-- **Hold label**: the words in front of a card's question when it waits on you. Default "Captain's call";
-  "Held" or "Needs you" work as well. Left empty, it is "Captain's call".
+- **Hold label**: what the mark on a card held for you is called, in its tooltip and by a screen reader. Default
+  "Captain's call"; "Held" or "Needs you" work as well. Left empty, it is "Captain's call".
 - **First mate: no notification for "Captain, shipshape."** (default off): the first mate's no-op replies
   stop notifying you. See below.
 - **Autocompact**, once for the first mate and once for the crew: whether to compact the conversation on
   its own (default off), above how many thousand tokens of context (default 200, meaning 200,000
   tokens), and after how many idle minutes (default 60). See below.
 
-The board's gear opens this page. The settings also hold the first mate's status, **Launch**, **Restart**
+**Settings** in the board's "…" menu opens this page. The settings also hold the first mate's status, **Launch**, **Restart**
 (with Restart with another agent) and **Release**. Release lets go
 of the thread, leaving it and its crew as they are.
 

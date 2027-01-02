@@ -281,6 +281,22 @@ export class FakeThreads implements ThreadsPort {
       .map((thread) => ({ ...thread }));
   }
 
+  async ownThreads(): Promise<ThreadInfo[]> {
+    this.record("ownThreads");
+    await this.settle("ownThreads", undefined);
+    this.throwIfFailing("ownThreads");
+    // A thread with metadata is one the plugin started.
+    return [...this.threads.values()].filter((thread) => this.metadataById.has(thread.id)).map((thread) => ({ ...thread }));
+  }
+
+  async find(id: string): Promise<ThreadInfo | null> {
+    this.record("find", id);
+    await this.settle("find", undefined);
+    this.throwIfFailing("find");
+    const thread = this.threads.get(id);
+    return thread === undefined ? null : { ...thread };
+  }
+
   async childIds(parentId: string): Promise<string[]> {
     this.record("childIds", parentId);
     await this.settle("childIds", undefined);
@@ -664,6 +680,10 @@ export class FakeProjects implements ProjectsPort {
   readonly created: { id: string; name: string; path: string }[] = [];
   /** The error the next `create` throws, once. */
   private createFailure: Error | null = null;
+  /** How many times the list was read. */
+  lists = 0;
+  /** While set, `list` throws it. */
+  listFailure: Error | null = null;
   private nextId = 1;
 
   constructor(existing: { id: string; path: string; name?: string }[] = []) {
@@ -693,7 +713,9 @@ export class FakeProjects implements ProjectsPort {
   }
 
   async list(): Promise<{ id: string; name: string }[]> {
+    this.lists++;
     await tick();
+    if (this.listFailure !== null) throw this.listFailure;
     return this.projects.map(({ id, name }) => ({ id, name }));
   }
 }
