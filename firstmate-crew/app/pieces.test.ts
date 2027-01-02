@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { FleetCard } from "../shared/types";
-import { blockerOf, inTwoColumns, pieceState, shelvesOf, staysInFold, tally, type Shelf } from "./pieces";
+import { blockerOf, inTwoColumns, pieceState, shelvesOf, tally, type Shelf } from "./pieces";
 import { card, crew, held } from "./testing/fleet";
 
 const ids = (cards: readonly FleetCard[]) => cards.map((each) => each.taskId);
@@ -19,10 +19,9 @@ describe("pieceState", () => {
     expect(pieceState(card("a", "queued"))).toBe("queued");
   });
 
-  it("counts a card it cannot read as in trouble, so a fold never hides it", () => {
+  it("counts a card it cannot read as in trouble, so its shelf's heading tells of it", () => {
     const broken = { ...card("a", "idle"), backlog: undefined } as unknown as FleetCard;
     expect(pieceState(broken)).toBe("stuck");
-    expect(staysInFold(broken)).toBe(true);
   });
 });
 
@@ -44,7 +43,7 @@ describe("shelvesOf", () => {
       held("decide", { project: null }),
     ];
     const shelves = shelvesOf(cards, "all");
-    expect(names(shelves)).toEqual(["web", "api", "One task each"]);
+    expect(names(shelves)).toEqual(["web", "api", "Other"]);
     expect(shelves.map((shelf) => shelf.mixed)).toEqual([false, false, true]);
     expect(ids(shelves[2]!.cards)).toEqual(["solo", "decide"]);
   });
@@ -66,7 +65,7 @@ describe("shelvesOf", () => {
       ["project:proj-1", "web", ["a", "c"]],
       ["project:proj-2", "web", ["b", "d"]],
       ["project:web", "web", ["e", "f"]],
-      ["one-each", "One task each", ["g", "h"]],
+      ["one-each", "Other", ["g", "h"]],
     ]);
   });
 

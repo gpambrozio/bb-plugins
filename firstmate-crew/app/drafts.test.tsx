@@ -175,6 +175,18 @@ describe("the Answer box across a thread switch", () => {
     renderBoard([backlogCard("pick-db")]);
     type(answerBox("pick-db"), "SQLite");
     expect(answerBox("pick-db").value).toBe("SQLite");
+
+    // Folding its shelf takes the card off the page; the words come back with it.
+    const heading = () => screen.getByRole("button", { name: /^Projects/ });
+    fireEvent.click(heading());
+    expect(heading().textContent).toContain("unsent words");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(heading());
+    expect(answerBox("pick-db").value).toBe("SQLite");
+
+    vi.restoreAllMocks();
+    type(answerBox("pick-db"), "");
+    expect(readDraft(window.localStorage, "pick-db", "answer")).toBeNull();
   });
 });
 

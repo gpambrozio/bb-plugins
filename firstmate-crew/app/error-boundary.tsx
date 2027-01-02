@@ -11,8 +11,6 @@ type Props = {
   what: string;
   /** Drawn in place of what failed. Nothing by default. */
   fallback?: (error: Error) => ReactNode;
-  /** Told once something inside could not be drawn. */
-  onFailed?: (() => void) | undefined;
   /** When it changes, what failed is drawn again. */
   resetKey?: unknown;
   children: ReactNode;
@@ -33,7 +31,6 @@ export class ErrorBoundary extends Component<Props, State> {
 
   override componentDidCatch(error: unknown): void {
     console.error(`FirstMate: ${this.props.what} could not be drawn`, error);
-    this.props.onFailed?.();
   }
 
   override render(): ReactNode {

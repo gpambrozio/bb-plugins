@@ -12,19 +12,21 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Details of what has landed.** Landed tasks are folded at the foot of the board. Press one for the links to
   its pull request, artifacts and pages, its files, the thread that did the work, also when it is archived, and a
   box to ask the first mate about it. If the thread was deleted, the card says so.
-- **Counts that filter.** All, For you, Running and Trouble stand at the top; press one to see only those cards.
+- **Counts that filter.** All, For you, Running and Trouble stand at the top; press one to see only those cards,
+  also in folded projects. All brings the board back as you had it folded.
 - **Undo for a removed suggestion.** The message that follows the trash has an Undo, which puts the suggestion
   back where it was.
-- **Words you didn't send are not forgotten.** A closed card with words you typed but never sent says so.
+- **Words you didn't send are not forgotten.** A closed card with words you typed but never sent says so, and
+  so does a folded project.
 
 ### Changed
 
 - **The board has a new look, by project.** Each project has a shelf; those with most waiting on you come first,
-  and projects with one task share a shelf. The seven columns and their arrows are gone.
+  and projects with one task share one, called Other. The seven columns and their arrows are gone.
 - **Cards are one or two lines.** A closed card shows its name, where it stands and, when it waits on you, the
   question with its answers. Press the name to open it for the rest. One card is open at a time.
-- **Folding never hides what matters.** A folded project still shows what waits on you and what is in trouble.
-  With many tasks, all projects start folded.
+- **A folded project is one line.** Its heading still counts what waits on you, what is in trouble and what runs.
+  A board that opens with many tasks starts with all projects folded.
 - **The worker's buttons are in a "…" menu** on the opened card: Open thread, Steer, Interrupt, Relaunch, End.
 - **Suggestions take one line each.**
 - **Restart, Compact and the settings are in a "…" menu** beside Bearings and Catchup.

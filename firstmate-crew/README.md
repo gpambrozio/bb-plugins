@@ -213,15 +213,17 @@ Two bb settings are worth a look once you are under way. FirstMate changes neith
 ## The board
 
 Press **FirstMate** on the first mate's thread. Each card is a worker, a backlog item, or both, and stands on
-its project's shelf; projects with a single task share the last one. The projects with most waiting on you come
+its project's shelf; projects with a single task share the last one, **Other**. The projects with most waiting on you come
 first, and on a shelf what waits on you, then what is in trouble, then what is running.
 
-- **Counts.** All, For you, Running and Trouble count the cards; press one to see only those. A card is **for
+- **Counts.** All, For you, Running and Trouble count the cards; press one to see only those, also on folded
+  shelves. What you fold there lasts until you press a count again; All brings back your own folds. A card is **for
   you** when the first mate holds it for your word or its worker has a question nobody has answered, and **in
   trouble** when its worker failed or is blocked.
-- **Shelves fold.** The small marks beside a project's name are its tasks, one each. A folded shelf still shows
-  what waits on you and what is in trouble, and names the rest. With 16 tasks or more, all start folded. This
-  browser remembers the folds and which card is open.
+- **Shelves fold.** The small marks beside a project's name are its tasks, one each. A folded shelf
+  is its heading alone: the marks, how many wait on you, are in trouble and run, and "unsent words" when a card
+  in it holds words you typed but never sent. Landed and Watches fold the same way. A board that opens with 16
+  tasks or more starts with every shelf folded. This browser remembers the folds and which card is open.
 - **A closed card** says where its task stands in one line: what its worker last said, or what you are asked.
   Its mark tells the state as well: waiting on you, failed or blocked, at work, stopped, or not started.
 - **Press a card's name to open it**, one at a time. It shows the whole title, the newest note the first mate

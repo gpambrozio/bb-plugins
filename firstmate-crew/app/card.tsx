@@ -19,7 +19,7 @@ import { AnswerBox } from "./answer-box";
 import { CardFilesButton } from "./card-files";
 import { CardLinks } from "./card-links";
 import { ClampedText } from "./clamped-text";
-import { browserStorage, readDraft } from "./drafts";
+import { browserStorage, unsentWords } from "./drafts";
 import { ErrorBoundary } from "./error-boundary";
 import { COLUMN_TITLES, STATUS_WORDS, askText, askingText, cardSubject, noteText, nowText, parentNotificationsWarning, relativeTime } from "./format";
 import { linkOf } from "./links";
@@ -47,8 +47,6 @@ type CardProps = {
   showOpen?: boolean;
   /** What a hold is called, from the settings (`Fleet.holdLabel`): the name of the mark on a held card. */
   holdLabel?: string;
-  /** Told when the card could not be drawn. */
-  onFailed?: () => void;
 };
 
 /** A card that cannot be drawn says so in its place; the rest of the board stays. */
@@ -57,7 +55,6 @@ export function Card(props: CardProps) {
     <ErrorBoundary
       what={`the card ${props.card.key}`}
       resetKey={props.card}
-      onFailed={props.onFailed}
       fallback={(error) => <CardFailed card={props.card} error={error} />}
     >
       <CardBody {...props} />
@@ -241,8 +238,16 @@ function BacklogActions({
 
 /** A closed card still says that words typed on it were never sent: its Answer box's, or its worker's line while it has one. */
 export function UnsentWords({ id, worker = false }: { id: string; worker?: boolean }) {
-  const storage = browserStorage();
-  const text = readDraft(storage, id, "answer")?.text ?? (worker ? readDraft(storage, id, "worker")?.text : undefined);
-  if (text === undefined) return null;
+  const text = unsentWords(browserStorage(), id, worker);
+  if (text === null) return null;
   return <p className={cn("truncate text-subtle-foreground", SMALL)}>Not sent: {text}</p>;
+}
+
+/** What a folded heading says when `holdsUnsentWords`. */
+export const UNSENT = "unsent words";
+
+/** Whether one of these cards has words typed on it that were never sent, for the heading they are folded under. */
+export function holdsUnsentWords(cards: readonly FleetCard[]): boolean {
+  const storage = browserStorage();
+  return cards.some((card) => unsentWords(storage, cardSubject(card).id, Boolean(card.crew)) !== null);
 }

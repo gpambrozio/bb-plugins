@@ -14,7 +14,7 @@ export type Filter = "all" | "you" | "run" | "bad";
 
 const RANK: Readonly<Record<PieceState, number>> = { you: 0, stuck: 1, work: 2, wait: 3, queued: 4 };
 
-/** A card that cannot be read counts as stuck, so it is never folded away; drawing it says what is wrong. */
+/** A card that cannot be read counts as stuck, so its shelf's heading tells of it; drawing it says what is wrong. */
 export function pieceState(card: FleetCard): PieceState {
   try {
     if (waitsOnCaptain(card)) return "you";
@@ -56,12 +56,6 @@ export function passes(card: FleetCard, filter: Filter): boolean {
     case "bad":
       return pieceState(card) === "stuck";
   }
-}
-
-/** Shown while its shelf is folded: a fold never hides what waits on the captain or is in trouble. */
-export function staysInFold(card: FleetCard): boolean {
-  const state = pieceState(card);
-  return state === "you" || state === "stuck";
 }
 
 export interface Shelf {
@@ -110,7 +104,7 @@ export function shelvesOf(all: readonly FleetCard[], filter: Filter): Shelf[] {
     if ((sizes.get(key) ?? 0) > 1) shelves.push({ key, nameKey: keyOf(cards[0]?.project), name: cards[0]?.project?.trim() || "No project", cards: inOrder(cards), mixed: false });
     else singles.push(...cards);
   }
-  if (singles.length > 0) shelves.push({ key: SINGLES, nameKey: SINGLES, name: shelves.length > 0 ? "One task each" : "Projects", cards: inOrder(singles), mixed: true });
+  if (singles.length > 0) shelves.push({ key: SINGLES, nameKey: SINGLES, name: shelves.length > 0 ? "Other" : "Projects", cards: inOrder(singles), mixed: true });
   return shelves;
 }
 

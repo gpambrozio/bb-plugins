@@ -12,7 +12,7 @@ import { cn } from "../lib/utils";
 import type { rpcContract } from "../server";
 import type { FleetCard, TaskThreads } from "../shared/types";
 import { AnswerBox } from "./answer-box";
-import { UnsentWords } from "./card";
+import { holdsUnsentWords, UNSENT, UnsentWords } from "./card";
 import { CardFilesButton } from "./card-files";
 import { CardLinks } from "./card-links";
 import { ClampedText } from "./clamped-text";
@@ -46,8 +46,9 @@ export function Landed({
   onChanged: () => void;
 }) {
   if (cards.length === 0) return null;
+  const summary = folded && holdsUnsentWords(cards) ? `${UNSENT} · ${cards.length}` : String(cards.length);
   return (
-    <Fold title="Landed" summary={String(cards.length)} folded={folded} onFold={onFold}>
+    <Fold title="Landed" summary={summary} folded={folded} onFold={onFold}>
       <div className="flex flex-col gap-0.5">
         {cards.map((card) => {
           const key = landedKey(card);

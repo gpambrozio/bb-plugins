@@ -2,6 +2,7 @@
 /** The board as a whole: shelves and folds, the counts that filter, one open card, two columns, the charter notice and the watches. */
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { useState } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { Fleet, FleetCard, WatchSummary } from "../shared/types";
@@ -24,6 +25,8 @@ function renderBoard(board: Fleet, rpc: Record<string, (input: unknown) => unkno
 
 const shelf = (name: string) => screen.getByRole("region", { name });
 const shown = (root: HTMLElement = document.body) => within(root).queryAllByRole("article").map((each) => each.getAttribute("aria-label"));
+/** Presses a shelf's heading. */
+const press = (name: string) => fireEvent.click(within(shelf(name)).getByRole("button", { name: new RegExp(`^${name}`) }));
 const count = (label: string) => screen.getByRole("button", { name: new RegExp(`^${label}: `) });
 
 const WORK = [held("merge"), card("build", "working"), card("later", "queued"), card("broke", "failed", { project: "api" }), card("docs", "idle", { project: "api" })];
@@ -37,54 +40,86 @@ describe("the board's shelves", () => {
     expect(within(shelf("api")).getByRole("heading", { level: 3 }).textContent).toBe("api1 in trouble0 running");
   });
 
-  it("fold without hiding what waits on the captain or is in trouble, and stay folded for the next board", () => {
-    renderBoard(fleet(WORK));
-    fireEvent.click(within(shelf("web")).getByRole("button", { name: /^web/ }));
-    expect(shown(shelf("web"))).toEqual(["Task merge"]);
-    expect(within(shelf("web")).getByRole("button", { name: /^web/ }).getAttribute("aria-expanded")).toBe("false");
+  it("fold to the heading and its counts, whatever is in them, and stay folded for the next board", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const broken = { ...card("odd", "queued", { project: "web" }), crew: null } as FleetCard;
+    broken.backlog!.actions = undefined as never;
+    const board = fleet([...WORK, card("stuck", "failed"), broken]);
+    renderBoard(board);
+    expect(screen.getByRole("alert").textContent).toContain("Task odd: this card could not be drawn.");
+    fireEvent.click(screen.getByRole("button", { name: /Task build/ }));
+    press("web");
+    const folded = () => {
+      expect(shelf("web").textContent).toBe("web1 for you1 in trouble1 running");
+      expect(within(shelf("web")).getAllByRole("button")).toHaveLength(1);
+      expect(within(shelf("web")).getByRole("button").getAttribute("aria-expanded")).toBe("false");
+      expect(shown()).toEqual(["Task broke", "Task docs"]);
+      expect(screen.queryByRole("alert")).toBeNull();
+    };
+    folded();
     cleanup();
 
-    renderBoard(fleet(WORK));
-    expect(shown(shelf("web"))).toEqual(["Task merge"]);
-    fireEvent.click(screen.getByRole("button", { name: "2 others folded away: Task build, Task later" }));
-    expect(shown(shelf("web"))).toHaveLength(3);
+    renderBoard(board);
+    folded();
+    press("web");
+    expect(shown(shelf("web"))).toEqual(["Task merge", "Task stuck", "Task build", "Task later"]);
+    expect(screen.getByRole("button", { name: /Task build/ }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("say that a folded card holds unsent words, and give them back", () => {
+    const type = (subject: string, words: string) => fireEvent.change(screen.getByRole("textbox", { name: `Answer for ${subject}` }), { target: { value: words } });
+    renderBoard(fleet([...WORK, card("old", "done")]));
+    fireEvent.click(screen.getByRole("button", { name: /Task merge/ }));
+    type("merge", "after the freeze");
+    expect(shelf("web").textContent).not.toContain("unsent words");
+    press("web");
+    expect(shelf("web").textContent).toBe("webunsent words1 for you1 running");
+    expect(shelf("api").textContent).not.toContain("unsent words");
+    press("web");
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Answer for merge" }).value).toBe("after the freeze");
+
+    press("Landed");
+    fireEvent.click(screen.getByRole("button", { name: /Task old/ }));
+    type("old", "was it released?");
+    press("Landed");
+    expect(shelf("Landed").textContent).toBe("Landedunsent words · 1");
   });
 
   it("keep a fold made before bb's project for the name was known, until it is changed", () => {
     renderBoard(fleet(WORK));
-    fireEvent.click(within(shelf("web")).getByRole("button", { name: /^web/ }));
+    press("web");
     cleanup();
 
     const known = fleet(WORK.map((each) => (each.project === "web" ? { ...each, projectId: "proj_web1" } : each)));
     renderBoard(known);
-    expect(shown(shelf("web"))).toEqual(["Task merge"]);
-    fireEvent.click(within(shelf("web")).getByRole("button", { name: /^web/ }));
+    expect(shown(shelf("web"))).toEqual([]);
+    press("web");
     cleanup();
 
     renderBoard(known);
     expect(shown(shelf("web"))).toHaveLength(3);
   });
 
-  it("start folded on a board with many tasks", () => {
-    renderBoard(fleet([held("merge"), ...Array.from({ length: 15 }, (_, index) => card(`t${index}`, "queued"))]));
-    expect(shown()).toEqual(["Task merge"]);
-  });
-
-  it("keep the note of a card that could not be drawn in sight when its shelf is folded", () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const broken = { ...card("odd", "queued"), crew: undefined } as unknown as FleetCard;
-    broken.backlog!.actions = undefined as never;
-    broken.crew = null;
-    renderBoard(fleet([broken, card("fine", "queued")]));
-    expect(screen.getByRole("alert").textContent).toContain("Task odd: this card could not be drawn.");
-    fireEvent.click(within(shelf("web")).getByRole("button", { name: /^web/ }));
-    expect(screen.getByRole("alert")).toBeTruthy();
+  it("start folded on a board that opens with many tasks, and not under the captain's hands when one more arrives", () => {
+    const tasks = (length: number) => fleet([held("merge"), ...Array.from({ length }, (_, index) => card(`t${index}`, "queued"))]);
+    renderBoard(tasks(15));
     expect(shown()).toEqual([]);
+    expect(shelf("web").textContent).toBe("web1 for you0 running");
+    cleanup();
+
+    function Growing() {
+      const [length, setLength] = useState(14);
+      return <><button type="button" onClick={() => setLength(15)}>grow</button><Board fleet={tasks(length)} mateThreadId="thr_mate" onChanged={() => undefined} /></>;
+    }
+    renderSlot({ component: Growing }, {}, { rpc: {} });
+    expect(shown()).toHaveLength(15);
+    fireEvent.click(screen.getByRole("button", { name: "grow" }));
+    expect(shown()).toHaveLength(16);
   });
 
   it("name the project on the cards of the shelf that projects with one task share", () => {
     renderBoard(fleet([card("a", "idle", { project: "web" }), card("b", "idle", { project: "web" }), card("c", "idle", { project: "docs" })]));
-    expect(within(shelf("One task each")).getByText("docs")).toBeTruthy();
+    expect(within(shelf("Other")).getByText("docs")).toBeTruthy();
     expect(within(shelf("web")).getAllByText("web")).toHaveLength(1);
   });
 });
@@ -100,6 +135,30 @@ describe("the counts at the top", () => {
     expect(screen.getByText("Nothing here now.")).toBeTruthy();
     fireEvent.click(count("All"));
     expect(shown()).toHaveLength(2);
+  });
+
+  it("open every shelf to the cards they count, with folds of their own, and All brings the captain's back", () => {
+    renderBoard(fleet([...WORK, held("ask", { project: "api" }), card("solo", "working", { project: "docs" })]));
+    press("web");
+    press("Other");
+    fireEvent.click(count("For you"));
+    expect(shown()).toEqual(["Task merge", "Task ask"]);
+    press("api");
+    expect(shown()).toEqual(["Task merge"]);
+    fireEvent.click(count("Running"));
+    expect(shown()).toEqual(["Task build", "Task solo"]);
+    press("web");
+    expect(shown()).toEqual(["Task solo"]);
+    fireEvent.click(count("Running"));
+    expect(shown()).toEqual(["Task build", "Task solo"]);
+    fireEvent.click(count("Trouble"));
+    expect(shown()).toEqual(["Task broke"]);
+    press("api");
+
+    fireEvent.click(count("All"));
+    expect(shown(shelf("web"))).toEqual([]);
+    expect(shown(shelf("Other"))).toEqual([]);
+    expect(shown(shelf("api"))).toEqual(["Task ask", "Task broke", "Task docs"]);
   });
 
   it("do not count what has landed", () => {

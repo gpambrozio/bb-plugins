@@ -343,8 +343,12 @@ Do not break these; each was paid for.
   cancelled or sent (even when the send lands after the card is gone), and dropped after a week or when
   the board shows a fleet without that card. Every storage access is in try/catch. A closed card hides these
   lines, so it says it has some ("Not sent: …"): don't close a card over words without that.
-- **A folded shelf shows what waits on the captain, what is in trouble, the open card and any card that could not
-  be drawn** (0.18.0; the captain chose folding by project on that condition). "Waits on the captain" is
+- **A folded shelf is its heading and nothing else** (0.18.0; the captain tried a fold that kept what waits on them
+  in sight, and found a chevron that leaves cards standing confusing). The heading counts what waits and what is
+  in trouble, and says "unsent words" for a card that holds some. A count at the top shows its cards on folded
+  shelves too, with folds of its own (`filterFolds`) that never touch the kept ones. Folding unmounts cards, so
+  what is typed must outlive them even where storage is refused (`unsaved` in `app/drafts.ts`), and nothing but
+  a press may fold: whether a board has many tasks is decided when it opens. "Waits on the captain" is
   `waitsOnCaptain` in `shared/waiting.ts`, the same rule as the tab's count, so the two never differ; a card the
   rule cannot read counts as in trouble.
 - **A shelf is a bb project, never the words for it** (0.18.0). `crew spawn --project` takes an id or a name and the
